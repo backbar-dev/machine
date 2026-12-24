@@ -157,3 +157,4 @@ generated-reference	server-files/docker-compose.override.yml.example
 generated-reference	scripts/server/render-links.py	Refuses a link at .generated before a renderer writes there
 generated-reference	scripts/server/render-server.py	Installs the finished render in a scaffold update
 other-name	<app>_app	the volume of a copy's data
+generated-reference	ansible/roles/deploy-user/files/vps-dns-arrival	Reads the site names, as vps-deploy-probes does, to know when their DNS records have arrived

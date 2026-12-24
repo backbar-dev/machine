@@ -208,7 +208,7 @@ site_lock_release_stale() {
     return 0
   fi
   if pgrep -f "vps_site_lock_holder=provision-$id" >/dev/null 2>&1; then
-    warn "the site-play lock is held by a run of this script that is still going on this laptop; it is left alone"
+    warn "the site-play lock is held by a run of this script that is still going on this computer; it is left alone"
     return 0
   fi
   # The pattern's first letter is bracketed so that it does not match the
@@ -284,6 +284,76 @@ first_run_prepare() {
   ans scaffold/ansible/prepare-first-run.yml || rc=$?
   key_login_kept || die "$(connect_user) can no longer sign in with its key and use sudo, and root's SSH login may be closed. Sign in at the provider's console as root, and check with: sshd -t; systemctl status ssh; cat /home/$(connect_user)/.ssh/authorized_keys. $FAIL2BAN_NOTE."
   ((rc == 0)) || die "the server was not prepared for its first site play. $(connect_user) can still sign in. Correct what the failed task above says, then run the same command again: it repeats the preparation from the start, and does not need root's login."
+  remove_provider_account
+}
+
+# box_ipv6 — the server's lasting public IPv6 address, or nothing.
+box_ipv6() {
+  ssh_box "ip -6 -o addr show scope global -temporary -deprecated" 2>/dev/null \
+    | awk '{print $4}' | cut -d/ -f1 | grep -viE '^f[cd]' | head -1 || true
+}
+
+# hold_names — have the server ask no certificate authority for anything until
+# each hostname resolves to it (vps-dns-arrival). This comes before the first site
+# play, because an automatic deploy may follow that play at once. A server that
+# has deployed is never held.
+hold_names() {
+  local ip6; ip6="$(box_ipv6)"
+  run_box "sudo -n /usr/local/sbin/vps-dns-arrival hold $BOX_IP${ip6:+ $ip6}" \
+    || die "vps-dns-arrival hold failed on the server, so nothing was deployed. The reason is above. Correct it, then run the same command again."
+}
+
+# remove_provider_account — delete the account that the provider set up for
+# signing in (--provider-account), its files and its sudo rule. It goes only once the
+# access guard has proved, on the running sshd, that admin can sign in, and
+# that proof is made again afterwards. A second run finds nothing to do.
+PROVIDER_ACCOUNT="${PROVIDER_ACCOUNT:-}"
+_REMOVE_ACCOUNT='
+name=$1; uid=""
+if entry=$(getent passwd "$name"); then uid=$(cut -d: -f3 <<<"$entry"); elif [ $? -ne 2 ]; then echo "getent could not read the users"; exit 1; fi
+if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; }; then echo "$name is a system user (UID $uid)"; exit 1; fi
+/usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass, so nothing was removed"; exit 1; }
+if grep -qE "^$name[[:space:]]" /etc/sudoers; then echo "/etc/sudoers itself holds a rule for $name, so nothing was removed. Delete that line on the server with: sudo visudo"; exit 1; fi
+# On a new instance ID, as after a move or a restored snapshot, cloud-init would
+# make the account again. It keeps its other work, which may include the network.
+if [ -e /etc/cloud/cloud.cfg ]; then python3 -I - <<\PY || { echo "the cloud-init setting that prevents new users could not be written"; exit 1; }
+import json, os
+from cloudinit import util
+at, keys = "/etc/cloud/cloud.cfg.d/zz-vps-no-accounts.cfg", ("cloud_init_modules", "cloud_config_modules", "cloud_final_modules")
+def makes_accounts(m): return (m if isinstance(m, str) else m[0]).replace("-", "_") == "users_groups"
+cfg = util.read_conf_with_confd("/etc/cloud/cloud.cfg")
+new = {k: [m for m in cfg[k] if not makes_accounts(m)] for k in keys if any(map(makes_accounts, cfg.get(k) or []))}
+if new:
+    with open(at + ".new", "w") as f:
+        f.write("# Written by provision.sh: cloud-init creates no accounts on this server.\n" + json.dumps({"users": [], **new}, indent=1) + "\n")
+    os.replace(at + ".new", at)
+PY
+fi
+# Its rights go first, so that a stop part of the way leaves it without them.
+if [ -n "$uid" ] && id -nG "$name" | grep -qw sudo; then gpasswd -d "$name" sudo >/dev/null || { echo "the user could not be removed from the sudo group"; exit 1; }; fi
+for f in /etc/sudoers.d/*; do
+  if grep -qE "^$name[[:space:]]" "$f"; then sed -i -E "/^$name[[:space:]]/d" "$f"; fi
+done
+why=$(visudo -c 2>&1) || { echo "visudo -c reports an error: $(grep -v "parsed OK" <<<"$why" | head -n 1)"; exit 1; }
+if [ -n "$uid" ]; then
+  loginctl terminate-user "$name" 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -u "$uid" >/dev/null || break; sleep 1; done
+  why=$(userdel -r "$name" 2>&1)
+  if getent passwd "$name" >/dev/null; then
+    used=$(pgrep -l -u "$uid" | head -n 3 | paste -sd, -)
+    if [ -n "$used" ]; then why="these processes still use it: $used"; fi
+    echo "userdel failed: $(head -n 1 <<<"$why")"; exit 1
+  fi
+fi
+/usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass after the removal"; exit 1; }'
+remove_provider_account() {
+  [[ -n "$PROVIDER_ACCOUNT" ]] || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] would delete the provider's user $PROVIDER_ACCOUNT and its home directory once admin can sign in"; return 0; fi
+  local said
+  said="$(ssh_box "sudo -n bash -c $(printf '%q' "$_REMOVE_ACCOUNT") _ $PROVIDER_ACCOUNT")" \
+    || die "the provider's user $PROVIDER_ACCOUNT was not removed: ${said:-the server did not say why}. Correct that, then run the same command again."
+  key_login_kept || die "$(connect_user) can no longer sign in with its key. Sign in at the provider's console as root. $FAIL2BAN_NOTE."
+  ok "the provider's user $PROVIDER_ACCOUNT and its home directory are no longer on the server"
 }
 
 # first_run_state — how the first site play stands on the server: none, running,
@@ -352,6 +422,7 @@ first_run_stage() {
       problem="$(first_run_input_problem)"
       [[ -z "$problem" ]] || die "the first site play was not started: $problem, then run the same command again."
       first_run_prepare
+      hold_names
       retry=""; [[ "$state" == none ]] || retry=" --retry"
       run_box "sudo -n /usr/local/sbin/vps-host-apply --first-run$retry" \
         || die "the server did not start its first site play, for the reason above."
@@ -388,7 +459,7 @@ use_inventory_identity() {
   [[ -n "$k" ]] || return 0
   [[ "$k" == \~/* ]] && k="$HOME/${k#\~/}"
   if [[ ! -f "$k" ]]; then
-    local msg="ansible/hosts names ansible_ssh_private_key_file=$k, which is not on this laptop. Put the deploy key there (bootstrap installs its public half for the deploy account) or correct the inventory."
+    local msg="ansible/hosts names ansible_ssh_private_key_file=$k, which is not on this computer. Put the deploy key there (bootstrap installs its public half for the deploy account) or correct the inventory."
     [[ "${DRY_RUN:-0}" == "1" ]] && { warn "$msg"; return 0; }
     die "$msg"
   fi
@@ -441,7 +512,7 @@ deploy_reachable_reset() { _DEPLOY_REACHABLE=""; }
 # FAIL2BAN_NOTE — what the operator needs to know when a run is refused at
 # sign-in. Kept in one place for both orchestrators and the docs.
 # shellcheck disable=SC2034  # read by provision.sh and restore.sh
-FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this laptop from the provider's console: sudo fail2ban-client set sshd unbanip <this laptop's public address>"
+FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this computer from the provider's console: sudo fail2ban-client set sshd unbanip <this computer's public address>"
 
 # --- inventory (INI) -------------------------------------------------------
 # First non-comment host alias (first token of the host line under [servers]).
@@ -599,7 +670,7 @@ check_signer_allowed() {
   pub="$(printf '%s' "$pub" | awk '{ print $1" "$2 }')"
   [[ -n "${pub// /}" ]] || return 0
   grep -qF -- "$pub" "$inv" \
-    || gate_fail "this laptop signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
+    || gate_fail "this computer signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
 }
 
 # check_registry_access [--no-decrypt] — every image the compose stack names
@@ -645,16 +716,16 @@ check_sops_ready() {
   holders="$(grep -v '^[[:space:]]*#' .sops.yaml | grep -Eo '<(owner|recovery) public key>' | sort -u | tr '\n' ' ' || true)"
   [[ -z "$holders" ]] || gate_fail ".sops.yaml still holds ${holders% }. Put the owner and recovery public keys in place of the placeholders (secrets/README.md, 'Putting the keys in')."
   if ! kf="$(owner_age_key_file)"; then
-    gate_fail "no age key on this laptop (SOPS_AGE_KEY_FILE or ~/.config/sops/age/keys.txt). Create the owner key, a hybrid post-quantum key: bash scripts/setup.sh age-keys"
+    gate_fail "no age key on this computer (SOPS_AGE_KEY_FILE or ~/.config/sops/age/keys.txt). Create the owner key, a hybrid post-quantum key: bash scripts/setup.sh age-keys"
     return
   fi
   mine="$(age-keygen -y "$kf" 2>/dev/null | head -1 || true)"
   # A classical owner key still works; the plan for moving to a hybrid key
   # is docs/post-quantum-plan.md (re-key and rotate). A note only, never a gate.
   [[ -z "$mine" || "$mine" == age1pq1* ]] \
-    || warn "this laptop's owner key is a classical X25519 age key; secrets encrypted to it could be read by a future quantum computer (scaffold/docs/post-quantum-plan.md)"
+    || warn "this computer's owner key is a classical X25519 age key; secrets encrypted to it could be read by a future quantum computer (scaffold/docs/post-quantum-plan.md)"
   if [[ -z "$holders" && -n "$mine" ]] && ! grep -q "$mine" .sops.yaml; then
-    gate_fail "this laptop's age key ($mine) is not a recipient in .sops.yaml, so nothing here can be re-encrypted. Use the owner key that .sops.yaml names."
+    gate_fail "this computer's age key ($mine) is not a recipient in .sops.yaml, so nothing here can be re-encrypted. Use the owner key that .sops.yaml names."
   fi
 }
 
@@ -696,13 +767,13 @@ check_ntfy_admin() {
   local f=secrets/apps/ntfy/.env.sops names="" host=""
   if [[ -f "$f" ]]; then
     names="$(sops_dotenv "$f" 2>/dev/null | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || {
-      gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      gate_fail "$f could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
       return 0
     }
   fi
   if [[ -f secrets/host/vars.env.sops ]]; then
     host="$(sops_dotenv secrets/host/vars.env.sops 2>/dev/null | sed -n 's/^\([a-z][a-z0-9_]*\)=..*$/\1/p')" || {
-      gate_fail "secrets/host/vars.env.sops could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      gate_fail "secrets/host/vars.env.sops could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
       return 0
     }
   fi
@@ -754,9 +825,9 @@ check_data_class() {
     health)
       ok "data class: health"
       [[ -f compliance/hosting-jurisdiction-record.md ]] \
-        || gate_fail "provision_data_class=health needs compliance/hosting-jurisdiction-record.md (copy it from scaffold/docs/templates/). A person records there that the VPS is hosted in Australia with its disk encrypted at rest; that choice is made when the VPS is bought and cannot be changed afterwards." ;;
+        || gate_fail "provision_data_class=health needs compliance/hosting-jurisdiction-record.md (copy it from scaffold/docs/templates/). A person records there where the VPS is hosted, that the health-record rules allow that place (Australian rules need Australia), and that its disk is encrypted at rest; that choice is made when the VPS is bought and cannot be changed afterwards." ;;
     *)
-      gate_fail "ansible/hosts does not set provision_data_class. Add provision_data_class=public, personal or health to the host line. A person decides it before the VPS is bought: identifiable health information needs Australian hosting, a disk encrypted at rest, and two-factor sign-in for administrators (docs/03-provisioning-a-server.md, Step 1)." ;;
+      gate_fail "ansible/hosts does not set provision_data_class. Add provision_data_class=public, personal or health to the host line. A person decides it before the VPS is bought: identifiable health information needs a place that the health-record rules allow (Australian rules need Australia), a disk encrypted at rest, and two-factor sign-in for administrators (docs/03-provisioning-a-server.md, Step 1)." ;;
   esac
 }
 
@@ -947,7 +1018,7 @@ rekey_secrets_to_box() {
   local f n=0
   while IFS= read -r f; do
     sops updatekeys -y --input-type "$(sops_file_type "$f")" "$f" >/dev/null 2>&1 \
-      || die "sops updatekeys failed on $f (does this laptop's age key decrypt it?)"
+      || die "sops updatekeys failed on $f (does this computer's age key decrypt it?)"
     n=$((n+1))
   done < <(find secrets -type f -name '*.sops' ! -name recovery.sops 2>/dev/null | sort)
   ok "re-encrypted $n secrets file(s) to the server key"
@@ -1052,7 +1123,56 @@ PY
 # ("new-server: settings for <alias>") may change.
 NEW_SERVER_FILES=(.sops.yaml ansible/inventory.yml secrets/.env.sops secrets/host/vars.env.sops
   secrets/apps/ntfy/.env.sops secrets/apps/auth/.env.sops secrets/backup/config.env.sops
-  secrets/recovery.sops commissioning/evidence/heartbeat.json)
+  secrets/backup/services/ntfy.env.sops secrets/backup/services/auth.env.sops
+  secrets/recovery.sops commissioning/evidence/heartbeat.json
+  apps/auth/docker-compose.yml .generated/caddy/egress.yml .generated/caddy/egress/auth.conf
+  .generated/caddy/egress-subnets.tsv)
+
+# _only_egress_marker <sha> <path>: true when the file is there before and
+# after with the same mode, and differs only in its scaffold-egress lines.
+_only_egress_marker() {
+  local before after
+  before="$(git ls-tree "$1^" -- "$2")"; after="$(git ls-tree "$1" -- "$2")"
+  [[ -n "$before" && "${before%% *}" == "${after%% *}" ]] || return 1
+  cmp -s <(git show "$1^:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$') \
+    <(git show "$1:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$')
+}
+
+# _egress_hosts <sha> <path>: each host its scaffold-egress markers name.
+_egress_hosts() {
+  git show "$1:$2" | sed -nE 's/^# scaffold-egress: (.*) -- .*$/\1/p' | tr -s ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u
+}
+
+# _relay_problem <sha>: why the outbound hosts in new-server's commit are not
+# the mail server that the commit's own settings name, or nothing. Every host
+# that is not a mail server stays as it was, and the rendered rules are the
+# ones that this scaffold renders from the commit.
+_relay_problem() {
+  local c="$1" f=apps/auth/docker-compose.yml before after relay tmp problem=""
+  before="$(_egress_hosts "$c^" "$f")"; after="$(_egress_hosts "$c" "$f")"
+  if [[ "$(grep -vE ':(587|465)$' <<<"$before" || true)" != "$(grep -vE ':(587|465)$' <<<"$after" || true)" ]]; then
+    echo "changes which hosts other than the mail server $f names"; return
+  fi
+  relay="$(git show "$c:secrets/apps/auth/.env.sops" 2>/dev/null \
+    | sops --decrypt --input-type dotenv --output-type dotenv --extract '["SMTP_HOST"]' /dev/stdin 2>/dev/null || true)"
+  if [[ -z "$relay" || "$(grep -E ':(587|465)$' <<<"$after" || true)" != "$relay:587" ]]; then
+    echo "names a mail server in $f that is not the SMTP_HOST in secrets/apps/auth/.env.sops"; return
+  fi
+  tmp="$(mktemp -d)" || { echo "could not be checked, because no temporary folder could be made"; return; }
+  if ! git archive "$c" | tar -x -C "$tmp"; then
+    problem="could not be read"
+  else
+    rm -rf "$tmp/scaffold"; ln -s "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)" "$tmp/scaffold"
+    cp -R "$tmp/.generated" "$tmp/committed"
+    if ! bash "$tmp/scaffold/docker/render-caddy-routes.sh" "$tmp" >/dev/null 2>&1; then
+      problem="cannot be rendered"
+    elif ! diff -r "$tmp/committed" "$tmp/.generated" >/dev/null; then
+      problem="holds outbound rules in .generated that its apps do not render"
+    fi
+  fi
+  rm -rf "$tmp"
+  printf '%s' "$problem"
+}
 
 # _run_commit_problem <sha> [allowed-signers file] — why the commit is not one
 # this run writes, or nothing when it is.
@@ -1095,6 +1215,11 @@ _run_commit_problem() {
       if [[ "$p" == */ ]]; then [[ "$f" == "$p"* ]] && ok_path=1; else [[ "$f" == "$p" ]] && ok_path=1; fi
     done
     ((ok_path)) || { echo "changes $f, which that kind of commit does not change"; return; }
+    # This file decides what runs on the server, so only the comment that
+    # names the mail relay may change in it.
+    if [[ "$f" == apps/auth/docker-compose.yml ]] && ! _only_egress_marker "$c" "$f"; then
+      echo "changes more of $f than its scaffold-egress marker"; return
+    fi
     # A gitlink is allowed only where the re-key names one (restore's scaffold).
     case "$mode" in
       100644|100755|000000) ;;
@@ -1102,11 +1227,15 @@ _run_commit_problem() {
       *) echo "makes $f a symlink or another special file (mode $mode)"; return ;;
     esac
   done < <(git diff-tree --no-commit-id --no-renames -r "$c")
+  if [[ "$subj" == "new-server: settings for $HOST_ALIAS" ]] \
+      && ! git diff --quiet "$c^" "$c" -- apps/auth/docker-compose.yml .generated; then
+    _relay_problem "$c"
+  fi
 }
 
 _fetch_main() {
   git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null \
-    || die "could not fetch main from origin. Check this laptop's network and its access to the repository, then re-run the same command."
+    || die "could not fetch main from origin. Check this computer's network and its access to the repository, then re-run the same command."
 }
 
 _not_fast_forward() {

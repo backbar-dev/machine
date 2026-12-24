@@ -16,7 +16,8 @@
 #   bash scripts/setup.sh seal-inventory  store ansible/hosts in secrets/recovery.sops
 #   bash scripts/setup.sh gateway-keys [APP] [--new-gateway]
 #                                         generate the sign-in gateway's SESSION_SECRET
-#                                         and DATA_ENCRYPTION_KEY into SOPS, unseen;
+#                                         and DATA_ENCRYPTION_KEY, and a new gateway's
+#                                         TOTP_SETUP_CODE, into SOPS, unseen;
 #                                         a key already set is left unchanged
 #   bash scripts/setup.sh ntfy-password   generate ntfy's NTFY_ADMIN_PASSWORD and the host's
 #                                         alert token into SOPS, unseen; a value
@@ -88,6 +89,26 @@ gateway_keys_set() {
   return 0
 }
 
+# write_generated FILE KEY...: a new value for each KEY, all in one rename, so
+# that a stop at any moment leaves either every one of them or none. The values
+# pass through pipes only.
+write_generated() {
+  local f="$1" new="$1.new" key; shift
+  mkdir -p "$(dirname "$f")"
+  if [[ -f "$f" ]]; then
+    cp "$f" "$new" || return 1
+    for key in "$@"; do
+      openssl rand -hex 32 | sed 's/.*/"&"/' \
+        | sops set --input-type dotenv --output-type dotenv --value-stdin "$new" "[\"$key\"]" || { rm -f "$new"; return 1; }
+    done
+  else
+    for key in "$@"; do printf '%s=' "$key"; openssl rand -hex 32; done \
+      | sops --encrypt --input-type dotenv --output-type dotenv --filename-override "$f" /dev/stdin > "$new" \
+      || { rm -f "$new"; return 1; }
+  fi
+  mv "$new" "$f"
+}
+
 do_gateway_keys() {
   local app=auth new_gateway=0 f have key
   while (($#)); do
@@ -105,22 +126,37 @@ do_gateway_keys() {
   command -v sops >/dev/null || die "gateway-keys: sops is not installed (macOS: brew install sops age)."
   f="secrets/apps/$app/.env.sops"
   have="$(gateway_keys_set "$f")" \
-    || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+    || die "$f could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   # A gateway that has already run with SESSION_SECRET alone stored its
   # secrets under a key derived from SESSION_SECRET. A new key would leave
   # them unreadable, so a person must say that this gateway has never run.
   if grep -qx SESSION_SECRET <<< "$have" && ! grep -qx DATA_ENCRYPTION_KEY <<< "$have" && ((new_gateway == 0)); then
     die "$f has a SESSION_SECRET but no DATA_ENCRYPTION_KEY. If this gateway has already run, the TOTP seeds and break-glass tokens it stored are encrypted under a key derived from SESSION_SECRET, and a new DATA_ENCRYPTION_KEY would make them unreadable; ask the gateway's maintainers how to move them to a key of their own. If this gateway has never run, run this again with --new-gateway."
   fi
+  local -a new_keys=()
   for key in "${GATEWAY_KEYS[@]}"; do
     if grep -qx "$key" <<< "$have"; then
       ok "$key is already set in $f and has been left unchanged"
-      continue
+    else
+      new_keys+=("$key")
     fi
-    openssl rand -hex 32 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" "$app" "$key" >/dev/null \
-      || die "set-app-secret.sh could not write $key to $f; see its message above."
-    ok "$key has been generated and written to $f"
   done
+  # A gateway that has never run also needs a code for its first
+  # administrator's authenticator. Interlock stops accepting the code once any
+  # administrator has one, so a gateway that already had its keys gets none.
+  if { [[ -z "$have" ]] || ((new_gateway)); } && ! sops_dotenv "$f" | grep -q '^TOTP_SETUP_CODE=..*'; then
+    new_keys+=(TOTP_SETUP_CODE)
+  fi
+  if ((${#new_keys[@]})); then
+    write_generated "$f" "${new_keys[@]}" || die "gateway-keys could not write ${new_keys[*]} to $f, so $f is unchanged; see the message above."
+    for key in "${new_keys[@]}"; do
+      if [[ "$key" == TOTP_SETUP_CODE ]]; then
+        ok "TOTP_SETUP_CODE has been generated and written to $f. The first administrator needs it once (scaffold/docs/07-auth.md)"
+      else
+        ok "$key has been generated and written to $f"
+      fi
+    done
+  fi
   info "Commit $f signed and push. The next deploy gives the keys to the gateway."
 }
 
@@ -160,11 +196,11 @@ do_ntfy_password() {
     || die "ntfy-password: neither htpasswd (apache2-utils) nor Python's bcrypt module is installed, so ntfy's admin password cannot be hashed."
   if [[ -f "$f" ]]; then
     names="$(sops_dotenv "$f" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" \
-      || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+      || die "$f could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   fi
   if [[ -f secrets/host/vars.env.sops ]]; then
     host="$(sops_dotenv secrets/host/vars.env.sops | sed -n 's/^\([a-z][a-z0-9_]*\)=..*$/\1/p')" \
-      || die "secrets/host/vars.env.sops could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+      || die "secrets/host/vars.env.sops could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   fi
   if grep -qx NTFY_ADMIN_PASSWORD <<< "$names"; then
     ok "NTFY_ADMIN_PASSWORD is already set in $f and has been left unchanged"
@@ -424,7 +460,7 @@ check_inventory() {
     return
   fi
   if [[ ! -f ansible/hosts ]]; then
-    gate_fail "A person buys a VPS with Ubuntu 24.04 LTS and at least 1 GB of memory. If provision_data_class will be health, choose an Australian region and a disk encrypted at rest. Copy ansible/hosts.example to ansible/hosts. Set the host's alias and ansible_host. See steps 1 and 2 in scaffold/docs/03-provisioning-a-server.md."
+    gate_fail "A person buys a VPS with Ubuntu 24.04 LTS and at least 1 GB of memory. If provision_data_class will be health, choose a disk encrypted at rest, in a region that the health-record rules allow; Australian rules need an Australian region. Copy ansible/hosts.example to ansible/hosts. Set the host's alias and ansible_host. See steps 1 and 2 in scaffold/docs/03-provisioning-a-server.md."
     return
   fi
   local ip; ip="$(inv_get ansible_host)"
@@ -447,23 +483,23 @@ check_outside_services() {
   fi
   v="$(inv_get log_export_s3_uri)"
   if is_placeholder "$v" && [[ "$(inv_get log_export_accept_none)" != "true" ]]; then
-    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this laptop (aws configure --profile <name>), and chooses the region; for Australian data that is ap-southeast-2. provision.sh then creates the buckets with --aws-profile <name> --aws-backup-bucket ... --aws-logs-bucket ... ."
+    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this computer (aws configure --profile <name>), and chooses the AWS region, such as ap-southeast-2 for Sydney. provision.sh then creates the buckets with --aws-profile <name> --aws-region <region> --aws-backup-bucket ... --aws-logs-bucket ... ."
   fi
 }
 
+# Email and the gateway's keys are needed whether or not docker-compose.yml
+# includes apps/auth yet: the gateway cannot start without them.
 check_email() {
-  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   local f=secrets/apps/auth/.env.sops
   if [[ ! -f "$f" ]] || ! sops_dotenv "$f" 2>/dev/null | grep -Eq '^(SMTP_HOST|RESEND_API_KEY)=.'; then
-    gate_fail "the sign-in gateway sends sign-in codes by email, and nobody, the first administrator included, can sign in without it. With AWS: run scripts/aws-ses-setup.py (it writes the settings into $f unseen), add the DNS records it prints, and a person requests SES production access in the SES console, because a new account sends only to verified addresses."
+    gate_fail "the sign-in gateway sends sign-in codes by email, and nobody, the first administrator included, can sign in without it. scripts/new-server sets email up with Amazon SES or another mail service. By hand with Amazon SES: run scripts/aws-ses-setup.py with --no-bounce-alerts and --verify-address (it writes the settings into $f unseen), and add the DNS records it prints. A person opens the link that Amazon sends to the address, and requests SES production access in the SES console, because a new account sends only to verified addresses. By hand with another mail service: set EMAIL_BACKEND to smtp, then EMAIL_FROM, SMTP_HOST, SMTP_PORT and SMTP_USERNAME with scripts/set-app-secret.sh auth, and a person types the password at scripts/set-app-secret.sh --prompt auth SMTP_PASSWORD."
   fi
 }
 
 check_gateway_keys() {
-  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   local f=secrets/apps/auth/.env.sops have k missing=()
   if ! have="$(gateway_keys_set "$f" 2>/dev/null)"; then
-    gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+    gate_fail "$f could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
     return
   fi
   for k in "${GATEWAY_KEYS[@]}"; do grep -qx "$k" <<< "$have" || missing+=("$k"); done
@@ -478,7 +514,7 @@ check_dns_step() {
 
 (( JSON )) || printf '%sSetting up a server: %s%s\n' "$_C_BOLD" "$(basename "$PWD")" "$_C_RESET"
 require_repo_root
-step tools "1. Tools on this laptop" "you" check_tools
+step tools "1. Tools on this computer" "you" check_tools
 step signing "2. Signed commits" "a person: bash scripts/setup.sh signing" check_signing
 step codeowners "3. Code owners" "you" check_codeowners
 step encryption-keys "4. Encryption keys (owner and recovery)" "a person" check_sops_ready

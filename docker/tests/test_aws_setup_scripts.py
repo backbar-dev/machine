@@ -66,6 +66,9 @@ class Client:
                 raise ClientError(code)
             if method in RAISE and code != "":
                 raise ClientError(RAISE[method])
+            if method == "get_email_identity" and os.environ.get("STUB_MAIL_FROM"):
+                domain, status = os.environ["STUB_MAIL_FROM"].split()
+                return dict(CANNED[method], MailFromAttributes={"MailFromDomain": domain, "MailFromDomainStatus": status})
             return CANNED.get(method, {})
         return call
 
@@ -217,6 +220,18 @@ def main() -> int:
         check(bool(pw) and pw not in out, "aws-ses-setup writes the SMTP password into SOPS and does not print it")
         check("SMTP_USERNAME=AKIASTUBKEYID" in got and "EMAIL_BACKEND=smtp" in got, "aws-ses-setup writes the email settings")
         check("production access: NO" in out, "aws-ses-setup reports a sandboxed account")
+        check("put_email_identity_mail_from_attributes" in (root / "calls").read_text(), "a new domain gets its MAIL FROM name")
+
+        # A MAIL FROM name that the domain already has is kept.
+        for status in ("PENDING", "SUCCESS"):
+            (root / "calls").unlink()
+            p = run("aws-ses-setup.py", ["--domain", "clinic.example", "--no-bounce-alerts"],
+                    dict(env, STUB_MAIL_FROM=f"bounce.clinic.example {status}"))
+            to_add = p.stdout.split("=== DNS records to add ===")[-1].split("===")[0]
+            check(p.returncode == 0 and "mail_from" not in (root / "calls").read_text(),
+                  f"an existing MAIL FROM name is left alone ({status})")
+            check("mail.clinic.example" not in p.stdout and ("bounce.clinic.example" in to_add) == (status == "PENDING")
+                  and "bounce.clinic.example" in p.stdout, f"the records are for the name that is kept ({status})")
 
     # A tracked inventory: the key goes into secrets/host/vars.env.sops, the
     # bucket and region into ansible/inventory.yml, and ansible/hosts is left alone.

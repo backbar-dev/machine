@@ -134,6 +134,10 @@ printf '[servers]\nclinic ansible_host=YOUR_SERVER_IP provision_data_class=publi
 : > "$repo/docker-compose.yml"
 rmdir "$repo/apps/ntfy" "$repo/apps"
 
+# --- email and the gateway's keys are needed whether or not it is included ----
+[[ "$(field "$(setup --json 2>/dev/null || true)" '[s["state"] != "done" for s in d["steps"] if s["id"] in ("email", "gateway-keys")]')" == "[True, True]" ]] \
+  && ok "without the gateway, email and its keys are not reported as done" || bad "an omitted gateway reports email or its keys as done"
+
 # --- the prose checklist is unchanged ----------------------------------------
 rc=0
 prose="$(setup 2>&1)" || rc=$?

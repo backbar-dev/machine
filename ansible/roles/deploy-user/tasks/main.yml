@@ -1375,6 +1375,24 @@
     group: root
     mode: "0750"
 
+# A new server may be ready before its DNS records are. This holds its names
+# back from Let's Encrypt until they arrive (vps-container-watch.service runs it).
+- name: Install the check that finishes a new server once its DNS arrives
+  ansible.builtin.copy:
+    src: vps-dns-arrival
+    dest: /usr/local/sbin/vps-dns-arrival
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the DNS lookups that check uses
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/server/dns-route53.py"
+    dest: /usr/local/lib/vps-scaffold/dns-route53.py
+    owner: root
+    group: root
+    mode: "0644"
+
 # The post-deploy watch (docs/15): vps-deploy starts it as a transient unit
 # after a deploy that passed its probes, and it asks vps-deploy to check the
 # live release again at 2, 5 and 10 minutes.

@@ -28,6 +28,18 @@ The Lambda posts from AWS, so --ntfy-url must be reachable from the internet
 (apps/ntfy with ntfy.caddy enabled, or a hosted ntfy topic), not the
 loopback address the server's own alerts use.
 
+A new server has no public ntfy address yet, so scripts/new-server leaves the
+bounce alerts out:
+
+    python3 scripts/aws-ses-setup.py --profile my-admin --region eu-north-1 \
+        --domain example.org --no-bounce-alerts --verify-address owner@example.org
+
+--verify-address asks Amazon to verify one address, so that the administrator
+can receive sign-in codes while the account is in the sandbox. Amazon emails
+that address a link, which its owner opens. --report-json FILE writes the DNS
+records and the sending status to FILE, which holds no secret. Run the script
+again without --no-bounce-alerts to add the bounce alerts later.
+
 A new SES account sends only to verified addresses (the "sandbox"), so sign-in
 codes would reach nobody else. Production access is account and region level
 and is requested once in the SES console (Account dashboard, "Request
@@ -117,75 +129,9 @@ def zip_lambda() -> bytes:
     return buf.getvalue()
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--profile")
-    ap.add_argument("--region", default="ap-southeast-2")
-    ap.add_argument("--domain", required=True)
-    ap.add_argument("--mail-from-subdomain", default="mail")
-    ap.add_argument("--ntfy-url", required=True, help="ntfy topic URL the Lambda posts to")
-    ap.add_argument("--ntfy-token", help=argparse.SUPPRESS)
-    ap.add_argument("--ntfy-token-stdin", action="store_true",
-                    help="read the ntfy write token for that topic from stdin (otherwise typed unseen)")
-    ap.add_argument("--app", default="auth",
-                    help="the app whose encrypted settings get the email values (default: auth)")
-    ap.add_argument("--smtp-user", default=None, help="IAM user name (default <domain>-ses-smtp)")
-    ap.add_argument("--sns-topic", default=None, help="SNS topic name (default <slug>-ses-events)")
-    ap.add_argument("--lambda-name", default=None, help="Lambda name (default <slug>-ses-ntfy)")
-    ap.add_argument("--config-set", default=None, help="config set (default <slug>-events)")
-    ap.add_argument("--rotate-smtp-key", action="store_true", help="mint a new SMTP access key")
-    args = ap.parse_args()
-    if args.ntfy_token:
-        sys.exit("--ntfy-token is refused: a token on the command line is kept in shell history. "
-                 "Pipe it in with --ntfy-token-stdin, or omit both to type it unseen.")
-    root = server_root()
-    not_ready = sops_not_ready(root, args.app)
-    if not_ready:
-        sys.exit(f"Not changed anything in AWS: {not_ready}")
-    ntfy_token = read_ntfy_token(args.ntfy_token_stdin)
-
-    slug = args.domain.replace(".", "-")
-    smtp_user = args.smtp_user or f"{slug}-ses-smtp"
-    topic_name = args.sns_topic or f"{slug}-ses-events"
-    fn_name = args.lambda_name or f"{slug}-ses-ntfy"
-    cs_name = args.config_set or f"{slug}-events"
-    mail_from = f"{args.mail_from_subdomain}.{args.domain}"
-
-    s = boto3.Session(profile_name=args.profile, region_name=args.region)
-    acct = s.client("sts").get_caller_identity()["Account"]
-    ses, iam, sns, lam, logs = (s.client(x) for x in ("sesv2", "iam", "sns", "lambda", "logs"))
-    print(f"account={acct} region={args.region} domain={args.domain}\n")
-
-    # 1) identity + Easy DKIM
-    try:
-        ses.create_email_identity(EmailIdentity=args.domain)
-        print("identity: created")
-    except ClientError as e:
-        if e.response["Error"]["Code"] != "AlreadyExistsException":
-            raise
-        print("identity: exists")
-    ident = ses.get_email_identity(EmailIdentity=args.domain)
-    tokens = ident.get("DkimAttributes", {}).get("Tokens", [])
-
-    # 2) custom MAIL FROM
-    ses.put_email_identity_mail_from_attributes(
-        EmailIdentity=args.domain, MailFromDomain=mail_from, BehaviorOnMxFailure="USE_DEFAULT_VALUE")
-
-    # 3) scoped SMTP IAM user
-    try:
-        iam.create_user(UserName=smtp_user, Tags=[{"Key": "purpose", "Value": "ses-smtp"}])
-    except ClientError as e:
-        if e.response["Error"]["Code"] != "EntityAlreadyExists":
-            raise
-    iam.put_user_policy(UserName=smtp_user, PolicyName="ses-send", PolicyDocument=json.dumps({
-        "Version": "2012-10-17",
-        "Statement": [{"Effect": "Allow", "Action": ["ses:SendRawEmail", "ses:SendEmail"],
-                       "Resource": "*", "Condition": {"StringLike": {"ses:FromAddress": f"*@{args.domain}"}}}]}))
-    smtp_creds = None
-    keys = iam.list_access_keys(UserName=smtp_user)["AccessKeyMetadata"]
-    if args.rotate_smtp_key or not keys:
-        ak = iam.create_access_key(UserName=smtp_user)["AccessKey"]
-        smtp_creds = (ak["AccessKeyId"], smtp_password(ak["SecretAccessKey"], args.region))
+def set_up_bounce_alerts(s, ses, iam, acct, args, ntfy_token, topic_name, fn_name, cs_name):
+    """SES events -> SNS -> Lambda -> ntfy, for bounces and complaints."""
+    sns, lam, logs = (s.client(x) for x in ("sns", "lambda", "logs"))
     # 4) SNS topic + policy allowing SES to publish
     topic = sns.create_topic(Name=topic_name)["TopicArn"]
     sns.set_topic_attributes(TopicArn=topic, AttributeName="Policy", AttributeValue=json.dumps({
@@ -257,13 +203,120 @@ def main():
             raise
     ses.put_email_identity_configuration_set_attributes(EmailIdentity=args.domain, ConfigurationSetName=cs_name)
 
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--profile")
+    ap.add_argument("--region", default="ap-southeast-2")
+    ap.add_argument("--domain", required=True)
+    ap.add_argument("--mail-from-subdomain", default="mail")
+    ap.add_argument("--ntfy-url", help="ntfy topic URL the Lambda posts to")
+    ap.add_argument("--no-bounce-alerts", action="store_true",
+                    help="set up sending only, without the bounce and complaint alerts")
+    ap.add_argument("--verify-address", metavar="ADDRESS",
+                    help="ask Amazon to verify this address, which can then receive email in the sandbox")
+    ap.add_argument("--report-json", metavar="FILE", help="write the DNS records and the sending status here")
+    ap.add_argument("--ntfy-token", help=argparse.SUPPRESS)
+    ap.add_argument("--ntfy-token-stdin", action="store_true",
+                    help="read the ntfy write token for that topic from stdin (otherwise typed unseen)")
+    ap.add_argument("--app", default="auth",
+                    help="the app whose encrypted settings get the email values (default: auth)")
+    ap.add_argument("--smtp-user", default=None, help="IAM user name (default <domain>-ses-smtp)")
+    ap.add_argument("--sns-topic", default=None, help="SNS topic name (default <slug>-ses-events)")
+    ap.add_argument("--lambda-name", default=None, help="Lambda name (default <slug>-ses-ntfy)")
+    ap.add_argument("--config-set", default=None, help="config set (default <slug>-events)")
+    ap.add_argument("--rotate-smtp-key", action="store_true", help="mint a new SMTP access key")
+    args = ap.parse_args()
+    if args.ntfy_token:
+        sys.exit("--ntfy-token is refused: a token on the command line is kept in shell history. "
+                 "Pipe it in with --ntfy-token-stdin, or omit both to type it unseen.")
+    if args.no_bounce_alerts == bool(args.ntfy_url):
+        sys.exit("Give --ntfy-url for the bounce alerts, or --no-bounce-alerts to leave them out.")
+    root = server_root()
+    not_ready = sops_not_ready(root, args.app)
+    if not_ready:
+        sys.exit(f"Not changed anything in AWS: {not_ready}")
+    ntfy_token = "" if args.no_bounce_alerts else read_ntfy_token(args.ntfy_token_stdin)
+
+    slug = args.domain.replace(".", "-")
+    smtp_user = args.smtp_user or f"{slug}-ses-smtp"
+    topic_name = args.sns_topic or f"{slug}-ses-events"
+    fn_name = args.lambda_name or f"{slug}-ses-ntfy"
+    cs_name = args.config_set or f"{slug}-events"
+    mail_from = f"{args.mail_from_subdomain}.{args.domain}"
+
+    s = boto3.Session(profile_name=args.profile, region_name=args.region)
+    acct = s.client("sts").get_caller_identity()["Account"]
+    ses, iam = s.client("sesv2"), s.client("iam")
+    print(f"account={acct} region={args.region} domain={args.domain}\n")
+
+    # 1) identity + Easy DKIM
+    try:
+        ses.create_email_identity(EmailIdentity=args.domain)
+        print("identity: created")
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "AlreadyExistsException":
+            raise
+        print("identity: exists")
+    ident = ses.get_email_identity(EmailIdentity=args.domain)
+    tokens = ident.get("DkimAttributes", {}).get("Tokens", [])
+
+    # 2) custom MAIL FROM. One that the domain already has is the owner's.
+    current = ident.get("MailFromAttributes") or {}
+    if current.get("MailFromDomain"):
+        mail_from = current["MailFromDomain"]
+        print(f"mail from: {mail_from} is kept")
+    else:
+        ses.put_email_identity_mail_from_attributes(
+            EmailIdentity=args.domain, MailFromDomain=mail_from, BehaviorOnMxFailure="USE_DEFAULT_VALUE")
+
+    # Amazon emails the address a link each time it is asked, so an address
+    # that is already listed is left alone.
+    if args.verify_address:
+        try:
+            ses.create_email_identity(EmailIdentity=args.verify_address)
+            print(f"address: Amazon has sent {args.verify_address} a link to open")
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "AlreadyExistsException":
+                raise
+            print("address: exists")
+
+    # 3) scoped SMTP IAM user
+    try:
+        iam.create_user(UserName=smtp_user, Tags=[{"Key": "purpose", "Value": "ses-smtp"}])
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "EntityAlreadyExists":
+            raise
+    iam.put_user_policy(UserName=smtp_user, PolicyName="ses-send", PolicyDocument=json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [{"Effect": "Allow", "Action": ["ses:SendRawEmail", "ses:SendEmail"],
+                       "Resource": "*", "Condition": {"StringLike": {"ses:FromAddress": f"*@{args.domain}"}}}]}))
+    smtp_creds = None
+    keys = iam.list_access_keys(UserName=smtp_user)["AccessKeyMetadata"]
+    if args.rotate_smtp_key or not keys:
+        ak = iam.create_access_key(UserName=smtp_user)["AccessKey"]
+        smtp_creds = (ak["AccessKeyId"], smtp_password(ak["SecretAccessKey"], args.region))
+    if not args.no_bounce_alerts:
+        set_up_bounce_alerts(s, ses, iam, acct, args, ntfy_token, topic_name, fn_name, cs_name)
+
     # ---- report ----
+    records = [{"type": "CNAME", "name": f"{t}._domainkey.{args.domain}", "value": f"{t}.dkim.amazonses.com"}
+               for t in tokens]
+    mail_from_records = [
+        {"type": "MX", "name": mail_from, "value": f"10 feedback-smtp.{args.region}.amazonses.com"},
+        {"type": "TXT", "name": mail_from, "value": '"v=spf1 include:amazonses.com ~all"'}]
+    if current.get("MailFromDomainStatus") == "SUCCESS":
+        print("\n=== DNS records that Amazon already finds, so there is nothing to add for them ===")
+        for r in mail_from_records:
+            print(f"  {r['type']:<5}  {r['name']}")
+    else:
+        records += mail_from_records
+    records += [
+        {"type": "TXT", "name": f"_dmarc.{args.domain}",
+         "value": f'"v=DMARC1; p=none; rua=mailto:dmarc@{args.domain}"'}]
     print("\n=== DNS records to add ===")
-    for t in tokens:
-        print(f"  CNAME  {t}._domainkey.{args.domain}  ->  {t}.dkim.amazonses.com")
-    print(f"  MX     {mail_from}  ->  10 feedback-smtp.{args.region}.amazonses.com")
-    print(f"  TXT    {mail_from}  ->  \"v=spf1 include:amazonses.com ~all\"")
-    print(f"  TXT    _dmarc.{args.domain}  ->  \"v=DMARC1; p=none; rua=mailto:dmarc@{args.domain}\"")
+    for r in records:
+        print(f"  {r['type']:<5}  {r['name']}  ->  {r['value']}")
     settings = [
         ("EMAIL_BACKEND", "smtp"),
         ("EMAIL_FROM", f"Login <auth@{args.domain}>"),
@@ -290,9 +343,10 @@ def main():
         print("  SMTP_USERNAME/SMTP_PASSWORD unchanged (an SMTP key already exists; --rotate-smtp-key mints a new one)")
 
     print("\n=== Sending status ===")
+    production = None
     try:
-        account = ses.get_account()
-        if account.get("ProductionAccessEnabled"):
+        production = bool(ses.get_account().get("ProductionAccessEnabled"))
+        if production:
             print(f"  production access: yes ({args.region})")
         else:
             print(f"  production access: NO. SES in {args.region} sends only to verified addresses, so")
@@ -302,6 +356,16 @@ def main():
         print(f"  production access: could not be read ({e.response['Error']['Code']})")
     status = ses.get_email_identity(EmailIdentity=args.domain).get("VerifiedForSendingStatus")
     print(f"  domain verified for sending: {'yes' if status else 'not yet (add the DNS records above, then re-run)'}")
+    address_ok = None
+    if args.verify_address:
+        address_ok = bool(ses.get_email_identity(EmailIdentity=args.verify_address).get("VerifiedForSendingStatus"))
+        print(f"  {args.verify_address} verified: {'yes' if address_ok else 'not yet (open the link Amazon sent)'}")
+    if args.report_json:
+        with open(args.report_json, "w", encoding="utf-8") as f:
+            json.dump({"records": records, "domain_verified": bool(status), "address_verified": address_ok,
+                       "production_access": production}, f)
+    if args.no_bounce_alerts:
+        return
     print(f"\nBounce/complaint pipeline: {cs_name} -> {topic_name} -> {fn_name} -> ntfy")
     print("Test:  send to bounce@simulator.amazonses.com / complaint@simulator.amazonses.com")
 
