@@ -1,13 +1,15 @@
 # Adding an existing image
 
-Most apps on a server are built with the app template (Gas) or the static-site
-template (Block), and hand themselves over with a file their template writes.
-This guide covers every other container image: an open-source app such as
-Uptime Kuma or Gitea, or an image built elsewhere. The server owner, or an
-assistant working for them, writes a short `handover.yaml` for the image, and
-`register-app.py` checks it and writes the app's folder with the CIS Docker §5
-block filled in. The app is then supported and checked like any other: the
-route renderer, the compose audit and the deploy treat it the same way.
+If the image comes with `backbar.yaml`, follow
+[An app declared in backbar.yaml](04-server-repo.md#an-app-declared-in-backbaryaml)
+even if the author built the image outside Backbar. For `handover.json`,
+follow [An older JSON handover](04-server-repo.md#an-older-json-handover).
+
+This guide covers a container image supplied on its own, such as Uptime Kuma
+or Gitea. The server owner or an assistant writes a short `handover.yaml`.
+`register-app.py` checks the handover and writes the app's folder with the
+CIS Docker §5 block filled in. The route renderer, the Compose audit and
+the deploy treat the app like any other.
 
 The first half of this guide describes `handover.yaml`. The second half is the
 recipe for making an image meet the rules, with the fixes that most images
@@ -24,9 +26,10 @@ python3 scaffold/scripts/server/register-app.py --check handover.yaml
 python3 scaffold/scripts/server/register-app.py handover.yaml
 ```
 
-A file whose name ends in `.yaml` or `.yml` is read as an image handover, and
-any other file as a Gas `handover.json`. The script needs PyYAML for the
-first, which the scaffold's `requirements.txt` already installs.
+`register-app.py` reads a handover file ending in `.yaml` or `.yml` as an
+image handover. The script expects the Gas `handover.json` format for
+other file names. The scaffold's `requirements.txt` includes PyYAML for
+the image handover.
 
 This is the worked example, Uptime Kuma, as
 `scripts/tests/fixtures/handover-uptime-kuma.yaml` holds it:
