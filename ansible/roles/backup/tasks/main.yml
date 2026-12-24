@@ -239,6 +239,14 @@
     group: root
     mode: "0750"
 
+- name: Install the helper that limits a command's time
+  ansible.builtin.copy:
+    src: with-limit
+    dest: "{{ backup_scripts_dest }}/with-limit"
+    owner: root
+    group: root
+    mode: "0750"
+
 - name: Install backup.sh
   ansible.builtin.copy:
     src: backup.sh

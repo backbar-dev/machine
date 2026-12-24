@@ -7,6 +7,7 @@ Description=SQLite integrity watch (alerts via ntfy on corruption)
 
 [Service]
 Type=oneshot
+Environment="SQLITE_WATCH_VOLUME_LIMIT={{ notify_sqlite_watch_volume_limit | int }}"
 ExecStart=/usr/local/bin/vps-sqlite-watch
 # A quick_check reads every page of every file: yield CPU and disk to the
 # app tier so the sweep throttles rather than slowing requests.
@@ -17,4 +18,5 @@ Nice=10
 Slice=background.slice
 CPUWeight=20
 IOWeight=20
-TimeoutStartSec=30min
+# Each volume has a limit of its own.
+TimeoutStartSec=2h

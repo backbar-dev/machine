@@ -226,34 +226,19 @@ place_sqlite_copies() {
   [[ -d "$stage" ]] || return 0
   # Callers test this function's status, so errexit cannot catch a failed copy.
   local placement_status=0
-  python3 - "$stage" "$VOLUMES_DIR" <<'PY' || placement_status=$?
-import os, secrets, shutil, stat, sys
-stage, volumes = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-
-
-def open_folder(path):
-    """Open an absolute path one part at a time, each beneath the last, making
-    what is missing. Docker's own folder of volumes may be reached through a
-    link, and nothing else."""
-    start = "/"
-    if path.startswith(volumes + "/"):
-        start, path = os.path.realpath(volumes), path[len(volumes):]
-    fd = os.open(start, FOLDER)
-    for part in filter(None, path.split("/")):
-        try:
-            os.mkdir(part, 0o755, dir_fd=fd)
-        except FileExistsError:
-            pass
-        below = os.open(part, FOLDER, dir_fd=fd)
-        os.close(fd)
-        fd = below
-    return fd
+  python3 - "$stage" "${BACKUP_PATHS:-}" "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" <<'PY' || placement_status=$?
+import os, runpy, secrets, shutil, stat, sys
+stage = os.path.abspath(sys.argv[1])
+paths = [os.path.abspath(p) for p in sys.argv[2].split(":") if p]
+# The backup's own rule: a link is followed only above the path that the
+# service backs up, and only where nobody but root can write.
+open_folder = runpy.run_path(sys.argv[3])["open_folder"]
 
 
 def place(src, dest):
     name = os.path.basename(dest)
-    folder = open_folder(os.path.dirname(dest))
+    links = max((p.count("/") - 1 for p in paths if dest == p or dest.startswith(p + "/")), default=0)
+    folder, _ = open_folder(os.path.dirname(dest), links, make=True)
     # A copy takes the mode and owner of the file it replaces, or else its
     # folder's owner.
     try:
@@ -295,7 +280,7 @@ for root, _, files in os.walk(stage):
         dest = src[len(stage):]
         try:
             place(src, dest)
-        except OSError as e:
+        except (OSError, RuntimeError) as e:
             sys.exit(f"could not place {dest!r}: {e}")
         # As bytes: a name that is not UTF-8 would stop print() part way.
         sys.stdout.buffer.write(b"placed " + os.fsencode(dest) + b"\n")
