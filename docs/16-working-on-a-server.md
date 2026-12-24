@@ -58,7 +58,8 @@ settings stay unknown. The host's installed settings may differ from that
 inventory, so confirm the deployment below before advancing another server.
 
 A successful Deploy Ping workflow can have skipped its notification when
-`NTFY_DEPLOY_URL` or `NTFY_DEPLOY_TOKEN` is absent. Read its Publish ping result;
+`NTFY_DEPLOY_URL` or `NTFY_DEPLOY_TOKEN` is absent. `bash scripts/setup.sh
+deploy-trigger` makes both and says how to set them. Read its Publish ping result;
 green CI alone does not prove delivery. A disabled push trigger relies on the
 installed timer. An older host without the five-minute poller may wait for its
 configured auto-deploy schedule and additional random delay. Apply the host
@@ -99,7 +100,8 @@ the settings they had before the deploy. `sudo tail
 pre-deploy check").
 
 When [deployd](deploy-engine.md) runs, a successful deploy logs
-`vps-deployd: deploy <id> committed`. For a deploy resumed at boot, read
+`vps-deployd: deploy <id> committed`. For a deploy resumed at boot, or by
+`vps-deploy-poll` after it was interrupted, read
 `sudo journalctl -u vps-deploy-resume.service`. Take the ID from the
 `vps-deployd: deploy <id> started` line for that attempt.
 

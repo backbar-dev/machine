@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +40,18 @@ import (
 // and then failed. A service switched only by default falls back to a
 // recreate on it; one that opted in is refused.
 type unrelayable struct{ error }
+
+// routed reports whether Caddy sends requests to a service.
+func (e *Engine) routed(svc string) (bool, error) {
+	dials, err := e.W.Router.Dials()
+	if err != nil {
+		return false, fmt.Errorf("cannot read Caddy's configuration: %w", err)
+	}
+	return slices.ContainsFunc(dials, func(d string) bool {
+		h, _, _ := strings.Cut(d, ":")
+		return h == svc
+	}), nil
+}
 
 func (e *Engine) relayPort(svc string) (string, error) {
 	dials, err := e.W.Router.Dials()

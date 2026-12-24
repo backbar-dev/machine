@@ -140,7 +140,10 @@ moved. `auto-deploy` acts on these two files only while `deploy_engine` is
 `deployd` and `deploy-engine-off` is absent. It also runs a deploy when the
 live release differs from the last deployed commit, once for each such
 pair of commits, so a fault that recurs sends one alert rather than one an
-hour; a deploy that records its commit clears that record. The engine's
+hour; a deploy that records its commit clears that record. `vps-deploy-poll`, which
+runs every five minutes, starts the boot oneshot as well when it finds either
+file and no deploy holds the deploy lock. It does so twice at most for one
+unfinished deploy, 15 minutes apart. The engine's
 record and marker have no such limit, by design: while either remains,
 every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert. If the deploy that would finish the interruption keeps failing
@@ -362,8 +365,8 @@ the watch and the limits"). The engine relies on its own five layers at the
 end of the deploy instead, as docs/15 records as intended. A fault that
 appears only minutes after a deploy, such as a container that starts to
 crash-loop, is therefore not rolled back by the engine. `vps-container-watch`
-still alerts on a container that stays unhealthy or restarting, and an
-administrator who decides the deploy caused it rolls back by hand with
+still alerts on a container that stays unhealthy or restarting, or that Docker
+has restarted three times in about 15 minutes, and an administrator who decides the deploy caused it rolls back by hand with
 `sudo vps-deploy --rollback`.
 
 | Layer | What is checked | When it is skipped |
@@ -417,10 +420,10 @@ If an app fails later, a person decides what to do.
 The server's health watch (`vps-container-watch`) reports such an app. It runs
 every five minutes and alerts when a container has been unhealthy, restarting or
 stopped after an error for ten minutes, so the alert arrives about 10 to 15 minutes
-after the failure and names the container. It also reports memory-limit kills and containers that
-never started. Otherwise it looks only at the state at that
-moment. It does not report an app that crashes and is running again each time it
-looks, or an app without a health check that runs but does not answer.
+after the failure and names the container. It also reports memory-limit kills,
+containers that never started, and a container that Docker has restarted three
+times in about 15 minutes. Otherwise it looks only at the state at that moment.
+It does not report an app without a health check that runs but does not answer.
 
 ## 7. Admission and the per-app gates
 
@@ -641,7 +644,7 @@ before that opening until the app serves again. If several such updates follow
 each other, it keeps the one from before the first.
 
 **An image without a fingerprint**, such as a vendor's, is updated on the safe
-path with three differences.
+path with four differences.
 
 - Its rehearsal is an ordinary start on the copy, with no network. It passes
   when the image's own health check passes, or when the app answers the path in
@@ -659,6 +662,20 @@ path with three differences.
   and cannot see a change that touches only what people saved during the
   rehearsal. The snapshot holds the data from before. A version that then fails
   to start stays closed, and is not taken back by the engine.
+- Caddy need not have a route to the app, because the engine asks the health
+  check and not a port. Such an app, for example ntfy on its local port, has no
+  page to close. The engine stops the old version, takes the snapshot and starts
+  the new version. A program that sends something to the app in that time has to
+  try again itself, as `vps-notify` does.
+
+After the new version has started on the live data, the engine asks the same
+health check once more. That check runs inside the app's container, so it also
+passes for a version that listens only on the container's own loopback address,
+which nothing outside the container can reach. The engine does not ask a port
+that the app publishes on the server, because such a port need not speak HTTP:
+PostgreSQL's does not. `vps-scaffold.deploy.answers` finds the fault, because
+Caddy's container asks the path. Use this label only where Caddy shares a
+network with the app.
 
 Two harmless updates still wait for a person, because the engine cannot tell
 them from a loss. The first is of an app that empties a table as it starts. The
@@ -1001,10 +1018,9 @@ stays where it is.
   - The drill run of 7 December 2026 measured it: 5 failures in 79,900
     HTTP/1.1 POSTs over ten deploys (20 reloads), and none in 78,728 over
     HTTP/2. GETs were unaffected, because clients retry them.
-  - Browsers use HTTP/2 over TLS, where Caddy announces the close and the
-    browser resends what was not taken, so people using a site are not
-    affected. The same race exists at any Caddy reload, not only during a
-    deploy.
+  - Browsers use HTTP/2 over TLS, which the drill's result above covers for
+    connections that are already open. The same race exists at any Caddy
+    reload, not only during a deploy.
   - An app author whose app receives POSTs from a non-browser sender over
     HTTP/1.1 (a webhook, a script, another server) should have that sender
     retry safely: with an idempotency key, or with a request the app can
@@ -1018,6 +1034,23 @@ stays where it is.
     reload would remove the race; it is recorded in CRM-008 as a later
     project, to be built only if an app comes to depend on non-browser
     POSTs during deploys.
+- Caddy 2.11.9 can end a new connection without an answer at the moment it
+  loads a configuration
+  ([caddy#8233](https://github.com/caddyserver/caddy/issues/8233)). An
+  update of an app's data loads a configuration twice, when the app is closed
+  and when it is opened.
+  - On a site that receives one new browser connection a second, we estimate
+    that fewer than one such update in a hundred meets a visitor whose
+    connection fails, and who has to try again. Such a request never reaches
+    the app.
+  - The estimate comes from a test on 24 December 2026 with curl over HTTPS
+    and HTTP/2: 21 of 13,613 new connections failed over 150 loads in 92
+    seconds. HTTP/1.1 connections fail more often. In a further test, none
+    of 341 failed requests over both versions had reached the app.
+  - `deployd/e2e/data/drill.py` excuses one such connection in a run, for
+    Caddy 2.11.9 only, and prints it. When a Caddy release has the fix and
+    is pinned here, remove that exception and this entry. The fault is
+    recorded in CRM-008.
 - A deploy that stops after compose has replaced a blue/green service's
   container, with the new container not ready, leaves the candidate
   serving and exits 5. Each later run tries to bring the service up again

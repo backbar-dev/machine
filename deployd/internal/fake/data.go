@@ -383,6 +383,9 @@ func (r *router) Close(service string) error {
 	if r.S.Fail["close"] {
 		return fmt.Errorf("admin socket refused")
 	}
+	if !slices.ContainsFunc(r.S.Dials, func(d string) bool { return strings.HasPrefix(d, service+":") }) {
+		return fmt.Errorf("no handler sends requests to %s", service)
+	}
 	if r.S.Closed == nil {
 		r.S.Closed = map[string]bool{}
 	}
