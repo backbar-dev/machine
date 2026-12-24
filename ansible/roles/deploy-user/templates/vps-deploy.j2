@@ -157,6 +157,17 @@ while [[ "$action" != watch ]] && apt_busy; do
   echo "vps-deploy: apt in progress; waiting…"
   sleep 20
 done
+
+# While the record of an unfinished restore is there, nothing is deployed, so
+# that no app starts on files that are only partly restored. A restore holds
+# the deploy lock while it runs, so the question waits for that lock. It is
+# asked again once the deploy holds the lock itself. --prepare-restore starts
+# no app, and a rebuild runs it before its restore.
+restore_gate=/usr/local/sbin/vps-restore-gate
+if [[ "$action" != prepare-restore && -x "$restore_gate" ]]; then
+  gate_rc=0; flock -w 1800 /run/vps-deploy.lock "$restore_gate" || gate_rc=$?
+  [[ "$gate_rc" != 75 ]] || exit 75
+fi
 {% if deploy_release_tree | default(false) | bool and deploy_engine | default('shell') == 'deployd' %}
 
 # The deploy engine (docs/deploy-engine.md). Everything above still runs
@@ -452,6 +463,7 @@ if ! flock -w 1800 9; then
   echo "vps-deploy: another deploy has held the lock for 30 min — giving up." >&2
   exit 1
 fi
+if [[ "$action" != prepare-restore && -x "$restore_gate" ]] && ! "$restore_gate"; then exit 75; fi
 is_ancestor() {
   env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 \
     git --git-dir=/var/lib/vps-deploy/repo.git -c core.hooksPath=/dev/null merge-base --is-ancestor "$1" "$2" 2>/dev/null

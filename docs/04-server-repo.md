@@ -369,11 +369,12 @@ container that skips them shows up as a finding. The rules:
 
 #### The Compose settings a deploy accepts
 
-The stack gate reads the stack as Docker Compose resolves it, with the
-services of every profile, and refuses a setting that it does not know. It
-does so in warn mode as well. For a rollback that a person runs, the gate sends
-an alert instead, because that release has already run. The refusal names the service and the setting.
-`python3 scripts/server-push check` makes the same check before you push.
+The stack gate reads the stack as Docker Compose resolves it, with the services
+of every profile, and refuses a setting that it does not know. It does so in
+warn mode as well. For a rollback that a person runs, the gate sends an alert
+instead, because that release has already run. The refusal names the service
+and the setting. `python3 scripts/server-push check` makes the same check
+before you push.
 
 | Settings of a service | How the gate judges them |
 |---|---|
@@ -393,31 +394,31 @@ an alert instead, because that release has already run. The refusal names the se
   socket and Monitor's own folder are refused.
 - Outside the services, the stack may hold `networks` and `volumes`. A network
   uses the `bridge` driver, and the one driver option it may set is
-  `com.docker.network.bridge.enable_icc`. It has no IPv6. A volume uses the `local` driver,
-  and its `driver_opts` may only bind a folder of the app.
+  `com.docker.network.bridge.enable_icc`. It has no IPv6. A volume uses the
+  `local` driver, and its `driver_opts` may only bind a folder of the app.
 
 Write every path in a Compose file out in full, with no variable, and relative
 to the file. The files that `include`, `extends`, `env_file` and `label_file`
-name must be in the app's own folder, `apps/<app>/`, and so must the
-`env_file` and `project_directory` of an `include`. The source of a volume and
-its `driver_opts` hold no variable either. The root `docker-compose.yml` may
-include any file of the release. No part of a path may be a symbolic link, so name
-the file or folder itself. The inventory cannot except a path.
+name must be in the app's own folder, `apps/<app>/`, and so must the `env_file`
+and `project_directory` of an `include`. The source of a volume and its
+`driver_opts` hold no variable either. The root `docker-compose.yml` may
+include any file of the release. No part of a path may be a symbolic link, so
+name the file or folder itself. The inventory cannot except a path.
 
 A Compose file holds no YAML tag such as `!!binary` or `!override`, no YAML
 directive and no control character.
 
 The deploy reads its files again after the check, so no container may write to
 them. A writable mount is refused when it is, or contains, a Compose file, a
-`.env` file, a `.caddy` file or `deploy.sh`. Add `:ro` to the mount, or mount
-a folder of the app that holds none of them. A writable mount is also refused
-when it holds the source of another mount, so keep the two folders apart. Do not let a container write to a script that
-`deploy.sh` calls.
+`.env` file, a `.caddy` file or `deploy.sh`. Add `:ro` to the mount, or mount a
+folder of the app that holds none of them. A writable mount is also refused
+when it holds the source of another mount, so keep the two folders apart. Do
+not let a container write to a script that `deploy.sh` calls.
 
 When a setting is refused, remove it from the app's `docker-compose.yml`. For
 `build`, publish the image and name it in `image`. For `configs` and `secrets`,
-put the file in the app's folder and mount it read-only, or put the value in the
-app's encrypted settings ("Where Secrets Live" below). Without
+put the file in the app's folder and mount it read-only, or put the value in
+the app's encrypted settings ("Where Secrets Live" below). Without
 `container_name`, Compose names the container `deploy-<service>-1`, and other
 containers reach it by the name of its service. An app rarely needs `ulimits`,
 `dns` or `tty`, because Docker's defaults apply without them. Instead of

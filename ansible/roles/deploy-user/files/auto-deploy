@@ -22,6 +22,12 @@ if [[ -x "$GATE" ]] && ! "$GATE"; then
   exit 0
 fi
 
+# A restore that did not finish holds every deploy, and the gate sends the alert.
+RESTORE_GATE=/usr/local/sbin/vps-restore-gate
+if [[ -x "$RESTORE_GATE" ]] && ! "$RESTORE_GATE" --alert; then
+  exit 0
+fi
+
 REPO=/opt/deploy
 # vps-deploy keeps a ledger of deploys a person starts; this one is not.
 export VPS_DEPLOY_BY=auto-deploy

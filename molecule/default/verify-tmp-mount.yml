@@ -1,0 +1,78 @@
+---
+# verify-tmp-mount.yml — the os-hardening role mounts /tmp once. A second play
+# changes nothing and a file in /tmp stays visible; a mount that lacks an
+# option is remounted in place. The role skips the mount in a container, so
+# its task file is run here by itself.
+
+- name: Verify that the hardened /tmp is mounted once
+  hosts: all
+  gather_facts: false
+  become: true
+  # The test mounts over /tmp, so no module may keep its files there.
+  environment:
+    TMPDIR: /root
+  vars:
+    ansible_remote_tmp: /root/.ansible/tmp
+    tmp_mounts: findmnt -n -o OPTIONS --mountpoint /tmp
+  tasks:
+    - name: Start without a mount on /tmp, with its line in fstab
+      ansible.builtin.shell: |
+        while findmnt --mountpoint /tmp > /dev/null; do umount -l /tmp; done
+        echo 'tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,size=512m 0 0' >> /etc/fstab
+      changed_when: true
+
+    - name: Mount /tmp, as the first play does
+      ansible.builtin.include_role:
+        name: os-hardening
+        tasks_from: tmp-mount.yml
+
+    - name: Put a file into /tmp
+      ansible.builtin.copy:
+        content: kept
+        dest: /tmp/molecule-kept
+        mode: "0600"
+
+    - name: Keep the first result
+      ansible.builtin.set_fact:
+        tmp_first: "{{ oshardening_tmp_mount }}"
+
+    - name: Do the same again, as the second play does
+      ansible.builtin.include_role:
+        name: os-hardening
+        tasks_from: tmp-mount.yml
+
+    - name: Read the mounts and the file
+      ansible.builtin.shell: "{{ tmp_mounts }}; cat /tmp/molecule-kept"
+      register: tmp_after
+      changed_when: false
+
+    - name: Assert one mount, no second change and a visible file
+      ansible.builtin.assert:
+        that:
+          - tmp_first is changed
+          - oshardening_tmp_mount is not changed
+          - tmp_after.stdout_lines | length == 2
+          - "'nosuid,nodev,noexec' in tmp_after.stdout_lines[0]"
+          - tmp_after.stdout_lines[1] == 'kept'
+
+    - name: Take an option away  # noqa: command-instead-of-module
+      ansible.builtin.command: mount -o remount,rw,nosuid,nodev,exec /tmp
+      changed_when: true
+
+    - name: Repair the mount
+      ansible.builtin.include_role:
+        name: os-hardening
+        tasks_from: tmp-mount.yml
+
+    - name: Read the mounts and the file after the repair
+      ansible.builtin.shell: "{{ tmp_mounts }}; cat /tmp/molecule-kept"
+      register: tmp_repaired
+      changed_when: false
+
+    - name: Assert that the same mount was repaired
+      ansible.builtin.assert:
+        that:
+          - oshardening_tmp_mount is changed
+          - tmp_repaired.stdout_lines | length == 2
+          - "'nosuid,nodev,noexec' in tmp_repaired.stdout_lines[0]"
+          - tmp_repaired.stdout_lines[1] == 'kept'

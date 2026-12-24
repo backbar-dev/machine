@@ -299,4 +299,22 @@ gated; gated
 echo "$A" > "$TMP/applied"; gated
 [ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 1 ] && [ ! -e "$TMP/s/told" ] && ok "a server where a site play has finished deploys with no record of a first one" || bad "a finished server is held: $(cat "$TMP/out")"
 
+# A restore that did not finish: the poll starts nothing, and sends one alert
+# a day until its record is gone.
+mkdir -p "$TMP/records"; cp "$HERE/vps-restore-gate" "$B/restore-gate"; chmod +x "$B/restore-gate"
+held() { poll VPS_DEPLOY_POLL_RESTORE_GATE="$B/restore-gate" VPS_RESTORE_RECORDS="$TMP/records" VPS_RESTORE_GATE_LOCK="$TMP/deploy.lock" VPS_RESTORE_GATE_NOTIFY="$B/vps-notify" VPS_RESTORE_GATE_TOLD="$TMP/s/restore-told"; }
+day_later() { touch -t "$(date -d '1 day ago' +%Y%m%d%H%M 2>/dev/null || date -v-1d +%Y%m%d%H%M)" "$TMP/s/restore-told"; }
+reset; question; : > "$TMP/records/photos"
+held; held
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && grep -q -- '--service photos --give-up' "$TMP/sent" && ok "a restore that did not finish holds the poll, and one alert says what to do" || bad "after a restore that did not finish: $(starts) deploys, $(alerts) alerts"
+day_later; held
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 2 ] && ok "a day later the alert is sent again" || bad "a day later: $(alerts) alerts"
+rm "$TMP/records/photos"; held
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 2 ] && [ ! -e "$TMP/s/restore-told" ] && ok "once the record is gone the poll deploys" || bad "after the record: $(starts) deploys, $(alerts) alerts"
+if command -v flock >/dev/null && flock --version 2>/dev/null | grep -q util-linux; then
+  reset; question; : > "$TMP/records/photos"
+  exec 8>"$TMP/deploy.lock"; flock 8; held; exec 8>&-
+  [ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 0 ] && ok "while a restore runs the poll waits, and sends no alert" || bad "during a restore: $(starts) deploys, $(alerts) alerts"
+fi
+
 [ "$fails" -eq 0 ] && echo "all vps-deploy-poll tests passed" || { echo "$fails failed"; exit 1; }

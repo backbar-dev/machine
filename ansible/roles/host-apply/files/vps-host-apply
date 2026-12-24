@@ -141,6 +141,7 @@ HOLD=/etc/vps/host-auto-apply.hold
 STATE=/var/lib/vps-host-apply
 LOGS="$STATE/logs"
 FLAGS="$STATE/next-run-flags"
+WAITED_OUT="$STATE/waited-out"   # the last run applied nothing, because the wait for the lock ran out
 APPLIED_FILE=/var/lib/vps-site-applied
 APPLIED_REPO_FILE=/var/lib/vps-site-applied-repo
 HANDOVER_STATE="$STATE/machine-handover.json"
@@ -153,6 +154,7 @@ REPO_GIT=/var/lib/vps-deploy/repo.git
 VENV_LINK=/usr/local/lib/vps-ansible/current
 NOTIFY=/usr/local/bin/vps-notify
 LOCK=/usr/local/sbin/vps-site-lock
+HEAVY_LOCK=/usr/local/sbin/vps-heavy-lock
 RENDER=/usr/local/sbin/vps-secrets-render
 CONFORMANCE=/usr/local/sbin/vps-conformance
 INTERVENTION=/usr/local/sbin/vps-intervention   # the ledger of a person's actions (notify role)
@@ -191,6 +193,9 @@ fi
 [[ "$(id -u)" -eq 0 ]] || { echo "vps-host-apply: must run as root" >&2; exit 1; }
 install -d -m 0700 "$STATE" "$LOGS"
 
+# What holds the lock for heavy jobs: "by the AIDE re-baseline since ...", or nothing.
+lock_holder() { local s; s="$("$HEAVY_LOCK" status 2>/dev/null || true)"; [[ "$s" != "held by "* ]] || printf '%s' "${s#held }"; }
+
 # From a shell: hand the run to the service, so the play is bound to it.
 if [[ "$mode" == run && "$start_first" -eq 0 && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
   printf 'retry=%s notes_done=%s release=%s\n' "$retry" "$notes_done" "$(readlink -f /opt/deploy)" > "$FLAGS"
@@ -200,18 +205,29 @@ if [[ "$mode" == run && "$start_first" -eq 0 && "${VPS_HOST_APPLY_SERVICE:-}" !=
   fi
   started="$(date +%s)"
   echo "vps-host-apply: starting $SERVICE; this waits for the play"
+  holder="$(lock_holder)"
+  # Another site play makes this run end at once, so there is no wait to name.
+  [[ -z "$holder" || "$holder" == "by a site play "* ]] \
+    || echo "The play first waits, for up to 30 minutes, because the server's lock for heavy jobs has been held $holder."
+  echo "The play can run for 20 minutes or longer without a message here. To follow it, run this command in another terminal: sudo journalctl -f -u vps-host-apply -u vps-host-apply-check -u vps-host-apply-run"
   rc=0; systemctl start "$SERVICE" || rc=$?
   journalctl -u "$SERVICE" --since "@$started" -o cat --no-pager | tail -n 40
+  if [[ $rc -eq 0 && -e "$WAITED_OUT" ]]; then rc=75; fi
   exit "$rc"
 fi
-if [[ "$mode" == run && "$start_first" -eq 0 && -f "$FLAGS" ]]; then
+# --status and --plan read the flags too: a command whose wait ran out still
+# counts, so the next run applies what it approved. Only a run uses them up.
+given=0
+if [[ "$mode" == run && "$start_first" -eq 0 ]]; then rm -f "$WAITED_OUT"; fi
+if [[ "$mode" =~ ^(run|status|plan)$ && "$start_first" -eq 0 && -f "$FLAGS" ]]; then
   if [[ "$(sed -n 's/^.* release=//p' "$FLAGS")" == "$(readlink -f /opt/deploy)" ]]; then
     grep -q '^retry=1' "$FLAGS" && retry=1
     grep -q ' notes_done=1 ' "$FLAGS" && notes_done=1
-  else
+    given=$(( retry || notes_done ))
+  elif [[ "$mode" == run ]]; then
     echo "vps-host-apply: ignoring a --notes-done or --retry that was given for another release"
   fi
-  rm -f "$FLAGS"
+  if [[ "$mode" == run ]]; then rm -f "$FLAGS"; fi
 fi
 
 # Settings written by the role. Read as data, never sourced.
@@ -441,6 +457,7 @@ TRUST_FILES=(
   ansible/roles/deploy-user/files/python3-nobytecode
   ansible/roles/deploy-user/files/auto-deploy
   ansible/roles/deploy-user/files/vps-first-play-gate
+  ansible/roles/deploy-user/files/vps-restore-gate
   ansible/roles/deploy-user/files/vps-release-bind-check
   ansible/roles/deploy-user/files/vps-secrets-render
   # The programs sudoers-deploy.j2 lets deploy run as root, and the engine
@@ -873,7 +890,7 @@ if [[ -z "$plan" ]]; then
       plan=waiting; reason="a file that enforces the deploy boundary changed ($trust_hits), and $release_why; it checks again in $WINDOW"
     else
       plan=auto
-      (( retry )) && { f_count=0; f_transient=0; rm -f "$CLASSES"; }
+      [[ "$mode" == run ]] && (( retry )) && { f_count=0; f_transient=0; rm -f "$CLASSES"; }
     fi
   fi
 fi
@@ -951,7 +968,17 @@ out="$("$LOCK" acquire --owner "vps-host-apply" --release "$release" --max-secon
 set -e
 if [[ $rc -eq 75 ]]; then
   if (( first_run )); then first_stop "another job held the server's lock ($out)"; fi
-  echo "vps-host-apply: $out; trying again in the next window"
+  holder="$(lock_holder)"
+  again="The server tries again in $WINDOW."
+  if (( given )); then
+    # The command was given for this release and nothing came of it, so it
+    # counts for the next run. One that a person gave in the meantime stays.
+    [[ -e "$FLAGS" ]] || printf 'retry=%s notes_done=%s release=%s\n' "$retry" "$notes_done" "$release" > "$FLAGS"
+    again="Your command still counts for the deployed release: run it again, or the server applies the change in $WINDOW."
+  fi
+  : > "$WAITED_OUT"
+  echo "$out" >&2
+  echo "vps-host-apply: nothing was applied, because $(if [[ -n "$holder" ]]; then echo "the server's lock for heavy jobs has been held $holder"; else echo "another job held the server's lock for heavy jobs for too long"; fi). $again"
   exit 0
 elif [[ $rc -ne 0 || ! "$out" =~ ^acquired\ [0-9a-f]{32}$ ]]; then
   echo "vps-host-apply: could not take the site-play lock: $out" >&2

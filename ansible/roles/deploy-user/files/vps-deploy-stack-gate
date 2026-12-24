@@ -70,6 +70,12 @@ refuse() {  # refuse TITLE WHY DETAIL
   printf '%s\t%s\n%s\n' "$1" "$2" "$3"
   exit 1
 }
+# vps-deploy asks this too. Here the deploy lock is held, whichever engine
+# deploys, so no restore can stop part of the way through after the answer.
+RESTORE_GATE=/usr/local/sbin/vps-restore-gate
+if [[ "${VPS_DEPLOY_ACTION:-}" != prepare-restore && -x "$RESTORE_GATE" ]] && ! unfinished="$("$RESTORE_GATE" 2>&1)"; then
+  refuse "a restore did not finish" "a restore on this server did not finish, and the release is not at fault" "$unfinished"
+fi
 PRIVILEGE_CHECK=/usr/local/lib/vps-scaffold/check-compose-hardening.py
 STACK_EXCEPTIONS=/etc/vps-scaffold/stack-exceptions.json
 STACK_GATE_MODE=/etc/vps-scaffold/stack-gate-mode

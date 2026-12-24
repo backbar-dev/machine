@@ -215,12 +215,17 @@ orchestrator enforces it).
    Check that the restored records agree with the files before moving DNS.
 
    For a standalone restore with `/opt/backup/restore.sh`, keep the
-   PostgreSQL containers running. For a declared SQLite volume, the script
-   stops running apps and workers that use it and restarts them after placing
-   the restored database. If placement fails, check the restored data before
-   starting the clients manually. For a declared app, [match the dump and file
-   snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host and UTC
-   timestamp tag. A restore into a different database with
+   PostgreSQL containers running. The script reads the snapshot into a
+   private folder while the apps still run. It then stops every running
+   container that uses the files, names each one, moves the files into place
+   and starts the containers again. A file that the snapshot does not hold
+   stays as it is. The disk needs free space for the whole snapshot, and the
+   script says how much is missing before it stops anything. `--dry-run`
+   reports what a restore would refuse. If a restore fails or is killed, see
+   [below](#a-restore-that-did-not-finish). For a declared app, [match the
+   dump and file
+   snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host and
+   UTC timestamp tag. A restore into a different database with
    `/opt/backup/restore.sh --target` leaves live files alone. Alert history
    outside the backup starts empty.
 10. **Check access before moving DNS.** Leave DNS alone for a drill. For a
@@ -275,6 +280,133 @@ certificates and stores their data under `/tmp` in the container. For a
 drill check the site with `curl -k --resolve <host>:443:<new-ip>
 https://<host>/`. A real rebuild replaces this container at cutover.
 Check public TLS without `-k` after that deploy.
+
+### A restore that did not finish
+
+`/opt/backup/restore.sh` keeps a record while it restores a service, in
+`/var/lib/vps-backup/restore-unfinished/`. A restore that fails or is killed
+leaves the record there, and its apps stopped. While the record is there:
+
+- the service is not backed up, and each backup run fails and says why;
+- the server deploys nothing, urgent updates included, and sends an alert at
+  once and then once a day.
+
+There are two ways on:
+
+- `sudo /opt/backup/restore.sh --service NAME` repeats the same restore and
+  starts the apps. It can be repeated as often as needed. When the first run
+  had already put all of its data in place, the repeat moves nothing, and only
+  starts the containers and checks the gateway. The part, the snapshots, the
+  host and the folder of the gateway's ledger come from the record, and the
+  script refuses other options. If a snapshot is no longer in
+  the repository, the script says so and says how to restore another one.
+- `sudo /opt/backup/restore.sh --service NAME --give-up` leaves the folders
+  and databases as they are. It puts back the `-wal`, `-shm` and `-journal`
+  files of each database that was not replaced, and a PostgreSQL database
+  that has no live one in its place gets its name back. It says what state
+  the data is in, and prints the command that starts the apps. It does not
+  start them. A different restore can be started afterwards.
+
+A restore of a PostgreSQL database alone keeps such a record only while it
+renames the databases. When the ledger copy of a sign-in gateway had still to
+be put in place, `--give-up` says so and prints the command that restores the
+gateway again, because access that was removed since the backup can otherwise
+come back. A path whose links cannot be resolved is neither backed up nor
+restored.
+
+A restored PostgreSQL database takes the place of the live one, which is kept
+as `NAME_pre_restore_` and the time. When a restore is repeated, every copy is
+kept, and the script says that the oldest is the database as it was before the
+restore. A restore that is killed can also leave
+a half-filled database named `restore_` and the time, which can be dropped.
+
+A container with `restart: always` that the restore had stopped starts again
+when Docker or the server restarts, on data that is only partly restored. A
+repeat names each such container and says that what it has saved since then is
+replaced. The repeat goes on only when a person types the service's name, or
+`RESTORE_NO_CONFIRM=true` is set.
+
+A restore writes only to the folders that the service backs up now
+(`BACKUP_PATHS`), whichever snapshot is chosen. When the snapshot also holds
+other folders, for example those of another app, the script names them and
+does not restore them. When the snapshot does not hold a folder that the
+service backs up now, the script names it and says that it keeps its present
+data. The restore goes on once a person has typed the service's name, or with
+`--keep-missing-folders`. A repeated restore does not ask. Neither does a
+rebuild, which names these folders again at its end.
+`--dry-run` names the folders of both kinds.
+
+When a service with one database has no snapshot of its files at all, the
+script treats all its folders as missing ones and restores the database. A
+service with several dumps is refused then: add `--no-files` to restore the
+databases alone.
+
+If one of an app's volumes was renamed after the backup, a rebuild restores the
+others, starts the app with the renamed volume empty, and names it at its end
+as a folder that the snapshot does not hold. Before anyone uses the app, stop it
+and move the data by hand, as in "A snapshot of other folders" below. The old
+data can replace whatever is saved in the app before that.
+
+If an update of the app's data did not finish, the next deploy can put the
+data back as it was before the update (docs/deploy-engine.md, section 7,
+"Updates that change data"). `restore.sh` then refuses to restore the app's
+folders until `sudo vps-deploy` has finished the update or put the old data
+back. If the deploy can do neither, for example because its snapshot is gone,
+add `--replace-unfinished-update` to the restore. The present data is then
+copied first, into a folder of `backbar-snapshots` in Docker's root directory
+whose name ends in `.before-restore`. The folder is kept for up to 7 days.
+Once the restored files are in place, the engine's own snapshot is moved into
+the same folder, and `sudo vps-deploy` starts the app on the restored data. A
+repeat does not need the option again. If such a restore is given up before
+that, the next deploy tries to put the data back as it was before the update.
+
+If the update also changed a volume that the restore does not replace, the
+script names the volume and asks, as it does for a missing folder. A new
+server has no such update.
+
+A restore has these limits:
+
+- The script does not follow links in the folders that it restores or that a
+  container can write to. A link above them is followed when only root can
+  change it.
+- Files that are hard links to each other become separate files when the
+  private folder is on another file system than the files.
+- The space for a file with holes is counted as if it had none, because
+  restic does not report them. The restored file has its holes again.
+- Folders more than 1000 deep are refused before anything stops.
+
+### A snapshot of other folders
+
+`restore.sh` refuses a snapshot that holds none of the folders that the
+service backs up now, for example after its volume was renamed. The data can
+be moved by hand:
+
+1. Restore the snapshot into a folder of its own. `ID` is its ID in
+   `sudo /opt/backup/restore.sh --service NAME --list`:
+
+   ```bash
+   sudo bash -c 'set -a; . /etc/restic/config.env; . /etc/restic/services/NAME.env; restic restore ID --target /root/NAME-snapshot'
+   ```
+
+2. Stop every container that uses the folder (`sudo docker stop`), and copy
+   the files into it with `sudo cp -a`.
+3. The copies of the SQLite databases are under
+   `/root/NAME-snapshot/var/lib/vps-backup/sqlite/NAME/`, each with the path
+   that it had. Copy each one to its place, with the owner and mode of the
+   other files, and remove the `-wal`, `-shm` and `-journal` files beside it.
+4. Start the containers again, check the data, and then remove
+   `/root/NAME-snapshot`.
+
+Do not move the data of a sign-in gateway in this way, because access that was
+removed since the backup would come back
+([gateway-restores.md](gateway-restores.md)).
+
+During a rebuild the other services are still restored. The rebuild then stops
+before it starts the apps, and names each service that was not restored. Set
+the volume or folder back to its old name in the server repository, push the
+signed commit, and run the rebuild again. The script says when it stops
+whether `--force-data` is needed. The second run restores every service again
+from its snapshot. Rename the folder once the server is live.
 
 ### RTO log
 
