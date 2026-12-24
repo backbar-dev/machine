@@ -128,8 +128,8 @@ that is not shared, whose label is set on the container and not baked into
 its image, and whose deploy ID names a run in the journal. Anything else
 that carries the label is left alone.
 
-When the interrupted run had begun to activate, reconcile also writes a
-durable marker, `journal/converge`, naming it. Only a later run that brings
+When the interrupted run had begun to activate, reconcile first writes a
+durable marker, `journal/converge`, naming it, and then closes the record. Only a later run that brings
 the stack up clears the marker, so a run that fails early (the fetch at
 boot, the disk check, the pull, a gate) cannot make the interruption
 forgotten. A shell deploy that records its commit also clears the marker,
@@ -148,8 +148,9 @@ an alert. If the deploy that would finish the interruption keeps failing
 every tick until it succeeds or a person runs `sudo vps-deployd status` and
 deals with the cause. When the tip is held, that run
 brings the live release up again in its place and leaves the hold as it
-is; a failing candidate in such a run, or in a `--rollback`, holds nothing
-new.
+is, whatever then fails; a failing candidate in a `--rollback` holds nothing
+new. A run that starts the live release's containers again also starts an app that a
+person had stopped, as any deploy does.
 
 Reconcile never moves the link and never touches data. The run that
 follows brings the containers to the release the link points at. When the

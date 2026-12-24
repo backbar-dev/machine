@@ -1186,6 +1186,31 @@ func (e *Engine) goLive(p *plan.Plan, bg []string) error {
 	return e.save("recorded")
 }
 
+// holdNew holds this run's commit, and reports whether it is held. A run that
+// brings the live release up again in place of the held newest commit writes no
+// hold: there is only one, and it would let automatic deploys take that commit.
+func (e *Engine) holdNew() (bool, error) {
+	if e.rec.Converge {
+		held, _ := e.W.Releases.Held()
+		return held == e.rec.NewHead, nil
+	}
+	err := e.W.Releases.Hold(e.rec.NewHead)
+	return err == nil, err
+}
+
+// holdSentence holds this run's commit and says so for an alert.
+func (e *Engine) holdSentence() string {
+	held, err := e.holdNew()
+	switch {
+	case err != nil:
+		e.logf("the hold on %s could not be recorded: %v", short(e.rec.NewHead), err)
+		return fmt.Sprintf(" The hold on %s could not be recorded.", short(e.rec.NewHead))
+	case held:
+		return fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch.", short(e.rec.NewHead))
+	}
+	return ""
+}
+
 func (e *Engine) holdBookkeeping() error {
 	r := e.rec
 	var err error
@@ -1703,11 +1728,7 @@ func (e *Engine) decideRollback() (outcome, prev string) {
 	case why != "":
 		// Going back could damage data: the deploy stays live, and the commit
 		// is held so automatic deploys do not apply it again.
-		holdNote := fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch.", short(r.NewHead))
-		if err := w.Releases.Hold(r.NewHead); err != nil {
-			holdNote = fmt.Sprintf(" The hold on %s could not be recorded.", short(r.NewHead))
-		}
-		outcome = "The deploy is live and has not been rolled back, because " + why + "." + holdNote + " Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+		outcome = "The deploy is live and has not been rolled back, because " + why + "." + e.holdSentence() + " Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
 	}
 	if outcome == "" && w.Gates != nil {
 		// The release being restored is checked as a forward deploy would
@@ -1723,10 +1744,7 @@ func (e *Engine) decideRollback() (outcome, prev string) {
 			err = fmt.Errorf("this release's declaration check is missing")
 		}
 		if err != nil {
-			if herr := w.Releases.Hold(r.NewHead); herr != nil {
-				e.logf("the hold could not be recorded: %v", herr)
-			}
-			outcome = fmt.Sprintf("The deploy is live and has not been rolled back, because the app declaration check could not run against the previous release %s (%v), so it is not known that its images are allowed. Automatic deploys skip %s until a new commit reaches the branch.", short(w.Releases.Field(prev, "commit")), err, short(r.NewHead))
+			outcome = fmt.Sprintf("The deploy is live and has not been rolled back, because the app declaration check could not run against the previous release %s (%v), so it is not known that its images are allowed.%s", short(w.Releases.Field(prev, "commit")), err, e.holdSentence())
 		}
 		held := map[string]bool{}
 		apps := map[string]bool{}
@@ -1772,7 +1790,8 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	// written or the restored release failed its probes too. A rollback that
 	// did not come up, or could not be recorded, exits 1.
 	code := ExitRolledBack
-	if err := w.Releases.Hold(r.NewHead); err != nil {
+	skipped, err := e.holdNew()
+	if err != nil {
 		holdNote = fmt.Sprintf(" The hold could not be recorded, so auto-deploy may try %s again.", short(r.NewHead))
 	}
 	// The backup set goes back to the release now live, keeping the files of
@@ -1782,10 +1801,15 @@ func (e *Engine) performRollback(f failure, prev string) error {
 		holdNote += fmt.Sprintf(" The backup set of %s could not be installed, so the backups may describe %s until the next deploy.", short(prevHead), short(r.NewHead))
 	}
 	trouble := ""
+	unhold, again := "", ""
+	if skipped {
+		unhold = fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", short(r.NewHead))
+		again = fmt.Sprintf("\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.", short(r.NewHead), short(r.NewHead))
+	}
 	if upErr := e.restoreUp(prevHead, w.Releases.Field(prev, "scaffold")); upErr != nil {
 		e.logf("the previous release %s did not come up: %v", short(prevHead), upErr)
 		e.owed = nil
-		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", f.lead, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
+		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), unhold+holdNote), "high", "warning")
 		// Exit 1, as the shell's; the record stays current, so the next run
 		// reconciles it before it deploys.
 		return stop(ExitFailed, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
@@ -1802,7 +1826,7 @@ func (e *Engine) performRollback(f failure, prev string) error {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
 	}
 	e.owed = nil
-	w.Host.Notify(f.trigger+": rolled back to "+short(prevHead), fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote+trouble), "high", "warning")
+	w.Host.Notify(f.trigger+": rolled back to "+short(prevHead), fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s and brought it up again. %s%s%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), result, again, holdNote+trouble), "high", "warning")
 	r.NewScaffold = w.Releases.Field(prev, "scaffold")
 	if f.housekeeping {
 		e.housekeeping()

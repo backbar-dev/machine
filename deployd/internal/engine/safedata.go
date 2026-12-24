@@ -2087,11 +2087,7 @@ func (e *Engine) tell(title, body string) {
 // afterFailedOpening ends a run whose updated service did not come up. No
 // rule about rollbacks is asked: the data has moved on, and stays.
 func (e *Engine) afterFailedOpening(uf *upFailed) error {
-	hold := fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch.", short(e.rec.NewHead))
-	if err := e.W.Releases.Hold(e.rec.NewHead); err != nil {
-		hold = fmt.Sprintf(" The hold on %s could not be recorded.", short(e.rec.NewHead))
-	}
-	next := fmt.Sprintf("Publish a corrected version of %s, or, once the cause is fixed on the server, run sudo vps-deploy to start this version again.%s", uf.closed, hold)
+	next := fmt.Sprintf("Publish a corrected version of %s, or, once the cause is fixed on the server, run sudo vps-deploy to start this version again.%s", uf.closed, e.holdSentence())
 	e.shut = append(e.shut, uf.closed)
 	e.tell("Deploy needs you: "+uf.closed+" did not open after its update", uf.lead+"\n\n"+next)
 	return stop(ExitLiveNotRolledBack, journal.Failed, "%s. %s", strings.TrimSuffix(uf.msg, "."), next)
