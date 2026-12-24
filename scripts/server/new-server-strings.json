@@ -457,7 +457,7 @@
    "no_early_alerts": "The repository holds no notify_fallback_url, so alerts wait on the server until its first deploy has finished and its domain resolves.",
    "none": "aws_profile is empty, so new-server changes nothing in AWS. The run keeps the log export and monitoring settings that this repository holds.",
    "ready": "The AWS CLI profile {profile} works, and can use the region {region}.",
-   "start": "new-server is creating the S3 buckets, the IAM users and the CloudWatch alarm. This can take several minutes.",
+   "start": "new-server is setting up the S3 buckets, the IAM users and the CloudWatch alarm. This can take several minutes.",
    "would": "A real run uses the AWS CLI profile {profile} to create the S3 buckets for backups and logs, and the CloudWatch alarm for when the server's heartbeat stops."
   },
   "backup": {
@@ -588,6 +588,10 @@
   "admin-key-locked": {
    "action": "On macOS, run ssh-add --apple-use-keychain {path}. On Linux, run ssh-add {path}. Type the passphrase when ssh-add asks for it. Then run new-server again with this command: {rerun}",
    "message": "The administrator's private key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"
+  },
+  "another-run": {
+   "action": "Wait until that run has ended, then run new-server again with this command: {rerun}",
+   "message": "Another run of new-server is still working in this clone."
   },
   "answer-invalid": {
    "action": "Correct the answers. new-server check FILE lists the problems. Then run new-server again with this command: {rerun}",
@@ -816,6 +820,7 @@
   "push_refused": "GitHub refused the push of this run's commits: {detail}",
   "root_refused": "The server at {ip} refused the SSH sign-in as {user} with {key}. ssh reported: {said}",
   "server_kept": "The server at {ip} exists and is charged for until you delete it at the provider.",
+  "server_perhaps": "new-server was asking Hetzner to create the server {alias}, so the server may exist and be charged for. Look for it in the Hetzner Cloud Console. If it is there, the next run finds it and goes on with it.",
   "ses_key_unknown": "The IAM user {user} already has an access key, and this repository does not hold its secret access key. An earlier run of new-server may have created the access key just before it was interrupted. If nothing else sends email with that access key, delete it in the AWS console.",
   "site_fault": "{hostname} (HTTP status {status})",
   "ssh_failed": "ssh could not connect to {user}@{ip} with {key}. ssh reported: {said}",

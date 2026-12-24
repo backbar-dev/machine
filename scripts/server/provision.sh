@@ -354,6 +354,7 @@ if [[ "$DRY_RUN" != "1" ]]; then
   case "$NAMES" in
     done) ok "every hostname has its TLS certificate" ;;
     fault) warn "every hostname has its TLS certificate, but a site did not pass the deploy's probes. The server has sent an alert that names the hostname" ;;
+    failing) warn "the server's check of its hostnames is failing, and it tries again every five minutes" ;;
     waiting) warn "waiting for DNS: some hostnames do not resolve only to $BOX_IP yet" ;;
     *) NAMES=certificates; warn "waiting for the TLS certificates of some hostnames" ;;
   esac

@@ -20,15 +20,15 @@ from pathlib import Path
 
 
 # Load the rules from this Machine checkout, even under python3 -I.
-def _load_rules():
-    src = Path(__file__).resolve().parents[1] / "scripts/server/backbarlib.py"
-    spec = importlib.util.spec_from_file_location("backbarlib", src)
+def _load(name, src):
+    spec = importlib.util.spec_from_file_location(name, src)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-lib = _load_rules()
+lib = _load("backbarlib", Path(__file__).resolve().parents[1] / "scripts/server/backbarlib.py")
+COMPOSE_TOOL = _load("compose_tool", Path(__file__).resolve().with_name("compose_tool.py"))
 
 # Services only the scaffold defines: Caddy's init, the egress proxies and the
 # volume-owner inits. Caddy itself may be extended by an app with CADDY_KEYS.
@@ -121,7 +121,8 @@ def gateways(root, apps):
 
 def docker_resolver(root, project, files, normalize):
     """Run docker compose config on the given files, as the stack's project."""
-    cmd = ["docker", "compose", "-p", project]
+    # On a server Docker's plugin is the only Compose, whatever its version.
+    cmd = [*(COMPOSE_TOOL.find()[0] or ["docker", "compose"]), "-p", project]
     for f in files:
         cmd += ["-f", f]
     cmd += ["config", "--format", "json", "--no-consistency"]

@@ -642,6 +642,7 @@ fi
 names_state="$(remote "sudo /usr/local/sbin/vps-dns-arrival status 2>/dev/null" 2>/dev/null || true)"
 case "$names_state" in
   waiting) echo "[WAIT] waiting for DNS: the site hostnames do not resolve only to this server yet, so nobody can open the sites. Once they do, Caddy requests the TLS certificates, and the server sends an alert." ;;
+  failing) echo "[WAIT] the server's check of its hostnames is failing, so Caddy may not have requested their TLS certificates, even if the hostnames resolve to this server. The server checks again every five minutes, and sends an alert after an hour. This command shows the reason on the server: sudo journalctl -u vps-container-watch" ;;
   fault) echo "[WAIT] a site did not pass the deploy's probes. The server's alert names the hostname. The server checks again every five minutes, and sends an alert when every site answers." ;;
   certificates) echo "[WAIT] waiting for certificates: the hostnames resolve to this server, and Caddy is requesting their TLS certificates. The server sends an alert once they are in place." ;;
 esac
@@ -652,7 +653,7 @@ header "Post-quantum key exchange"
 # ML-KEM; DOMAIN is read from the deployed root .env. sshd's hybrid-first key
 # exchange is in the live-state checks above.
 pq_domain="${PQ_DOMAIN:-$(remote "sudo sed -n 's/^DOMAIN=//p' /opt/deploy/.env 2>/dev/null | head -n1" 2>/dev/null | tr -d '[:space:]\"' || true)}"
-if [[ "$names_state" =~ ^(waiting|certificates)$ ]]; then
+if [[ "$names_state" =~ ^(waiting|failing|certificates)$ ]]; then
   echo "[WAIT] the public endpoint is not tested before the DNS records and TLS certificates are in place"
 elif [[ "$pq_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
   pq_rc=0

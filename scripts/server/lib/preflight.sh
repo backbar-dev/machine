@@ -629,13 +629,6 @@ refuse_second_bootstrap() {
     die "this clone bootstrapped $BOX_IP earlier, and root's SSH login may be closed there, but $(connect_user) cannot sign in with sudo now. $FAIL2BAN_NOTE. If the server has been reinstalled since, delete the line $BOX_IP from $(_bootstrap_file) and run the same command again."
 }
 
-# pf_try_root_key -- on a real run, one try at root's key, the same try stage 1
-# would make, so that stage 1 does not spend a second failed sign-in on it
-# (fail2ban counts them). It is made only when the deploy login failed, the
-# server has not been bootstrapped by this clone (bootstrap_recorded), the
-# run was not asked for a root password, and no gate has failed yet (a run
-# that is going to stop anyway tries nothing). The result is kept in
-# PF_ROOT_KEY, yes or no, so a run tries at most once.
 # check_ssh_settings -- ssh reads every line of its settings for every host, so
 # one line that it does not know ends each connection of the run, and would look
 # like a refused key. An option can be known for the alias and not for the
@@ -660,14 +653,22 @@ root_key_works() {
 # root_key_problem -- why that try failed, with ssh's own last line. Only
 # "Permission denied" is the server's refusal of a key.
 root_key_problem() {
-  local said; said="$(grep -v '^[[:space:]]*$' <<< "$ROOT_KEY_SAID" | tail -1)"
+  local said; said="$(grep -v '^[[:space:]]*$' <<< "$ROOT_KEY_SAID" | tail -1 | tr -d '\r')"
+  [[ -z "$said" || "$said" == *. ]] || said="$said."
   if [[ "$said" == *"Permission denied"* ]]; then
     printf 'The server at %s refused the SSH sign-in as root with the key: %s' "$BOX_IP" "$said"
   else
-    printf 'ssh could not connect to root@%s: %s' "$BOX_IP" "${said:-ssh gave no reason}"
+    printf 'ssh could not connect to root@%s: %s' "$BOX_IP" "${said:-ssh gave no reason.}"
   fi
 }
 
+# pf_try_root_key -- on a real run, one try at root's key, the same try stage 1
+# would make, so that stage 1 does not spend a second failed sign-in on it
+# (fail2ban counts them). It is made only when the deploy login failed, the
+# server has not been bootstrapped by this clone (bootstrap_recorded), the
+# run was not asked for a root password, and no gate has failed yet (a run
+# that is going to stop anyway tries nothing). The result is kept in
+# PF_ROOT_KEY, yes or no, so a run tries at most once.
 pf_try_root_key() {
   [[ "${DRY_RUN:-0}" == "1" || "${FORCE_ASK_PASS:-0}" == "1" ]] && return 0
   ((${#GATE_FAILS[@]} == 0)) || return 0

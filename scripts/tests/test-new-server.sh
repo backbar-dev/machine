@@ -535,7 +535,7 @@ case "\$1" in
       gh) make gh "gh version 2.80.0" ;;
       awscli) make aws "aws-cli/2.32.0 Python/3.13" ;;
       curl) make curl x ;;
-      docker-compose) make docker-compose "Docker Compose version v5.8.1" ;;
+      docker-compose) make docker-compose 5.8.1 ;;
       httpd) make htpasswd x ;;
       qrencode) make qrencode x ;;
     esac; done ;;

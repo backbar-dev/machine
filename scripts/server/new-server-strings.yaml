@@ -284,7 +284,7 @@ steps:
     alert_unproved: "Nobody has confirmed that an alert arrives. To subscribe your phone later, run scripts/heartbeat-setup.py qr."  # approved by the owner, 24 December 2026
     no_early_alerts: "The repository holds no notify_fallback_url, so alerts wait on the server until its first deploy has finished and its domain resolves."  # approved by the owner, 24 December 2026
     ready: "The AWS CLI profile {profile} works, and can use the region {region}."  # approved by the owner, 24 December 2026
-    start: "new-server is creating the S3 buckets, the IAM users and the CloudWatch alarm. This can take several minutes."  # awaiting the owner's approval
+    start: "new-server is setting up the S3 buckets, the IAM users and the CloudWatch alarm. This can take several minutes."  # awaiting the owner's approval
     done: "AWS now holds an S3 bucket for backups, an S3 bucket for logs, and a CloudWatch alarm for when the server's heartbeat stops."  # approved by the owner, 24 December 2026
     would: "A real run uses the AWS CLI profile {profile} to create the S3 buckets for backups and logs, and the CloudWatch alarm for when the server's heartbeat stops."  # approved by the owner, 24 December 2026
   email:  # approved by the owner, 24 December 2026
@@ -468,6 +468,9 @@ stops:
   install-failed:
     message: "Homebrew could not install {formulas}: {why}"  # approved by the owner, 15 December 2026
     action: "Check that this computer is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."  # approved by the owner, 24 December 2026
+  another-run:
+    message: "Another run of new-server is still working in this clone."  # awaiting the owner's approval
+    action: "Wait until that run has ended, then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   interrupted:
     message: "You ended the run. new-server keeps what it has written. {why}"  # awaiting the owner's approval
     action: "To go on from where the run ended, use this command: {rerun}"  # awaiting the owner's approval
@@ -519,6 +522,7 @@ why:
   root_refused: "The server at {ip} refused the SSH sign-in as {user} with {key}. ssh reported: {said}"  # awaiting the owner's approval
   ssh_failed: "ssh could not connect to {user}@{ip} with {key}. ssh reported: {said}"  # awaiting the owner's approval
   ssh_silent: "no message, exit status {status}"  # awaiting the owner's approval
+  server_perhaps: "new-server was asking Hetzner to create the server {alias}, so the server may exist and be charged for. Look for it in the Hetzner Cloud Console. If it is there, the next run finds it and goes on with it."  # awaiting the owner's approval
   server_kept: "The server at {ip} exists and is charged for until you delete it at the provider."  # awaiting the owner's approval
   fix_root_refused: "If ssh reported Permission denied, check that root_key_file is the private key whose public key you gave the provider, or answer password for root_login. Otherwise correct what ssh reported. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   fail2ban: "The server refused the SSH connection. After failed sign-ins, fail2ban bans a computer's IP address for an hour."  # approved by the owner, 24 December 2026

@@ -3,7 +3,7 @@
 
   vps-dns-arrival hold IPV4 [IPV6]   before the first deploy: make Caddy wait
   vps-dns-arrival check              every five minutes, from vps-container-watch.service
-  vps-dns-arrival status             say waiting (for DNS), certificates, fault or done
+  vps-dns-arrival status             say waiting (for DNS), failing (the check), certificates, fault or done
 
 A new server can be ready before its DNS records are. Asking Let's Encrypt for
 a certificate then can only fail, and failures count against its limits, on
@@ -20,8 +20,8 @@ keeps to its own waiting times. When each site answers with a certificate that
 this server trusts, check runs the deploy's probes and tells the person.
 
 A hostname in deploy-probes.skip is served elsewhere on purpose, so check never
-waits for it. When the wait lasts a day, or check itself cannot run, check
-sends an alert, and then one each week. A stop at any moment is taken up by the
+waits for it. When the wait lasts a day, or check itself has failed for an
+hour, check sends an alert, and then one each week. A stop at any moment is taken up by the
 next check: the hold, or the record of its release, always says what is left.
 
 A server that has already deployed is never held: its sites are live.
@@ -247,7 +247,7 @@ def main(argv):
             say(f"the server could not record that Caddy must wait for the DNS records: {exc}")
             return 1
     if argv == ["status"]:
-        print("waiting" if HOLD.exists() else "done" if not RELEASED.exists()
+        print("failing" if "failing" in record(WAITED) else "waiting" if HOLD.exists() else "done" if not RELEASED.exists()
               else "fault" if record(RELEASED).get("fault") else "certificates")
         return 0
     if argv != ["check"]:
@@ -260,12 +260,21 @@ def main(argv):
         if "VPS_HEAVY_LOCK_TOKEN" not in os.environ:
             # A deploy and this check never change Caddy at the same time.
             os.execv(lock, [str(lock), "run", "--owner", "the DNS check", "--wait", "30", "--", str(ROOT / "usr/local/sbin/vps-dns-arrival"), "check"])
-        return check()
+        rc = check()
+        w = record(WAITED)
+        if "failing" in w:
+            write(WAITED, json.dumps({k: v for k, v in w.items() if not k.startswith("failing")}))
+        return rc
     except Exception as exc:  # noqa: BLE001 — whatever went wrong, somebody must hear of it
         say(f"the check could not finish: {type(exc).__name__}: {exc}")
-        remind(DAY, "Your new server cannot finish by itself",
-               f"vps-dns-arrival, which checks the server's DNS records, keeps failing: {exc}. On the server, "
-               "sudo journalctl -u vps-container-watch shows each attempt.")
+        w, now = record(WAITED), int(time.time())
+        w.setdefault("failing", now)
+        if now - w["failing"] >= HOUR and now - w.get("failing_told", 0) >= 7 * DAY:
+            notify("Your new server cannot finish by itself",
+                   f"vps-dns-arrival, which checks the server's DNS records, keeps failing: {exc}. On the server, "
+                   "sudo journalctl -u vps-container-watch shows each attempt.", "high", "warning")
+            w["failing_told"] = now
+        write(WAITED, json.dumps(w))
         return 1
 
 

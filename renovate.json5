@@ -43,7 +43,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "The restic, SOPS and age releases in pins/host-tools.yml, and the Compose release in pins/setup-tools.yml. The datasource finds the pinned checksum among the old release's files and takes the same file's checksum from the new release, so no command runs. CI then refuses a checksum the publisher did not sign (scripts/host-tools.py check)",
+      "description": "The restic, SOPS and age releases in pins/host-tools.yml, and the Compose release in pins/setup-tools.yml. The datasource finds the pinned checksum among the old release's files and takes the same file's checksum from the new release, so no command runs. CI then refuses a checksum in pins/host-tools.yml that the publisher did not sign (scripts/host-tools.py check). The publisher of Compose signs no checksum, so a person merges every change to pins/setup-tools.yml (the last rule)",
       "managerFilePatterns": ["/^pins/(host|setup)-tools\\.yml$/"],
       "matchStrings": [
         "version: (?<currentValue>v[0-9.]+), sha256: (?<currentDigest>[a-f0-9]{64})\\}  # (?<depName>[A-Za-z0-9/]+)",
@@ -234,6 +234,13 @@
       "matchUpdateTypes": ["digest"],
       "addLabels": ["moved-tag"],
       "dependencyDashboardApproval": false,
+    },
+    {
+      // The last rule, so that no rule above merges it. CI compares these
+      // checksums with nothing, because Compose's release carries no signature.
+      "description": "The Compose program for a person's computer: a person merges every change",
+      "matchFileNames": ["pins/setup-tools.yml"],
+      "automerge": false,
     },
   ],
 }

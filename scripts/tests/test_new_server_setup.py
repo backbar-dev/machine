@@ -20,12 +20,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -580,6 +582,52 @@ class NewServerSetup(unittest.TestCase):
                 except tool["Refused"]:
                     got = None
                 self.assertEqual(got, want, kind)
+
+    # --- one run at a time ------------------------------------------------------
+    def test_a_second_run_waits_for_the_first_and_for_what_it_started(self):
+        self.server_repo()
+        self.git("remote", "add", "origin", "https://github.com/clinic/server.git")
+        (self.repo / "scripts").mkdir(exist_ok=True)
+        ready, child = os.pipe()
+        # The first run is writing when it is killed, and its script goes on.
+        first = os.fork()
+        if first == 0:
+            try:
+                r = run_for(self.ns, self.dir / "state")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    r.repo()
+                r.state.set(writing=True)
+                p = subprocess.Popen(["sleep", "60"], pass_fds=tuple(self.ns.LOCKS.values()))
+                os.write(child, f"{p.pid}\n".encode())
+                time.sleep(60)
+            finally:
+                os._exit(5)
+        orphan = int(os.read(ready, 20))
+        try:
+            def refused():
+                with self.assertRaises(self.ns.Stop) as e:
+                    self.events(run_for(self.ns, self.dir / "state").repo)
+                self.assertEqual(e.exception.code, "another-run")
+                self.assertTrue(self.ns.State().get("writing"))  # the mark is the first run's
+            refused()
+            dry = run_for(self.ns, self.dir / "state")
+            dry.dry = True
+            self.assertEqual(self.events(dry.repo)[-1]["state"], "done")
+            self.assertTrue(self.ns.State().get("writing"))
+            os.kill(first, signal.SIGKILL)
+            os.waitpid(first, 0)
+            refused()
+        finally:
+            os.kill(orphan, signal.SIGKILL)
+        for _ in range(100):
+            try:
+                self.events(run_for(self.ns, self.dir / "state").repo)
+                break
+            except self.ns.Stop:
+                time.sleep(0.05)
+        self.assertFalse(self.ns.State().get("writing"))
+        held = self.ns.run_cmd(["python3", "-c", "import os, sys; os.fstat(int(sys.argv[1]))", str(next(iter(self.ns.LOCKS.values())))])
+        self.assertEqual(held.returncode, 0, held.stderr)  # a program that new-server starts holds it too
 
     # --- a run that is ended hard ---------------------------------------------
     def test_a_run_killed_at_any_write_knows_its_own_files(self):

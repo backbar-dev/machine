@@ -38,6 +38,7 @@ Every string a person sees is in new-server-strings.yaml, beside this file.
 import argparse
 import base64
 import contextlib
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -762,11 +763,17 @@ class Out:
             print(text, flush=True)
 
 
+# The lock file of each clone that this process works in, and its descriptor.
+# Every program that new-server starts holds the lock too, so that a script that
+# goes on after new-server was killed still keeps a second run out.
+LOCKS = {}
+
+
 def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=False, pass_fds=()):
     """Run a command; its arguments never hold a secret. Values go on stdin."""
     e = dict(os.environ)
     e.update(env or {})
-    kw = {"cwd": cwd or ROOT, "env": e, "text": True, "pass_fds": pass_fds}
+    kw = {"cwd": cwd or ROOT, "env": e, "text": True, "pass_fds": (*pass_fds, *LOCKS.values())}
     if capture:
         kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if input_text is not None:
@@ -832,7 +839,7 @@ def repair_ssh_conf():
         path = os.path.join(d, name)
         if not name.endswith(".conf") or not os.path.isfile(path):
             continue
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:  # another program's file may not be UTF-8
             old = f.read()
         new = re.sub(r"(?m)^  (IgnoreUnknown UseKeychain|UseKeychain yes)\n", "", old)
         if old.startswith(SSH_CONF_MARK) and new != old:
@@ -941,6 +948,23 @@ class State:
     def get(self, k, d=None):
         return self.data.get(k, d)
 
+    def lock(self):
+        """One run at a time in this clone: whether this run may write. The
+        system frees the lock when the last program that holds it ends,
+        whatever ended it."""
+        path = os.path.join(self.dir, "lock")
+        if path in LOCKS:
+            return True
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        LOCKS[path] = fd
+        return True
+
     def set(self, **kw):
         self.data.update(kw)
         self.saved.update(kw)
@@ -948,6 +972,8 @@ class State:
         tmp = self.path + ".tmp"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             json.dump(self.saved, f, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.path)
 
 
@@ -1232,6 +1258,8 @@ class Run:
         self.ip = ""
         self.log = ""
         self.answers_id = ""
+        self.locked = False
+        self.buying = False  # while the request that creates the server is on its way
         self.pending = []  # the sites that are not ready, at the end
         self.faulty = False  # one of them has its DNS and no certificate problem
         self.dns_late = True
@@ -1282,6 +1310,11 @@ class Run:
         if not all(os.path.exists(os.path.join(ROOT, p)) for p in ("scaffold", "scripts", "apps/auth", "docker-compose.yml", ".sops.yaml")):
             raise Stop("repo-not-ready", why=S("why.not_server_repo"), fix=S("why.fix_server_repo"))
         self.state = State()
+        # A dry run goes on beside another run, and leaves that run's state alone.
+        self.locked = self.state.lock()
+        if not self.locked and not self.dry:
+            raise Stop("another-run")
+        self.state = State()  # as the run that held the lock before left it
         url = git_out("config", "--get", "remote.origin.url")
         self.slug = github_slug(url)
         if not self.slug:
@@ -1311,7 +1344,7 @@ class Run:
 
     def record_uncommitted(self):
         """Note the hash of each file new-server has written and not committed."""
-        if self.state is not None and self.repo_checked:
+        if self.state is not None and self.repo_checked and self.locked:
             self.state.set(uncommitted={f: file_hash(f) for f in self.dirty_files()}, writing=False)
 
     @contextlib.contextmanager
@@ -1342,7 +1375,7 @@ class Run:
                 continue
             problem = tool_problem(tool)
             if problem:
-                missing.append(f"{name} {minimum}+" if problem == "old" else name)
+                missing.append(f"{name} {minimum} or later" if problem == "old" else name)
         if not shutil.which("python3"):
             missing.append("python3")
         if self.v.get("aws_profile") and not importable(sys.executable, "boto3"):
@@ -1959,6 +1992,7 @@ class Run:
                 "ssh_deletekeys": True, "ssh_genkeytypes": [],
                 "ssh_keys": {"ed25519_private": priv, "ed25519_public": pub}}, default_flow_style=False)
             self.state.set(first_host_key=pub)
+            self.buying = True
             srv = api.call("POST", "/servers", {
                 "name": self.alias, "server_type": typ, "location": loc, "image": "ubuntu-24.04",
                 "ssh_keys": [key_id], "user_data": user_data, "start_after_create": True,
@@ -1970,6 +2004,7 @@ class Run:
                 if os.path.exists(f):
                     os.remove(f)
         self.state.set(server_id=srv["id"])
+        self.buying = False
         return srv
 
     def hetzner_wait(self, api, sid):
@@ -2798,9 +2833,11 @@ class Run:
         if self.dry:
             self.step("dns", "would", S("steps.dns.would"))
             return
-        if self.state.get("dmarc_kept") is None and self.state.get("mail_records"):
-            self.state.set(dmarc_kept=self.dmarc_policy())  # nobody could say before the purchase
-            if self.state.get("dmarc_kept") is None:
+        if self.state.get("mail_records"):
+            kept = self.dmarc_policy()  # the owner may have changed it since the purchase
+            if kept is not None:
+                self.state.set(dmarc_kept=kept)
+            elif self.state.get("dmarc_kept") is None:
                 self.step("dns", "warn", S("steps.dns.dmarc_unknown", domain=self.v["domain"]))
         rows, set_by_us = self.dns_records(), False
         if self.v.get("dns") == "route53":
@@ -2906,7 +2943,7 @@ class Run:
         stage, tail, unsaved, failed = "", [], [], []
         env = dict(os.environ, SERVER_ROOT=ROOT)
         with open(os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as log:
-            proc = subprocess.Popen(["bash", self.scaffold("provision.sh"), *args], cwd=ROOT, env=env,
+            proc = subprocess.Popen(["bash", self.scaffold("provision.sh"), *args], cwd=ROOT, env=env, pass_fds=tuple(LOCKS.values()),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
             for line in proc.stdout:
                 log.write(line)
@@ -2919,7 +2956,7 @@ class Run:
                 m = re.match(r"^\[FAIL\] The server could not make a backup of (\S+)\.", plain)
                 if m:
                     failed.append(m.group(1))
-                m = re.search(r"\bnames: (waiting|certificates|fault|done)(?: ([0-9a-f:]+))?$", plain)
+                m = re.search(r"\bnames: (waiting|failing|certificates|fault|done)(?: ([0-9a-f:]+))?$", plain)
                 if m:
                     self.state.set(ipv6=m.group(2))
                 m = re.match(r"^== (.+) ==$", plain.strip())
@@ -3122,7 +3159,8 @@ def cmd_run(args):
     except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 — an agent is promised a result line
         if isinstance(e, KeyboardInterrupt):
             bought = r.state is not None and r.state.get("server_id")
-            s = Stop("interrupted", why=S("why.server_kept", ip=r.ip or r.state.get("server_ip") or "") if bought else "")
+            s = Stop("interrupted", why=S("why.server_kept", ip=r.ip or r.state.get("server_ip") or S("why.no_address")) if bought
+                     else S("why.server_perhaps", alias=r.alias) if r.buying else "")
         elif isinstance(e, Stop):
             s = e
         else:
@@ -3182,6 +3220,7 @@ def cmd_run(args):
 # --- setup-laptop -------------------------------------------------------------------
 HOMEBREW_INSTALL = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
 # (command, Homebrew formula, minimum version, version command, version pattern)
+COMPOSE_TOOL = runpy.run_path(os.path.join(HERE, "..", "..", "docker", "compose_tool.py"))
 LAPTOP_TOOLS = [
     ("git", "git", None, None, None),
     ("ssh", "openssh", None, None, None),
@@ -3197,7 +3236,7 @@ LAPTOP_TOOLS = [
     ("curl", "curl", None, None, None),
     # Compose reads the gateway's compose file while the routes are rendered.
     # Docker itself is not needed.
-    ("docker-compose", "docker-compose", None, None, None),
+    ("docker-compose", "docker-compose", COMPOSE_TOOL["NEEDED"], None, None),
     # Hashes ntfy's admin password; Python's bcrypt module does as well.
     ("htpasswd", "httpd", None, None, None),
     # Shows the ntfy topic as a QR code. Everything else works without it.
@@ -3220,8 +3259,8 @@ def tool_problem(tool):
     """None when the tool is installed and new enough, else "missing" or "old"."""
     name, _formula, need, vcmd, pat = tool
     if name == "docker-compose":
-        guard = runpy.run_path(os.path.join(HERE, "..", "..", "docker", "check-restore-guard.py"))
-        return None if guard["compose_command"]() else "missing"
+        found, version = COMPOSE_TOOL["find"]()
+        return None if found else "old" if version else "missing"
     if name == "htpasswd" and importable("python3", "bcrypt"):
         return None
     if not shutil.which(name):
@@ -3265,7 +3304,8 @@ def setup_mac(out):
     missing, old = [], []
     for tool in LAPTOP_TOOLS:
         problem = tool_problem(tool)
-        if problem == "missing" and tool[1] not in missing:
+        # Homebrew may not be where the old Compose came from.
+        if (problem == "missing" or problem and tool[0] == "docker-compose") and tool[1] not in missing:
             missing.append(tool[1])
         elif problem == "old" and tool[1] not in old:
             old.append(tool[1])

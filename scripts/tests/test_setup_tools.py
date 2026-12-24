@@ -115,24 +115,26 @@ class SetupTools(unittest.TestCase):
         for tool in {t[0] for t in module.LAPTOP_TOOLS} - {"docker-compose"}:  # setup-laptop installs that one itself
             self.assertRegex(text, rf"\b{re.escape(packages.get(tool, tool))}\b")
 
-    def test_compose_is_found_without_docker(self):
-        find = run_as_module("docker/check-restore-guard.py")["compose_command"]
-        old = os.environ["PATH"]
+    def test_a_compose_that_is_new_enough_is_found_without_docker(self):
+        tool = run_as_module("docker/compose_tool.py")
         with tempfile.TemporaryDirectory() as tmp:
-            def program(name, code):
-                (Path(tmp) / name).write_text(f"#!/bin/sh\nexit {code}\n")
+            def program(name, code, version=""):
+                (Path(tmp) / name).write_text(f"#!/bin/sh\necho {version}\nexit {code}\n")
                 (Path(tmp) / name).chmod(0o755)
-            os.environ["PATH"] = tmp
-            try:
-                self.assertIsNone(find())
-                program("docker", 1)  # Docker's client without the Compose plugin
-                self.assertIsNone(find())
-                program("docker-compose", 0)
-                self.assertEqual(find(), ["docker-compose"])
-                program("docker", 0)
-                self.assertEqual(find(), ["docker", "compose"])
-            finally:
-                os.environ["PATH"] = old
+
+            def find():
+                return tool["find"]({"PATH": tmp})
+            self.assertEqual(find(), (None, ""))
+            program("docker", 1)  # Docker's client without the Compose plugin
+            self.assertEqual(find(), (None, ""))
+            for old in ("1.29.2", "2.40.3+ds1-0ubuntu1~24.04.1", "v2.24.0"):
+                program("docker", 0, f"'{old}'")
+                self.assertIsNone(find()[0])
+                self.assertIn(f"Docker Compose {find()[1]} is installed on this computer, and version 5.0.0 or later is needed", tool["problem"](find()[1]))
+            program("docker-compose", 0, "5.8.1")
+            self.assertEqual(find(), (["docker-compose"], "5.8.1"))
+            program("docker", 0, "v5.0.0")
+            self.assertEqual(find(), (["docker", "compose"], "5.0.0"))
 
     def test_the_pinned_compose_is_installed_only_with_its_own_checksum(self):
         tools = run_as_module("scripts/host-tools.py")

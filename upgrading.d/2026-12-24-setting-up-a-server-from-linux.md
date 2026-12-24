@@ -2,8 +2,14 @@
 
 Auto-apply: yes
 
-Nothing changes on a server that is already running. These points concern the
-computer that sets one up:
+On a server, one thing changes. When the DNS records of a new server arrived
+after its first deploy, the server tried to start a second Caddy under the
+name of the release's commit and never requested its TLS certificates. The
+server now starts its own Caddy, and sends an alert when that check has failed
+for an hour. The earlier attempts can leave containers, networks and volumes
+that are named after a commit. They hold no ports and do no harm.
+
+The other points concern the computer that sets up or changes a server:
 
 - The check of the new server read its Ubuntu release wrongly and refused every
   server. The check now reads a real Ubuntu 24.04 server in the tests as well.
@@ -19,6 +25,11 @@ computer that sets one up:
 - `scripts/new-server setup-laptop` also provides or names `curl`, `htpasswd`,
   `qrencode` and Compose, which works without Docker. A dry run now stops when a
   tool is missing, as a real run does.
+- `scripts/server-push check` refused every change with "scaffold is not a
+  checked-out submodule of this repository", and needed Docker to run on the
+  computer. It now needs only Compose 5.0.0 or later, and names the version that
+  it finds when that is older.
+- Two runs of new-server in one clone can no longer write at the same time.
 - A hostname that does not exist counts as free. new-server says that it cannot
   tell only when a public resolver gives no valid answer.
 - A new server's entry in `ansible/inventory.yml` gets `deploy_engine: deployd`.

@@ -54,7 +54,7 @@ Exit status: 0 when every guard is sound, 1 when one is not.
 import json
 import os
 import re
-import shutil
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -180,13 +180,7 @@ def mentions(root, app, files):
     return False
 
 
-def compose_command():
-    """Compose as Docker's plugin, or as the program that needs no Docker, since
-    reading a configuration contacts no daemon. None when there is neither."""
-    for cmd in (["docker", "compose"], ["docker-compose"]):
-        if shutil.which(cmd[0]) and subprocess.run([*cmd, "version"], capture_output=True, check=False).returncode == 0:
-            return cmd
-    return None
+COMPOSE_TOOL = runpy.run_path(str(Path(__file__).resolve().with_name("compose_tool.py")))
 
 
 def compose_json(root, app, files, compose):
@@ -388,7 +382,7 @@ def check_writers(cfg, where, problems):
 def main(argv):
     root = Path(argv[0] if argv else ".").resolve()
     problems = []
-    compose = compose_command()
+    compose, found = COMPOSE_TOOL["find"]()
     resolved = []  # (app, resolved configuration), for the writer check
     for app, files in sorted(include_entries(root).items()):
         files = [f for f in files if (root / f).is_file()]
@@ -405,7 +399,7 @@ def main(argv):
         mentioned = mentions(root, app, files)
         if not compose:
             if mentioned:
-                problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), which is not installed here.")
+                problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), and there is none that can be used here. {COMPOSE_TOOL['problem'](found)}.")
             continue
         try:
             cfg = compose_json(root, app, files, compose)

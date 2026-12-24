@@ -33,8 +33,8 @@ person, an account or a payment:
 `scaffold/`, so it does not need Ansible Galaxy.
 
 Compose reads the gateway's compose file when the routes are rendered. Either
-`docker compose` or the program `docker-compose` works, and Docker itself is not
-needed. `htpasswd` or Python's bcrypt module hashes ntfy's admin password.
+`docker compose` or the program `docker-compose` works, from version 5.0.0, and
+Docker itself is not needed. Ubuntu's own package holds an older version. `htpasswd` or Python's bcrypt module hashes ntfy's admin password.
 `qrencode` shows the ntfy topic as a QR code, and is the only optional tool.
 `LAPTOP_TOOLS` in `scripts/server/new-server` is the whole list, and
 `scripts/tests/test_setup_tools.py` fails when a setup script calls a program
