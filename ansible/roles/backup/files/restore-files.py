@@ -48,12 +48,20 @@ ROOTS = {0, os.geteuid()}
 SPARE = 100 << 20  # left free for the apps, which run while restic writes
 TRIES = 20
 DEEPEST = 1000  # folders inside each other: each one holds two open files
-NOT_FOLLOWED = ("restore.sh does not follow this link, because it is at or below a path that is restored, "
+NOT_FOLLOWED = ("restore.sh does not follow a link that is at or below a path that is restored, "
                 "that a container uses or that an account other than root can change")
 
 
 class Refused(OSError):
     pass
+
+
+def reason(e, path):
+    """The words of an error, with the path that it names when that is another."""
+    if not isinstance(e, OSError):
+        return "its folders are too deep."
+    at = f" ({e.filename!r})" if e.filename and e.filename != path else ""
+    return f"{e.strerror}{at}."
 
 
 class Folder:
@@ -214,7 +222,7 @@ class Restore:
         try:
             return what(*args)
         except (OSError, RecursionError) as e:
-            self.failed.append(f"{path!r}: {e}")
+            self.failed.append(f"{path!r} cannot be restored: {reason(e, path)}")
 
     # -- before anything is stopped -----------------------------------------
 
@@ -224,9 +232,13 @@ class Restore:
         single, unmounted, over = file_mounts(), set(), []
         names, deepest = {os.path.basename(p) for p in single}, None
         for line in listing:
-            entry = json.loads(line)
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                entry = {"unread": True}
             if "unread" in entry:
-                self.failed.append("restic could not list what the snapshot holds")
+                self.failed.append("The files of the snapshot could not be listed.")
+                break
             path = entry.get("path")
             if not path or entry.get("struct_type") == "snapshot":
                 continue
@@ -252,7 +264,7 @@ class Restore:
             elif os.path.basename(path) in names:
                 over.append((root, path))
         if deepest:
-            self.failed.append(f"{deepest[:200]!r}... is more than {DEEPEST} folders deep, which restore.sh cannot restore")
+            self.failed.append(f"{deepest[:200]!r}... is more than {DEEPEST} folders deep, which restore.sh cannot restore.")
         ends, real = {}, {}
         for path in roots:
             if self.left_alone(path):
@@ -267,9 +279,9 @@ class Restore:
             if at == path and root in real:
                 at = os.path.normpath(real[root] + path[len(root.rstrip("/")):])
             if at in single:
-                self.failed.append(f"{at!r} is a mount of a single file, which cannot be replaced")
+                self.failed.append(f"{at!r} is a mount of a single file, which cannot be replaced.")
         for name in sorted(unmounted):
-            self.failed.append(f"the volume {name!r} is mounted from a device or a server that restore.sh does not know how to write to. Restore its files by hand (docs/09-recovery.md)")
+            self.failed.append(f"The volume {name!r} is mounted from a device or a server that restore.sh does not know how to write to. Restore its files by hand (docs/09-recovery.md).")
         holder = self.private
         while not os.path.isdir(holder):
             holder = os.path.dirname(holder)
@@ -289,7 +301,7 @@ class Restore:
             v = os.fstatvfs(asks[on].fd)
             free = v.f_bavail * v.f_frsize
             if size and size + SPARE > free:
-                self.failed.append(f"the disk of {asks[on].path} has {mb(free)} MB free, and the restore needs {mb(size + SPARE)} MB, so {mb(size + SPARE - free)} MB is missing")
+                self.failed.append(f"The disk of {asks[on].path} has {mb(free)} MB free, and the restore needs {mb(size + SPARE)} MB, so {mb(size + SPARE - free)} MB is missing.")
         if not self.failed:
             sys.stdout.buffer.write(b"\n".join(map(os.fsencode, real.values())) + b"\n")
 
@@ -311,7 +323,7 @@ class Restore:
             if other and stat.S_ISDIR(other.st_mode) and (database or st and is_database(here.fd, name, st)):
                 found.append(name + side)
         for n in found:
-            self.failed.append(f"{os.path.join(here.path, n)!r} is a folder, and the restore needs the name for a file. Move the folder away, and restore again")
+            self.failed.append(f"{os.path.join(here.path, n)!r} is a folder, and the restore needs the name for a file. Move the folder away, and restore again.")
 
     def near(self, path):
         """The live folder PATH, or None. The last few stay open, since
@@ -668,7 +680,7 @@ def copies(private, sqlite):
         for name in files:
             path = os.path.join(root, name)
             if not has_header(path):
-                bad.append(f"the copy of {path[len(private + os.path.normpath(sqlite)):]!r} is not an SQLite database")
+                bad.append(f"The copy of {path[len(private + os.path.normpath(sqlite)):]!r} is not an SQLite database.")
     return bad
 
 

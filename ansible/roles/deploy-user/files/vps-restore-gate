@@ -22,15 +22,17 @@ TOLD="${VPS_RESTORE_GATE_TOLD:-/run/vps-restore-gate.told}"
 
 names=()
 for f in "$RECORDS"/*; do
-  [[ -f "$f" && "$f" != *.new ]] && names+=("${f##*/}")
+  [[ -f "$f" ]] && names+=("${f##*/}")
 done
 if [[ ${#names[@]} -eq 0 ]]; then
   rm -f "$TOLD"
   exit 0
 fi
-text="The last restore of ${names[*]} did not finish, so this server deploys nothing, urgent updates included. Its apps can be stopped, and it is not backed up."
+text=""
 for n in "${names[@]}"; do
-  text+="
+  text+="${text:+
+
+}The last restore of '$n' did not finish. Until it does, this server deploys nothing, urgent updates included, and '$n' is not backed up. The containers of '$n' can be stopped.
 
 To finish the restore, run: sudo /opt/backup/restore.sh --service $n
 To leave the files as they are, run: sudo /opt/backup/restore.sh --service $n --give-up"
@@ -38,7 +40,7 @@ done
 
 if [[ "${1:-}" == --alert ]]; then
   if ! flock -n "$LOCK" true; then
-    echo "vps-restore-gate: a restore or a deploy is running" >&2
+    echo "vps-restore-gate: A restore or a deploy is running." >&2
     exit 75
   fi
   # The mark comes first, so an alert that cannot be marked is not sent every

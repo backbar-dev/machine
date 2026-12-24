@@ -545,7 +545,7 @@ check "under a new name" [ "$(pq db "$kept" "select count(*) from n where id = 7
 at_rename KILL --component db
 docker stop "deploy-$COPY--db-1" > /dev/null
 again --give-up
-kept="$(sed -n "s/.*The database as it was is '\([^']*\)'.*/\1/p" "$WORK/r.log")"
+kept="$(sed -n "s/.*the database as it was is '\([^']*\)'.*/\1/p" "$WORK/r.log")"
 docker start "deploy-$COPY--db-1" > /dev/null
 for _ in $(seq 60); do docker exec "deploy-$COPY--db-1" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
 check "without its container, --give-up names the kept database and prints the command" \
@@ -720,16 +720,19 @@ check "a second SIGTERM during the rollback does not stop it: the live database 
   bash -c "[ $rc -eq 143 ] && [ \"\$1\" = \"\$2\" ] && grep -q 'renamed back from notices_pre_restore_' $WORK/r.log" _ "$(live_now)" "$live_sum"
 rm -rf -- "$WORK/shim"
 kept_now="$(others 'notices_pre_restore_%')"
-now="$(date -u +%s)"
-for i in $(seq 0 15); do
-  docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database \"notices_pre_restore_$(date -u -d "@$((now + i))" +%Y%m%dT%H%M%SZ)\"" > /dev/null
-done
-RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+taken=notices_pre_restore_20260101T000000Z
+docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database \"$taken\"" > /dev/null
+# The clock stands still for the kept name.
+mkdir -p "$WORK/clock"
+cat > "$WORK/clock/date" <<EOF
+#!/bin/bash
+case "\$*" in *+%Y%m%dT%H%M%SZ*) echo 20260101T000000Z ;; *) exec $(command -v date) "\$@" ;; esac
+EOF
+chmod +x "$WORK/clock/date"
+PATH="$WORK/clock:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
 check "a kept name an earlier database holds is never taken as this run's" \
   bash -c "[ $rc -ne 0 ] && [ \"\$1\" = \"\$3\" ] && grep -q 'already exist' $WORK/r.log && ! grep -q 'kept as' $WORK/r.log && [ \"\$2\" = 0 ]" _ "$(live_now)" "$(others 'restore_%')" "$live_sum"
-for i in $(seq 0 15); do
-  docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"notices_pre_restore_$(date -u -d "@$((now + i))" +%Y%m%dT%H%M%SZ)\"" > /dev/null
-done
+docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$taken\"" > /dev/null
 check "and the databases it found are as they were" [ "$(others 'notices_pre_restore_%')" = "$kept_now" ]
 mkdir -p "$WORK/shim"
 cat > "$WORK/shim/docker" <<EOF

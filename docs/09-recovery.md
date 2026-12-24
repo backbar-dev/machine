@@ -294,9 +294,11 @@ leaves the record there, and its apps stopped. While the record is there:
 There are two ways on:
 
 - `sudo /opt/backup/restore.sh --service NAME` repeats the same restore and
-  starts the apps. It can be repeated as often as needed. The part, the
-  snapshots, the host and the folder of the gateway's ledger come from the
-  record, and the script refuses other options. If a snapshot is no longer in
+  starts the apps. It can be repeated as often as needed. When the first run
+  had already put all of its data in place, the repeat moves nothing, and only
+  starts the containers and checks the gateway. The part, the snapshots, the
+  host and the folder of the gateway's ledger come from the record, and the
+  script refuses other options. If a snapshot is no longer in
   the repository, the script says so and says how to restore another one.
 - `sudo /opt/backup/restore.sh --service NAME --give-up` leaves the folders
   and databases as they are. It puts back the `-wal`, `-shm` and `-journal`
@@ -309,7 +311,8 @@ A restore of a PostgreSQL database alone keeps such a record only while it
 renames the databases. When the ledger copy of a sign-in gateway had still to
 be put in place, `--give-up` says so and prints the command that restores the
 gateway again, because access that was removed since the backup can otherwise
-come back.
+come back. A path whose links cannot be resolved is neither backed up nor
+restored.
 
 A restored PostgreSQL database takes the place of the live one, which is kept
 as `NAME_pre_restore_` and the time. A restore that is killed can also leave

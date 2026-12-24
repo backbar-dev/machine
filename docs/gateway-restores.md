@@ -118,8 +118,8 @@ gateway before it stops anything, and the server's own record is left as it is.
 1. It reads the snapshot into a private folder, and then stops the gateway.
 2. It moves the files into place, and deletes the `-wal`, `-shm` and
    `-journal` files of the database that it replaces. If a file cannot be
-   placed, its side files stay, the gateway is left stopped, and the commands
-   that finish the job are printed. A repeat uses the same snapshot and the
+   placed, its side files stay, the gateway is left stopped, and the command
+   that repeats the restore is printed. A repeat uses the same snapshot and the
    same `--gateway-ledger-dir`, which has to be there still. If the restore
    is given up before the ledger copy is in place, `--give-up` says so. Do
    not start the gateway then, and restore it again before the next deploy.
@@ -169,7 +169,7 @@ and `restore.sh` runs the gateway's steps only when it restores the live
 files.
 
 If `-after-restore` fails, the gateway is left stopped, and `restore.sh`
-prints the two commands that finish the job. A gateway image older than
+prints the command that repeats the restore. A gateway image older than
 0fb9a4c cannot run `-after-restore`. For one, `restore.sh` says so and starts
 it, and an administrator signs everyone out from the admin pages.
 

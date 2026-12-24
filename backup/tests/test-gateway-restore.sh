@@ -866,6 +866,38 @@ vol_case "$VOL/caf"$'\xc3' "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
 # The configuration changed since the backup: BACKUP_PATHS now names another
 # volume, but the snapshot holds the gateway's; the snapshot's paths decide.
 vol_case "$VOL/deploy_notes/_data" "$DATA" "BACKUP_PATHS changed since the backup (the snapshot holds the gateway's volume)"
+# Many links, one after the other. Python 3.12 and earlier cannot resolve them.
+restore_fixture
+LINKS="$VOL/links/_data"
+mkdir -p "$LINKS"
+python3 - "$LINKS" <<'PY'
+import os, sys
+for i in range(1500):
+    os.symlink(f"l{i + 1}", f"{sys.argv[1]}/l{i}")
+PY
+RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" init >/dev/null
+RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" backup --tag links-files \
+  --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$DATA" >/dev/null
+service_env links "$LINKS/l0:$DATA" "$W/repos/links"
+do_restore --service links --gateway-ledger-dir "$W/ledgers"
+if python3 -c 'import os, sys; os.path.realpath(sys.argv[1])' "$LINKS/l0" 2> /dev/null; then
+  [[ -n "$(first_line "$STOP_RE")" ]] && ok "a path of many links: the gateway is stopped" || bad "a path of many links (exit $rrc): $(calls | tr '\n' ';')"
+else
+  [[ $rrc -ne 0 && "$(cat "$DATA/auth.db")" == db-v2 && ! -e "$W/unfinished/links" && "$rout" == *"could not be resolved"* && "$rout" != *Traceback* ]] \
+    && ok "a path whose links cannot be resolved is refused" || bad "a path of many links (exit $rrc, db $(cat "$DATA/auth.db")): $rout"
+fi
+# backup.sh cannot tell whether such a path leads into a guard volume.
+mkdir -p "$W/unresolved"
+cat > "$W/unresolved/python3" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" != *os.path.realpath*" $DATA" ]] || exit 1
+exec "$(command -v python3)" "\$@"
+EOF
+chmod +x "$W/unresolved/python3"
+PATH="$W/unresolved:$PATH" run_backup auth
+[[ $brc -ne 0 && "$bout" == *"could not resolve the links in $DATA"* ]] \
+  && ok "a path whose links cannot be resolved is not backed up" || bad "a backup of a path that cannot be resolved (exit $brc): $(tail -n5 <<< "$bout")"
+rm -f "$W/config/services/links.env"
 rm -f "$W/config/services/vols.env"
 
 # =============================================================================
@@ -1011,7 +1043,8 @@ do_restore --service auth --dry-run
 
 echo "--- a restore that did not finish"
 # killer WHERE: restore.sh gets SIGKILL before the files are moved into place
-# (place), as it stops the gateway (stop) or as it marks the database (mark).
+# (place), as it stops the gateway (stop), as it marks the database (mark) or
+# as it starts the gateway (start).
 # With "gone" the ledger copy is removed as the files are moved.
 cat > "$stubs/killer.py" <<EOF
 import os, runpy, signal, sys
@@ -1027,6 +1060,7 @@ cat > "$stubs/compose" <<EOF
 #!/usr/bin/env bash
 if [[ "\$1" == stop && "\${KILL_AT:-}" == stop ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
 if [[ "\$*" == *-after-restore* && "\${KILL_AT:-}" == mark ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
+if [[ "\$1" == up && "\${KILL_AT:-}" == start ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
 exec "$stubs/compose.real" "\$@"
 EOF
 export KILL_PID="$W/kill.pid"
@@ -1055,6 +1089,24 @@ do_restore --service auth
 [[ $rrc -eq 0 && ! -e "$W/unfinished/auth" ]] && cmp -s "$W/ledgers/deploy_auth_guard/revocations.jsonl" "$GUARD/ledger/revocations.jsonl" \
   && ok "the repeat puts the same ledger copy back" || bad "the repeat (exit $rrc): $rout"
 
+# Everything is in place, and the gateway has still to start.
+restore_fixture
+killed start --gateway-ledger-dir "$W/ledgers"
+[[ "$(record state)" == placed ]] || bad "setup: a restore killed as it starts the gateway: $(cat "$W/unfinished/auth" 2>&1)"
+cp "$W/unfinished/auth" "$W/placed"
+printf since > "$DATA/auth.db"
+mv "$W/ledgers" "$W/ledgers.away"
+: > "$STUB_LOG"
+do_restore --service auth
+mv "$W/ledgers.away" "$W/ledgers"
+[[ $rrc -eq 0 && "$(cat "$DATA/auth.db")" == since && ! -e "$W/unfinished/auth" && -z "$(first_line "$STOP_RE")$(first_line "$AFTER_RE")" \
+  && -n "$(first_line "$UP_RE")" && "$(calls | grep -c -- '-check-revocations$')" == 1 ]] \
+  && ok "with everything in place, a repeat only starts the gateway and makes the check" || bad "a repeat with everything in place (exit $rrc): $(calls | tr '\n' ';') $rout"
+cp "$W/placed" "$W/unfinished/auth"
+do_restore --service auth --give-up
+[[ $rrc -eq 0 && "$rout" == *"up -d auth"* && "$rout" != *-after-restore* && "$(tail -n1 <<< "$rout")" == *"-T auth -check-revocations" ]] \
+  && ok "giving up then prints the start and the check, and prints them last" || bad "giving up with everything in place (exit $rrc): $rout"
+
 for at in stop place mark; do
   restore_fixture
   # shellcheck disable=SC2046  # an option and its value, or nothing
@@ -1076,7 +1128,16 @@ killed place --gateway-ledger-dir "$W/ledgers"
 do_restore --service auth --give-up
 [[ $rrc -eq 0 && "$rout" == *"record of removals for the sign-in gateway 'auth' was not put back"* && "$rout" == *"-T auth -check-revocations"* && "$rout" != *"up -d"* ]] \
   && ok "giving up before the ledger copy is in place says so, and prints no command that starts the gateway" || bad "giving up without the ledger (exit $rrc): $rout"
+[[ "$rout" != *"First put back the folder"* && "$(tail -n1 <<< "$rout")" == *"-T auth -check-revocations" ]] \
+  && ok "the gateway comes last in what it prints" || bad "the order after giving up: $rout"
 printed="$(sed -n 's/.*sudo \/opt\/backup\/restore.sh \(.*--gateway-ledger-dir .*\)/\1/p' <<< "$rout")"
+restore_fixture
+killed place --gateway-ledger-dir "$W/ledgers"
+mv "$W/ledgers" "$W/ledgers.away"
+do_restore --service auth --give-up
+mv "$W/ledgers.away" "$W/ledgers"
+[[ $rrc -eq 0 && "$rout" == *"First put back the folder $W/ledgers,"*"--gateway-ledger-dir $W/ledgers"* ]] \
+  && ok "with the ledger folder missing, it says to put the folder back first" || bad "giving up without the ledger folder (exit $rrc): $rout"
 # shellcheck disable=SC2086  # the printed options
 do_restore $printed
 [[ $rrc -eq 0 && -n "$printed" ]] && cmp -s "$W/ledgers/deploy_auth_guard/revocations.jsonl" "$GUARD/ledger/revocations.jsonl" \
@@ -1084,7 +1145,7 @@ do_restore $printed
 
 restore_fixture
 KILL_AT=gone RESTORE_FILES_HELPER="$stubs/killer.py" do_restore --service auth --gateway-ledger-dir "$W/ledgers"
-[[ $rrc -ne 0 && "$(record state)" == changing && "$rout" == *"Could not install the ledger copy"* && "$rout" == *"'auth' is stopped"* && "$rout" != *"up -d"* ]] \
+[[ $rrc -ne 0 && "$(record state)" == changing && "$rout" == *"The ledger copy could not be written"* && "$rout" == *"These containers stay stopped: auth."* && "$rout" != *"up -d"* ]] \
   && ok "a ledger copy that is gone stops the restore, and no command that starts the gateway is printed" || bad "a ledger copy that is gone (exit $rrc): $rout"
 # The check of the gateway's record looks at the snapshot of the restore that
 # is repeated, not at a newer one, which here holds another gateway.

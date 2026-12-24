@@ -1008,20 +1008,27 @@ guard_volumes_dirs() {  # the volumes directory as written, and its real path wh
   [[ "$real" == "$d" ]] || printf '%s\n' "$real"
 }
 guard_volume_globs() {  # one restic --exclude pattern per volumes directory
-  local d
-  guard_volumes_dirs > /dev/null || return 1
-  while IFS= read -r d; do printf '%s/*_guard\n' "$d"; done < <(guard_volumes_dirs)
+  local d dirs
+  dirs="$(guard_volumes_dirs)" || return 1
+  while IFS= read -r d; do printf '%s/*_guard\n' "$d"; done <<< "$dirs"
 }
-in_guard_volume() {  # in_guard_volume PATH: is PATH a guard volume or inside one?
-  local p="$1" d rest cand
-  for cand in "$p" "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$p")"; do
-    cand="$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$cand")"
+# in_guard_volume PATH: is PATH a guard volume or inside one? It returns 0 or
+# 1, or 2 when a link in PATH cannot be resolved.
+in_guard_volume() {
+  local d rest cand dirs forms
+  dirs="$(guard_volumes_dirs)" || return 2
+  forms="$(python3 -c '
+import os, sys
+for p in (sys.argv[1], os.path.realpath(sys.argv[1])):
+    sys.stdout.buffer.write(os.fsencode(os.path.normpath(p)) + b"\n")
+' "$1" 2> /dev/null)" || return 2
+  while IFS= LC_ALL=C read -r cand; do
     while IFS= read -r d; do
       [[ "$cand" == "$d"/* ]] || continue
       rest="${cand#"$d"/}"
       [[ "${rest%%/*}" == *_guard ]] && return 0
-    done < <(guard_volumes_dirs)
-  done
+    done <<< "$dirs"
+  done <<< "$forms"
   return 1
 }
 
@@ -1362,9 +1369,15 @@ backup_service() {
       return 1
     fi
     local -a _kept=()
-    local _gp
+    local _gp _in
     for _gp in "${_paths[@]}"; do
-      if in_guard_volume "$_gp"; then
+      _in=0; in_guard_volume "$_gp" || _in=$?
+      if [[ $_in -eq 2 ]]; then
+        record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
+          "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
+          "could not resolve the links in $_gp"
+        return 1
+      elif [[ $_in -eq 0 ]]; then
         warn "[$SERVICE_NAME] BACKUP_PATHS names $_gp, inside a gateway's restore guard, which is never backed up; leaving it out."
       else
         _kept+=("$_gp")

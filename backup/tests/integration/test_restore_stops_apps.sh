@@ -58,6 +58,7 @@ restic init -q -r "$REPO"
 real_restic="$(command -v restic)" real_docker="$(command -v docker)"
 cat > "$WORK/bin/restic" <<SH
 #!/bin/bash
+[[ ! -e "$WORK/no-repository" ]] || { echo "Fatal: unable to open the repository" >&2; exit 1; }
 [[ "\$1" != restore ]] || "$real_docker" ps --filter label=bbrs --format '{{.Names}}' | sort > "$WORK/reading"
 exec "$real_restic" "\$@"
 SH
@@ -94,6 +95,7 @@ cat > "$WORK/bin/docker" <<SH
 #!/bin/bash
 [[ "\$*" != "ps --quiet --no-trunc" && "\$*" != "ps --all --quiet --no-trunc" ]] || exec "$real_docker" "\$@" --filter label=bbrs
 [[ "\$1" != stop || ! -e "$WORK/kill-at-stop" ]] || { kill -KILL "\$(cat "$WORK/pid")"; exit 1; }
+[[ "\$1" != start || ! -e "$WORK/kill-at-start" ]] || { "$real_docker" "\$@"; kill -KILL "\$(cat "$WORK/pid")"; exit 1; }
 if [[ "\$1" == stop && -e "$WORK/stuck" ]]; then
   stuck="\$("$real_docker" inspect -f '{{.Id}}' "\$(cat "$WORK/stuck")")"
   args=(); for a in "\$@"; do [[ "\$a" == "\$stuck" ]] || args+=("\$a"); done
@@ -165,7 +167,7 @@ check "every container runs while the snapshot is read" grep -qx bbrs-app "$WORK
 check "only the container that does not use the folder runs while the files are moved" same "$(cat "$WORK/during")" bbrs-bystander
 check "no record and no private folder is left" clean photos
 for c in "${KEPT[@]}" once; do
-  check "the report names bbrs-$c" grep -qE "Stopping every container.* bbrs-$c( |\$)" "$WORK/r.log"
+  check "the report names bbrs-$c" grep -qE "The restore now stops every container.* bbrs-$c( |\$)" "$WORK/r.log"
 done
 check "each one is running again" all_running "${KEPT[@]}"
 check "with the restart policy it had" same "$(policy reader) $(policy retry)" "always:0 on-failure:3"
@@ -230,6 +232,50 @@ rm "$WORK/kill-at-stop"
 check "a restore that is killed before anything stops has a record" same "$(record photos state)" prepared
 restore photos
 check "and the next run finishes" same "$rc" 0
+
+echo "--- A restore that is killed once everything is in place"
+touch "$WORK/kill-at-start"
+restore photos
+rm "$WORK/kill-at-start"
+check "the record says that the files are in place" same "$rc $(record photos state)" "137 placed"
+echo since > "$DATA/note.txt"
+restore photos --dry-run
+check "the dry run says that only the containers are started" same "$rc $(grep -c DRY-RUN "$WORK/r.log") $(record photos state)" "0 1 placed"
+restore photos
+check "a repeat keeps what the app has saved since" same "$rc $(cat "$DATA/note.txt")" "0 since"
+check "every app runs again" all_running "${KEPT[@]}"
+check "no record and no private folder is left" clean photos
+
+echo "--- The backup repository cannot be read"
+touch "$WORK/no-repository"
+for args in "" --dry-run; do
+  # shellcheck disable=SC2086  # no argument, or one
+  restore photos $args
+  check "${args:-a restore}: it is refused" refused photos
+  check "${args:-a restore}: the report says why, and holds no Python error" same "$(grep -c 'could not be read' "$WORK/r.log") $(grep -c Traceback "$WORK/r.log")" "1 0"
+done
+rm "$WORK/no-repository"
+
+echo "--- A service that was removed, and names that begin with _ or ."
+printf 'snapshot\t%s\nstate\tchanging\n' "$saved" > "$WORK/unfinished/removed"
+restore removed
+check "the report names --give-up for a service that was removed" same "$rc $(grep -c -- '--service removed --give-up' "$WORK/r.log")" "1 1"
+restore removed --give-up
+check "its restore can be given up" same "$rc $(ls "$WORK/unfinished")" "0 "
+restic -q -r "$REPO" backup --tag _x-files "$DATA"
+service _x "$DATA"
+echo "KILL 1" > "$WORK/kill"
+restore _x
+rm "$WORK/kill"
+check "a restore of _x is killed" same "$(record _x state)" changing
+restore _x --give-up
+check "and can be given up" same "$rc $(ls "$WORK/unfinished")" "0 "
+docker start "${KEPT[@]/#/bbrs-}" > /dev/null
+restic -q -r "$REPO" backup --tag .x-files "$DATA"
+service .x "$DATA"
+restore .x
+check "a name that begins with a full stop is refused before anything is stopped" refused .x
+rm "$WORK/etc/services/_x.env" "$WORK/etc/services/.x.env"
 
 echo "--- The snapshot in the record is gone"
 restic -q -r "$REPO" forget "$saved" "$(latest photos)" > /dev/null
@@ -406,7 +452,7 @@ for args in "" --dry-run; do
   # shellcheck disable=SC2086  # no argument, or one
   restore nfs $args
   check "${args:-a restore}: a volume that restore.sh cannot write to is refused" refused nfs
-  check "${args:-a restore}: the report names it" said "the volume 'bbrs_nfs'"
+  check "${args:-a restore}: the report names it" said "The volume 'bbrs_nfs'"
 done
 
 echo

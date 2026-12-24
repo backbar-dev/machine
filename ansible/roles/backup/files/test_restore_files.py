@@ -566,7 +566,7 @@ class Mounts(Case):
         entry = {"path": f"{self.data}/a", "type": "file", "size": 10 << 20}
         self.check(self.data, entries=[entry])
         entry["size"] = 50 << 20
-        self.assertIn(f"the disk of {self.data} has 120 MB free, and the restore needs 150 MB, so 30 MB is missing",
+        self.assertIn(f"The disk of {self.data} has 120 MB free, and the restore needs 150 MB, so 30 MB is missing",
                       self.check(self.data, entries=[entry], ok=False))
 
 
