@@ -46,6 +46,7 @@ expect(["requirements.txt"], ALL)
 # A scenario's own files run that scenario.
 expect(["molecule/default/verify.yml"], {"molecule-default"})
 expect(["molecule/ssh-socket/converge.yml"], {"molecule-ssh-socket"})
+expect(["molecule/engine/files/first-deploy.sh"], {"molecule-engine"})
 expect(["molecule/check-fresh/molecule.yml"], {"molecule-check-fresh"})
 expect(["molecule/backup/verify.yml"], {"molecule-backup"})
 expect(["backup/tests/integration/run_tests.sh"], {"backup-integration", "molecule-backup"})

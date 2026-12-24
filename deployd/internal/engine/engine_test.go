@@ -502,6 +502,19 @@ func TestExternalLayerFailureFailsTheDeploy(t *testing.T) {
 	}
 }
 
+// A new server whose certificates are not there yet cannot pass the public
+// check. vps-dns-arrival watches for that, so the deploy does not fail on it.
+func TestExternalLayerWaitsForTheServersDNS(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Fail["external"] = true
+	r.h.Save()
+	e := r.engine()
+	e.C.AwaitsDNS = true
+	if code := e.Run(engine.Options{Action: "deploy"}); code != engine.ExitOK || !strings.Contains(r.last().Verifying["external"], "vps-dns-arrival still waits") {
+		t.Fatalf("exit %d layers %v", code, r.last().Verifying)
+	}
+}
+
 func TestRollbackAction(t *testing.T) {
 	r := newRig(t)
 	if code := r.run("deploy"); code != engine.ExitOK {

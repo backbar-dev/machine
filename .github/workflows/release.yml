@@ -35,12 +35,29 @@ jobs:
     secrets:
       ESTATE_TERMS: ${{ secrets.ESTATE_TERMS }}
 
-  # Servers apply a published release with nobody watching, a change to their
-  # own deploy boundary included, so nothing is published untested.
-  upgrade:
+  # The host play downloads the engine that its Machine release names, so the
+  # engine is published first. The upgrade test needs it too.
+  engine:
     needs: ci
     if: >-
       !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+         needs.ci.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      )
+    permissions:
+      contents: write
+    uses: ./.github/workflows/deployd-release.yml
+    with:
+      sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
+
+  # Servers apply a published release with nobody watching, a change to their
+  # own deploy boundary included, so nothing is published untested.
+  upgrade:
+    needs: [ci, engine]
+    if: >-
+      !cancelled() && needs.engine.result == 'success' && (
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
          needs.ci.result == 'success') ||
         (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
@@ -52,12 +69,12 @@ jobs:
     with:
       sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
 
-  # A failed test means that no release is published, a fix included, and
-  # nothing else would say so.
+  # Without the engine or a passed test no release is published, a fix
+  # included, and nothing else would say so.
   upgrade-alert:
     name: Alert on a failed upgrade test
-    needs: upgrade
-    if: always() && (needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')
+    needs: [engine, upgrade]
+    if: always() && (needs.engine.result == 'failure' || needs.engine.result == 'cancelled' || needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -65,12 +82,16 @@ jobs:
         env:
           NTFY_URL: ${{ secrets.NTFY_URL }}
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
-          VERDICT: ${{ needs.upgrade.outputs.verdict }}
+          VERDICT: ${{ (needs.engine.result == 'failure' || needs.engine.result == 'cancelled') && 'engine' || needs.upgrade.outputs.verdict }}
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          what="the upgrade test did not pass"
           case "$VERDICT" in
+            engine)
+              what="the deploy engine was not published"
+              why="Servers download the engine that a release names, so the engine comes first." ;;
             candidate) why="A server on the last release could not move itself safely to the new commit, so the fault is probably in the new commit or in the last release's updater." ;;
             server) why="The test server could not be built on the last release, or GitHub did not answer a question about a release, so the new commit was not tested." ;;
             *) why="The run ended before it could say whether the test server or the new commit is at fault." ;;
@@ -79,7 +100,7 @@ jobs:
             echo "::warning title=Upgrade test::NTFY_URL is not set, so no ntfy alert was sent. $why"
             exit 0
           fi
-          body="$(printf '%s has not published a release, because the upgrade test did not pass. %s No release is published until it passes. docs/maintainers/drill-boxes.md, "When no release can pass", says what to do.\n\n%s' "$REPO" "$why" "$RUN_URL")"
+          body="$(printf '%s has not published a release, because %s. %s No release is published until this is put right. docs/maintainers/drill-boxes.md, "When no release can pass", says what to do.\n\n%s' "$REPO" "$what" "$why" "$RUN_URL")"
           args=(-fsS --max-time 20 -H "Title: A Machine release is blocked" -H "Priority: high" -H "Tags: warning")
           [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
           curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
@@ -161,7 +182,7 @@ jobs:
             echo "Main moved to $head; that commit's own run releases."
             exit 0
           fi
-          if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"; then
+          if gh release create "$TAG" --latest --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"; then
             exit 0
           fi
           # Another run may have released the head first.

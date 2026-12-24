@@ -1,0 +1,28 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    # A new server's settings (ansible/inventory/inventory.example.yml). The
+    # release tree, restricted mode and signed deploys are the defaults.
+    deploy_engine: deployd
+    deploy_repo_url: "git@github.com:example-org/myserver.git"
+    deploy_admin_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmoleculeAdminFixtureKeyNotARealKeyAAAA molecule-admin"
+    deploy_allowed_signers:
+      - "molecule@example.invalid {{ signing_key.content | b64decode | trim }}"
+    deploy_engine_release_urls: [http://127.0.0.1:8099]
+    ansible_ssh_private_key_file: "{{ playbook_dir }}/../default/fixtures/id_ed25519_molecule"
+  pre_tasks:
+    - name: Mark this as a Molecule test run (disables kernel-level hardening)
+      ansible.builtin.set_fact:
+        molecule_test: true
+
+    - name: Read the public key that signs the server repository's commits
+      ansible.builtin.slurp:
+        src: /root/signing.pub
+      register: signing_key
+  roles:
+    - role: deploy-user
+    - role: host-apply
+    - role: notify

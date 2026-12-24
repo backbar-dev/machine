@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015  # ok never fails, so A && ok || bad is if-then-else here
-# Tests for vps-container-watch's memory-limit kill report, with a stub
+# Tests for vps-container-watch's reports, with a stub
 # docker, a fake /proc and a fake cgroup tree. No Docker or root needed.
 set -euo pipefail
 
@@ -64,6 +64,34 @@ run
 printf 'oom_kill 1\n' > "$events"
 run
 [[ "$(sent)" == "Memory limit kill in db" ]] && ok "a kill in the recreated container is sent" || bad "a kill in the recreated container is sent"
+
+# An app that passes its deploy's checks and becomes unhealthy three minutes
+# later is reported by name, once it has been unhealthy for ten minutes. The
+# timer runs every five minutes, and the watch only reads.
+cat > "$TMP/bin/docker" <<EOF
+#!/bin/sh
+echo "\$1" >> "$TMP/verbs"
+case "\$*" in
+  "ps --filter health=unhealthy --format {{.Names}} unhealthy")
+    if [ "\$(cat "$TMP/now")" -ge 180 ]; then echo "deploy-notes-1 unhealthy"; fi ;;
+  "ps -a --filter name=^deploy-notes-1\$ --format"*) echo "deploy-notes-1: Up (unhealthy) (image notes)" ;;
+  *) : ;;
+esac
+EOF
+cat > "$TMP/bin/date" <<EOF
+#!/bin/sh
+echo \$(( 1000000 + \$(cat "$TMP/now") ))
+EOF
+chmod +x "$TMP/bin/date"
+said=""
+for now in 0 300 600 900 1200; do
+  echo "$now" > "$TMP/now"
+  run
+  said+="$now:$(head -n1 "$TMP/sent" | cut -d'|' -f1) "
+done
+[[ "$said" == "0: 300: 600: 900:Container unhealthy: deploy-notes-1 1200: " ]] \
+  && ok "an app that fails three minutes after its deploy is reported by name" || bad "an app that fails after its deploy is reported (sent: $said)"
+[[ "$(sort -u "$TMP/verbs")" == ps ]] && ok "the watch changes no container" || bad "the watch changes no container ($(sort -u "$TMP/verbs"))"
 
 (( fails == 0 )) || { echo "$fails failure(s)"; exit 1; }
 echo "all container-watch tests passed"

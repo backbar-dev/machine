@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ci-scope.py -- whether one of CI's slow jobs has anything to test.
 
-CI's slow jobs (the three Molecule scenarios, Backup Integration and Deploy
+CI's slow jobs (the Molecule scenarios, Backup Integration and Deploy
 Wrapper) always start and always report, because a required check that
 never reports holds a pull request forever. On a pull request, each job runs
 this first, and when no changed file touches what the job tests, the job's
@@ -32,6 +32,7 @@ JOBS = (
     "molecule-default",
     "molecule-backup",
     "molecule-ssh-socket",
+    "molecule-engine",
     "molecule-check-fresh",
     "backup-integration",
     "deploy-wrapper",
@@ -54,6 +55,7 @@ RULES = (
     ("molecule/default/", frozenset({"molecule-default"})),
     ("molecule/backup/", frozenset({"molecule-backup"})),
     ("molecule/ssh-socket/", frozenset({"molecule-ssh-socket"})),
+    ("molecule/engine/", frozenset({"molecule-engine"})),
     ("molecule/check-fresh/", frozenset({"molecule-check-fresh"})),
     # The backup configuration and its integration tests.
     ("backup/", frozenset({"backup-integration", "molecule-backup"})),

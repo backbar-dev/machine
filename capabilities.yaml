@@ -121,6 +121,7 @@ capabilities:
       - deployd/internal/snapshot/snapshot_test.go
       - deployd/e2e/data/test-data-updates.sh
       - deployd/e2e/test_check_continuity.py
+      - molecule/engine/files/first-deploy.sh
     docs: [docs/deploy-engine.md]
     decision: [design-docs/decisions/proxy-engine-and-socket-transport.md]
 
