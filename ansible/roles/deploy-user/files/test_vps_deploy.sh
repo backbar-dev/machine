@@ -1472,6 +1472,23 @@ grep -q 'deploy-engine-off exists' /tmp/out.log || fail "the switch-off was not 
 rm -f /etc/vps-scaffold/deploy-engine-off
 ok "an engine that does not run, or is switched off, leaves the deploy to the shell path"
 
+# 26a. --accept-data-changes and --no-snapshot reach the engine as they were
+#      given. Without the engine nothing is deployed, because the shell path
+#      compares and copies no data.
+for option in --accept-data-changes --no-snapshot; do
+  : >/tmp/engine.log; : >/tmp/docker.log
+  accept="$option=$(printf 'a%.0s' {1..40})"
+  [[ $option != --no-snapshot ]] || accept+=":files,my-notes_2"
+  run "$accept" >/tmp/out.log 2>&1 || fail "$option was not handed over: $(cat /tmp/out.log)"
+  grep -qx -- "vps-deployd deploy $accept" /tmp/engine.log || fail "the engine was not given $option: $(cat /tmp/engine.log)"
+  touch /etc/vps-scaffold/deploy-engine-off; : >/tmp/engine.log
+  rc=0; run "$accept" >/tmp/out.log 2>&1 || rc=$?
+  [[ $rc -eq 2 ]] || fail "the shell path took $option, which it cannot honour (rc=$rc): $(cat /tmp/out.log)"
+  if grep -q 'docker compose up' /tmp/docker.log; then fail "the shell path deployed with $option"; fi
+  rm -f /etc/vps-scaffold/deploy-engine-off
+done
+ok "--accept-data-changes and --no-snapshot go to the engine, and nothing is deployed without it"
+
 # 27. The shell path reconciles a deploy the engine left unfinished, stops
 #     when that fails, and goes on with a warning when the engine is off.
 render_wrapper true shell

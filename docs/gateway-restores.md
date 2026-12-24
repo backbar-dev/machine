@@ -96,6 +96,12 @@ setting names the whole volume or reaches the guard through a link, and
 `log_export_extra_paths` in the server's inventory, with the four default
 entries kept.
 
+## Going back after an update
+
+A person's deploy that changes the form of the gateway's data keeps a snapshot
+of both volumes first. docs/deploy-engine.md, section 7, "Updates that change
+data", gives the steps to go back to it.
+
 ## Restoring on the same host
 
 `sudo /opt/backup/restore.sh --service auth` handles the gateway by itself.

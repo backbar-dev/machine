@@ -43,6 +43,7 @@ func TestCrashHelper(t *testing.T) {
 			select {} // never returns
 		}
 	}}
+	withData(e, h, dir)
 	e.Run(engine.Options{Action: "deploy"})
 	os.Exit(0)
 }

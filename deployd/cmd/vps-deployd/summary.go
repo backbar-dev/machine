@@ -14,6 +14,10 @@ import (
 	"github.com/backbar-dev/machine/deployd/internal/journal"
 )
 
+// summarySchema is the version of the summary's own fields. It changes only
+// when they do, whatever the version of the journal record they come from.
+const summarySchema = 1
+
 type journalSummary struct {
 	Schema       int           `json:"schema"`
 	Updated      time.Time     `json:"updated"`
@@ -37,7 +41,7 @@ func statusSummary(dir string, out, errOut io.Writer) int {
 		err = enc.Encode(struct{}{})
 	} else {
 		summary := journalSummary{
-			Schema: r.Schema, Updated: r.Updated, Action: r.Action, State: r.State,
+			Schema: summarySchema, Updated: r.Updated, Action: r.Action, State: r.State,
 			NewHead: r.NewHead, HeldServices: r.HeldServices,
 			HeldApps: r.HeldApps, PrecheckHeld: r.PrecheckHeld,
 		}

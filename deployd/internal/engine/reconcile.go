@@ -30,7 +30,7 @@ func (e *Engine) Reconcile() int {
 		e.logf("cannot read the deploy journal: %v. Nothing has changed; a person must look at /var/lib/vps-deploy/journal.", err)
 		return ExitAttention
 	}
-	if rec != nil && (rec.Schema != journal.SchemaVersion || !rec.State.Known()) {
+	if rec != nil && (!journal.KnownSchema(rec.Schema) || !rec.State.Known()) {
 		e.logf("the unfinished record %s has schema %d and state %q, which this engine does not know (perhaps a newer engine wrote it). Nothing has changed; a person must look at /var/lib/vps-deploy/journal.", rec.ID, rec.Schema, rec.State)
 		return ExitAttention
 	}
@@ -38,7 +38,7 @@ func (e *Engine) Reconcile() int {
 	if rec != nil {
 		e.rec = rec
 		e.plan = nil
-		e.logf("deploy %s did not finish: it stopped at %s. Reconciling before anything else.", rec.ID, rec.State)
+		e.logf("deploy %s did not finish: it stopped at %s. Reconciling before anything else.", rec.ID, stoppedAt(rec))
 	}
 	live, _ := e.W.Releases.LiveDir()
 	if rec != nil {
@@ -50,6 +50,11 @@ func (e *Engine) Reconcile() int {
 		default:
 			found = append(found, fmt.Sprintf("%s points at %s", e.C.Link, liveName(live)))
 		}
+	}
+	err = e.reconcileSafe(rec, &found)
+	e.tellDown("This was found while an interrupted deploy was put in order.")
+	if err != nil {
+		return e.attention(rec, found, err.Error())
 	}
 	dials, err := e.W.Router.Dials()
 	if err != nil {
@@ -179,7 +184,8 @@ func (e *Engine) Reconcile() int {
 		}
 	}
 	summary := strings.Join(found, "; ")
-	rec.Outcome = "interrupted at " + string(rec.State) + ": " + summary
+	at := stoppedAt(rec)
+	rec.Outcome = "interrupted at " + string(at) + ": " + summary
 	if err := e.J.Transition(rec, journal.Interrupted, summary); err != nil {
 		e.logf("cannot close the unfinished record: %v", err)
 		return ExitAttention
@@ -195,10 +201,21 @@ func (e *Engine) Reconcile() int {
 	}
 	e.logf("reconciled %s: %s. The deploy that follows brings the containers to the release %s points at.", rec.ID, summary, e.C.Link)
 	e.W.Host.Notify("Deploy interrupted and reconciled",
-		fmt.Sprintf("Deploy %s stopped at %s without finishing. The next run found that %s. It then deploys as usual.", rec.ID, rec.State, summary),
+		fmt.Sprintf("Deploy %s stopped at %s without finishing. The next run found that %s. It then deploys as usual.", rec.ID, at, summary),
 		"default", "warning")
 	e.rec = nil
 	return ExitOK
+}
+
+// stoppedAt is the last step that a run reached. A run that needed a person's
+// attention had reached one before that.
+func stoppedAt(rec *journal.Record) journal.State {
+	for i := len(rec.History) - 1; i >= 0 && rec.State.Index() < 0; i-- {
+		if s := journal.State(rec.History[i].Name); s.Index() >= 0 {
+			return s
+		}
+	}
+	return rec.State
 }
 
 // rolledBack reports whether an automatic rollback had switched the link back.
@@ -238,7 +255,7 @@ func (e *Engine) attention(rec *journal.Record, found []string, why string) int 
 			_ = e.J.Save(rec)
 		}
 	}
-	e.W.Host.Notify("Deploy needs attention", msg, "high", "warning")
+	e.tell("Deploy needs attention", msg)
 	return ExitAttention
 }
 

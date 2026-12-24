@@ -244,7 +244,7 @@ func (r *rig) says(want string) {
 // A commit held for its migration is named as such, when it is skipped and when
 // the live release is repaired in its place.
 func TestTheLogNamesAMigrationHold(t *testing.T) {
-	const why = "is held until a person applies it, because it declares an incompatible migration"
+	const why = "is held until a person applies it, because nothing shows that its update is safe for the data"
 	r := migrationRig(t)
 	r.held(B)
 	r.deployTip(B, engine.ExitHeld)
@@ -255,19 +255,21 @@ func TestTheLogNamesAMigrationHold(t *testing.T) {
 	r.says(why + ". The live release")
 }
 
-// migrationRig: api's image is old in A and new in the others, and it declares
-// an incompatible migration.
+// migrationRig: api's image is old in A and new in the others, it keeps data,
+// and nothing shows what the update does to that.
 func migrationRig(t *testing.T) *rig {
 	r := mountRig(t, map[string]string{A: "one", B: "one", C: "one", D: "one"})
 	for _, c := range []string{A, B, C, D} {
 		x := r.h.S.Releases[fake.Dir(c)]
 		api := x.Services["api"]
-		api.Labels = map[string]string{"vps-scaffold.deploy.migration": "incompatible"}
+		api.Volumes = map[string]string{"/data": "api_data"}
 		if c != A {
 			api.Image = "api@sha256:02"
 		}
 		x.Services["api"] = api
 	}
+	r.h.S.Containers["deploy-api-1"].Volumes = map[string]string{"/data": "deploy_api_data"}
+	r.hasVolume("deploy_api_data")
 	r.h.Save()
 	return r
 }
@@ -276,7 +278,7 @@ func (r *rig) held(commit string) {
 	r.t.Helper()
 	live := r.h.S.Link
 	r.deployTip(commit, engine.ExitHeld)
-	if r.h.S.Hold != commit || r.h.S.Link != live || !r.hasNotification("api declares an incompatible migration") {
+	if r.h.S.Hold != commit || r.h.S.Link != live || !r.hasNotification("the update of api waits for you") {
 		r.t.Fatalf("held %q, live %s, alerts %v\n%s", r.h.S.Hold, r.h.S.Link, r.titles(), r.out)
 	}
 }

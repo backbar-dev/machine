@@ -9,6 +9,7 @@
 //	vps-deployd reconcile   reconcile an unfinished deploy, and stop
 //	vps-deployd status      print the current or last journal record
 //	vps-deployd status --summary   print a summary of the last journal record
+//	vps-deployd expire-snapshots   delete the data snapshots kept for their time
 //	vps-deployd version
 //
 // Exit codes, as the shell wrapper's (docs/deploy-engine.md, "How a deploy
@@ -25,13 +26,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/engine"
 	"github.com/backbar-dev/machine/deployd/internal/journal"
+	"github.com/backbar-dev/machine/deployd/internal/snapshot"
 	"github.com/backbar-dev/machine/deployd/internal/system"
 )
 
@@ -42,10 +47,26 @@ const (
 	journalDir = "/var/lib/vps-deploy/journal"
 	lockFile   = "/run/vps-deploy.lock"
 	releaseEnv = "/etc/vps-scaffold/release.env"
+	ledgerDir  = "/var/lib/vps-deploy/appdata"
+	outputDir  = "/var/lib/vps-deploy/private-check"
+	backupEnv  = "/etc/restic/config.env"
 )
 
+var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// withoutRe is a commit, and the services that may go without a snapshot.
+var withoutRe = regexp.MustCompile(`^[0-9a-f]{40}:[a-zA-Z0-9][a-zA-Z0-9_.-]*(,[a-zA-Z0-9][a-zA-Z0-9_.-]*)*$`)
+
+func without(word string) (commit string, services []string) {
+	if !withoutRe.MatchString(word) {
+		return "", nil
+	}
+	commit, names, _ := strings.Cut(word, ":")
+	return commit, strings.Split(names, ",")
+}
+
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] | plan | reconcile | status [--summary] | version")
+	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] [--no-snapshot=COMMIT:SERVICE[,SERVICE]...] | plan | reconcile | status [--summary] | expire-snapshots | version")
 	return engine.ExitUsage
 }
 
@@ -86,8 +107,26 @@ func run(args []string) int {
 		case "--allow-rewind":
 			o.AllowRewind = true
 		default:
-			return usage()
+			name, c, _ := strings.Cut(a, "=")
+			if name == "--no-snapshot" {
+				if o.NoSnapshot, o.NoSnapshotOf = without(c); o.NoSnapshot == "" {
+					return usage()
+				}
+				continue
+			}
+			if !commitRe.MatchString(c) {
+				return usage()
+			}
+			switch name {
+			case "--accept-data-changes":
+				o.AcceptData = c
+			default:
+				return usage()
+			}
 		}
+	}
+	if (o.AcceptData != "" || o.NoSnapshot != "") && o.Action != "deploy" {
+		return usage() // a person decides, on a deploy of their own
 	}
 	if cmd != "deploy" && len(args) > 0 {
 		return usage()
@@ -110,7 +149,7 @@ func run(args []string) int {
 		return status(j)
 	}
 	switch cmd {
-	case "deploy", "plan", "reconcile":
+	case "deploy", "plan", "reconcile", "expire-snapshots":
 	default:
 		return usage()
 	}
@@ -142,8 +181,21 @@ func run(args []string) int {
 			ScaffoldBin: "/usr/local/lib/vps-scaffold/bin"},
 		Gates: &system.Gates{R: project, PrecheckBin: "/usr/local/sbin/vps-deploy-precheck", StackGateBin: "/usr/local/sbin/vps-deploy-stack-gate"},
 	}
-	e := &engine.Engine{W: w, J: j, C: c}
+	e := &engine.Engine{W: w, J: j, C: c, Ledgers: &appdata.Ledgers{Dir: ledgerDir}}
+	root, err := stack.DockerRoot()
+	if err != nil || !strings.HasPrefix(root, "/") {
+		fmt.Fprintf(os.Stderr, "vps-deployd: Docker's data folder could not be read: %v. Nothing has changed.\n", err)
+		return engine.ExitFailed
+	}
+	if e.Snapshots, err = snapshot.Open(filepath.Join(root, "backbar-snapshots")); err != nil {
+		fmt.Fprintf(os.Stderr, "vps-deployd: the snapshot folder could not be opened: %v. Nothing has changed.\n", err)
+		return engine.ExitFailed
+	}
+	e.W.Data = &system.Data{Stack: stack, Lock: "/run/vps-backup.lock", Outputs: outputDir}
 	switch cmd {
+	case "expire-snapshots":
+		e.ExpireSnapshots()
+		return 0
 	case "reconcile":
 		// Reconcile acts on Caddy and containers, so it takes the same lock
 		// rule as a deploy.
@@ -194,6 +246,9 @@ func flock(f *os.File, wait time.Duration) bool {
 // config reads the deploy settings from release.env as data.
 func config(out *os.File) engine.Config {
 	c := engine.DefaultConfig(out)
+	if d := backupAge(backupEnv); d > 0 && d < c.SnapshotAge {
+		c.SnapshotAge = d
+	}
 	f, err := os.Open(releaseEnv)
 	if err != nil {
 		return c
@@ -223,9 +278,39 @@ func config(out *os.File) engine.Config {
 			if nerr == nil {
 				c.MemoryReserve = int64(n) << 20
 			}
+		case "DEPLOY_PRIVATE_CHECK_SEC":
+			if nerr == nil && n > 0 {
+				c.CheckTimeout = time.Duration(n) * time.Second
+			}
 		}
 	}
 	return c
+}
+
+// backupAge is the longest this server keeps a backup, or 0 when it is not
+// known. A snapshot is personal data as a backup is, and is kept no longer.
+func backupAge(path string) time.Duration {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	days, found := 0, false
+	for _, l := range strings.Split(string(b), "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		unit := map[string]int{"KEEP_DAILY": 1, "KEEP_WEEKLY": 7, "KEEP_MONTHLY": 31}[k]
+		n, err := strconv.Atoi(strings.Trim(v, `"' `))
+		if unit == 0 || err != nil {
+			continue
+		}
+		found = true
+		if n*unit > days {
+			days = n * unit
+		}
+	}
+	if !found || days < 1 {
+		return 0
+	}
+	return time.Duration(days) * 24 * time.Hour
 }
 
 func status(j *journal.Store) int {

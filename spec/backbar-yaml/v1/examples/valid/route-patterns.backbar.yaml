@@ -1,7 +1,7 @@
 # check: file
 # The pattern forms of A3: /, an address, and a folder ending in /**. Also
-# every method of an app built for Backbar, the reserved who: platform, and
-# deploy.migration: none. A role /report sits beside a role /report.json, and
+# every method of an app built for Backbar and the reserved who: platform.
+# A role /report sits beside a role /report.json, and
 # /calendar/team.ics beside /calendar/team; each pair shares one stem (A3),
 # so each pair has the same who.
 backbar: 1
@@ -26,4 +26,3 @@ routes:
   - { path: /archive/**, methods: [GET], who: editor, download: true }
   - { path: /.well-known/security.txt, methods: [GET], who: user }
   - { path: /internal/**, methods: [POST], who: platform }
-deploy: { migration: none }

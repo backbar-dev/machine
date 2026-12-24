@@ -183,6 +183,7 @@ notify_job_result_units:
   - apt-daily-upgrade.service
   - docker-prune.service
   - vps-disk-watch.service
+  - vps-data-snapshot-expiry.service
   - vps-disk-reclaim.service
   - vps-sqlite-watch.service
   - vps-image-age.service

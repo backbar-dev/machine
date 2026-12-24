@@ -75,7 +75,6 @@ The keys below are required unless they are marked optional. A key with a defaul
 | `resources.pids` | Optional; a process limit (A2.6), default from the server, 128 | The most processes the web service may run. Live apps use from 32 to 512. No grant is needed, because the limit protects the server and not the information. <!-- CV-433 --> | Docker | |
 | `login` | Optional, for a third-party product only; `own` | The product has its own sign-in as well (A4) | Nothing | S |
 | `websocket`, `max_body` | Optional, at the top level, for a third-party product only | One value for the whole site (A4) | The proxy | E |
-| `deploy.migration` | Optional; `none`, `compatible` or `incompatible`, default `incompatible` | Whether the previous release still reads this release's data | The deploy's decision to roll back | S |
 | `circuit` | Optional; an object | Records and libraries, for a verified app. Circuit's own published schema defines the contents. The platform reads them only when the image carries Circuit's attestation, and otherwise ignores them. | Circuit | E, when verified |
 
 **`$` in the file.** Every `$` in `backbar.yaml` is literal, apart from an exact `${NAME}` in `run.environment` or a service's `environment` that names one of the copy's declared settings, or `${BACKBAR_PROXY_ADDRESS}`. Machine substitutes each `${NAME}` itself, from the copy's own settings, writes `${BACKBAR_PROXY_ADDRESS}` as the copy's literal proxy IP address and never from `.env`, and writes every other `$` into the compose file as `$$`, so Compose resolves nothing from the deploy's environment. A shell's `$PORT` in a `CMD-SHELL` health command therefore reaches the shell unchanged (tested against Compose). Machine writes every `$` in a substituted value as `$$` too, so a value is never read again: an administrator's `k9$Qx27` arrives intact, and a default of `${CMS_AUTH_GATEWAY_SECRET}` arrives as that literal text (tested against Compose).
@@ -121,7 +120,6 @@ For an image that is not on the list, the platform cannot tell whether a databas
 | `routes[].methods` | A list of `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`; or, for a third-party product only, the list `[any]`, which holds nothing else |
 | `outbound` and `login` in their text forms | `any` and `own` respectively, for a third-party product only |
 | `browser.hosts[].use` | `script`, `style`, `image`, `font`, `media`, `connect`, `frame`, `form` |
-| `deploy.migration` | `none`, `compatible`, `incompatible` |
 | The decisions file's `deploy.strategy` | `recreate`, `blue-green` |
 | The decisions file's `deploy.tiers` | `data`, for a service only |
 | A webhook grant's `check` | `app` (required) |
@@ -167,7 +165,6 @@ settings:
   - { name: MAIL_WEBHOOK_KEY, secret: true, required: true, purpose: "checks the sender of delivery receipts" }
   - { name: REPORT_FOOTER, secret: false, required: false, default: "Printed by the equipment store" }
 resources: { memory: 512m }
-deploy: { migration: compatible }
 ```
 
 ### A2.5 The browser policy when `browser` is absent
@@ -498,7 +495,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 - A port on the server's loopback address for one named copy.
 - A container's `relax` and `capabilities`, and a `data` folder with `backup: none`, a Redis used only as a cache included (A2.2, A5).
 
-**What needs no grant.** Role routes for people, storage, settings, `services` within the memory default, and `deploy.migration`. The report shows each role route, each folder and each container with its memory ceiling. The report has no line for a setting or for `deploy.migration`, and none for a route's `max_body`, `websocket` or `download`, even where a grant allows a larger body (A11).
+**What needs no grant.** Role routes for people, storage, settings, and `services` within the memory default. The report shows each role route, each folder and each container with its memory ceiling. The report has no line for a setting, and none for a route's `max_body`, `websocket` or `download`, even where a grant allows a larger body (A11).
 
 **Checks on the two files.**
 - Each grant names the methods or readers it allows, so that widening a public `GET` to a `POST` needs a new line.
@@ -510,7 +507,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 
 **Health information in an app that is not verified.** It needs `data: { class: health, why }` for that copy. The report shows it first, as "Holds health information without record-level checks", with the reason. A verified app needs the same grant, and its report line is an ordinary one.
 
-**Who owns `deploy`.** The server owner chooses the deployment strategy in `backbar-decisions.yaml`. Machine places the web service and ordinary workers in `vps-noswap.slice`. The web service always stays out of swap (`web_no_swap`). The owner can place a named service such as a database in `vps-data.slice` with `deploy: { tiers: { db: data } }`. The schema refuses `app` as a service name. The check of the two files refuses any name that `backbar.yaml` does not declare (`SLICES` in `scripts/server/render-backbar-compose.py` and `ansible/roles/docker`). <!-- CV-436 --> The author declares only `migration` in the `deploy` block of `backbar.yaml`.
+**Who owns `deploy`.** The server owner chooses the deployment strategy in `backbar-decisions.yaml`. Machine places the web service and ordinary workers in `vps-noswap.slice`. The web service always stays out of swap (`web_no_swap`). The owner can place a named service such as a database in `vps-data.slice` with `deploy: { tiers: { db: data } }`. The schema refuses `app` as a service name. The check of the two files refuses any name that `backbar.yaml` does not declare (`SLICES` in `scripts/server/render-backbar-compose.py` and `ansible/roles/docker`). <!-- CV-436 --> `backbar.yaml` has no `deploy` block, because the server judges from the images and the data whether an update is safe. A reader refuses `deploy.migration`, whatever its value, with "Remove deploy.migration from backbar.yaml and delete deploy if it is empty."
 
 **What makes an app verified.** An image is verified when all of the following hold for its digest. Otherwise it is treated as connected.
 - `gh attestation verify` on the image's digest succeeds with `--signer-workflow backbar-dev/circuit/.github/workflows/app-ci.yml` and `--predicate-type https://backbar.run/attestation/declaration/v1`;

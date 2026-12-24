@@ -57,7 +57,6 @@ writable:
 memory: 256m
 pids: 128
 data_class: none
-migration: incompatible
 guard:
   site: user
   paths:
@@ -101,7 +100,6 @@ file uses no YAML anchors, aliases or tags.
 | `memory`, `pids` | The memory ceiling (such as `256m` or `1g`) and the process limit. |
 | `tier` | Optional. `noswap` (the default, for an app a person waits on), `batch` or `data`; docs/04 "Memory tiers" describes each. |
 | `data_class` | `none`, `personal` or `health`: the most sensitive information the app will hold on this server. |
-| `migration` | Whether the previous image can still read the data after an upgrade: `none` (the app keeps no data, or never changes its form), `compatible` or `incompatible`. It becomes the label `vps-scaffold.deploy.migration`, which decides whether a failed deploy may go back by itself (docs/04). Say `incompatible` unless the app's release notes promise otherwise. |
 | `guard` | Who may reach the site, below. |
 | `roles` | Who should hold each role the guard names, below. |
 | `outbound` | The outside hosts the app sends to, below. |
@@ -166,7 +164,7 @@ to be enforced (docs/04 "Outbound access").
 `apps/<app>/docker-compose.yml` holds the web service with the whole CIS §5
 block: the `user`, `cap_drop: [ALL]`, `no-new-privileges`, a read-only root
 with a tmpfs or named volume for each writable path, the memory tier, the
-memory and process limits, the health check and the migration label. It
+memory and process limits and the health check. It
 publishes no port. When the app has a named volume, a one-shot
 `<app>--init` service runs first: a pinned busybox with no network and only
 the `CHOWN` and `DAC_OVERRIDE` capabilities, which gives each volume to the

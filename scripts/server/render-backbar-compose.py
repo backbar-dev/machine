@@ -453,9 +453,9 @@ def render(lib, root, copy, d, x):
     if "command" in health:
         y += health_lines(health["command"], health)
     y += ["    labels:",
-          "      # Whether the previous image reads what this one writes, which decides",
-          "      # whether a failed deploy may go back by itself (docs/04).",
-          f'      vps-scaffold.deploy.migration: "{d.get("deploy", {}).get("migration", "incompatible")}"']
+          "      # For the shell deploy engine only: it waits for a person when this image",
+          "      # changes. The Go engine judges from the images and the data (docs/04).",
+          '      vps-scaffold.deploy.migration: "incompatible"']
     y += relax_label(web_relax, web_caps)
     if "command" not in health:
         y.append(f'      vps-scaffold.deploy.answers: "{health.get("path", "/")}"')

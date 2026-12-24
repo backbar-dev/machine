@@ -11,10 +11,11 @@ import (
 )
 
 // The local probes fail (sites do not answer as declared), and the rollback is
-// blocked because api's image change is undeclared: the deploy stays live and
+// blocked because the commit changes an app deploy hook: the deploy stays live and
 // broken. This is not "a non-local check failed".
 func TestReviewLocalFailureNoRollbackExitCode(t *testing.T) {
 	r := newRig(t)
+	r.h.S.Releases[fake.Dir(B)].Files["apps/api/deploy.sh"] = "#!/bin/sh\n"
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
 	code := r.run("auto")

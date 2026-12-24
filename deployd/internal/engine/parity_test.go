@@ -25,14 +25,14 @@ import (
 // titles lists the notifications sent, in order.
 func (r *rig) titles() []string { return append([]string(nil), r.h.S.Notifications...) }
 
-// Parity 2: --auto refuses an image change to a service that declares an
-// incompatible migration (SH:467-484; TSH:761-787, scenario 17h): exit 3, the commit held,
-// one alert "Deploy needs you: S declares an incompatible migration", and
+// Parity 2: --auto refuses an image change that nothing shows to be safe, as
+// the shell refuses one declared incompatible (SH:467-484; TSH:761-787,
+// scenario 17h): exit 3, the commit held, one alert, and
 // nothing else changed. A person's sudo vps-deploy then applies it and clears
 // the hold.
-func TestParityAutoRefusesIncompatibleMigration(t *testing.T) {
+func TestParityAutoRefusesAnUnknownImageChange(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "incompatible")
+	keepsData(r, "api")
 	r.h.Save()
 	before := len(r.h.S.Log)
 	if code := r.run("auto"); code != engine.ExitHeld {
@@ -50,7 +50,7 @@ func TestParityAutoRefusesIncompatibleMigration(t *testing.T) {
 			t.Fatalf("the refusal changed the host: %v", s.Log[before:])
 		}
 	}
-	if got := strings.Join(r.titles(), "|"); got != "Deploy needs you: api declares an incompatible migration" {
+	if got := strings.Join(r.titles(), "|"); got != "Deploy needs you: the update of api waits for you" {
 		t.Fatalf("alerts %q", got)
 	}
 	if rec := r.last(); rec.State != journal.Skipped || rec.ExitCode != engine.ExitHeld {
@@ -71,23 +71,22 @@ func TestParityAutoRefusesIncompatibleMigration(t *testing.T) {
 
 // The refusal reads only image changes (SH:366: a service whose image is the
 // same, or that the live release does not have, is not counted), and only
-// incompatible declarations.
-func TestParityAutoAppliesWhatIsNotAnIncompatibleImageChange(t *testing.T) {
+// those of services that keep data.
+func TestParityAutoAppliesWhatCannotHarmData(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		set  func(r *rig)
 	}{
-		{"declared none", func(r *rig) { setMigration(r, "api", "none") }},
-		{"undeclared", func(r *rig) { setMigration(r, "api", "") }},
-		{"incompatible but the image is the same", func(r *rig) {
-			setMigration(r, "api", "incompatible")
+		{"it keeps nothing", func(*rig) {}},
+		{"the image is the same", func(r *rig) {
+			keepsData(r, "api")
 			b := r.h.S.Releases[fake.Dir(B)].Services["api"]
 			b.Image = "api@sha256:01"
 			r.h.S.Releases[fake.Dir(B)].Services["api"] = b
 		}},
-		{"incompatible on a service the live release lacks", func(r *rig) {
+		{"a service the live release lacks", func(r *rig) {
 			b := r.h.S.Releases[fake.Dir(B)]
-			b.Services["jobs"] = fake.Svc{Image: "jobs@sha256:01", Labels: map[string]string{"vps-scaffold.deploy.migration": "incompatible"}}
+			b.Services["jobs"] = fake.Svc{Image: "jobs@sha256:01", Volumes: map[string]string{"/data": "jobs_data"}}
 			r.h.AddRelease(b)
 		}},
 	} {
@@ -126,14 +125,13 @@ func (r *rig) logHas(prefix string) bool {
 
 // Parity 1: a compose up --wait that fails (the health wait) is rolled back by
 // the same rule as failed probes (SH:1253-1262, D15 "Automatic rollback";
-// TSH:616-639, scenario 17a): with every changed image declared none, the link returns to
+// TSH:616-639, scenario 17a): when no changed image keeps data, the link returns to
 // the previous release, the commit is held, last-deployed names the previous
 // commit, one alert "Deploy did not become healthy: rolled back to C" lists
 // the containers that are not running, and the run exits 7. The shell exits
 // before its prunes (SH:1261 comes before SH:1313), and so does the engine.
 func TestParityHealthWaitFailureRollsBack(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "none")
 	r.h.S.Fail["up:api@"+fake.Dir(B)] = true
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitRolledBack {
@@ -171,64 +169,67 @@ func TestParityHealthWaitFailureRollsBack(t *testing.T) {
 	}
 }
 
-// A Caddy update that never becomes healthy goes back, by the declarations that
-// docker/caddy.base.yml carries. Both Caddy services change image, so a missing
-// declaration on either one would leave the broken Caddy live. Caddy is a
-// shared service, which may declare its migration and nothing else.
-func TestParityBrokenCaddyUpdateRollsBack(t *testing.T) {
-	base, err := os.ReadFile("../../../docker/caddy.base.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	declared := map[string]string{}
-	service := ""
-	for _, line := range strings.Split(string(base), "\n") {
-		if strings.HasPrefix(line, "  caddy") && strings.HasSuffix(line, ":") {
-			service = strings.TrimSuffix(strings.TrimSpace(line), ":")
-		}
-		if _, v, ok := strings.Cut(line, `- "vps-scaffold.deploy.migration=`); ok {
-			declared[service] = strings.TrimSuffix(v, `"`)
-		}
-	}
-	for _, undeclared := range []string{"", "caddy-init", "caddy"} {
+// A Caddy update that never becomes healthy goes back, because Machine's tests
+// cover going from one shipped Caddy to the next and back. Any other Caddy, or
+// a changed one, waits for a person. The one-shot service that sets its
+// volumes' owner is passed over in the same way, only as Machine ships it.
+func TestCaddyGoesBackOnlyWhereMachineTestedIt(t *testing.T) {
+	for name, set := range map[string]func(a, b *fake.Release){
+		"": func(_, _ *fake.Release) {},
+		"another image": func(_, b *fake.Release) {
+			b.BaseCaddy = &fake.Svc{Image: "caddy@sha256:09", Volumes: b.Services["caddy"].Volumes}
+		},
+		"another image before": func(a, _ *fake.Release) { a.BaseCaddy = &fake.Svc{Image: "caddy@sha256:09"} },
+		"another command": func(_, b *fake.Release) {
+			c := b.Services["caddy"]
+			b.BaseCaddy = &fake.Svc{Image: c.Image, Volumes: c.Volumes, Command: []string{"run"}}
+		},
+		"another volume": func(_, b *fake.Release) { b.BaseCaddy = &fake.Svc{Image: b.Services["caddy"].Image} },
+		"a label that claims so": func(_, b *fake.Release) {
+			c := b.Services["caddy"]
+			b.BaseCaddy = &fake.Svc{Image: "caddy@sha256:09", Volumes: c.Volumes}
+			c.Labels = map[string]string{"vps-scaffold.deploy.migration": "compatible"}
+			b.Services["caddy"] = c
+		},
+		"another init": func(_, b *fake.Release) {
+			i := b.Services["caddy-init"]
+			b.BaseInit = &fake.Svc{Image: i.Image, Volumes: i.Volumes, Command: []string{"chown"}}
+		},
+	} {
 		r := newRig(t)
-		setMigration(r, "api", "none")
+		vols := map[string]string{"/data": "caddy_data"}
 		for i, d := range []string{fake.Dir(A), fake.Dir(B)} {
-			for _, name := range []string{"caddy", "caddy-init"} {
-				labels := map[string]string{}
-				if name != undeclared {
-					labels["vps-scaffold.deploy.migration"] = declared[name]
-				}
-				r.h.S.Releases[d].Services[name] = fake.Svc{Image: fmt.Sprintf("caddy@sha256:0%d", i+1), Labels: labels}
-			}
+			image := fmt.Sprintf("caddy@sha256:0%d", i+1)
+			r.h.S.Releases[d].Services["caddy"] = fake.Svc{Image: image, Volumes: vols, Awaits: []string{"caddy-init"}}
+			r.h.S.Releases[d].Services["caddy-init"] = fake.Svc{Image: image, Volumes: vols}
+			r.h.S.ImageIDs[image] = "sha256:caddy" + image[len(image)-1:]
 		}
+		live := map[string]string{"/data": "deploy_caddy_data"}
+		r.h.S.Containers["deploy-caddy-1"] = &fake.Ctr{Name: "deploy-caddy-1", Service: "caddy", Image: "caddy@sha256:01", Running: true, Ready: true, Volumes: live}
+		r.h.S.Containers["deploy-caddy-init-1"] = &fake.Ctr{Name: "deploy-caddy-init-1", Service: "caddy-init", Image: "caddy@sha256:01", Volumes: live}
+		set(r.h.S.Releases[fake.Dir(A)], r.h.S.Releases[fake.Dir(B)])
 		r.h.S.Fail["up:caddy@"+fake.Dir(B)] = true
 		r.h.Save()
-		code := r.run("deploy")
+		code := r.run("auto")
 		s := r.h.S
-		if undeclared == "" {
-			if code != engine.ExitRolledBack || s.Link != fake.Dir(A) || s.Hold != B {
-				t.Fatalf("exit %d link %s hold %s\n%s", code, s.Link, s.Hold, r.out)
-			}
-			if got := s.Containers["deploy-caddy-1"].Image; got != "caddy@sha256:01" {
-				t.Fatalf("the previous Caddy was not brought back: %s", got)
-			}
-			continue
+		want := engine.ExitHeld
+		if name == "" {
+			want = engine.ExitRolledBack
 		}
-		if code != engine.ExitLiveNotRolledBack || s.Link != fake.Dir(B) || !strings.Contains(r.last().Outcome, undeclared) {
-			t.Fatalf("%s undeclared: exit %d link %s outcome %s", undeclared, code, s.Link, r.last().Outcome)
+		if code != want || s.Link != fake.Dir(A) || s.Hold != B || s.Containers["deploy-caddy-1"].Image != "caddy@sha256:01" {
+			t.Fatalf("%q: exit %d link %s hold %s\n%s", name, code, s.Link, s.Hold, r.out)
 		}
 	}
 }
 
 // Parity 1, the other half (TSH:641-655, scenario 17b): the health wait fails after an
-// image change whose service declares nothing. No rollback, the commit is
+// image change that nothing shows to be safe for its data. No rollback, the commit is
 // held, the one alert "Deploy did not become healthy and was not rolled back"
 // gives the reason, nothing is recorded as deployed, and the run exits 8
 // (already announced, SH:1260; auto-deploy reads 8 as handled).
 func TestParityHealthWaitFailureNotRolledBack(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "")
+	keepsData(r, "api")
 	r.h.S.Fail["up:api@"+fake.Dir(B)] = true
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
@@ -242,7 +243,7 @@ func TestParityHealthWaitFailureNotRolledBack(t *testing.T) {
 	if got := strings.Join(r.titles(), "|"); got != want {
 		t.Fatalf("alerts %q, want %q", got, want)
 	}
-	if !strings.Contains(r.body(want), "does not declare whether its data stays readable") {
+	if !strings.Contains(r.body(want), "nothing shows that the previous version of api can read the data") {
 		t.Fatalf("the alert does not give the reason:\n%s", r.body(want))
 	}
 	if r.logHas("prune images") {
@@ -258,7 +259,6 @@ func TestParityHealthWaitFailureNotRolledBack(t *testing.T) {
 // are recreated, while a held service is left alone.
 func TestParityRollbackBringUp(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "none")
 	a, b := r.h.S.Releases[fake.Dir(A)], r.h.S.Releases[fake.Dir(B)]
 	// web is the same in both releases, so only the network change (its
 	// network differs from A's definition once B is live) and its mounted
@@ -313,7 +313,6 @@ func TestParityRollbackBringUp(t *testing.T) {
 // bring-up that failed (SH:966-969 return 1, so SH:1170-1176).
 func TestParityRollbackPrecheckCannotRun(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "none")
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
 	e := r.engine()
@@ -381,7 +380,7 @@ func TestParityExitCodesAndAlerts(t *testing.T) {
 	}
 	shell := repoFile(t, "ansible/roles/deploy-user/templates/vps-deploy.j2")
 	probes := repoFile(t, "ansible/roles/deploy-user/files/vps-deploy-probes")
-	safe := func(r *rig) { setMigration(r, "api", "none") }
+	unsure := func(r *rig) { r.h.S.Releases[fake.Dir(B)].Files["apps/api/deploy.sh"] = "#!/bin/sh\n" }
 	healthFail := func(r *rig) { r.h.S.Fail["up:api@"+fake.Dir(B)] = true }
 	probesFail := func(r *rig) { r.h.S.Fail["probes:"+fake.Dir(B)] = true }
 	for _, tc := range []struct {
@@ -409,34 +408,34 @@ func TestParityExitCodesAndAlerts(t *testing.T) {
 			setup:     func(r *rig) { r.h.S.PrecheckHeld = []string{"api"} },
 			shellText: []string{"  exit 4\n"}},
 		{name: "probes fail, rolled back", action: "deploy", code: engine.ExitRolledBack, total: 1,
-			setup:     func(r *rig) { safe(r); probesFail(r) },
+			setup:     func(r *rig) { probesFail(r) },
 			titles:    []string{"Deploy probes failed: rolled back to aaaaaaa"},
 			shellText: []string{`perform_rollback "Deploy probes failed"`, `"$1: rolled back to ${rollback_head:0:7}"`, "    exit 7\n"}},
 		{name: "probes fail, the rollback's probes fail too", action: "deploy", code: engine.ExitRolledBack, total: 1,
-			setup:  func(r *rig) { safe(r); probesFail(r); r.h.S.Fail["probes:"+fake.Dir(A)] = true },
+			setup:  func(r *rig) { probesFail(r); r.h.S.Fail["probes:"+fake.Dir(A)] = true },
 			titles: []string{"Deploy probes failed: rolled back to aaaaaaa"}},
 		{name: "probes fail, the rollback's hold fails", action: "deploy", code: engine.ExitRolledBack, total: 1,
-			setup:  func(r *rig) { safe(r); probesFail(r); r.h.S.Fail["hold"] = true },
+			setup:  func(r *rig) { probesFail(r); r.h.S.Fail["hold"] = true },
 			titles: []string{"Deploy probes failed: rolled back to aaaaaaa"}},
 		{name: "probes fail, not rolled back", action: "deploy", code: engine.ExitLiveNotRolledBack, total: 1,
-			setup:     probesFail,
+			setup:     func(r *rig) { unsure(r); probesFail(r) },
 			titles:    []string{"Deploy probes failed on 1 site(s)"},
 			shellText: []string{"  exit 8\n"}},
 		{name: "probes fail, the rollback does not start", action: "deploy", code: engine.ExitFailed, total: 2,
-			setup:     func(r *rig) { safe(r); probesFail(r) },
+			setup:     func(r *rig) { probesFail(r) },
 			crash:     func(r *rig, p string) { r.h.S.Fail["switch"] = p == "verify" || r.h.S.Fail["switch"] },
 			titles:    []string{"Deploy probes failed and the rollback did not start"},
 			shellText: []string{`"$1 and the rollback did not start"`}},
 		{name: "probes fail, the rollback does not come up", action: "deploy", code: engine.ExitFailed, total: 2,
-			setup:     func(r *rig) { safe(r); probesFail(r); r.h.S.Fail["up:api@"+fake.Dir(A)] = true },
+			setup:     func(r *rig) { probesFail(r); r.h.S.Fail["up:api@"+fake.Dir(A)] = true },
 			titles:    []string{"Deploy probes failed and the rollback did not come up"},
 			shellText: []string{`"$1 and the rollback did not come up"`}},
 		{name: "health wait fails, rolled back", action: "auto", code: engine.ExitRolledBack, total: 1,
-			setup:     func(r *rig) { safe(r); healthFail(r) },
+			setup:     func(r *rig) { healthFail(r) },
 			titles:    []string{"Deploy did not become healthy: rolled back to aaaaaaa"},
 			shellText: []string{`rollback_or_alert "Deploy did not become healthy"`}},
 		{name: "health wait fails, not rolled back", action: "auto", code: engine.ExitLiveNotRolledBack, total: 1,
-			setup:     healthFail,
+			setup:     func(r *rig) { unsure(r); healthFail(r) },
 			titles:    []string{"Deploy did not become healthy and was not rolled back"},
 			shellText: []string{`"$1 and was not rolled back"`}},
 		{name: "vps-release lock busy", action: "auto", code: engine.ExitLockTimeout, total: 0,
@@ -456,9 +455,9 @@ func TestParityExitCodesAndAlerts(t *testing.T) {
 			setup:     func(r *rig) { r.h.S.Fail["stack-missing"] = true },
 			titles:    []string{"Deploy refused: the stack gate is missing"},
 			shellText: []string{`stack_refuse "the stack gate is missing"`}},
-		{name: "unattended incompatible migration", action: "auto", code: engine.ExitHeld, total: 1,
-			setup:     func(r *rig) { setMigration(r, "api", "incompatible") },
-			titles:    []string{"Deploy needs you: api declares an incompatible migration"},
+		{name: "unattended update that nothing shows to be safe", action: "auto", code: engine.ExitHeld, total: 1,
+			setup:     func(r *rig) { keepsData(r, "api") },
+			titles:    []string{"Deploy needs you: the update of api waits for you"},
 			shellText: []string{`"Deploy needs you: $incompatible declares an incompatible migration"`}},
 		{name: "held commit", action: "auto", code: engine.ExitHeld, total: 0,
 			setup: func(r *rig) { r.h.S.Hold = B }},
@@ -512,14 +511,13 @@ func TestParityAlertBodies(t *testing.T) {
 		t.Fatalf("stack refusal body:\n%s", b)
 	}
 	r = newRig(t)
-	setMigration(r, "api", "none")
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
 	r.run("deploy")
 	b := r.body("Deploy probes failed: rolled back to aaaaaaa")
 	for _, want := range []string{
 		"After compose up reported the containers healthy, these sites did not answer as their access rules declare:\napp.example.org\n\n",
-		"bbbbbbb changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to aaaaaaa and brought it up again. The previous release aaaaaaa is live again and its probes passed.",
+		"bbbbbbb changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched /opt/deploy back to aaaaaaa and brought it up again. The previous release aaaaaaa is live again and its probes passed.",
 		"To deploy bbbbbbb again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.",
 	} {
 		if !strings.Contains(b, want) {
@@ -527,6 +525,7 @@ func TestParityAlertBodies(t *testing.T) {
 		}
 	}
 	r = newRig(t)
+	r.h.S.Releases[fake.Dir(B)].Files["apps/api/deploy.sh"] = "#!/bin/sh\n"
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
 	r.run("deploy")

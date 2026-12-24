@@ -258,7 +258,7 @@ class RegisterImage(unittest.TestCase):
             (edit(lambda h: h["roles"].__setitem__("admin", "x")), "guard names no admin"),
             (edit(lambda h: h.__setitem__("label", "Kuma {x}")), "without braces"),
             (edit(lambda h: h["guard"]["paths"][0].__setitem__("public", "a\nb")), "one line"),
-            (edit(lambda h: h.__setitem__("migration", "maybe")), "Say incompatible unless"),
+            (edit(lambda h: h.__setitem__("migration", "none")), "Remove migration from the handover file"),
             (edit(lambda h: h.__setitem__("app", "auth")), "belongs to the platform"),
             (edit(lambda h: h.pop("data_class")), "missing data_class"),
             (edit(lambda h: h.__setitem__("outbound", {"hosts": ["api.example.org"]})), "outbound.reason"),

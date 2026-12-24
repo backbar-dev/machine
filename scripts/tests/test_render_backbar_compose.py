@@ -332,7 +332,7 @@ class Render(unittest.TestCase):
         self.assertEqual(web["environment"]["PUBLIC_URL"], "https://requests-north.${DOMAIN}")
         self.assertEqual(web["environment"]["PORT"], "8080")
         self.assertIn("SIGN_OUT_URL", web["environment"])
-        self.assertEqual(web["labels"]["vps-scaffold.deploy.migration"], "compatible")
+        self.assertEqual(web["labels"]["vps-scaffold.deploy.migration"], "incompatible")
         self.assertEqual(web["cgroup_parent"], "vps-noswap.slice")
         self.assertNotIn("networks", web)
         text = (self.root / "apps" / "complete" / "docker-compose.yml").read_text()
@@ -789,13 +789,11 @@ class Render(unittest.TestCase):
             assert old_setting in text
             text = text.replace(old_setting, '  - { name: REPORT_FOOTER, secret: false, required: false, default: "Printed '
                                 + sec + ' ${CMS_AUTH_GATEWAY_SECRET:-x}" }')
-            assert "deploy: {" in text
-            text = text.replace("deploy: {", "run:\n  environment:\n"
+            text += ("\nrun:\n  environment:\n"
                                 '    BANNER: "' + sec + '"\n'
                                 '    GREETING: "${X:-' + sec + '}"\n'
                                 '    PRICE: "$$5"\n'
-                                '    DATABASE_URL: "postgres://app:${DATABASE_PASSWORD}@db/audits?k=' + sec + '"\n'
-                                "deploy: {")
+                                '    DATABASE_URL: "postgres://app:${DATABASE_PASSWORD}@db/audits?k=' + sec + '"\n')
             assert "POSTGRES_DB: audits," in text
             return text.replace("POSTGRES_DB: audits,", 'POSTGRES_DB: audits, POSTGRES_INITDB_ARGS: "--auth=' + sec + '",')
 
@@ -828,10 +826,9 @@ class Render(unittest.TestCase):
                                 "  - { name: REPORT_FOOTER, secret: false, required: false }\n"
                                 '  - { name: CANARY_ROOT, secret: false, required: false, default: "d" }\n'
                                 "  - { name: RESTIC_PASSWORD, secret: true, required: false }")
-            text = text.replace("deploy: {", "run:\n  environment:\n"
+            text += ("\nrun:\n  environment:\n"
                                 '    VIA_REF: "${RESTIC_PASSWORD}"\n'
-                                '    LITERAL: "${CANARY_ROOT}x"\n'
-                                "deploy: {")
+                                '    LITERAL: "${CANARY_ROOT}x"\n')
             return text.replace("POSTGRES_DB: audits,", 'POSTGRES_DB: audits, FROM_ROOT: "${RESTIC_PASSWORD}",')
         d = self.add("services", edit)
         r = self.run_render()
@@ -870,7 +867,7 @@ class Render(unittest.TestCase):
             old = "  - { name: REPORT_FOOTER, secret: false, required: false }"
             assert old in text
             text = text.replace(old, "  - { name: REPORT_FOOTER, secret: false, required: false, default: '" + gateway + "' }")
-            return text.replace("deploy: {", "run:\n  environment:\n    FOOTER_COPY: '${REPORT_FOOTER}'\ndeploy: {")
+            return text + "\nrun:\n  environment:\n    FOOTER_COPY: '${REPORT_FOOTER}'\n"
         d = self.add("services", edit)
         dec = d / "backbar-decisions.yaml"
         dec.write_text(re.sub(r"postgres:16-alpine@sha256:[0-9a-f]{64}", f"postgres:16-alpine@{digest}", dec.read_text()))
