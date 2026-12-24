@@ -1663,7 +1663,7 @@ prepare_files() {
     warn "[$SERVICE_NAME] The real path of $VOLUMES_DIR could not be read, so nothing has been stopped or restored."
     return 1
   fi
-  while IFS= read -r line; do excludes+=("$line"); done <<< "$why"
+  while IFS= LC_ALL=C read -r line; do excludes+=("$line"); done <<< "$why"
   info "[$SERVICE_NAME] The restore now reads the snapshot $FILES_SNAP into $RESTORE_STAGING_DIR. The apps still run."
   if ! install -d -m 0700 "$RESTORE_STAGING_DIR" \
      || ! restic restore --sparse "$FILES_SNAP" --target "$RESTORE_STAGING_DIR" "${excludes[@]}"; then

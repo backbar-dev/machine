@@ -1010,7 +1010,7 @@ guard_volumes_dirs() {  # the volumes directory as written, and its real path wh
 guard_volume_globs() {  # one restic --exclude pattern per volumes directory
   local d dirs
   dirs="$(guard_volumes_dirs)" || return 1
-  while IFS= read -r d; do printf '%s/*_guard\n' "$d"; done <<< "$dirs"
+  while IFS= LC_ALL=C read -r d; do printf '%s/*_guard\n' "$d"; done <<< "$dirs"
 }
 # in_guard_volume PATH: is PATH a guard volume or inside one? It returns 0 or
 # 1, or 2 when a link in PATH cannot be resolved.
@@ -1023,7 +1023,7 @@ for p in (sys.argv[1], os.path.realpath(sys.argv[1])):
     sys.stdout.buffer.write(os.fsencode(os.path.normpath(p)) + b"\n")
 ' "$1" 2> /dev/null)" || return 2
   while IFS= LC_ALL=C read -r cand; do
-    while IFS= read -r d; do
+    while IFS= LC_ALL=C read -r d; do
       [[ "$cand" == "$d"/* ]] || continue
       rest="${cand#"$d"/}"
       [[ "${rest%%/*}" == *_guard ]] && return 0
@@ -1208,7 +1208,7 @@ backup_service() {
 
     if [[ "$OPTIONAL" == "true" ]]; then
       local -a _opt_paths
-      IFS=: read -ra _opt_paths <<< "$BACKUP_PATHS"
+      IFS=: LC_ALL=C read -ra _opt_paths <<< "$BACKUP_PATHS"
       local _path any_exist=false
       for _path in "${_opt_paths[@]}"; do
         if [[ -e "$_path" ]]; then
@@ -1322,7 +1322,7 @@ backup_service() {
   if [[ -n "${BACKUP_PATHS:-}" ]]; then
     info "[$SERVICE_NAME] Backing up file paths..."
     local -a _paths _excludes=()
-    IFS=: read -ra _paths <<< "$BACKUP_PATHS"
+    IFS=: LC_ALL=C read -ra _paths <<< "$BACKUP_PATHS"
     # A configured path that is not on disk is a configuration fault, not a
     # partial success: restic would log "does not exist, skipping" and exit 0,
     # and the service would report success for months with that path missing
@@ -1391,12 +1391,12 @@ backup_service() {
       return 1
     fi
     _paths=("${_kept[@]}")
-    while IFS= read -r _gp; do
+    while IFS= LC_ALL=C read -r _gp; do
       [[ -n "$_gp" ]] && _excludes+=(--exclude "$_gp")
     done <<< "$_guard_globs"
     if [[ -n "${BACKUP_EXCLUDE:-}" ]]; then
       local _exc
-      while IFS= read -r -d: _exc || [[ -n "$_exc" ]]; do
+      while IFS= LC_ALL=C read -r -d: _exc || [[ -n "$_exc" ]]; do
         _excludes+=(--exclude "$_exc")
       done <<< "${BACKUP_EXCLUDE}:"
     fi

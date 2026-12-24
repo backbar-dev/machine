@@ -1742,6 +1742,59 @@ print(sum(x == b"--exclude" and y.startswith(sys.argv[2].encode()) for x, y in z
   rm -rf "$files_dir" "$tmp"
 }
 
+# Each path in a service's settings, and each guard volume's pattern, is a
+# value of its own, whatever bytes it ends with.
+test_settings_with_unusual_file_names() {
+  header "test_settings_with_unusual_file_names"
+  local files_dir tmp odd=$'\xc3' out exit_code=0 got want
+  files_dir="$(real_tmpdir oddsettings)"; tmp="$(real_tmpdir oddsettings-tmp)"
+  if ! mkdir "$files_dir/one$odd" 2>/dev/null; then
+    echo "[SKIP] unusual_settings: this file system refuses the name"
+    rm -rf "$files_dir" "$tmp"; return 0
+  fi
+  mkdir "$tmp/bin" "$files_dir/two" "$tmp/volumes$odd"
+  echo kept > "$files_dir/one$odd/kept.txt"; echo kept > "$files_dir/two/kept.txt"
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\n[[ "$1" != backup ]] || printf "%%s\\0" "$@" > %q\nexec %q "$@"\n' "$tmp/args" "$(command -v restic)" > "$tmp/bin/restic"
+  chmod +x "$tmp/bin/restic"
+  odd_run() {  # odd_run PATHS EXCLUDES OPTIONAL
+    rm -f "$tmp/args"; exit_code=0
+    printf 'SERVICE_NAME=oddsettings\nRESTIC_REPOSITORY=%q\nRESTIC_PASSWORD=odd-password\nBACKUP_PATHS=%q\nBACKUP_EXCLUDE=%q\nOPTIONAL=%s\n' \
+      "${RESTIC_REPO_DIR}/oddsettings" "$1" "$2" "$3" > "$CONFIG_DIR/services/oddsettings.env"
+    out="$(LC_ALL=C.UTF-8 PATH="$tmp/bin:$PATH" BACKUP_DOCKER_VOLUMES_DIR="$tmp/volumes$odd" run_backup --service oddsettings 2>&1)" || exit_code=$?
+  }
+  sent() {  # sent VALUE...: did each reach restic as an argument of its own?
+    python3 -c 'import os, sys
+a = open(sys.argv[1], "rb").read().split(b"\0")
+sys.exit(not all(os.fsencode(v) in a for v in sys.argv[2:]))' "$tmp/args" "$@" 2>/dev/null
+  }
+  odd_run "$files_dir/two" "$files_dir/a$odd:$files_dir/b" false
+  if sent "$files_dir/a$odd" "$files_dir/b"; then
+    pass "unusual_settings: each exclusion reaches restic"
+  else
+    fail "unusual_settings: an exclusion did not reach restic: $out"
+  fi
+  if sent "$tmp/volumes$odd/*_guard"; then
+    pass "unusual_settings: the guard volumes' pattern reaches restic"
+  else
+    fail "unusual_settings: the guard volumes' pattern did not reach restic: $(tr '\0' ' ' < "$tmp/args" 2>/dev/null)"
+  fi
+  odd_run "$files_dir/two:$files_dir/one$odd" "" false
+  if [[ "$exit_code" -eq 0 ]] && sent "$files_dir/two" "$files_dir/one$odd"; then
+    pass "unusual_settings: each path reaches restic"
+  else
+    fail "unusual_settings: a path did not reach restic (exit $exit_code): $out"
+  fi
+  odd_run "$files_dir/missing:$files_dir/one$odd" "" true
+  if [[ "$exit_code" -eq 0 ]] && sent "$files_dir/one$odd"; then
+    pass "unusual_settings: an OPTIONAL service finds the path that is there"
+  else
+    fail "unusual_settings: an OPTIONAL service missed a path that is there (exit $exit_code): $out"
+  fi
+  rm -f "$CONFIG_DIR/services/oddsettings.env"
+  rm -rf "$files_dir" "$tmp"
+}
+
 # One service's file backup, copies and upload together, has a time limit, and a
 # database that had gone when it came to be copied is sent as an alert.
 test_files_limit_and_missing_database() {
@@ -2134,6 +2187,7 @@ else
   test_sqlite_named_database_path
   test_sqlite_crafted_names
   test_every_exclusion_reaches_restic
+  test_settings_with_unusual_file_names
   test_sqlite_odd_name_alert_once_a_day
   test_files_limit_and_missing_database
   test_services_take_turns
