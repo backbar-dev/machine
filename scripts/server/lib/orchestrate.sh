@@ -761,11 +761,10 @@ sops_host_value() {
 # run (setup.sh ntfy-password) and kept in SOPS twice: as ntfy's declared
 # token (NTFY_AUTH_USERS and NTFY_AUTH_TOKENS in secrets/apps/ntfy/.env.sops,
 # the user declared because ntfy refuses a token for a CLI-made user) and as the site
-# play's notify_ntfy_token (secrets/host/vars.env.sops). apps/ntfy/deploy.sh
-# creates the admin user only when NTFY_ADMIN_PASSWORD is set. Asking for all
-# three before anything is built keeps stage 9 from needing a second site
-# play. A server without the ntfy app, or whose token is already in the
-# inventory, needs none.
+# play's notify_ntfy_token (secrets/host/vars.env.sops). Asking for all of them
+# before anything is built keeps stage 9 from needing a second site play. A
+# server without the ntfy app, or whose token is already in the inventory,
+# needs none.
 check_ntfy_admin() {
   grep -Eq '^[[:space:]]*-[[:space:]]*apps/ntfy/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   [[ -f ansible/hosts ]] && ! is_placeholder "$(inv_get notify_ntfy_token)" && return 0

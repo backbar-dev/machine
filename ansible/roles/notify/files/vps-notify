@@ -64,8 +64,7 @@ if [ "${NTFY_PHONE_TITLES:-}" = 1 ] && [ -n "${NTFY_FALLBACK_URL:-}" ]; then
     # because the caller's unit ends a program that it leaves behind.
     logger -t vps-notify "the title of this alert could not be saved for the phone, so it is sent once" 2>/dev/null || true
     now=("${VPS_NOTIFY_RETRY:-/usr/local/bin/vps-notify-retry}" --title "$plain" "$priority" "$tags")
-    systemd-run --quiet --collect --no-block "${now[@]}" >/dev/null 2>&1 </dev/null \
-      || "${now[@]}" >/dev/null 2>&1 </dev/null &
+    { systemd-run --quiet --collect --no-block "${now[@]}" || "${now[@]}"; } >/dev/null 2>&1 </dev/null &
   fi
 fi
 

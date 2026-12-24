@@ -62,8 +62,23 @@ findings:
       FAIL on every run.
     routed_to: owner
     state: recorded
+  - id: CRM-008-F2
+    severity: low
+    summary: >-
+      Caddy 2.11.9 can end a new connection without an answer while it loads
+      a configuration (caddyserver/caddy#8233, open on 24 December 2026). The
+      request does not reach the app (0 of 341 failed requests in a local
+      test). It failed one run of deployd/e2e/data/test-data-updates.sh in
+      CI. In a local test over HTTPS and HTTP/2, 21 of 13,613 new
+      connections failed over 150 loads. It is
+      documented in docs/deploy-engine.md ("Known limits"), and
+      deployd/e2e/data/drill.py excuses one such connection in a run, for
+      Caddy 2.11.9 only.
+    routed_to: deploy-engine agent
+    state: recorded
 owner: deploy-engine agent
 next:
+  - "When a Caddy release with the fix for caddyserver/caddy#8233 is pinned, remove the exception in deployd/e2e/data/drill.py and the entry in docs/deploy-engine.md, and close CRM-008-F2. The drill stops excusing the fault, and says so, as soon as the pinned Caddy is not 2.11.9."
   - "deploy-engine agreed (2026-12-07) to extend its own rig, deployd/e2e (#296), rather than a parallel one; the spec was handed over for it to land, so that the verifier stays independent: per-request log lines with identity and sequence, writer and reader clients, a records route with UNIQUE(client, seq), a one-shot job per fiftieth record, check-continuity.py over the log, the journal and the tables, and an e2e_broken build (drain skipped) that must fail."
   - "deploy-engine has added recreate-start and recreate-end steps, with times and the services named, to the journal's history in #295 (2026-12-07), so invariant (1) can exclude the declared window exactly. The rest is to come as a PR against deployd/e2e after the engine's final review; identity checks start with anonymous clients only, because the rig has no gateway yet."
   - Once it lands, the regression-mining lead runs it on a drill box (50 blue/green and 10 stop-first deploys, then the broken build) and records the result here.

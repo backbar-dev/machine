@@ -274,7 +274,7 @@ class EngineDownload(unittest.TestCase):
                         raise RuntimeError("engine fixture filesystem path changed")
 
     def run_case(self, published, *, controller=None, installed=False, stale=False, check=False,
-                 live_bytes=None, staged_bytes=None, previous_bytes=None, pinned=BINARY, version=VERSION, report=None):
+                 live_bytes=None, staged_bytes=None, previous_bytes=None, pinned=BINARY, version=VERSION, report=None, releases=None):
         with tempfile.TemporaryDirectory(prefix="engine-download-") as d:
             root = Path(d)
             bin_dir = root / "bin"
@@ -307,7 +307,7 @@ class EngineDownload(unittest.TestCase):
             play = root / "play.yml"
             play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
                 "vars": {"ansible_connection": "local", "ansible_python_interpreter": sys.executable,
-                         "deploy_engine_release_urls": [(root / "releases").as_uri()], "deploy_engine_version": version,
+                         "deploy_engine_release_urls": [releases or (root / "releases").as_uri()], "deploy_engine_version": version,
                          "deploy_engine_arch": "fixture", "deploy_engine_sha256": hashlib.sha256(pinned).hexdigest(),
                          "deploy_engine_binary_src": source},
                 "tasks": redirected(copy.deepcopy(SELECTED), bin_dir)}], sort_keys=False))
@@ -328,6 +328,33 @@ class EngineDownload(unittest.TestCase):
                         if e["name"] == "Download the engine from its release"
                         and e["status"] != "skipped"]
             return result, attempts, live.read_bytes(), (bin_dir / "vps-deployd.prev").read_bytes() if (bin_dir / "vps-deployd.prev").exists() else None
+
+    def test_a_missing_release_is_named_as_missing(self):
+        """The message gives the server's own answer, in a play and in a dry run."""
+        class Publisher(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_error(404)
+
+            do_HEAD = do_GET  # what a dry run asks with
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Publisher) as server:
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            try:
+                for check in (False, True):
+                    with self.subTest(check=check):
+                        result, _, live, _ = self.run_case(
+                            None, check=check, releases=f"http://127.0.0.1:{server.server_port}")
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertRegex(re.sub(r"\s+", " ", result.stdout),
+                                         r"could not be downloaded from http://127\.0\.0\.1:\S+: HTTP Error 404: Not Found\.")
+                        self.assertEqual(live, OLD)
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_one_source_and_the_same_checksum_everywhere(self):
         defaults = yaml.safe_load((ROOT / "ansible/roles/deploy-user/defaults/main.yml").read_text())

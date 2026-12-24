@@ -8,8 +8,8 @@ name: Deploy Ping
 # workflow is safe on main before the box side is wired.
 #
 # Secrets: NTFY_DEPLOY_URL (https://ntfy.<domain>/<unguessable-topic>) and
-# NTFY_DEPLOY_TOKEN (write token for that topic). Both minted by the
-# apps/ntfy deploy hook bootstrap — see apps/ntfy/deploy.sh.
+# NTFY_DEPLOY_TOKEN (a token for that topic). bash scripts/setup.sh
+# deploy-trigger declares both to ntfy and says how to set them here.
 
 on:
   push:

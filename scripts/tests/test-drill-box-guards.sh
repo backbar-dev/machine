@@ -29,6 +29,7 @@ printf '%s %s\n' "$c" "\$*" >> "$work/calls"
 # The first subscription without a marker makes the marker, so the
 # subscriber's loop ends after one pass.
 [[ "$c" == curl && -n "\${MAKE_MARKER:-}" ]] && : > "\$MAKE_MARKER"
+[[ "$c" == curl && -n "\${CURL_STATUS:-}" ]] && printf '\n%s\n' "\$CURL_STATUS"
 exit 0
 EOF
 done
@@ -66,6 +67,16 @@ rc=0; MAKE_MARKER="$marker" VPS_DRILL_MARKER="$marker" DEPLOY_TRIGGER_CONF="$wor
   timeout 20 bash "$here/ansible/roles/deploy-user/files/deploy-trigger" || rc=$?
 calls | grep -q '^curl .*deploy-topic/json' && ok "deploy-trigger without the marker subscribes" || bad "deploy-trigger without the marker (rc $rc): $(calls)"
 [[ $rc -eq 0 ]] && ok "deploy-trigger stops once a marker appears" || bad "deploy-trigger stops once a marker appears (rc $rc)"
+# A refused sign-in waits two minutes, because ntfy counts it against the address
+# that the host's alerts come from. A lost connection does not.
+for status in 401 403 429 000 200 502; do
+  rm -f "$marker"; : > "$work/calls"
+  CURL_STATUS=$status MAKE_MARKER="$marker" VPS_DRILL_MARKER="$marker" DEPLOY_TRIGGER_CONF="$work/trigger.env" \
+    timeout 20 bash "$here/ansible/roles/deploy-user/files/deploy-trigger" || true
+  want=15; case $status in 401 | 403 | 429) want=135 ;; esac
+  got="$(calls | awk '$1 == "sleep" {n += $2} END {print n + 0}')"
+  [[ $got == "$want" ]] && ok "deploy-trigger waits $want s after HTTP $status" || bad "deploy-trigger waits $got s after HTTP $status, not $want"
+done
 rm -f "$marker"; : > "$work/calls"
 VPS_DRILL_MARKER="$marker" VPS_NOTIFY_CONF="$work/notify.env" bash "$here/ansible/roles/notify/files/vps-deadman" || true
 calls | grep -q '^curl .*production-check' && ok "vps-deadman without the marker pings" || bad "vps-deadman without the marker: $(calls)"
