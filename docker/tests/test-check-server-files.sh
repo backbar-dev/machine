@@ -69,7 +69,8 @@ ran() {
 }
 
 srv="$TMP/server"
-mkdir -p "$srv/scaffold/scripts"
+mkdir -p "$srv/scaffold/scripts" "$srv/scaffold/docker"
+cp "$REPO/docker/compose_tool.py" "$srv/scaffold/docker/"  # new-server reads it
 cp -R "$REPO/server-files" "$srv/scaffold/server-files"
 cp -R "$REPO/scripts/server" "$srv/scaffold/scripts/server"
 cp -R "$REPO/renovate" "$srv/scaffold/renovate"

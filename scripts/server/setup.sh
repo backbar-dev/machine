@@ -289,7 +289,8 @@ do_age_keys() {
   fi
   info "The owner public key, for .sops.yaml: $(age-keygen -y "$kf" | cut -c1-24)… (age-keygen -y $kf prints it in full)"
   if ((recovery)); then
-    dir="$(mktemp -d)"
+    # new-server names a folder that a restart does not empty.
+    dir="$(mktemp -d ${RECOVERY_KEY_DIR:+"$RECOVERY_KEY_DIR/recovery.XXXXXX"})"
     (umask 077 && age-keygen -pq -o "$dir/recovery-key.txt" 2>/dev/null) || die "age-keys: age-keygen could not write the recovery key"
     ok "a hybrid post-quantum recovery key has been written to $dir/recovery-key.txt"
     info "Store the whole file in the password manager, put its public key in .sops.yaml, then delete the folder: rm -r $dir"

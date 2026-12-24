@@ -22,6 +22,17 @@
     - vps-notify-unit
     - vps-notify-retry
 
+# An alert may come from a sandboxed unit, which can write here only when the
+# directory exists.
+- name: Create the spool for alerts that go to a phone
+  ansible.builtin.file:
+    path: /var/spool/vps-notify
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: notify_phone_titles | bool
+
 - name: Install notify@ systemd template (OnFailure handler)
   ansible.builtin.copy:
     src: notify@.service

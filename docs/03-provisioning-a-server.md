@@ -128,10 +128,17 @@ renders it. If the server cannot be added, `run` stops with
 `mail-relay-refused` before anything is bought. Without that marker,
 `apps/auth/deploy.sh` would stop the whole first deploy.
 
-The server's own ntfy needs the first deploy and the domain. Until they are
-ready, alerts go to the ntfy.sh topic that the heartbeat already uses, because
-`run` also stores that address, encrypted, as `notify_fallback_url`. ntfy.sh
-receives the server's hostname and the alert's title only. The person subscribes
+The server's own ntfy has no public route, so a new server sends its alerts to
+the ntfy.sh topic that the heartbeat already uses. `run` stores that address,
+encrypted, as `notify_fallback_url`, and writes `notify_phone_titles: true` into
+the new server's entry in `ansible/inventory.yml`. ntfy.sh receives the server's
+hostname and the title of each alert, never its text. The server keeps the full
+alert in its journal and in its own ntfy. To read it, run
+`ssh <alias> sudo journalctl -t vps-notify -n 50`. When ntfy.sh does not answer,
+the server tries again every ten minutes for a day. `run` ends with an alert that
+the finished server sends itself, and reads it back from ntfy.sh. An existing
+server sends titles to ntfy.sh only while its own ntfy does not answer, until
+you add the setting to its entry. The person subscribes
 with `scripts/heartbeat-setup.py qr`, which `run` shows at a terminal before it
 sends a test alert and asks whether the alert arrived. The person can go on
 without one. Without AWS there is no such topic, and

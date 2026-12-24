@@ -30,7 +30,7 @@ git config --file "$GIT_CONFIG_GLOBAL" maintenance.auto false
 # --- a server that --fix has just written ---------------------------------------
 base="$tmp/base"
 mkdir -p "$base/scaffold"
-(cd "$REPO" && git ls-files -z --cached --others --exclude-standard -- server-files scripts/server renovate .gitignore | xargs -0 tar cf -) \
+(cd "$REPO" && git ls-files -z --cached --others --exclude-standard -- server-files scripts/server docker/compose_tool.py renovate .gitignore | xargs -0 tar cf -) \
   | tar xf - -C "$base/scaffold"
 git -C "$base" init -q
 git -C "$base/scaffold" init -q

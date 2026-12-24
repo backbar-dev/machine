@@ -38,6 +38,7 @@ Every string a person sees is in new-server-strings.yaml, beside this file.
 import argparse
 import base64
 import contextlib
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -475,7 +476,7 @@ STOP_CODES = [k for k in STRINGS["stops"]]
 STEP_IDS = ["answers", "repo", "tools", "github", "signing", "age-key", "recovery-key", "ssh-keys", "server",
             "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "email", "mail-relay", "backup",
             "check-inventory", "hosts",
-            "commit", "dns", "push", "provision", "laptop", "sign-in", "sites", "unfinished"]
+            "commit", "dns", "push", "provision", "laptop", "sign-in", "sites", "server-alert", "unfinished"]
 
 
 # The DNS records a person still has to add, as an assistant reads them.
@@ -762,11 +763,17 @@ class Out:
             print(text, flush=True)
 
 
+# The lock file of each clone that this process works in, and its descriptor.
+# Every program that new-server starts holds the lock too, so that a script that
+# goes on after new-server was killed still keeps a second run out.
+LOCKS = {}
+
+
 def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=False, pass_fds=()):
     """Run a command; its arguments never hold a secret. Values go on stdin."""
     e = dict(os.environ)
     e.update(env or {})
-    kw = {"cwd": cwd or ROOT, "env": e, "text": True, "pass_fds": pass_fds}
+    kw = {"cwd": cwd or ROOT, "env": e, "text": True, "pass_fds": (*pass_fds, *LOCKS.values())}
     if capture:
         kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if input_text is not None:
@@ -794,8 +801,64 @@ def last_line(p):
     return re.sub(r"\x1b\[[0-9;]*m", "", lines[-1]).strip() if lines else "no reason was given"
 
 
+def error_lines(p):
+    """Every line of a failed command's own error output, on one line. A script
+    often gives the cause first and what it means for the whole last."""
+    lines = [re.sub(r"\x1b\[[0-9;]*m", "", ln).strip() for ln in (p.stderr or "").splitlines()]
+    lines = [ln for ln in lines if ln and "warning:" not in ln.lower()]
+    return " ".join(ln if ln.endswith((".", "!", "?", ":", ",", ";")) else ln + "." for ln in lines[-6:]) or last_line(p)
+
+
 def ssh_dir():
     return os.path.abspath(os.path.expanduser(os.environ.get("NEW_SERVER_SSH_DIR") or "~/.ssh"))
+
+
+SSH_CONF_MARK = "# Written by scripts/new-server"
+
+
+def ssh_knows_keychain():
+    """Whether every ssh on this computer accepts UseKeychain. ssh reads the
+    whole of its settings for every host, so one option that it does not know,
+    in any Host block, ends every connection. Only Apple's ssh knows this one;
+    Linux's and Homebrew's do not. IgnoreUnknown is no way out: inside a Host
+    block it covers that host only, and outside one it replaces the person's own."""
+    if laptop_platform() != "darwin":
+        return False
+    every = {p for p in ("/usr/bin/ssh", shutil.which("ssh")) if p and os.access(p, os.X_OK)}
+    return bool(every) and all(run_cmd([p, "-F", "/dev/null", "-G", "-o", "UseKeychain=yes", "backbar.invalid"]).returncode == 0
+                               for p in sorted(every))
+
+
+def repair_ssh_conf():
+    """Take UseKeychain out of the files that an earlier release wrote, where
+    ssh does not know it. Only files that carry new-server's first line."""
+    d = os.path.join(ssh_dir(), "backbar")
+    if not os.path.isdir(d) or ssh_knows_keychain():
+        return
+    for name in sorted(os.listdir(d)):
+        path = os.path.join(d, name)
+        if not name.endswith(".conf") or not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:  # another program's file may not be UTF-8
+            old = f.read()
+        new = re.sub(r"(?m)^  (IgnoreUnknown UseKeychain|UseKeychain yes)\n", "", old)
+        if old.startswith(SSH_CONF_MARK) and new != old:
+            write_whole(path, new)
+
+
+def write_whole(path, text, mode=0o644):
+    """Replace a file in one step, so that a run that is killed leaves the old
+    file or the new one, and never half of it. A link stays a link, and an
+    existing file keeps its mode."""
+    path = os.path.realpath(path)
+    tmp = f"{path}.new-server.tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    if os.path.exists(path):
+        shutil.copymode(path, tmp)
+    os.replace(tmp, path)
 
 
 def expand(p):
@@ -809,6 +872,7 @@ def tilde(p):
 
 class State:
     """What earlier runs did, in this clone's git directory (never committed)."""
+    read_only = False  # true for a dry run beside another run
 
     def __init__(self):
         d = git_out("rev-parse", "--git-path", "backbar-new-server") or ".git/backbar-new-server"
@@ -824,7 +888,8 @@ class State:
     # What is true of one server only. A run for another domain or another
     # address starts without it, so no step is skipped on the new server.
     SERVER_KEYS = ("server_ip", "first_host_key", "root_access", "root_login", "bootstrapped", "provisioned",
-                   "deploy_started", "sites_pending", "answers_id", "login_account", "ipv6", "host_key_confirmed", "dns_checked", "dmarc_kept", "mail_records")
+                   "deploy_started", "sites_pending", "answers_id", "login_account", "ipv6", "host_key_confirmed", "dns_checked", "dmarc_kept", "mail_records",
+                   "server_alert")
 
     def other_name(self, alias, domain):
         """Whether what earlier runs recorded is about another domain. Two
@@ -885,13 +950,40 @@ class State:
     def get(self, k, d=None):
         return self.data.get(k, d)
 
+    def lock(self):
+        """One run at a time in this clone: whether this run may write. The
+        system frees the lock when the last program that holds it ends,
+        whatever ended it."""
+        path = os.path.join(self.dir, "lock")
+        if path in LOCKS:
+            return True
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        LOCKS[path] = fd
+        # Git's background programs outlive the command that starts them, and
+        # would keep the lock. The setting reaches git in every script as well.
+        n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+        for i, key in enumerate(("core.fsmonitor", "gc.autoDetach", "maintenance.autoDetach"), n):
+            os.environ[f"GIT_CONFIG_KEY_{i}"], os.environ[f"GIT_CONFIG_VALUE_{i}"] = key, "false"
+        os.environ["GIT_CONFIG_COUNT"] = str(n + 3)
+        return True
+
     def set(self, **kw):
         self.data.update(kw)
+        if self.read_only:
+            return
         self.saved.update(kw)
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         tmp = self.path + ".tmp"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             json.dump(self.saved, f, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.path)
 
 
@@ -988,15 +1080,19 @@ def dns_tool():
 
 def public_answers(tool, name, rtype):
     """What 1.1.1.1 and 8.8.8.8 say, together. This computer's own resolver can
-    hold an old answer or a hosts file. Raises Refused when one cannot say."""
+    hold an old answer or a hosts file. A name that does not exist has no
+    records, which is an answer. Raises Refused when one cannot say."""
     found = set()
     for server in tool["resolvers"]():
         try:
-            found.update(tool["resolve"](server, name, rtype, strict=True))
-        except tool["Unreachable"]:
-            if server not in tool["PUBLIC_HTTPS"]:
-                raise
-            found.update(tool["_resolve_https"](server, name, rtype))
+            try:
+                found.update(tool["resolve"](server, name, rtype, strict=True))
+            except tool["Unreachable"]:
+                if server not in tool["PUBLIC_HTTPS"]:
+                    raise
+                found.update(tool["_resolve_https"](server, name, rtype))
+        except tool["NoSuchName"]:
+            continue
     return sorted(found)
 
 
@@ -1172,6 +1268,8 @@ class Run:
         self.ip = ""
         self.log = ""
         self.answers_id = ""
+        self.locked = False
+        self.buying = False  # while the request that creates the server is on its way
         self.pending = []  # the sites that are not ready, at the end
         self.faulty = False  # one of them has its DNS and no certificate problem
         self.dns_late = True
@@ -1222,6 +1320,12 @@ class Run:
         if not all(os.path.exists(os.path.join(ROOT, p)) for p in ("scaffold", "scripts", "apps/auth", "docker-compose.yml", ".sops.yaml")):
             raise Stop("repo-not-ready", why=S("why.not_server_repo"), fix=S("why.fix_server_repo"))
         self.state = State()
+        # A dry run goes on beside another run, and leaves that run's state alone.
+        self.locked = self.state.lock()
+        if not self.locked and not self.dry:
+            raise Stop("another-run")
+        self.state = State()  # as the run that held the lock before left it
+        self.state.read_only = not self.locked
         url = git_out("config", "--get", "remote.origin.url")
         self.slug = github_slug(url)
         if not self.slug:
@@ -1230,13 +1334,19 @@ class Run:
         if git_out("symbolic-ref", "--short", "HEAD") != "main":
             raise Stop("repo-not-ready", why=S("why.not_on_main"), fix=S("why.fix_not_on_main"))
         # Changes to the files new-server writes must be its own, from an
-        # earlier run that stopped before committing them.
+        # earlier run that stopped before committing them. A run that ended
+        # while it was writing (a closed terminal, a power failure) left the
+        # mark that writes() makes, and what it wrote is taken over.
         mine = self.state.get("uncommitted") or {}
         foreign = [f for f in self.dirty_files() if mine.get(f) != file_hash(f)]
-        if foreign:
-            raise Stop("repo-not-ready", why=S("why.dirty_paths", paths=", ".join(foreign)),
-                       fix=S("why.fix_dirty_paths"))
+        if foreign and self.state.get("writing"):
+            self.step("repo", "warn", S("steps.repo_taken_over", paths=", ".join(foreign)))
+        elif foreign:
+            files = " ".join(shlex.quote(f) for f in foreign)
+            raise Stop("repo-not-ready", why=S("why.dirty_paths", paths=", ".join(foreign)), fix=S("why.fix_dirty_paths"),
+                       command=f"git add -- {files} && git commit -S -m 'Settings of this server' -- {files} && git push origin main")
         self.repo_checked = True
+        self.record_uncommitted()
         self.step("repo", "done", S("steps.repo", slug=self.slug))
 
     def dirty_files(self):
@@ -1245,13 +1355,29 @@ class Run:
 
     def record_uncommitted(self):
         """Note the hash of each file new-server has written and not committed."""
-        if self.state is not None and self.repo_checked:
-            self.state.set(uncommitted={f: file_hash(f) for f in self.dirty_files()})
+        if self.state is not None and self.repo_checked and self.locked:
+            self.state.set(uncommitted={f: file_hash(f) for f in self.dirty_files()}, writing=False)
+
+    @contextlib.contextmanager
+    def writes(self):
+        """Around every step that changes one of NS_FILES. The mark is on disk
+        before the first change, and the hashes replace it after the last, so
+        a run that is killed anywhere leaves files that the next one knows."""
+        if self.state is None or not self.repo_checked or not self.locked:
+            yield
+            return
+        self.state.set(writing=True)
+        try:
+            yield
+        finally:
+            self.record_uncommitted()
 
     def tools(self):
         missing = []
         for tool in LAPTOP_TOOLS:
             name, _, minimum, *_ = tool
+            if name in OPTIONAL_TOOLS:
+                continue
             if name == "aws":
                 # setup-laptop supports aws login. A configured profile can
                 # also work with earlier versions of the CLI.
@@ -1260,17 +1386,13 @@ class Run:
                 continue
             problem = tool_problem(tool)
             if problem:
-                missing.append(f"{name} {minimum}+" if problem == "old" else name)
+                missing.append(f"{name} {minimum} or later" if problem == "old" else name)
         if not shutil.which("python3"):
             missing.append("python3")
         if self.v.get("aws_profile") and not importable(sys.executable, "boto3"):
             missing.append("boto3")
         if missing:
-            tools = ", ".join(missing)
-            if self.dry:
-                self.step("tools", "warn", S("steps.tools.dry_run_missing", tools=tools))
-                return
-            raise Stop("tools-missing", tools=tools)
+            raise Stop("tools-missing", tools=", ".join(missing))  # in a dry run too
         self.step("tools", "done", S("steps.tools.done"))
 
     def github(self, trust_merges):
@@ -1445,8 +1567,10 @@ class Run:
 
     def names_in_use(self):
         """(the hostnames that already have a record, each with what it has;
-        whether the domain has a DMARC policy). Only reads public DNS."""
-        tool, found, ours = dns_tool(), [], {self.v.get("ip") or self.state.get("server_ip")}
+        the hostnames that could not be looked up; whether the domain has a
+        DMARC policy, or None when that could not be). Only reads public DNS."""
+        tool, found, unknown = dns_tool(), [], []
+        ours = {self.v.get("ip") or self.state.get("server_ip")}
 
         def has(name, rtype):
             return public_answers(tool, name, rtype)
@@ -1463,32 +1587,42 @@ class Run:
                         if t == "CNAME":
                             break  # any address comes from the hostname it is an alias of
             except tool["Refused"]:
-                found.append(S("why.dns_unknown", hostname=name))
+                unknown.append(name)
+        return found, unknown, self.dmarc_policy()
+
+    def dmarc_policy(self):
+        tool = dns_tool()
         try:
-            dmarc = any(v.lower().startswith("v=dmarc1") for v in has(f"_dmarc.{domain}", "TXT"))
+            return any(v.lower().startswith("v=dmarc1") for v in public_answers(tool, f"_dmarc.{self.v['domain']}", "TXT"))
         except tool["Refused"]:
-            dmarc = True  # never show a second policy for a name that could not be read
-        return found, dmarc
+            return None
 
     def names_free(self):
         """Before a server is bought: a hostname that already has a record may
         carry a website or email that people use, and only the owner knows."""
         if self.state.get("dns_checked", self.state.get("bootstrapped")):
             return
-        found, dmarc = self.names_in_use()
-        hostnames = "; ".join(found)
-        if found and self.dry:
-            self.step("dns", "warn", S("steps.dns.in_use_dry_run", hostnames=hostnames))
+        found, unknown, dmarc = self.names_in_use()
+        hostnames = "; ".join(found + [S("why.dns_unknown", hostname=h) for h in unknown])
+        if hostnames and self.dry:
+            if found:
+                self.step("dns", "warn", S("steps.dns.in_use_dry_run", hostnames="; ".join(found)))
+            if unknown:
+                self.step("dns", "warn", S("steps.dns.unknown", hostnames=", ".join(unknown)))
             return
-        if found and not self.args.dns_names_not_in_use:
+        code = "dns-names-in-use" if found else "dns-names-unknown"
+        if hostnames and not self.args.dns_names_not_in_use:
             if not self.interactive:
-                raise Stop("dns-names-in-use", hostnames=hostnames, rerun_flag="--dns-names-not-in-use")
-            self.out.say(S("steps.dns.in_use", hostnames=hostnames))
-            if not yes_no(S("steps.dns.in_use_question")):  # no answer is a no
-                raise Stop("dns-names-in-use", hostnames=hostnames, rerun_flag="--dns-names-not-in-use")
+                raise Stop(code, hostnames=hostnames, rerun_flag="--dns-names-not-in-use")
+            if found:
+                self.out.say(S("steps.dns.in_use", hostnames="; ".join(found)))
+            if unknown:
+                self.out.say(S("steps.dns.unknown", hostnames=", ".join(unknown)))
+            if not yes_no(S("steps.dns.in_use_question" if found else "steps.dns.unknown_question")):  # no answer is a no
+                raise Stop(code, hostnames=hostnames, rerun_flag="--dns-names-not-in-use")
         if not self.dry:
             self.state.set(dns_checked=True, dmarc_kept=dmarc)
-        self.step("dns", "done", S("steps.dns.not_in_use" if found else "steps.dns.free"))
+        self.step("dns", "done", S("steps.dns.not_in_use" if found else "steps.dns.not_in_use_unknown" if unknown else "steps.dns.free"))
         if dmarc:
             self.step("dns", "done", S("steps.dns.dmarc_kept", domain=self.v["domain"]))
 
@@ -1590,18 +1724,22 @@ class Run:
         made_now = False
         if "<recovery public key>" in text:
             made_now = True
-            # setup.sh makes the key in a new temporary folder and says where.
-            p = run_cmd(["bash", self.scaffold("setup.sh"), "age-keys", "--recovery"], env={"SERVER_ROOT": ROOT})
-            made = re.search(r"written to (\S+/recovery-key\.txt)", re.sub(r"\x1b\[[0-9;]*m", "", p.stdout or ""))
-            if p.returncode != 0 or not made or not os.path.isfile(made.group(1)):
-                raise Stop("settings-failed", why=last_line(p))
-            pending = made.group(1)
+            if not (pending and os.path.isfile(pending)):
+                # setup.sh makes the key in a new folder and says where. The
+                # folder is in the git directory, because a temporary one can
+                # be emptied by a restart before the person has saved the key.
+                os.makedirs(self.state.dir, mode=0o700, exist_ok=True)
+                p = run_cmd(["bash", self.scaffold("setup.sh"), "age-keys", "--recovery"],
+                            env={"SERVER_ROOT": ROOT, "RECOVERY_KEY_DIR": self.state.dir})
+                made = re.search(r"written to (/.+/recovery-key\.txt)", re.sub(r"\x1b\[[0-9;]*m", "", p.stdout or ""))
+                if p.returncode != 0 or not made or not os.path.isfile(made.group(1)):
+                    raise Stop("settings-failed", why=last_line(p))
+                pending = made.group(1)
             pub = run_cmd(["age-keygen", "-y", pending]).stdout.strip().splitlines()[0]
             text = text.replace("<recovery public key>", pub)
             self.state.set(recovery_file=pending, recovery_confirmed=False)
             self.step("recovery-key", "done", S("steps.recovery_key.made", path=pending))
-        with open(sops_path, "w", encoding="utf-8") as f:
-            f.write(text)
+        write_whole(sops_path, text)
         if pending and os.path.exists(pending):
             # The run that makes the key always stops, so the only copy is
             # never deleted before a person has seen where it is. A later run
@@ -1865,6 +2003,7 @@ class Run:
                 "ssh_deletekeys": True, "ssh_genkeytypes": [],
                 "ssh_keys": {"ed25519_private": priv, "ed25519_public": pub}}, default_flow_style=False)
             self.state.set(first_host_key=pub)
+            self.buying = True
             srv = api.call("POST", "/servers", {
                 "name": self.alias, "server_type": typ, "location": loc, "image": "ubuntu-24.04",
                 "ssh_keys": [key_id], "user_data": user_data, "start_after_create": True,
@@ -1876,6 +2015,7 @@ class Run:
                 if os.path.exists(f):
                     os.remove(f)
         self.state.set(server_id=srv["id"])
+        self.buying = False
         return srv
 
     def hetzner_wait(self, api, sid):
@@ -2000,6 +2140,12 @@ class Run:
                         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts_file()}",
                         "-o", "ConnectTimeout=10", f"{user}@{self.ip}", cmd], input_text=stdin_text)
 
+    def ssh_why(self, p, user, key):
+        """Why a sign-in failed, with ssh's own last line. Only "Permission
+        denied" is a refusal; anything else ended before the server answered."""
+        said = next((ln.strip() for ln in reversed((p.stderr or "").splitlines()) if ln.strip()), S("why.ssh_silent", status=p.returncode))
+        return S("why.root_refused" if "Permission denied" in said else "why.ssh_failed", ip=self.ip, user=user, key=tilde(key), said=said)
+
     def root_key(self):
         """The key that signs in as root, or None for a password. The server
         says what it accepts, and at most one key is ever tried, because a
@@ -2041,9 +2187,9 @@ class Run:
             return
         admin = self.key_path("admin")
         if self.v["server"] == "hetzner":
-            if self.ssh_root(admin, "true").returncode != 0:
-                raise Stop("server-unreachable", why=S("why.root_refused", ip=self.ip, key=tilde(admin)),
-                           fix=S("why.fix_ssh_timeout"))
+            p = self.ssh_root(admin, "true")
+            if p.returncode != 0:
+                raise Stop("server-unreachable", why=self.ssh_why(p, "root", admin), fix=S("why.fix_ssh_timeout"))
             self.state.set(root_access=True)
             self.step("root-access", "done", S("steps.root_access.done"))
             return
@@ -2060,10 +2206,11 @@ class Run:
             return
         install = ("umask 077; mkdir -p ~/.ssh; IFS= read -r k; "
                    "grep -qxF \"$k\" ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' \"$k\" >> ~/.ssh/authorized_keys")
-        p = self.ssh_root(rk, install, stdin_text=self.pub_of("admin") + "\n")
-        if p.returncode != 0 or self.ssh_root(admin, "true").returncode != 0:
-            raise Stop("server-unreachable", why=S("why.root_refused", ip=self.ip, key=tilde(rk)),
-                       fix=S("why.fix_root_refused"))
+        used, p = rk, self.ssh_root(rk, install, stdin_text=self.pub_of("admin") + "\n")
+        if p.returncode == 0:
+            used, p = admin, self.ssh_root(admin, "true")
+        if p.returncode != 0:
+            raise Stop("server-unreachable", why=self.ssh_why(p, "root", used), fix=S("why.fix_root_refused"))
         self.state.set(root_access=True, login_account="root")
         self.step("root-access", "done", S("steps.root_access.installed", key=tilde(rk)))
 
@@ -2088,8 +2235,10 @@ class Run:
             run_cmd(["ssh", "-F", "/dev/null", "-t", *how, "-o", "StrictHostKeyChecking=yes",
                      "-o", f"UserKnownHostsFile={self.known_hosts_file()}", "-o", "ConnectTimeout=10",
                      f"{user}@{self.ip}", "sudo " + cmd], capture=False, tty=True)
-        if self.ssh_root(admin, "true").returncode != 0:
-            raise Stop("server-unreachable", why=S("why.account_refused", ip=self.ip, account=user), fix=S("why.fix_account_refused", account=user))
+        p = self.ssh_root(admin, "true")
+        if p.returncode != 0:
+            raise Stop("server-unreachable", fix=S("why.fix_account_refused", account=user),
+                       why=S("why.account_refused", ip=self.ip, account=user) + " " + self.ssh_why(p, "root", admin))
         self.state.set(root_access=True, login_account=user)
         self.step("root-access", "done", S("steps.root_access.account", account=user))
 
@@ -2099,20 +2248,18 @@ class Run:
         if self.dry:
             self.step("ssh-alias", "would", S("steps.ssh_alias.would", alias=self.alias, path=tilde(conf)))
             return
-        body = (f"# Written by scripts/new-server for {self.v['domain']}; it rewrites this file on each run.\n"
+        body = (f"{SSH_CONF_MARK} for {self.v['domain']}; it rewrites this file on each run.\n"
                 f"Host {self.alias}\n  HostName {self.ip}\n  User admin\n"
                 f"  IdentityFile {self.key_path('admin')}\n  IdentitiesOnly yes\n"
-                f"  AddKeysToAgent yes\n  IgnoreUnknown UseKeychain\n  UseKeychain yes\n")
+                f"  AddKeysToAgent yes\n" + ("  UseKeychain yes\n" if ssh_knows_keychain() else ""))
         os.makedirs(d, mode=0o700, exist_ok=True)
-        with open(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            f.write(body)
+        write_whole(conf, body, 0o600)
         cfg = os.path.join(ssh_dir(), "config")
         include = f"Include {d}/*.conf"
         current = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
         if include not in current.splitlines():
             # At the top: an Include after a Host line would belong to that Host.
-            with open(os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-                f.write(f"# Backbar servers, written by scripts/new-server.\n{include}\n\n{current}")
+            write_whole(cfg, f"# Backbar servers, written by scripts/new-server.\n{include}\n\n{current}", 0o600)
         self.step("ssh-alias", "done", S("steps.ssh_alias.done", alias=self.alias, path=tilde(conf)))
 
     @staticmethod
@@ -2279,8 +2426,14 @@ class Run:
             hosts = self.inventory_hosts(text)
             # A corrected domain gives another alias. The one entry still holds
             # this repository's choices, so those stay.
-            entry = hosts.get(self.alias) if self.alias in hosts or len(hosts) != 1 else next(iter(hosts.values()))
+            known = self.alias in hosts or len(hosts) == 1
+            entry = hosts.get(self.alias) if self.alias in hosts or not known else next(iter(hosts.values()))
             keep = {k: v for k, v in (entry or {}).items() if k not in self.OWNED + self.OMIT}
+            # A new server gets the Go engine, and sends its alerts to a phone. One that
+            # has an entry, or that this clone has bootstrapped, stays as it is.
+            if not known and not (self.state and self.state.get("bootstrapped")):
+                keep["deploy_engine"] = "deployd"
+                keep["notify_phone_titles"] = True
             left = [] if self.alias in hosts else [k for k in keep if k in self.ONE_SERVER or k.startswith(self.ONE_SERVER_ROLES)]
             for k in left:
                 del keep[k]
@@ -2365,8 +2518,7 @@ class Run:
         text = "\n".join(lines) + "\n"
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if text != old_text:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
+            write_whole(path, text)
         if self.not_carried:
             self.step("settings", "warn", S("steps.inventory.not_carried", settings=", ".join(self.not_carried)))
         self.inventory_changed = getattr(self, "inventory_changed", False) or text != old_text
@@ -2382,6 +2534,7 @@ class Run:
             self.step("aws", "would", S("steps.aws.would", profile=prof))
             return
         common = ["--profile", prof, "--region", self.v["aws_region"]]
+        self.step("aws", "start", S("steps.aws.start"))
 
         def script(name, *a):
             q = run_cmd([sys.executable, self.scaffold(name), *a], env={"SERVER_ROOT": ROOT})
@@ -2410,15 +2563,16 @@ class Run:
         if not (topic or have):
             self.step("aws", "warn", S("steps.aws.no_early_alerts"))
             return
-        self.step("aws", "done", S("steps.aws.early_alerts"))
+        self.step("aws", "done", S("steps.aws.phone_alerts" if self.phone_titles() else "steps.aws.early_alerts"))
         if self.state.get("alert_seen"):
             return
         if not topic or not self.interactive:
             self.step("aws", "warn", S("steps.aws.alert_unproved"))
             return
         # The person's phone is the only proof that an alert arrives.
-        self.out.say(S("steps.aws.alert_scan"))
-        run_cmd([sys.executable, self.scaffold("heartbeat-setup.py"), "qr"], env={"SERVER_ROOT": ROOT}, capture=False, tty=True)
+        self.out.say(S("steps.aws.alert_scan" if shutil.which("qrencode") else "steps.aws.alert_type"))
+        self.out.say(S("steps.aws.alert_earlier", alias=self.alias))
+        run_cmd([sys.executable, self.scaffold("heartbeat-setup.py"), "qr", "--address-only"], env={"SERVER_ROOT": ROOT}, capture=False, tty=True)
         input(S("steps.aws.alert_ready") + " ")
         while True:
             sent = self.send_test_alert(topic)
@@ -2430,6 +2584,38 @@ class Run:
             if answer == "skip":
                 self.step("aws", "warn", S("steps.aws.alert_unproved"))
                 return
+
+    def phone_titles(self):
+        return on((self.inventory_hosts().get(self.alias) or {}).get("notify_phone_titles"))
+
+    def server_alert(self):
+        """Once the server is finished: a real alert, sent by the server in the
+        way of every other, and read back from ntfy.sh."""
+        if self.pending or self.state.get("server_alert") or not self.phone_titles():
+            return
+        topic = sops_settings("secrets/host/vars.env.sops").get("notify_fallback_url")
+        if not topic:
+            return
+        title, since = S("steps.server_alert.title"), int(time.time()) - 60
+
+        def arrived():
+            try:
+                with urllib.request.urlopen(f"{topic}/json?poll=1&since={since}", timeout=20) as r:
+                    got = [json.loads(ln) for ln in r.read().decode().splitlines() if ln.strip()]
+            except (OSError, ValueError):
+                return set()
+            return {m.get("id") for m in got if str(m.get("title", "")).endswith("] " + title)}
+
+        before = arrived()
+        p = run_cmd(["ssh", "-o", "BatchMode=yes", self.alias, "sudo -n /usr/local/bin/vps-notify "
+                     + " ".join(shlex.quote(x) for x in (title, S("steps.server_alert.body"), "default", "white_check_mark"))])
+        for _ in range(12 if p.returncode == 0 else 0):
+            if arrived() - before:
+                self.state.set(server_alert=True)
+                self.step("server-alert", "done", S("steps.server_alert.done"))
+                return
+            time.sleep(5)
+        self.step("server-alert", "warn", S("steps.server_alert.missing", alias=self.alias))
 
     def send_test_alert(self, topic):
         req = urllib.request.Request(topic, data=S("steps.aws.alert_body").encode(), method="POST",
@@ -2493,12 +2679,11 @@ class Run:
         marker = f"# scaffold-egress: {' '.join([want] + other)} -- the gateway sends sign-in codes by email\n"
         new = marker + "".join(keep)
         if new != old:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(new)
+            write_whole(path, new)
         env = {"SERVER_ROOT": ROOT}
         p = run_cmd(["bash", os.path.join(ROOT, "scaffold", "docker", "render-caddy-routes.sh"), ROOT], env=env)
         if p.returncode != 0:
-            raise Stop("mail-relay-refused", host=host, why=last_line(p))
+            raise Stop("render-failed", why=error_lines(p))
         stray = [e[3:] for e in (git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".generated").stdout or "").split("\0")
                  if len(e) > 3 and e[3:] not in NS_FILES]
         if stray:
@@ -2685,6 +2870,7 @@ class Run:
         self.ip = self.state.get("address")
         self.pending = self.sites_waiting()
         self.state.set(sites_pending=bool(self.pending))
+        self.server_alert()
         return True
 
     def dns(self):
@@ -2692,6 +2878,12 @@ class Run:
         if self.dry:
             self.step("dns", "would", S("steps.dns.would"))
             return
+        if self.state.get("mail_records"):
+            kept = self.dmarc_policy()  # the owner may have changed it since the purchase
+            if kept is not None:
+                self.state.set(dmarc_kept=kept)
+            elif self.state.get("dmarc_kept") is None:
+                self.step("dns", "warn", S("steps.dns.dmarc_unknown", domain=self.v["domain"]))
         rows, set_by_us = self.dns_records(), False
         if self.v.get("dns") == "route53":
             args = ["records", "--domain", self.v["domain"], "--ipv4", self.ip, "--profile", self.v["aws_profile"]]
@@ -2796,7 +2988,7 @@ class Run:
         stage, tail, unsaved, failed = "", [], [], []
         env = dict(os.environ, SERVER_ROOT=ROOT)
         with open(os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as log:
-            proc = subprocess.Popen(["bash", self.scaffold("provision.sh"), *args], cwd=ROOT, env=env,
+            proc = subprocess.Popen(["bash", self.scaffold("provision.sh"), *args], cwd=ROOT, env=env, pass_fds=tuple(LOCKS.values()),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
             for line in proc.stdout:
                 log.write(line)
@@ -2809,7 +3001,7 @@ class Run:
                 m = re.match(r"^\[FAIL\] The server could not make a backup of (\S+)\.", plain)
                 if m:
                     failed.append(m.group(1))
-                m = re.search(r"\bnames: (waiting|certificates|fault|done)(?: ([0-9a-f:]+))?$", plain)
+                m = re.search(r"\bnames: (waiting|failing|certificates|fault|done)(?: ([0-9a-f:]+))?$", plain)
                 if m:
                     self.state.set(ipv6=m.group(2))
                 m = re.match(r"^== (.+) ==$", plain.strip())
@@ -2865,6 +3057,8 @@ class Run:
         if self.dry:
             self.out.say(S("run.dry_run"))
         self.step("answers", "done", S("steps.answers"))
+        if not self.dry:
+            repair_ssh_conf()
         self.repo()
         self.same_server()
         if self.finished_earlier():
@@ -2882,29 +3076,39 @@ class Run:
         self.github(trust_merges)
         self.signing()
         self.age_key()
-        self.recovery_key()
-        self.mail_account()
-        self.mail_relay()
+        with self.writes():
+            self.recovery_key()
+        with self.writes():
+            self.mail_account()
+        with self.writes():
+            self.mail_relay()
         self.ssh_keys()
         self.server()
         self.host_key()
         self.root_access()
         self.ssh_alias()
-        self.settings()
-        self.inventory()
-        self.aws()
-        self.backups()
+        with self.writes():
+            self.settings()
+        with self.writes():
+            self.inventory()
+        with self.writes():
+            self.aws()
+        with self.writes():
+            self.backups()
         self.sign_in_ready()
-        self.inventory()
+        with self.writes():
+            self.inventory()
         self.check_inventory()
         self.hosts()
         self.commit()
         self.dns()
         self.push()
-        self.provision()
+        with self.writes():  # stage 4 adds the server's key to .sops.yaml and re-encrypts
+            self.provision()
         if not self.dry:
             self.push()
             self.state.set(sites_pending=bool(self.pending), answers_id=self.answers_id)
+            self.server_alert()
 
 
 def rerun_command(args):
@@ -2960,7 +3164,9 @@ def stop_text(s, rerun, block=False):
                 kw[k] = "\n\n    " + kw[k] + "\n\n"
     out = []
     for k in ("message", "action"):
-        t = node[k].format_map(kw).replace("{rerun}", kw["rerun"])
+        t = node[k].format_map(kw)
+        for c in COMMAND_KEYS:  # a {fix} brings its own
+            t = t.replace("{" + c + "}", kw[c]) if c in kw else t
         if block:
             t = re.sub(r"[ \t]+\n", "\n", t)          # no space before a line break
             t = re.sub(r"\n{3,}", "\n\n", t)
@@ -2996,10 +3202,12 @@ def cmd_run(args):
             r.go()
         finally:
             r.record_uncommitted()
-    except KeyboardInterrupt:
-        raise
-    except Exception as e:  # noqa: BLE001 — an agent is promised a result line
-        if isinstance(e, Stop):
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 — an agent is promised a result line
+        if isinstance(e, KeyboardInterrupt):
+            bought = r.state is not None and r.state.get("server_id")
+            s = Stop("interrupted", why=S("why.server_kept", ip=r.ip or r.state.get("server_ip") or S("why.no_address")) if bought
+                     else S("why.server_perhaps", alias=r.alias) if r.buying else "")
+        elif isinstance(e, Stop):
             s = e
         else:
             s = Stop("internal-error", why=f"{type(e).__name__}: {e}"[:400])
@@ -3058,6 +3266,7 @@ def cmd_run(args):
 # --- setup-laptop -------------------------------------------------------------------
 HOMEBREW_INSTALL = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
 # (command, Homebrew formula, minimum version, version command, version pattern)
+COMPOSE_TOOL = runpy.run_path(os.path.join(HERE, "..", "..", "docker", "compose_tool.py"))
 LAPTOP_TOOLS = [
     ("git", "git", None, None, None),
     ("ssh", "openssh", None, None, None),
@@ -3070,7 +3279,16 @@ LAPTOP_TOOLS = [
     ("ansible-galaxy", "ansible", None, None, None),
     ("gh", "gh", None, None, None),
     ("aws", "awscli", "2.32", ["aws", "--version"], r"^aws-cli/(\d[\d.]*)"),
+    ("curl", "curl", None, None, None),
+    # Compose reads the gateway's compose file while the routes are rendered.
+    # Docker itself is not needed.
+    ("docker-compose", "docker-compose", COMPOSE_TOOL["NEEDED"], None, None),
+    # Hashes ntfy's admin password; Python's bcrypt module does as well.
+    ("htpasswd", "httpd", None, None, None),
+    # Shows the ntfy topic as a QR code. Everything else works without it.
+    ("qrencode", "qrencode", None, None, None),
 ]
+OPTIONAL_TOOLS = {"qrencode"}
 
 
 def laptop_platform():
@@ -3086,6 +3304,11 @@ def version_tuple(v):
 def tool_problem(tool):
     """None when the tool is installed and new enough, else "missing" or "old"."""
     name, _formula, need, vcmd, pat = tool
+    if name == "docker-compose":
+        found, version = COMPOSE_TOOL["find"]()
+        return None if found else "old" if version else "missing"
+    if name == "htpasswd" and importable("python3", "bcrypt"):
+        return None
     if not shutil.which(name):
         return "missing"
     if need:
@@ -3095,6 +3318,16 @@ def tool_problem(tool):
         if not m or version_tuple(m.group(1)) < version_tuple(need):
             return "old"
     return None
+
+
+def install_compose():
+    """On Linux, put the pinned Compose program in ~/.local/bin, where pipx puts
+    Ansible. Distributions offer Compose only together with Docker."""
+    tool = runpy.run_path(os.path.join(HERE, "..", "host-tools.py"))
+    try:
+        tool["install_compose"](os.path.expanduser("~/.local/bin"))
+    except (tool["Refused"], OSError) as e:
+        raise Stop("install-failed", installer="new-server", formulas="docker-compose", why=str(e))
 
 
 def importable(python, module):
@@ -3117,7 +3350,8 @@ def setup_mac(out):
     missing, old = [], []
     for tool in LAPTOP_TOOLS:
         problem = tool_problem(tool)
-        if problem == "missing" and tool[1] not in missing:
+        # Homebrew may not be where the old Compose came from.
+        if (problem == "missing" or problem and tool[0] == "docker-compose") and tool[1] not in missing:
             missing.append(tool[1])
         elif problem == "old" and tool[1] not in old:
             old.append(tool[1])
@@ -3127,16 +3361,16 @@ def setup_mac(out):
         out.step("laptop", "start", S("setup.installing", formulas=", ".join(missing)))
         p = run_cmd(["brew", "install", *missing], capture=not stream)
         if p.returncode != 0:
-            raise Stop("install-failed", formulas=", ".join(missing), why=last_line(p) if not stream else "see above")
+            raise Stop("install-failed", installer="Homebrew", formulas=", ".join(missing), why=last_line(p) if not stream else "see above")
     for formula in old:
         need = next(t[2] for t in LAPTOP_TOOLS if t[1] == formula)
         out.step("laptop", "start", S("setup.upgrading", formula=formula, need=need))
         p = run_cmd(["brew", "upgrade", formula], capture=not stream)
         if p.returncode != 0:
-            raise Stop("install-failed", formulas=formula, why=last_line(p) if not stream else "see above")
+            raise Stop("install-failed", installer="Homebrew", formulas=formula, why=last_line(p) if not stream else "see above")
     still = sorted({t[0] for t in LAPTOP_TOOLS if tool_problem(t)})
     if still:
-        raise Stop("install-failed", formulas=", ".join(still), why="still missing or too old after the install")
+        raise Stop("install-failed", installer="Homebrew", formulas=", ".join(still), why="still missing or too old after the install")
     brewed = prefix and os.path.realpath(sys.executable).startswith(os.path.realpath(prefix) + os.sep)
     for module, package in (("yaml", "pyyaml"), ("boto3", "boto3")):
         if importable(sys.executable, module):
@@ -3151,13 +3385,17 @@ def setup_mac(out):
             argv += ["--break-system-packages"] if brewed else []
         p = run_cmd(argv, capture=not stream)
         if p.returncode != 0 or not importable(sys.executable, module):
-            raise Stop("install-failed", formulas=package, why=last_line(p) if not stream else "see above")
+            raise Stop("install-failed", installer="Homebrew", formulas=package, why=last_line(p) if not stream else "see above")
     if run_cmd(["gh", "auth", "status"]).returncode != 0:
         out.step("laptop", "warn", S("setup.gh_signed_out"))
     out.step("laptop", "done", S("setup.done"))
 
 
 def setup_linux(out):
+    compose = next(t for t in LAPTOP_TOOLS if t[0] == "docker-compose")
+    if tool_problem(compose) and shutil.which("curl"):
+        out.step("laptop", "start", S("setup.compose"))
+        install_compose()
     missing = sorted({t[0] for t in LAPTOP_TOOLS if tool_problem(t)})
     missing += [pkg for mod, pkg in (("yaml", "python3-yaml"), ("boto3", "python3-boto3"))
                 if not importable(sys.executable, mod)]
@@ -3168,6 +3406,7 @@ def setup_linux(out):
     for c in STRINGS["setup"]["linux_commands"]:
         out.say("    " + c)
     out.say(S("setup.linux_release"))
+    out.say(S("setup.linux_path"))
     raise Stop("tools-linux", tools=", ".join(missing))
 
 
