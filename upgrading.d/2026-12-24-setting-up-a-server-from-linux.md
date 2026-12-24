@@ -6,8 +6,29 @@ On a server, one thing changes. When the DNS records of a new server arrived
 after its first deploy, the server tried to start a second Caddy under the
 name of the release's commit and never requested its TLS certificates. The
 server now starts its own Caddy, and sends an alert when that check has failed
-for an hour. The earlier attempts can leave containers, networks and volumes
-that are named after a commit. They hold no ports and do no harm.
+for an hour.
+
+A server that was set up with an earlier release, and whose DNS records arrived
+after its first deploy, can still hold containers, networks and volumes that are
+named after a commit. The containers never start, so the check after every
+restart fails after ten minutes and sends the alert "Boot check FAILED", although
+the server's apps are healthy. On such a server, list the containers and networks
+first:
+
+```bash
+sudo docker ps -a --filter status=created --format '{{.Names}}' | grep -E '^[0-9a-f]{40}-caddy-1$'
+sudo docker network ls --format '{{.Name}}' | grep -E '^[0-9a-f]{40}_'
+```
+
+If the commands print nothing, the server holds none. Otherwise remove the
+containers and then the networks:
+
+```bash
+sudo docker ps -a --filter status=created --format '{{.Names}}' | grep -E '^[0-9a-f]{40}-caddy-1$' | xargs -r sudo docker rm
+sudo docker network ls --format '{{.Name}}' | grep -E '^[0-9a-f]{40}_' | xargs -r sudo docker network rm
+```
+
+The volumes can stay, because the boot check does not look at them.
 
 The other points concern the computer that sets up or changes a server:
 

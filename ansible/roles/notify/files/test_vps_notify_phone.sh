@@ -119,7 +119,7 @@ reset; : > "$TMP/spool"; start=$SECONDS; PHONE_RC=28 send "Disk full" "detail"
 if [[ $EUID -eq 0 ]]; then
   reset; mkdir "$TMP/spool"
   if mount -t tmpfs -o size=64k tmpfs "$TMP/spool" 2>/dev/null; then
-    trap 'umount "$TMP/spool" 2>/dev/null; rm -rf "$TMP"' EXIT
+    trap 'umount "$TMP/spool" 2>/dev/null || true; rm -rf "$TMP"' EXIT
     mkdir "$TMP/spool/phone"
     printf 'title=[clinic] Waiting\npriority=high\ntags=x\n\ndetail' > "$TMP/spool/20260101T000000Z.abc"
     dd if=/dev/zero of="$TMP/spool/.fill" bs=4k 2>/dev/null || true
