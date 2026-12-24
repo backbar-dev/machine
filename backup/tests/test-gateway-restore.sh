@@ -875,7 +875,7 @@ vol_case() {
   [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && "$(cat "$DATA/auth.db")" == db-snap ]] \
     && ok "finding 1: $3: the gateway is stopped and marked, and its database restored" || bad "finding 1: $3 (exit $rrc, db $(cat "$DATA/auth.db")): $(calls | tr '\n' ';')"
 }
-vol_case "$VOL/./deploy_auth_data" "$DATA" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
+vol_case "$VOL/./deploy_auth_data" "$VOL/deploy_auth_data" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
 vol_case "${VOL%/volumes}//volumes" "$VOL" "BACKUP_PATHS with // (…/docker//volumes)"
 vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes)"
 vol_case "$VOL/caf"$'\xc3'":$DATA" "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
