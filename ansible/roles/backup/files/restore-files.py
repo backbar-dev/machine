@@ -7,6 +7,9 @@ and then calls this script, which moves each file into its live folder.
   restore-files.py folders HELD SQLITE PLAN < restic ls --json SQLITE
       What of the snapshot is restored: one line for each path, "restore" or
       "other" (in the snapshot and not in PLAN), a tab and the path.
+  restore-files.py inner HELD SQLITE PLAN
+      The paths of PLAN that are inside a path of the snapshot, for which
+      "folders" needs the lines of "restic ls --json" too.
   restore-files.py check VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE PLAN < restic ls --json
       Before anything is stopped: whether every path can be restored and the
       disk has the space. It prints the live folders, one on each line, and
@@ -114,19 +117,28 @@ def named(path, inner):
     return path + (", apart from " + " and ".join(inner) if inner else "")
 
 
+def inner_paths(held, sqlite, plan):
+    """The paths of PLAN that are inside a path which the snapshot holds. The
+    snapshot can lack them all the same."""
+    held = [p for p in clean_paths(held) if p != os.path.normpath(sqlite)]
+    return [p for p in clean_paths(plan) if p not in held and within(p, held)]
+
+
 def folders(held, sqlite, plan, listing):
     """The paths are compared as they are written. An app can change what a
-    link leads to, so a real path must not add to what is replaced."""
+    link points to, so a real path must not add to what is replaced."""
     sqlite = os.path.normpath(sqlite)
+    inner = inner_paths(held, sqlite, plan)
     held, plan = [p for p in clean_paths(held) if p != sqlite], clean_paths(plan)
-    copied = []
+    copied, there = [], set()
     for line in filter(str.strip, listing):
         entry = json.loads(line)
         path = entry.get("path") or ""
+        there.add(path)
         if entry.get("type") == "file" and path.startswith(sqlite + "/"):
             copied.append(path[len(sqlite):])
     # A database that the plan names itself is in the snapshot as a copy only.
-    restore = [p for p in plan if within(p, held) or p in copied]
+    restore = [p for p in plan if p in held or p in inner and p in there or p in copied]
     restore += [h for h in held if h not in restore and within(h, plan)]
     other = [named(h, restore) for h in held if not within(h, plan)]
     other += [c for c in copied if not within(c, plan) and not within(c, held)]
@@ -748,6 +760,10 @@ def copies(private, sqlite, paths):
 def main():
     mode, *args = sys.argv[1:]
     os.umask(0)  # every mode is given in full
+    if mode == "inner":
+        for path in inner_paths(*args):
+            sys.stdout.buffer.write(os.fsencode(path) + b"\n")
+        return
     if mode == "folders":
         folders(*args, sys.stdin)
         return

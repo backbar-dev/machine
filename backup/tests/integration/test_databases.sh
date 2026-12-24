@@ -88,7 +88,9 @@ real=$(command -v docker)
 [ "\$*" != "ps --quiet --no-trunc" -a "\$*" != "ps --all --quiet --no-trunc" ] || set -- "\$@" --filter "name=^/?deploy-.*$COPY"
 exec "\$real" "\$@"
 EOF
-chmod +x "$WORK/bin/docker"
+printf '#!/bin/bash\nexec python3 -I %s "$@"\n' /repo/ansible/roles/deploy-user/files/vps-compose-project > "$WORK/bin/launcher"
+export RESTORE_LAUNCHER="$WORK/bin/launcher"
+chmod +x "$WORK/bin/docker" "$WORK/bin/launcher"
 PATH="$WORK/bin:$PATH"
 REPO="$WORK/repo"
 export RESTIC_PASSWORD=bbt34-test
@@ -573,6 +575,49 @@ check "the restore is refused before the first database is replaced" [ "$rc $(ro
 check "so what it says is true" grep -q "holds no snapshot tagged $COPY-dump-reports from the host first-only. Nothing has been restored." "$WORK/r.log"
 pq db notices "delete from n where id = 777777" > /dev/null
 drop_latest_dump
+
+echo "--- A database, and folders with no snapshot"
+restic -r "$REPO" backup --quiet --stdin --stdin-filename solo.sql --tag solo < "$WORK/db.sql" > /dev/null
+mkdir -p "$WORK/solo" "$WORK/solo-empty"; echo live > "$WORK/solo/a.txt"
+solo() {  # solo PATHS: a service with one database
+  printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=%s\nSERVICE_NAME=solo\nCONTAINER_NAME=deploy-%s--db-1\nDB_NAME=notices\nDB_USER=postgres\nDB_PASSWORD=%s\nSTDIN_FILENAME=solo.sql\nBACKUP_PATHS=%s\n' \
+    "$REPO" "$RESTIC_PASSWORD" "$COPY" "$(docker exec "deploy-$COPY--db-1" printenv POSTGRES_PASSWORD)" "$1" > "$BACKUP_CONFIG_DIR/services/solo.env"
+}
+one() { RESTORE_NO_CONFIRM=true "$RESTORE" --service solo "$@" > "$WORK/r.log" 2>&1; rc=$?; }
+later() { pq db notices "delete from n where id = 777777; insert into n values (777777, 'after the backup')" > /dev/null; }
+kept="The snapshot does not hold these folders: $WORK/solo. They keep their present data"
+solo "$WORK/solo"; later
+one --dry-run
+check "a dry run names the folder" [ "$rc $(grep -cF "$kept" "$WORK/r.log")" = "0 1" ]
+one
+check "with nobody to confirm it, the database is not replaced" [ "$rc $(row) $(grep -cF "$kept" "$WORK/r.log")" = "1 1 1" ]
+check "the report names the option" grep -qF "Nothing has been restored. To restore the rest, add --keep-missing-folders" "$WORK/r.log"
+one --keep-missing-folders
+check "with the option the database is restored" [ "$rc $(row) $(cat "$WORK/solo/a.txt")" = "0 0 live" ]
+solo "$WORK/solo-empty"; later
+one
+check "a folder that is empty here too is named, and the restore goes on" \
+  [ "$rc $(row) $(grep -cF "and they are empty on this server: $WORK/solo-empty." "$WORK/r.log")" = "0 0 1" ]
+rm "$BACKUP_CONFIG_DIR/services/solo.env"
+# A copy with dumps, whose repository has no snapshot of its files.
+cp "$BACKUP_CONFIG_DIR/services/$COPY.env" "$WORK/copy.env"
+restic init --quiet -r "$WORK/dumps-only"
+restic -r "$WORK/dumps-only" backup --quiet --stdin --stdin-filename "deploy-$COPY--db-1.sql" --tag "$COPY-dump-db" < "$WORK/db.sql" > /dev/null
+printf 'RESTIC_REPOSITORY=%s\n' "$WORK/dumps-only" >> "$BACKUP_CONFIG_DIR/services/$COPY.env"
+later
+export RESTORE_FOLDER_NOTES="$WORK/folder-notes"
+why="The backup repository holds no snapshot tagged $COPY-files, so nothing has been restored. To restore the databases alone, add --no-files to this restore."
+for args in --dry-run ""; do
+  # shellcheck disable=SC2086  # no argument, or one
+  again $args
+  check "${args:-a restore}: without a snapshot of the files it is refused, and says how to restore the databases" \
+    [ "$rc $(row) $(grep -cF "$why" "$WORK/r.log")" = "1 1 1" ]
+done
+RESTORE_START_DATABASES=true again
+check "a rebuild names it again at its end" [ "$rc $(grep -cF "$why" "$RESTORE_FOLDER_NOTES")" = "1 1" ]
+unset RESTORE_FOLDER_NOTES
+cp "$WORK/copy.env" "$BACKUP_CONFIG_DIR/services/$COPY.env"
+pq db notices "delete from n where id = 777777" > /dev/null
 
 echo "--- M4: a dump that is cut short, or fails part-way, is not taken for a restore"
 pq db notices "insert into n values (888888, 'after the backup')" > /dev/null

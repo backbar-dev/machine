@@ -137,8 +137,9 @@ exec "$real_docker" "\$@"
 SH
 # The deployed release, which has no sign-in gateway.
 printf '#!/bin/bash\necho "{\\"services\\": {}}"\n' > "$WORK/bin/compose"
+printf '#!/bin/bash\nshift; exec "$@"\n' > "$WORK/bin/launcher"
 chmod +x "$WORK/bin/"*
-export RESTORE_COMPOSE="$WORK/bin/compose"
+export RESTORE_COMPOSE="$WORK/bin/compose" RESTORE_LAUNCHER="$WORK/bin/launcher"
 export PATH="$WORK/bin:$PATH"
 
 service() {  # service NAME PATHS
@@ -422,6 +423,23 @@ service moved "$OUT/nowhere"
 restore moved
 check "a snapshot that holds none of the folders is refused" refused moved
 check "the report says why" said "The snapshot holds none of the folders that 'moved' backs up now, so nothing has been restored."
+
+# The snapshot holds the folder above, and not the one that is backed up now.
+mkdir -p "$DATA/later"; echo live > "$DATA/later/a.txt"
+service moved "$DATA/later"
+now
+for start in "" true; do
+  RESTORE_START_DATABASES="$start" restore moved
+  check "${start:+a rebuild: }a folder that is missing inside one that the snapshot holds is not taken for restored" refused moved
+  check "${start:+a rebuild: }the report says why" said "The snapshot holds none of the folders that 'moved' backs up now, so nothing has been restored."
+done
+service moved "$DATA/album:$DATA/later"
+echo changed > "$DATA/album/1.txt"
+restore moved
+check "with another folder beside it, it is a missing folder" same "$rc $(grep -cF "The snapshot does not hold these folders: $DATA/later. They keep" "$WORK/r.log") $(cat "$DATA/album/1.txt")" "1 1 changed"
+restore moved --keep-missing-folders
+check "and the other one is restored" same "$rc $(cat "$DATA/later/a.txt" "$DATA/note.txt" | paste -sd ' ' -) $(cat "$DATA/album/1.txt")" "0 live live live"
+rm -r "$DATA/later"
 
 service photos "$DATA:$OUT/nowhere"
 now

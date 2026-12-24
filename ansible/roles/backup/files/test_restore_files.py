@@ -440,8 +440,8 @@ os.rename = rename
 
 
 class Folders(Case):
-    def folders(self, held, plan, copied=()):
-        listing = "".join(json.dumps({"path": self.sqlite + p, "type": "file"}) + "\n" for p in copied)
+    def folders(self, held, plan, copied=(), there=()):
+        listing = "".join(json.dumps({"path": p, "type": "file"}) + "\n" for p in [*(self.sqlite + c for c in copied), *there])
         r = subprocess.run([sys.executable, HELPER, "folders", ":".join([*held, self.sqlite]), self.sqlite, ":".join(plan)],
                            input=listing, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -452,12 +452,19 @@ class Folders(Case):
                 (["/a", "/b"], ["/b/", "//a"], [], ["restore\t/b", "restore\t/a"]),
                 (["/a", "/b"], ["/a", "/c"], ["/a/x.db", "/b/x.db"], ["restore\t/a", "other\t/b"]),
                 (["/a"], ["/ab"], [], ["other\t/a"]),
-                (["/a"], ["/a/x", "/a/y"], [], ["restore\t/a/x", "restore\t/a/y", "other\t/a, apart from /a/x and /a/y"]),
+                (["/a"], ["/a/x"], [], ["other\t/a"]),
                 (["/a/x"], ["/a"], [], ["restore\t/a/x"]),
-                (["/"], ["/a"], [], ["restore\t/a", "other\t/, apart from /a"]),
                 ([], ["/a/x.db"], ["/a/x.db", "/a/y.db"], ["restore\t/a/x.db", "other\t/a/y.db"])):
             with self.subTest(held=held, plan=plan):
                 self.assertEqual(self.folders(held, plan, copied), said)
+
+    def test_a_folder_inside_one_that_the_snapshot_holds(self):
+        said = ["restore\t/a/x", "restore\t/a/y", "other\t/a, apart from /a/x and /a/y"]
+        self.assertEqual(self.folders(["/a"], ["/a/x", "/a/y", "/a/z"], there=["/a", "/a/x", "/a/y", "/a/y/z"]), said)
+        self.assertEqual(self.folders(["/"], ["/a"], there=["/a"]), ["restore\t/a", "other\t/, apart from /a"])
+        r = subprocess.run([sys.executable, HELPER, "inner", f"/a:/b/c:{self.sqlite}", self.sqlite, f"/a:/a/./x:/b:/ab:{self.sqlite}/a"],
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, "/a/x\n"))
 
     def test_a_link_adds_nothing(self):
         os.symlink("/b", f"{self.data}/up")

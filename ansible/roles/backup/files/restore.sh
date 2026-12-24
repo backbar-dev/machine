@@ -273,14 +273,26 @@ container_is_running() {
   [[ "$(docker inspect --format '{{.State.Running}}' "$container_name" 2>/dev/null || echo 'false')" == "true" ]]
 }
 
-# compose ARGS...: docker compose on the deployed release, as vps-deploy runs
-# it (the real directory, the fixed project name). RESTORE_COMPOSE replaces
-# "docker compose" in tests.
-compose() {
+# in_release COMMAND...: a command on the deployed release, as vps-deploy runs
+# it: through the deploy's launcher, in the real directory, with the fixed
+# project name.
+RESTORE_LAUNCHER="${RESTORE_LAUNCHER:-/usr/local/lib/vps-scaffold/vps-compose-project}"
+in_release() {
   local dir
   dir="$(cd -P "$RESTORE_DEPLOY_DIR" 2>/dev/null && pwd)" || return 1
+  (cd "$dir" && COMPOSE_PROJECT_NAME=deploy "$RESTORE_LAUNCHER" "$dir" "$@")
+}
+
+# compose ARGS...: docker compose there. RESTORE_COMPOSE replaces "docker
+# compose" in tests.
+compose() {
   # shellcheck disable=SC2086  # RESTORE_COMPOSE is a command and its words
-  (cd "$dir" && COMPOSE_PROJECT_NAME=deploy ${RESTORE_COMPOSE:-docker compose} "$@")
+  in_release ${RESTORE_COMPOSE:-docker compose} "$@"
+}
+
+# need_launcher: refuse before anything is stopped when it is not installed.
+need_launcher() {
+  [[ -x "$RESTORE_LAUNCHER" ]] || die "[$SERVICE_NAME] $RESTORE_LAUNCHER is not installed, so restore.sh cannot start or stop the apps of the deployed release. Nothing$(more) has been restored. Run the deploy-user play, and then restore again."
 }
 
 # gateways: one line per compose service that sets RESTORE_GUARD_DIR,
@@ -439,6 +451,7 @@ gateways_for_paths() {
     for p in "${paths[@]}"; do
       for v in "${vdirs[@]}"; do
         if path_holds "$p" "$v" || path_holds "$v" "$p"; then
+          need_launcher
           log "ERROR [$SERVICE_NAME] The deployed release's compose configuration cannot be read in $RESTORE_DEPLOY_DIR, so restore.sh cannot tell whether $p holds a sign-in gateway's database. Nothing$(more) has been restored. Fix the release$(ledger_unplaced || echo " (sudo vps-deploy)"), or restore by hand (docs/gateway-restores.md)." >&2
           say_deploys_wait >&2
           exit 1
@@ -470,6 +483,7 @@ gateways_for_paths() {
 # release in between. RESTORE_VERIFY replaces vps-release in tests.
 verify_release() {
   local dir
+  need_launcher
   dir="$(cd -P "$RESTORE_DEPLOY_DIR" 2>/dev/null && pwd)" \
     || die "[$SERVICE_NAME] The deployed release in $RESTORE_DEPLOY_DIR cannot be read, so restore.sh does not stop or start its containers."
   # shellcheck disable=SC2086  # RESTORE_VERIFY is a command and its words
@@ -860,7 +874,7 @@ database_ready() {
         [[ -z "$source" || ":$SQLITE_REQUIRED:" != *":$source:"* ]] || return 1
       done <<< "$mounts"
     fi
-    held="$(cd -P "$RESTORE_DEPLOY_DIR" && COMPOSE_PROJECT_NAME=deploy /usr/local/sbin/vps-deploy-precheck --all-due --restore-database "$svc")" || return 1
+    held="$(in_release /usr/local/sbin/vps-deploy-precheck --all-due --restore-database "$svc")" || return 1
     [[ -z "$held" ]] || return 1
     compose up -d --wait --no-build --no-recreate "$svc" || return 1
   fi
@@ -1530,10 +1544,17 @@ print(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
 # as "restore-files.py folders" prints them. A folder that the service does not
 # back up now can belong to another app. A repeat restores what the first run did.
 folders_to_restore() {
-  local stage listed=""
+  local stage path inner listed=""
+  local -a ask=()
   stage="$(sqlite_staging)" || return 1
   if [[ ":$2:" == *":$stage:"* ]]; then
     listed="$(restic ls --json --recursive "$1" "$stage" 2> /dev/null)" || return 1
+  fi
+  # A folder inside one that the snapshot holds can still be missing in it.
+  inner="$(python3 -I "$FILES_HELPER" inner "$2" "$stage" "${RECORD_PATHS:-$BACKUP_PATHS}")" || return 1
+  if [[ -n "$inner" ]]; then
+    while IFS= LC_ALL=C read -r path; do ask+=("$path"); done <<< "$inner"
+    listed+=$'\n'"$(restic ls --json "$1" "${ask[@]}" 2> /dev/null)" || return 1
   fi
   python3 -I "$FILES_HELPER" folders "$2" "$stage" "${RECORD_PATHS:-$BACKUP_PATHS}" <<< "$listed"
 }
@@ -1782,6 +1803,31 @@ confirm_folders() {
   [[ -z "$why" ]] || note_folders "[$SERVICE_NAME] The snapshot does not hold these folders, and they are empty on this server: $why."
   confirm_missing "$(sed -n 's/^missing\t//p' <<< "$FILES_LIVE" | paste -sd ';' - | sed 's/;/; /g')" || return 1
   FILES_LIVE="$(sed '/^\(empty\|missing\)\t/d' <<< "$FILES_LIVE" | paste -sd: -)"
+}
+
+# find_file_snapshot: whether the service has a snapshot of its files. When a
+# service with one database has none, its folders keep their data, which is
+# confirmed like that of a missing folder, and BACKUP_PATHS is emptied.
+find_file_snapshot() {
+  local count
+  [[ -z "$RECORD_SNAP" ]] || return 0
+  count="$(count_file_snapshots)" || return 1
+  [[ "$count" -lt 1 ]] || return 0
+  if [[ -z "$DB_NAME" ]]; then
+    note_folders "[$SERVICE_NAME] The backup repository holds no snapshot tagged $SERVICE_NAME-files, so nothing$(more) has been restored.$([[ -z "$BACKUP_DUMPS" || -n "$COMPONENT" ]] || echo " To restore the databases alone, add --no-files to this restore.")"
+    return 1
+  fi
+  warn "[$SERVICE_NAME] The backup repository holds no snapshot tagged $SERVICE_NAME-files, so only the database can be restored."
+  if ! "$RECORD_FOUND"; then
+    FILES_PATHS="" FILES_SQLITE="$(sqlite_staging)" || return 1
+    if ! FILES_VOLUMES="$(docker_places)"; then
+      warn "[$SERVICE_NAME] Docker did not list its volumes, so nothing has been stopped or restored."
+      return 1
+    fi
+    FILES_LIVE="$(files_helper check "$BACKUP_PATHS" < /dev/null)" || return 1
+    confirm_folders || return 1
+  fi
+  BACKUP_PATHS=""
 }
 
 # prepare_files [SHOW_PATHS [ID]]: everything that can be done or refused
@@ -2468,6 +2514,7 @@ restore_plan_service() {
     warn "[$SERVICE_NAME] ${file_id##*$'\n'} Nothing$(more) has been restored."
     return 1
   fi
+  if "$files" && [[ -z "$file_id" ]]; then find_file_snapshot || return 1; fi
   # A dump replaces its database as soon as it succeeds, so whatever can stop
   # another dump or the files from being restored is found first.
   if ! "$DRY_RUN"; then
@@ -2593,18 +2640,12 @@ restore_service() {
     "$DRY_RUN" && info "  (dry-run mode — no changes will be made)"
     info "================================================================="
 
+    info "[$SERVICE_NAME] Checking for file snapshots..."
+    find_file_snapshot || return 1
+
     if "$DRY_RUN"; then
       preview_file_restore true || return 1
       return 0
-    fi
-
-    info "[$SERVICE_NAME] Checking for file snapshots..."
-    local file_snap_count
-    file_snap_count="$(count_file_snapshots)" || return 1
-
-    if [[ "$file_snap_count" -lt 1 ]]; then
-      warn "[$SERVICE_NAME] No file snapshots found — nothing to restore."
-      return 1
     fi
 
     restore_live_files true || return 1
@@ -2651,6 +2692,11 @@ restore_service() {
   log_live_restore_prereqs "$TARGET_DB" "$DB_NAME"
   confirm_destructive "$TARGET_DB" "$DB_NAME"
 
+  if [[ -n "$BACKUP_PATHS" ]]; then
+    info "[$SERVICE_NAME] Checking for file snapshots..."
+    find_file_snapshot || return 1
+  fi
+
   if "$DRY_RUN"; then
     echo "DRY-RUN: restic dump $SNAPSHOT --tag $SERVICE_NAME /$STDIN_FILENAME | psql $TARGET_DB"
     if [[ -n "$BACKUP_PATHS" ]]; then
@@ -2660,19 +2706,11 @@ restore_service() {
   fi
 
   if [[ -n "$BACKUP_PATHS" ]]; then
-    info "[$SERVICE_NAME] Checking for file snapshots..."
-    local file_snap_count
-    file_snap_count="$(count_file_snapshots)" || return 1
-    if [[ "$file_snap_count" -gt 0 || -n "$RECORD_SNAP" ]]; then
-      DATABASES=("$CONTAINER_NAME")
-      choose_dump "$SERVICE_NAME" || return 1
-      DUMPS_CHOSEN=true
-      prepare_files || return 1
-      stop_files_apps || return 1
-    else
-      warn "[$SERVICE_NAME] No file snapshots found — skipping file restore."
-      BACKUP_PATHS=""
-    fi
+    DATABASES=("$CONTAINER_NAME")
+    choose_dump "$SERVICE_NAME" || return 1
+    DUMPS_CHOSEN=true
+    prepare_files || return 1
+    stop_files_apps || return 1
   fi
   pg_restore_into "$SERVICE_NAME"
   if [[ -n "$BACKUP_PATHS" ]]; then

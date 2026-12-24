@@ -336,6 +336,17 @@ data. The restore goes on once a person has typed the service's name, or with
 rebuild, which names these folders again at its end.
 `--dry-run` names the folders of both kinds.
 
+When a service with one database has no snapshot of its files at all, the
+script treats all its folders as missing ones and restores the database. A
+service with several dumps is refused then: add `--no-files` to restore the
+databases alone.
+
+If one of an app's volumes was renamed after the backup, a rebuild restores the
+others, starts the app with the renamed volume empty, and names it at its end
+as a folder that the snapshot does not hold. Before anyone uses the app, stop it and move the data by hand, as in "A
+snapshot of other folders" below. The old data can replace whatever is saved in
+the app before that.
+
 If an update of the app's data did not finish, the next deploy can put the
 data back as it was before the update (docs/deploy-engine.md, section 7,
 "Updates that change data"). `restore.sh` then refuses to restore the app's

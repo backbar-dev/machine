@@ -402,7 +402,15 @@ fi
 # 3. restore.sh and the gateway
 # =============================================================================
 echo "--- restore.sh"
-export RESTORE_COMPOSE="$stubs/compose"
+# The deploy's launcher, which records the folder and the project's name.
+cat > "$stubs/launcher" <<'EOF'
+#!/usr/bin/env bash
+printf '%s %s %s\n' "$1" "$PWD" "$COMPOSE_PROJECT_NAME" >> "${STUB_LAUNCHER_LOG:?}"
+shift
+exec "$@"
+EOF
+chmod +x "$stubs/launcher"
+export RESTORE_COMPOSE="$stubs/compose" RESTORE_LAUNCHER="$stubs/launcher" STUB_LAUNCHER_LOG="$W/launcher.log"
 export RESTORE_DEPLOY_DIR="$W/deploy"
 export RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 # vps-release verify, which the restore runs once it holds the deploy lock:
@@ -1192,7 +1200,7 @@ do_restore --service auth
 
 # /opt/deploy is a link to a folder with another name, so a compose command
 # without the project's name would start a second gateway, with no accounts.
-bare="$(grep -nE 'docker compose' "$RESTORE_SCRIPT" | grep -vE '^[0-9]+: *#' | grep -vE 'COMPOSE_PROJECT_NAME=deploy (docker compose|\$\{RESTORE_COMPOSE:-docker compose\})' || true)"
+bare="$(grep -nE 'docker compose' "$RESTORE_SCRIPT" | grep -vE '^[0-9]+: *#' | grep -vE 'COMPOSE_PROJECT_NAME=deploy docker compose|in_release \$\{RESTORE_COMPOSE:-docker compose\} "\$@"' || true)"
 bare+="$(grep -nE 'docker compose (run|up|start|stop|exec|logs)' "$here/docs/gateway-restores.md" "$here/docs/09-recovery.md" | grep -v 'COMPOSE_PROJECT_NAME=deploy docker compose' || true)"
 [[ -z "$bare" ]] && ok "every compose command for a person names the project" || bad "a compose command without the project's name: $bare"
 restore_fixture
@@ -1200,6 +1208,18 @@ killed mark
 do_restore --service auth --give-up
 [[ "$(grep -c 'docker compose' <<< "$rout")" == 2 && "$(grep -c '  cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose ' <<< "$rout")" == 2 ]] \
   && ok "each command that --give-up prints is complete by itself" || bad "the commands that --give-up prints: $rout"
+
+# restore.sh runs Compose through the deploy's launcher, or not at all.
+restore_fixture
+: > "$STUB_LAUNCHER_LOG"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+real="$(cd -P "$RESTORE_DEPLOY_DIR" && pwd)"
+[[ $rrc -eq 0 && "$(sort -u "$STUB_LAUNCHER_LOG")" == "$real $real deploy" && "$(wc -l < "$STUB_LAUNCHER_LOG")" -eq "$(wc -l < "$STUB_LOG")" ]] \
+  && ok "every compose command goes through the deploy's launcher" || bad "the launcher's calls (exit $rrc): $(cat "$STUB_LAUNCHER_LOG")"
+restore_fixture
+RESTORE_LAUNCHER="$W/none" do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && ! -s "$STUB_LOG" && "$(cat "$DATA/auth.db")" == db-v2 && ! -e "$W/unfinished/auth" && "$rout" == *"$W/none is not installed"*"Nothing has been restored."* ]] \
+  && ok "without the launcher nothing is started, stopped or restored" || bad "a restore without the launcher (exit $rrc, $(calls | tr '\n' ';')): $rout"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all gateway restore checks passed"
