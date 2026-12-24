@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -743,6 +744,99 @@ func TestAPersonsWordReachesNoOtherService(t *testing.T) {
 				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
 			}
 			r.noViolations()
+		})
+	}
+}
+
+// A person who gives up the snapshot of a service gives up only what cannot be
+// copied. The rest is in the snapshot, which names what it does not hold.
+func TestWhatCanBeCopiedIsKeptAllTheSame(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup   func(*testing.T, *rig)
+		without []string
+		kept    string
+		says    string
+	}{
+		"a database in another service": {func(_ *testing.T, r *rig) {
+			r.h.S.Releases[fake.Dir(A)].Services["db"] = fake.Svc{Image: "db@sha256:01", Volumes: map[string]string{"/db": "db"}, Networks: []string{"backend"}}
+			r.h.S.Releases[fake.Dir(B)].Services["db"] = r.h.S.Releases[fake.Dir(A)].Services["db"]
+			for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
+				s := r.h.S.Releases[d].Services["notes"]
+				s.Networks = append(s.Networks, "backend")
+				r.h.S.Releases[d].Services["notes"] = s
+			}
+			r.h.S.ImageIDs["db@sha256:01"] = "sha256:d1"
+			r.h.S.Containers["deploy-db-1"] = &fake.Ctr{Name: "deploy-db-1", Service: "db", Image: "db@sha256:01", Running: true, Ready: true, Volumes: map[string]string{"/db": "deploy_db"}}
+		}, []string{"the service db"}, "deploy_more deploy_notes", "it works with db"},
+		"a folder of the server": {func(t *testing.T, r *rig) {
+			dir := filepath.Join(r.dir, "srv")
+			fill(t, dir)
+			r.h.S.Containers["deploy-notes-1"].Binds = map[string]string{"/srv": dir}
+		}, []string{"the folder /srv"}, "deploy_more deploy_notes", "it writes to /srv"},
+		"a volume that another service uses too": {func(_ *testing.T, r *rig) {
+			r.h.S.Containers["deploy-other-1"] = &fake.Ctr{Name: "deploy-other-1", Service: "other", Running: true, Volumes: map[string]string{"/more": "deploy_more"}}
+		}, []string{"the volume deploy_more"}, "deploy_notes", "are using the volume deploy_more"},
+		"a volume that does not fit": {func(t *testing.T, r *rig) {
+			big := filepath.Join(r.h.VolumePath("deploy_more"), "big")
+			if err := os.WriteFile(big, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(big, 1<<42); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"the volume deploy_more"}, "deploy_notes", "there is no room to keep a copy"},
+		"a volume that turns out not to be copied": {func(t *testing.T, r *rig) {
+			cannotBeCopied(t, r)
+		}, []string{"the volume deploy_notes"}, "deploy_more", "could not be copied"},
+		"a folder and a volume": {func(t *testing.T, r *rig) {
+			dir := filepath.Join(r.dir, "srv")
+			fill(t, dir)
+			r.h.S.Containers["deploy-notes-1"].Binds = map[string]string{"/srv": dir}
+			r.h.S.Containers["deploy-other-1"] = &fake.Ctr{Name: "deploy-other-1", Service: "other", Running: true, Volumes: map[string]string{"/more": "deploy_more"}}
+		}, []string{"the volume deploy_more", "the folder /srv"}, "deploy_notes", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+			fill(t, r.h.VolumePath("deploy_more"))
+			for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
+				s := r.h.S.Releases[d].Services["notes"]
+				s.Volumes = map[string]string{"/data": "notes", "/more": "more"}
+				r.h.S.Releases[d].Services["notes"] = s
+			}
+			r.h.S.Containers["deploy-notes-1"].Volumes["/more"] = "deploy_more"
+			c.setup(t, r)
+			r.h.Save()
+			// Without the person's word nothing is deployed and nothing is kept.
+			if code := r.run("deploy"); code != engine.ExitHeld || r.version() != "1" || len(r.snapshots()) > 0 {
+				t.Fatalf("exit %d, data %s, snapshots %v\n%s", code, r.version(), r.snapshots(), r.out)
+			}
+			r.alerted(c.says)
+			r.out.Reset()
+			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes"}}); code != engine.ExitOK || r.version() != "2" {
+				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+			}
+			metas, _, err := r.engine().Snapshots.List()
+			if err != nil || len(metas) != 1 {
+				t.Fatalf("%+v %v\n%s", metas, err, r.out)
+			}
+			var vols []string
+			for _, v := range metas[0].Volumes {
+				vols = append(vols, v.Name)
+			}
+			slices.Sort(vols)
+			if got := strings.Join(vols, " "); got != c.kept || !slices.Equal(metas[0].Without, c.without) {
+				t.Fatalf("kept %s without %q\n%s", got, metas[0].Without, r.out)
+			}
+			want := "notes: " + strings.Join(c.without, "") + " has no copy from before this update. The last backup is the only way back for its data."
+			if len(c.without) > 1 {
+				want = "notes: " + strings.Join(c.without, " and ") + " have no copy from before this update. The last backup is the only way back for their data."
+			}
+			if !strings.Contains(r.out.String(), want) {
+				t.Fatalf("the output does not say %q\n%s", want, r.out)
+			}
+			if r.h.S.Containers["deploy-notes-1"].Image != notesV2 {
+				t.Fatalf("%+v", r.h.S.Containers["deploy-notes-1"])
+			}
 		})
 	}
 }

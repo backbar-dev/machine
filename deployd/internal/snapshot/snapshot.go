@@ -64,6 +64,9 @@ type Meta struct {
 	Volumes []Volume  `json:"volumes"`
 	Files   int64     `json:"files"`
 	Bytes   int64     `json:"bytes"`
+	// Without names the service's data that is not in this snapshot, because it
+	// could not be copied and a person has gone on without it.
+	Without []string `json:"without,omitempty"`
 	// Opened: the update went on to serve people. Only a person may restore
 	// this snapshot from then on.
 	Opened bool `json:"opened,omitempty"`
@@ -241,7 +244,7 @@ func (s *Store) Take(m Meta) (*Meta, error) {
 	for _, v := range m.Volumes {
 		n, size, err := sameTree(v.Path, filepath.Join(tmp, "volumes", v.Name))
 		if err != nil {
-			return nil, fmt.Errorf("the snapshot of the volume %s is not complete: %w", v.Name, plain(err))
+			return nil, &VolumeError{v.Name, fmt.Errorf("the snapshot of the volume %s is not complete: %w", v.Name, plain(err))}
 		}
 		m.Files, m.Bytes = m.Files+n, m.Bytes+size
 	}
@@ -258,6 +261,15 @@ func (s *Store) Take(m Meta) (*Meta, error) {
 	return &m, syncDir(s.Root)
 }
 
+// VolumeError is a copy that failed because of one volume.
+type VolumeError struct {
+	Volume string
+	Err    error
+}
+
+func (e *VolumeError) Error() string { return e.Err.Error() }
+func (e *VolumeError) Unwrap() error { return e.Err }
+
 // eachVolume makes dest and copies every volume to a folder of its name there.
 func eachVolume(vols []Volume, dest string, copy func(from, to string) error) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
@@ -268,7 +280,7 @@ func eachVolume(vols []Volume, dest string, copy func(from, to string) error) er
 			return fmt.Errorf("snapshot: bad volume name %q", v.Name)
 		}
 		if err := copy(v.Path, filepath.Join(dest, v.Name)); err != nil {
-			return fmt.Errorf("the volume %s could not be copied: %w", v.Name, err)
+			return &VolumeError{v.Name, fmt.Errorf("the volume %s could not be copied: %w", v.Name, err)}
 		}
 	}
 	return nil
