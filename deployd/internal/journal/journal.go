@@ -170,6 +170,8 @@ type Safe struct {
 	Port       string   `json:"port,omitempty"`
 	Volumes    []Volume `json:"volumes,omitempty"`
 	Snapshot   string   `json:"snapshot,omitempty"`
+	// Without names data that Snapshot does not hold (snapshot.Meta).
+	Without []string `json:"without,omitempty"`
 	// Vendor: the image states no fingerprint, so its own health check, or
 	// the path in Asks on AsksPort, says whether it is ready.
 	Vendor   bool   `json:"vendor,omitempty"`

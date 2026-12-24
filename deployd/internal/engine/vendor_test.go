@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -173,11 +174,27 @@ func TestAVendorUpdateThatDoesNotOpenGoesForwardOnly(t *testing.T) {
 		t.Fatalf("closed %v data %s hold %s", r.h.S.Closed, r.version(), r.h.S.Hold)
 	}
 	nothingLost(t, r.h, r.out.String())
+	r.alerted("passed its checks and then did not come up")
 	r.h.S.Apps[notesV2].Fails = ""
 	if code := r.run("deploy"); code != engine.ExitOK {
 		t.Fatalf("second run: exit %d\n%s", code, r.out)
 	}
 	r.served(notesV2, "2")
+}
+
+// The alert does not say that a version passed its checks when no trial on a
+// copy had passed.
+func TestAnUntriedVendorUpdateThatDoesNotOpenSaysSo(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, Fails: "live-start"})
+	r.h.S.MemAvailable = 1 << 20
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.alerted("did not pass a trial on a copy of its data first, and it did not come up")
+	if strings.Contains(strings.Join(r.h.S.Bodies, "\n"), "passed its checks") {
+		t.Fatalf("%q", r.h.S.Bodies)
+	}
 }
 
 // The server's strategy can ask for more care than the evidence allows, and
@@ -645,6 +662,120 @@ func TestWithoutASnapshotOnlyWhereNoneCanBeTaken(t *testing.T) {
 	}
 }
 
+// Two services that a person names, each with data of its own, get a snapshot
+// each, and the output does not say that either has no copy.
+func TestAServiceWithItsOwnSnapshotIsNotCalledUncopied(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+	for i, d := range []string{fake.Dir(A), fake.Dir(B)} {
+		image := []string{"db@sha256:01", "db@sha256:02"}[i]
+		r.h.S.Releases[d].Services["db"] = fake.Svc{Image: image, Volumes: map[string]string{"/db": "db"}, Networks: []string{"backend"}}
+		s := r.h.S.Releases[d].Services["notes"]
+		s.Networks = append(s.Networks, "backend")
+		r.h.S.Releases[d].Services["notes"] = s
+		r.h.S.ImageIDs[image] = "sha256:id-of-" + image
+	}
+	fill(t, r.h.VolumePath("deploy_db"))
+	r.h.S.Containers["deploy-db-1"] = &fake.Ctr{Name: "deploy-db-1", Service: "db", Image: "db@sha256:01", Running: true, Ready: true, Restart: "unless-stopped", Volumes: map[string]string{"/db": "deploy_db"}}
+	r.h.Save()
+	if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes", "db"}}); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if s := strings.Join(r.snapshots(), " "); !strings.Contains(s, "--notes") || !strings.Contains(s, "--db") {
+		t.Fatalf("snapshots %s\n%s", s, r.out)
+	}
+	r.neverSays("no copy from before this update")
+}
+
+// An old version that does not start again after the copy does not keep a
+// person from the update that they have asked for. If the update then stops
+// before the release is switched, the alert says that the app is down.
+func TestAPersonsWordAndAnOldVersionThatDoesNotStart(t *testing.T) {
+	broken := func(t *testing.T) *rig {
+		r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+		dir := filepath.Join(r.dir, "srv")
+		fill(t, dir)
+		r.h.S.Containers["deploy-notes-1"].Binds = map[string]string{"/srv": dir}
+		r.h.S.Fail["resume"], r.h.S.Fail["up:notes@"+fake.Dir(A)] = true, true
+		r.h.Save()
+		return r
+	}
+	word := engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes"}}
+
+	r := broken(t)
+	if code := r.engine().Run(word); code != engine.ExitOK || r.version() != "2" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	if c := r.h.S.Containers["deploy-notes-1"]; c.Image != notesV2 || !c.Running || c.Restart != "unless-stopped" {
+		t.Fatalf("%+v\n%s", c, r.out)
+	}
+	r.says("could not be started again after its data was copied")
+	r.says("A person has chosen to update it all the same.")
+	if len(r.h.S.Notifications) > 0 {
+		t.Fatalf("alerts %q", r.h.S.Notifications)
+	}
+
+	r = broken(t)
+	r.h.S.Fail["switch"] = true
+	r.h.Save()
+	if code := r.engine().Run(word); code == engine.ExitOK || r.version() != "1" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	r.alerted("Deploy needs you: an app is not running")
+	r.alerted("The snapshot does not hold the folder /srv.")
+
+	// The release is switched and a deploy hook fails, so the new version was
+	// never started. The alert names the app, which is down.
+	r = broken(t)
+	r.h.S.Fail["hooks"] = true
+	r.h.Save()
+	if code := r.engine().Run(word); code == engine.ExitOK || r.h.S.Link != fake.Dir(B) || r.version() != "1" || r.h.S.Containers["deploy-notes-1"].Image != notesV1 {
+		t.Fatalf("exit %d, link %s, data %s\n%s", code, r.h.S.Link, r.version(), r.out)
+	}
+	r.alerted("Deploy needs you: an app is not running")
+	r.alerted("The previous version of notes")
+	r.alerted("The deploy stopped first, for this reason: an app deploy hook failed")
+
+	// A hook that fails while the app is up sends no such alert.
+	r = broken(t)
+	r.h.S.Fail = map[string]bool{"hooks": true}
+	r.h.Save()
+	if code := r.engine().Run(word); code == engine.ExitOK || len(r.h.S.Notifications) > 0 {
+		t.Fatalf("exit %d, alerts %q\n%s", code, r.h.S.Notifications, r.out)
+	}
+
+	// Killed while it tries the old version again after a switch that failed:
+	// the next run tries it too, and tells a person.
+	r = broken(t)
+	r.h.S.Fail["switch"] = true
+	r.h.Save()
+	e, tries := r.engine(), 0
+	e.W.Data = killedAtResume{e.W.Data, &tries}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("it was not killed\n%s", r.out)
+			}
+		}()
+		e.Run(word)
+	}()
+	if cur, err := r.j.Current(); err != nil || cur == nil || cur.Safe["notes"].Phase != journal.Stopping {
+		t.Fatalf("%+v %v", cur, err)
+	}
+	r.run("auto")
+	r.alerted("Deploy needs you: an app is not running")
+	r.alerted("The previous version of notes")
+
+	// A service that nobody named keeps the update from going on.
+	r = broken(t)
+	r.h.S.Containers["deploy-notes-1"].Binds = nil
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitAttention || r.version() != "1" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	r.alerted("Deploy needs you: an app is not running")
+	r.neverSays("The snapshot does not hold")
+}
+
 // cannotBeCopied puts folders into a volume that lie deeper than a path can
 // name, so that cp fails, for root too.
 func cannotBeCopied(t *testing.T, r *rig) {
@@ -747,6 +878,99 @@ func TestAPersonsWordReachesNoOtherService(t *testing.T) {
 	}
 }
 
+// A person who gives up the snapshot of a service gives up only what cannot be
+// copied. The rest is in the snapshot, which names what it does not hold.
+func TestWhatCanBeCopiedIsKeptAllTheSame(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup   func(*testing.T, *rig)
+		without []string
+		kept    string
+		says    string
+	}{
+		"a database in another service": {func(_ *testing.T, r *rig) {
+			r.h.S.Releases[fake.Dir(A)].Services["db"] = fake.Svc{Image: "db@sha256:01", Volumes: map[string]string{"/db": "db"}, Networks: []string{"backend"}}
+			r.h.S.Releases[fake.Dir(B)].Services["db"] = r.h.S.Releases[fake.Dir(A)].Services["db"]
+			for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
+				s := r.h.S.Releases[d].Services["notes"]
+				s.Networks = append(s.Networks, "backend")
+				r.h.S.Releases[d].Services["notes"] = s
+			}
+			r.h.S.ImageIDs["db@sha256:01"] = "sha256:d1"
+			r.h.S.Containers["deploy-db-1"] = &fake.Ctr{Name: "deploy-db-1", Service: "db", Image: "db@sha256:01", Running: true, Ready: true, Volumes: map[string]string{"/db": "deploy_db"}}
+		}, []string{"the service db"}, "deploy_more deploy_notes", "it works with db"},
+		"a folder of the server": {func(t *testing.T, r *rig) {
+			dir := filepath.Join(r.dir, "srv")
+			fill(t, dir)
+			r.h.S.Containers["deploy-notes-1"].Binds = map[string]string{"/srv": dir}
+		}, []string{"the folder /srv"}, "deploy_more deploy_notes", "it writes to /srv"},
+		"a volume that another service uses too": {func(_ *testing.T, r *rig) {
+			r.h.S.Containers["deploy-other-1"] = &fake.Ctr{Name: "deploy-other-1", Service: "other", Running: true, Volumes: map[string]string{"/more": "deploy_more"}}
+		}, []string{"the volume deploy_more"}, "deploy_notes", "are using the volume deploy_more"},
+		"a volume that does not fit": {func(t *testing.T, r *rig) {
+			big := filepath.Join(r.h.VolumePath("deploy_more"), "big")
+			if err := os.WriteFile(big, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(big, 1<<42); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"the volume deploy_more"}, "deploy_notes", "there is no room to keep a copy"},
+		"a volume that turns out not to be copied": {func(t *testing.T, r *rig) {
+			cannotBeCopied(t, r)
+		}, []string{"the volume deploy_notes"}, "deploy_more", "could not be copied"},
+		"a folder and a volume": {func(t *testing.T, r *rig) {
+			dir := filepath.Join(r.dir, "srv")
+			fill(t, dir)
+			r.h.S.Containers["deploy-notes-1"].Binds = map[string]string{"/srv": dir}
+			r.h.S.Containers["deploy-other-1"] = &fake.Ctr{Name: "deploy-other-1", Service: "other", Running: true, Volumes: map[string]string{"/more": "deploy_more"}}
+		}, []string{"the volume deploy_more", "the folder /srv"}, "deploy_notes", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+			fill(t, r.h.VolumePath("deploy_more"))
+			for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
+				s := r.h.S.Releases[d].Services["notes"]
+				s.Volumes = map[string]string{"/data": "notes", "/more": "more"}
+				r.h.S.Releases[d].Services["notes"] = s
+			}
+			r.h.S.Containers["deploy-notes-1"].Volumes["/more"] = "deploy_more"
+			c.setup(t, r)
+			r.h.Save()
+			// Without the person's word nothing is deployed and nothing is kept.
+			if code := r.run("deploy"); code != engine.ExitHeld || r.version() != "1" || len(r.snapshots()) > 0 {
+				t.Fatalf("exit %d, data %s, snapshots %v\n%s", code, r.version(), r.snapshots(), r.out)
+			}
+			r.alerted(c.says)
+			r.out.Reset()
+			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes"}}); code != engine.ExitOK || r.version() != "2" {
+				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+			}
+			metas, _, err := r.engine().Snapshots.List()
+			if err != nil || len(metas) != 1 {
+				t.Fatalf("%+v %v\n%s", metas, err, r.out)
+			}
+			var vols []string
+			for _, v := range metas[0].Volumes {
+				vols = append(vols, v.Name)
+			}
+			slices.Sort(vols)
+			if got := strings.Join(vols, " "); got != c.kept || !slices.Equal(metas[0].Without, c.without) {
+				t.Fatalf("kept %s without %q\n%s", got, metas[0].Without, r.out)
+			}
+			want := "notes: " + strings.Join(c.without, "") + " has no copy from before this update. The last backup is the only way back for its data."
+			if len(c.without) > 1 {
+				want = "notes: " + strings.Join(c.without, " and ") + " have no copy from before this update. The last backup is the only way back for their data."
+			}
+			if !strings.Contains(r.out.String(), want) {
+				t.Fatalf("the output does not say %q\n%s", want, r.out)
+			}
+			if r.h.S.Containers["deploy-notes-1"].Image != notesV2 {
+				t.Fatalf("%+v", r.h.S.Containers["deploy-notes-1"])
+			}
+		})
+	}
+}
+
 // Every release that a one-shot service may last have run from counts. Here a
 // deploy to B made it live and did not complete, so A is the last that did.
 func TestAOneShotServiceIsComparedWithEveryEarlierRelease(t *testing.T) {
@@ -815,4 +1039,107 @@ func TestWhatAwaitsAChangedOneShotIsNotSwitchedSideBySide(t *testing.T) {
 			t.Fatalf("%s: %+v\n%s", want, c, r.out)
 		}
 	}
+}
+
+// noRoute takes the app's route out of Caddy, as Theatre ships ntfy: it is
+// reached only on a port of the server.
+func noRoute(r *rig) {
+	r.h.S.Dials = slices.DeleteFunc(r.h.S.Dials, func(d string) bool { return strings.HasPrefix(d, "notes:") })
+	delete(r.h.S.Hosts, "notes.example.org")
+	r.h.Save()
+}
+
+// An app that Caddy sends nobody to has no page to close. Its own health check
+// says whether it works, so its update is tried in the same way.
+func TestAnAppWithNoRouteIsTriedByItsHealthCheck(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn})
+	noRoute(r)
+	if code := r.run("auto"); code != engine.ExitOK || r.version() != "2" || len(r.snapshots()) != 1 {
+		t.Fatalf("exit %d, data %s, snapshots %v\n%s", code, r.version(), r.snapshots(), r.out)
+	}
+	r.logOrder("private", "halt")
+	if strings.Contains(strings.Join(r.h.S.Log, "\n"), "close notes") || len(r.h.S.Notifications) > 0 {
+		t.Fatalf("%v %q", r.h.S.Log, r.h.S.Notifications)
+	}
+	r.noViolations()
+}
+
+// It waits for a person where nothing would say whether the new version works,
+// or where Caddy does not say clearly how it is reached.
+func TestAnAppWithNoRouteWaitsWithoutACheck(t *testing.T) {
+	for name, c := range map[string]struct {
+		app  fake.App
+		set  func(*rig)
+		says string
+	}{
+		"no health check":           {fake.App{Migrate: addColumn, NoHealth: true}, noRoute, "it has no health check"},
+		"a fingerprint and no port": {fake.App{Migrate: addColumn, Labels: map[string]string{appdata.LabelData: fake.Value("2")}}, noRoute, "the port it listens on is not known"},
+		"no answer from Caddy":      {fake.App{Migrate: addColumn}, func(r *rig) { noRoute(r); r.h.S.Fail["caddy"] = true }, "the port it listens on is not known"},
+		"two ports":                 {fake.App{Migrate: addColumn}, func(r *rig) { r.h.S.Dials = append(r.h.S.Dials, "notes:9090") }, "the port it listens on is not known"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, c.app)
+			if c.app.Labels == nil {
+				r.h.S.Apps[notesV1].Labels, r.h.S.Apps[notesV2].Labels = map[string]string{}, map[string]string{}
+			}
+			onlyNotesChanges(r)
+			c.set(r)
+			r.h.Save()
+			if code := r.run("auto"); code != engine.ExitHeld || r.version() != "1" {
+				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+			}
+			r.alerted(c.says)
+		})
+	}
+}
+
+// A failed update is put back or left as for any other app, and no alert
+// speaks of a page.
+func TestAFailedUpdateOfAnAppWithNoRoute(t *testing.T) {
+	for name, c := range map[string]struct {
+		set     func(*rig)
+		version string
+		says    string
+	}{
+		"in the trial": {func(r *rig) { r.h.S.Apps[notesV2].Fails = "copy-start" }, "1", "the update of notes waits for you"},
+		"as it opens":  {func(r *rig) { r.h.S.Fail["up:notes@"+fake.Dir(B)] = true }, "2", "notes did not open after its update"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := vendorRig(t, fake.App{Migrate: addColumn})
+			noRoute(r)
+			c.set(r)
+			r.h.Save()
+			if code := r.run("auto"); code == engine.ExitOK {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if got := strings.Join(append(r.titles(), r.h.S.Bodies...), "\n"); !strings.Contains(got, c.says) || strings.Contains(got, "page") {
+				t.Fatalf("%s\n%s", got, r.out)
+			}
+			r.noViolations()
+			if name == "in the trial" {
+				r.served(notesV1, "1")
+				return
+			}
+			// The next run starts it again on the same data.
+			r.h.S.Fail = map[string]bool{}
+			r.h.Save()
+			if code := r.run("deploy"); code != engine.ExitOK || r.version() != "2" {
+				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+			}
+		})
+	}
+}
+
+// killedAtResume is a run that is killed when it starts an old version for the
+// second time.
+type killedAtResume struct {
+	engine.Data
+	tries *int
+}
+
+func (k killedAtResume) Resume(container, restart string) error {
+	if *k.tries++; *k.tries == 2 {
+		panic("killed")
+	}
+	return k.Data.Resume(container, restart)
 }
