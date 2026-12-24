@@ -20,16 +20,18 @@ CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
 SPOOL="${VPS_NOTIFY_SPOOL:-/var/spool/vps-notify}"
 
 # to_phone TITLE PRIORITY TAGS [WHEN] — 0 when ntfy.sh has taken the title, 2
-# when the next title can still be tried, 1 when this run must stop trying.
+# when the next title can still be tried, 3 when only one more can, and 1 when
+# this run must stop trying.
 to_phone() {
   local title code body
   title="$(printf '%s' "$1" | LC_ALL=C tr -c '\040-\176' '?' | head -c 200)"
   body="${4:-}The full alert is on the server. To read it, run: ssh $(hostname -s) sudo journalctl -t vps-notify -n 50"
   code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -H "Title: $title" -H "Priority: $2" \
-    -H "Tags: $3" --data-binary "$body" "$NTFY_FALLBACK_URL" 2>/dev/null)" || code=000
+    -H "Tags: $3" --data-binary "$body" "$NTFY_FALLBACK_URL" 2>/dev/null)" || true  # curl prints 000 itself when it has no answer
+  code="${code:-000}"
   case "$code" in 2??) return 0 ;; esac
   logger -t vps-notify-retry "ntfy.sh has not taken the title of an alert (HTTP status $code): $title"
-  case "$code" in 429) return 1 ;; 4??) return 2 ;; *) return 1 ;; esac
+  case "$code" in 429) return 1 ;; 4??) return 2 ;; 5??) return 3 ;; *) return 1 ;; esac
 }
 if [ "${1:-}" = --title ]; then
   [ -z "${NTFY_FALLBACK_URL:-}" ] || to_phone "${2:-Alert}" "${3:-high}" "${4:-warning}" || true
@@ -55,6 +57,8 @@ if [ "${NTFY_PHONE_TITLES:-}" = 1 ] && [ -n "${NTFY_FALLBACK_URL:-}" ] \
       rm -f "$new" "$marked"
     fi
   done
+  # An error of ntfy.sh may be about one title only, so one more is tried.
+  errors=0
   # Two rounds, so that a title which is saved during the first is sent too.
   for _ in 1 2; do
     for p in "$SPOOL"/phone/*; do
@@ -68,7 +72,7 @@ if [ "${NTFY_PHONE_TITLES:-}" = 1 ] && [ -n "${NTFY_FALLBACK_URL:-}" ] \
       [ $((now - saved)) -lt 600 ] || late="The server made this alert at $(date -u -d "@$saved" '+%Y-%m-%d %H:%M') UTC. "
       rc=0
       to_phone "$title" "$(sed -n 's/^priority=//p' "$p" | head -1)" "$(sed -n 's/^tags=//p' "$p" | head -1)" "$late" || rc=$?
-      case "$rc" in 0) rm -f "$p" ;; 1) break 2 ;; esac
+      case "$rc" in 0) rm -f "$p" ;; 1) break 2 ;; 3) errors=$((errors + 1)); [ "$errors" -lt 2 ] || break 2 ;; esac
     done
   done
 fi

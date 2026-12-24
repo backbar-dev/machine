@@ -29,7 +29,8 @@
 # the deploy lock, it starts vps-deploy-resume.service, the unit that finishes
 # one at boot, because an app may be closed until that has run. The unit needs
 # no answer from the repository to put an app back. It is started twice at
-# most, RETRY_AFTER apart, and the daily auto-deploy tries again after that.
+# most in a day, RETRY_AFTER apart, and the daily auto-deploy tries again after
+# that. A start that only waited for a busy lock does not count.
 #
 # It never fails its own unit: a network fault, a busy lock or a slow fetch
 # ends the run quietly and the next poll tries again. Only the signature gate's
@@ -132,13 +133,18 @@ elif [[ -e "$DEPLOY_LOCK" ]] && ! (flock -n 8) 8<"$DEPLOY_LOCK"; then
 else
   recall "$RESUME_STATE" "$RESUME_RUN_STATE"
   now="$(date +%s)"
-  # Another unfinished deploy is counted afresh, unless it follows within the
-  # hour: a run that is killed each time leaves a new name behind each time.
-  [[ "$p_sha" == "$unfinished" ]] || (( now - p_at < 3600 )) || p_n=0
+  # Another unfinished deploy is counted afresh, unless it follows within a
+  # day: a run that is killed each time leaves a new name behind each time.
+  [[ "$p_sha" == "$unfinished" ]] || (( now - p_at < 86400 )) || p_n=0
   if (( p_n < 2 && (p_n == 0 || now - p_at >= RETRY_AFTER) )); then
     if write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" started "$((p_n + 1))"; then
       log "deploy $unfinished was not finished; starting vps-deploy-resume.service"
       systemctl start vps-deploy-resume.service || log "vps-deploy-resume.service did not succeed; its own alert says so"
+      if [[ "$(systemctl show -p ExecMainStatus --value vps-deploy-resume.service 2>/dev/null)" == 75 ]]; then
+        log "vps-deploy-resume.service waited for a busy lock and changed nothing"
+        now="$(date +%s)"
+        write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" waited "$p_n" || log "the wait could not be recorded"
+      fi
       exit 0
     fi
     log "the record of deploy $unfinished could not be written anywhere; not starting vps-deploy-resume.service"

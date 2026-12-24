@@ -25,9 +25,11 @@ for a in "$@"; do
 done
 case "$url" in
   *ntfy.sh*)
-    where=phone; rc="${PHONE_RC:-0}"
+    where=phone; rc="${PHONE_RC:-0}"; [[ -z "${PHONE_SLOW:-}" ]] || sleep "$PHONE_SLOW"
     # As curl's -w does: the status, or 000 with curl's own exit status.
-    if [[ "$rc" != 0 ]]; then printf 000; elif [[ -n "${PHONE_CODE:-}" ]]; then printf '%s' "$PHONE_CODE"; rc=refused; else printf 200; fi ;;
+    if [[ -n "${PHONE_BREAKS:-}" ]]; then printf 200; rc=refused
+    elif [[ -n "${BAD_TITLE:-}" ]] && grep -q "^Title:.*$BAD_TITLE" "$TMP/headers.$$"; then printf 500; rc=refused
+    elif [[ "$rc" != 0 ]]; then printf 000; elif [[ -n "${PHONE_CODE:-}" ]]; then printf '%s' "$PHONE_CODE"; rc=refused; else printf 200; fi ;;
   *) where=own; rc="${OWN_RC:-0}" ;;
 esac
 echo "$where" >> "$TMP/tried"
@@ -35,6 +37,7 @@ if [[ "$rc" == 0 ]]; then
   mv "$TMP/headers.$$" "$TMP/$where.headers"; printf '%s' "$body" > "$TMP/$where.body"; echo x >> "$TMP/$where.count"
 fi
 rm -f "$TMP/headers.$$"
+[[ -z "${PHONE_BREAKS:-}" || "$where" != phone ]] || exit 18
 [[ "$rc" == refused ]] || exit "$rc"
 STUB
 cat > "$TMP/bin/logger" <<'STUB'
@@ -104,6 +107,13 @@ check "a 429 ends the run, and both titles stay" "$(grep -c phone "$TMP/tried") 
 : > "$TMP/tried"; PHONE_CODE=400 retry
 check "another refusal does not hold up the next title" "$(grep -c phone "$TMP/tried")" 4
 
+: > "$TMP/tried"; PHONE_CODE=503 retry
+check "after an error of ntfy.sh one more title is tried" "$(grep -c phone "$TMP/tried") $(saved)" "2 2"
+send "Three" "detail"; BAD_TITLE=One retry
+check "one title that ntfy.sh cannot take does not hold up the others" "$(count phone) $(saved)" "2 1"
+reset; send "Broken off" "detail"; PHONE_BREAKS=1 retry; : > "$TMP/tried"; retry
+check "a title that ntfy.sh has taken is not sent again when curl then fails" "$(saved) $(grep -c phone "$TMP/tried" || true)" "0 0"
+
 # A folder that cannot be written, then a full disk (root may write anywhere, so
 # the test needs file systems of its own).
 wait_phone() { for _ in $(seq 50); do [[ "$(count phone)" == 0 ]] || return 0; sleep 0.1; done; }
@@ -116,6 +126,8 @@ done
 grep -q 'could not be saved for the phone' "$TMP/log" && ok "and leaves a log line" || bad "no log line for a title that was not saved"
 reset; : > "$TMP/spool"; start=$SECONDS; PHONE_RC=28 send "Disk full" "detail"
 [[ $((SECONDS - start)) -lt 5 ]] && ok "the caller does not wait for it" || bad "the caller waited"
+reset; : > "$TMP/spool"; start=$SECONDS; said="$(NO_SYSTEMD=1 PHONE_SLOW=8 send "Disk full" "detail")"
+[[ -z "$said" && $((SECONDS - start)) -lt 5 ]] && ok "nor does a program that reads its output" || bad "the caller's output stayed open: $said"
 if [[ $EUID -eq 0 ]]; then
   reset; mkdir "$TMP/spool"
   if mount -t tmpfs -o size=64k tmpfs "$TMP/spool" 2>/dev/null; then

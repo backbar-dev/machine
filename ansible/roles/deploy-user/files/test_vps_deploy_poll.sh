@@ -35,7 +35,8 @@ cat > "$B/systemctl" <<STUB
 #!/bin/bash
 case "\$1" in
   is-enabled) [ ! -e "$TMP/timer-off" ] ;;
-  show) cat "$TMP/active" 2>/dev/null || echo inactive ;;
+  show) [[ "\$*" != *ExecMainStatus* ]] || { cat "$TMP/status" 2>/dev/null || echo 0; exit 0; }
+        cat "$TMP/active" 2>/dev/null || echo inactive ;;
   start)
     echo "systemctl \$*" >> "$TMP/calls"
     [ -e "$TMP/start-sleep" ] && sleep "\$(cat "$TMP/start-sleep")"
@@ -52,7 +53,7 @@ STUB
 chmod +x "$B"/*
 touch "$TMP/release.env"
 
-reset() { rm -f "$TMP"/{remote,live,held,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-moves,start-finishes,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
+reset() { rm -f "$TMP"/{remote,live,held,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-moves,start-finishes,status,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
 poll() {
   env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_NOTIFY="$B/vps-notify" \
     VPS_DEPLOY_POLL_STATE="$TMP/s/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/s/run-state" VPS_DEPLOY_POLL_FAILS="$TMP/s/fails" VPS_DEPLOY_POLL_LOCK="$TMP/lock" VPS_DEPLOY_POLL_CONF="$TMP/release.env" \
@@ -234,11 +235,17 @@ poll; poll
 for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
 [ "$(resumes)" -eq 2 ] && ok "one more start after the wait, and no third" || bad "starts: $(resumes)"
 echo 20261224T000100Z-0123abcd > "$TMP/j/current"; poll VPS_DEPLOY_POLL_RETRY_AFTER=0
-[ "$(resumes)" -eq 2 ] && ok "a new name within the hour is not counted afresh" || bad "starts: $(resumes)"
-printf '%s\tstarted\t2\t%s\n' 20261223T000000Z-0123abcd "$(($(date +%s) - 7200))" | tee "$TMP/s/resume" > "$TMP/s/run-resume"; poll
+[ "$(resumes)" -eq 2 ] && ok "a new name within the day is not counted afresh" || bad "starts: $(resumes)"
+printf '%s\tstarted\t2\t%s\n' 20261223T000000Z-0123abcd "$(($(date +%s) - 90000))" | tee "$TMP/s/resume" > "$TMP/s/run-resume"; poll
 [ "$(resumes)" -eq 3 ] && ok "another unfinished deploy later is counted afresh" || bad "starts: $(resumes)"
 rm -f "$TMP/start-fails"; echo "$Bc" > "$TMP/remote"; : > "$TMP/start-moves"; poll
 [ "$(starts)" -eq 1 ] && ok "a new commit is still deployed while one is unfinished" || bad "a new commit was not started: $(cat "$TMP/out")"
+# A start that waited for a busy lock is no try.
+cut_off 20261224T000000Z-0123abcd current; echo 75 > "$TMP/status"
+for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 3 ] && ok "a start that waited for a busy lock does not count" || bad "starts: $(resumes)"
+rm "$TMP/status"; for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 5 ] && ok "and two that did run do" || bad "starts: $(resumes)"
 # The shell path cannot finish one, and an unwritable record starts nothing.
 cut_off 20261224T000000Z-0123abcd current; : > "$TMP/engine-off"; poll
 [ "$(resumes)" -eq 0 ] && ok "nothing is started with the engine switched off" || bad "started with the engine off"
