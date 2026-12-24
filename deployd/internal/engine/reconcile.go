@@ -185,23 +185,32 @@ func (e *Engine) Reconcile() int {
 	}
 	summary := strings.Join(found, "; ")
 	at := stoppedAt(rec)
-	rec.Outcome = "interrupted at " + string(at) + ": " + summary
-	if err := e.J.Transition(rec, journal.Interrupted, summary); err != nil {
-		e.logf("cannot close the unfinished record: %v", err)
-		return ExitAttention
-	}
 	// Anything past the start of activation may have left the host between
 	// two releases. The marker outlives this run, so a run that fails before
-	// it brings the stack up cannot make the interruption forgotten.
-	if rec.State.Index() >= journal.Activate.Index() || rec.State == journal.NeedsAttention || rec.Switched || rolledBack(rec) {
+	// it brings the stack up cannot make the interruption forgotten. It is
+	// written first: once the record is closed, nothing else remembers this.
+	bringUp := at.Index() >= journal.Activate.Index() || rec.Switched || rolledBack(rec)
+	if bringUp {
 		if err := e.J.MarkConverge(rec.ID); err != nil {
 			e.logf("cannot record that the stack must be brought up again: %v", err)
 			return ExitAttention
 		}
 	}
+	rec.Outcome = "interrupted at " + string(at) + ": " + summary
+	if err := e.J.Transition(rec, journal.Interrupted, summary); err != nil {
+		e.logf("cannot close the unfinished record: %v", err)
+		return ExitAttention
+	}
 	e.logf("reconciled %s: %s. The deploy that follows brings the containers to the release %s points at.", rec.ID, summary, e.C.Link)
+	next := "It then deploys as usual."
+	if held, _ := e.W.Releases.Held(); held != "" {
+		next = fmt.Sprintf("No automatic deploy tries %s again until a new commit reaches the branch.", short(held))
+		if bringUp {
+			next += fmt.Sprintf(" %s is the live release, so the next automatic run starts its containers again.", liveName(live))
+		}
+	}
 	e.W.Host.Notify("Deploy interrupted and reconciled",
-		fmt.Sprintf("Deploy %s stopped at %s without finishing. The next run found that %s. It then deploys as usual.", rec.ID, at, summary),
+		fmt.Sprintf("Deploy %s stopped at %s without finishing. The next run found that %s. %s", rec.ID, at, summary, next),
 		"default", "warning")
 	e.rec = nil
 	return ExitOK

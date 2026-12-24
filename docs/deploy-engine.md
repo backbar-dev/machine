@@ -127,8 +127,8 @@ that is not shared, whose label is set on the container and not baked into
 its image, and whose deploy ID names a run in the journal. Anything else
 that carries the label is left alone.
 
-When the interrupted run had begun to activate, reconcile also writes a
-durable marker, `journal/converge`, naming it. Only a later run that brings
+When the interrupted run had begun to activate, reconcile first writes a
+durable marker, `journal/converge`, naming it, and then closes the record. Only a later run that brings
 the stack up clears the marker, so a run that fails early (the fetch at
 boot, the disk check, the pull, a gate) cannot make the interruption
 forgotten. A shell deploy that records its commit also clears the marker,

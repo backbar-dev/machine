@@ -212,6 +212,111 @@ func TestKilledBetweenSwitchAndItsRecordResumes(t *testing.T) {
 	r.assertLiveB()
 }
 
+// The same when automatic deploys skip the commit that a person was deploying:
+// the next automatic run finishes what was started, and the alert says so.
+func TestKilledBetweenSwitchAndItsRecordIsFinishedWhileHeld(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Hold = B
+	r.h.Save()
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == "relay:web:verified" {
+			_ = r.h.World().Releases.Switch(fake.Dir(B))
+			panic("killed")
+		}
+	}
+	func() {
+		defer func() { _ = recover() }()
+		e.Run(engine.Options{Action: "deploy"})
+	}()
+	// A run that fails early does not make the interruption forgotten.
+	r.h.S.Fail["prepare"] = true
+	r.h.Save()
+	if code := r.run("auto"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.alerted("No automatic deploy tries bbbbbbb again until a new commit reaches the branch. bbbbbbb is the live release, so the next automatic run starts its containers again.")
+	r.neverSays("deploys as usual")
+	delete(r.h.S.Fail, "prepare")
+	r.h.Save()
+	if code := r.run("auto"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.assertLiveB()
+}
+
+// Killed before it changed anything, a run leaves nothing to bring up, and the
+// alert names only what is skipped.
+func TestKilledBeforeActivationWhileHeld(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Hold = B
+	r.h.Save()
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == string(journal.Validate) {
+			panic("killed")
+		}
+	}
+	func() { defer func() { _ = recover() }(); e.Run(engine.Options{Action: "deploy"}) }()
+	if code := r.run("auto"); code != engine.ExitHeld || r.h.S.Link != fake.Dir(A) {
+		t.Fatalf("exit %d link %s\n%s", code, r.h.S.Link, r.out)
+	}
+	r.alerted("No automatic deploy tries bbbbbbb again until a new commit reaches the branch.")
+	r.neverSays("starts its containers again")
+	r.neverSays("deploys as usual")
+}
+
+// Killed before the switch, a run leaves the earlier release live, and the alert
+// names that one.
+func TestKilledBeforeTheSwitchWhileHeld(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Hold = B
+	r.h.Save()
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == "relay:web:verified" {
+			panic("killed")
+		}
+	}
+	func() { defer func() { _ = recover() }(); e.Run(engine.Options{Action: "deploy"}) }()
+	if code := r.run("auto"); code != engine.ExitOK || r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B {
+		t.Fatalf("exit %d link %s hold %s\n%s", code, r.h.S.Link, r.h.S.Hold, r.out)
+	}
+	r.alerted("No automatic deploy tries bbbbbbb again until a new commit reaches the branch. aaaaaaa is the live release, so the next automatic run starts its containers again.")
+	if _, ok := r.j.ConvergeNeeded(); ok {
+		t.Fatal("the marker is still there")
+	}
+}
+
+// The record stays open until the marker is on disk.
+func TestAnInterruptionIsNotClosedWithoutItsMarker(t *testing.T) {
+	r := newRig(t)
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == "switched" {
+			panic("killed")
+		}
+	}
+	func() { defer func() { _ = recover() }(); e.Run(engine.Options{Action: "deploy"}) }()
+	marker := filepath.Join(r.j.Dir, "converge")
+	if err := os.Mkdir(marker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run("auto"); code != engine.ExitAttention {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if rec, err := r.j.Current(); err != nil || rec == nil {
+		t.Fatalf("the record was closed: %v %v", rec, err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run("auto"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.assertLiveB()
+}
+
 func TestCrashWithAnAppHeldBack(t *testing.T) {
 	runCrashScenario(t, scenario{
 		name: "an app held back by a gate",
