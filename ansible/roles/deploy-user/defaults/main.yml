@@ -180,7 +180,9 @@ deploy_release_keep: 3
 # then says so). Written to /etc/vps-scaffold/release.env as PROBE_ROLLBACK.
 deploy_probe_rollback: true
 # --- The deploy engine (docs/deploy-engine.md) ----------------------------
-# shell: vps-deploy runs the deploy itself, as it always has. deployd:
+# A new server sets deployd in its inventory. Without the setting a server keeps
+# the shell engine, so no update changes a server's engine by itself.
+# shell: vps-deploy runs the deploy itself. deployd:
 # vps-deploy takes the heavy-operation lock and waits for apt as before, then
 # hands the run to /usr/local/sbin/vps-deployd (the journal, the plan,
 # blue/green relays and layered verification). deployd needs the release tree.

@@ -61,3 +61,34 @@ func TestParityDeployLock(t *testing.T) {
 	}
 	third.Close()
 }
+
+func TestConfigKnowsAServerThatAwaitsItsDNS(t *testing.T) {
+	was := awaitsDNS
+	defer func() { awaitsDNS = was }()
+	script, err := os.ReadFile("../../../ansible/roles/deploy-user/files/vps-dns-arrival")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	awaitsDNS = nil
+	for _, p := range was {
+		if !strings.Contains(string(script), `ROOT / "`+p[1:]+`"`) {
+			t.Fatalf("vps-dns-arrival does not use %s", p)
+		}
+		awaitsDNS = append(awaitsDNS, filepath.Join(dir, filepath.Base(p)))
+	}
+	if len(awaitsDNS) != 2 || config(os.Stdout).AwaitsDNS {
+		t.Fatalf("%v: a server that awaits nothing", awaitsDNS)
+	}
+	for _, p := range awaitsDNS {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !config(os.Stdout).AwaitsDNS {
+			t.Fatalf("%s is not read", p)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

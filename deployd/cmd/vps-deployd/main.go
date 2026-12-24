@@ -52,6 +52,10 @@ const (
 	backupEnv  = "/etc/restic/config.env"
 )
 
+// vps-dns-arrival keeps one of these while a new server waits for its DNS
+// records or for its first certificates.
+var awaitsDNS = []string{"/etc/vps-scaffold/dns-waiting", "/var/lib/vps-deploy/dns-released"}
+
 var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // withoutRe is a commit, and the services that may go without a snapshot.
@@ -246,6 +250,11 @@ func flock(f *os.File, wait time.Duration) bool {
 // config reads the deploy settings from release.env as data.
 func config(out *os.File) engine.Config {
 	c := engine.DefaultConfig(out)
+	for _, p := range awaitsDNS {
+		if _, err := os.Lstat(p); err == nil {
+			c.AwaitsDNS = true
+		}
+	}
 	if d := backupAge(backupEnv); d > 0 && d < c.SnapshotAge {
 		c.SnapshotAge = d
 	}

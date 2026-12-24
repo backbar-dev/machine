@@ -1,0 +1,62 @@
+---
+# Molecule scenario: a new server deploys with vps-deployd.
+#
+# The play installs the engine as it does on a new server: it downloads the
+# binary from a release and checks it against deployd/SHA256SUMS. The release
+# here is a web server in the container that holds the files deployd/build.sh
+# made, because a pull request's engine is not published yet. verify.yml then
+# runs the first deploy of a small server repository with the installed
+# commands, while the server still waits for its DNS records.
+#
+# Run with: bash deployd/build.sh && molecule test -s engine
+
+# Install the collections first: python3 scripts/install-collections.py --molecule
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: docker
+
+platforms:
+  - name: ubuntu-2404-engine
+    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:1429b3dd5fa4d141105cd24aa2e07c13927da4e68291ba37b1c035ea67556a85
+    command: ""
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      # Docker's own storage cannot lie on the container's overlay.
+      - /var/lib/docker
+      - /var/lib/containerd
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "../../ansible/roles"
+    ANSIBLE_COLLECTIONS_PATH: "~/.ansible/collections:/tmp/ansible/collections:/usr/share/ansible/collections"
+  inventory:
+    links:
+      group_vars: ../../ansible/group_vars
+    host_vars:
+      ubuntu-2404-engine:
+        ansible_python_interpreter: /usr/bin/python3
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy
