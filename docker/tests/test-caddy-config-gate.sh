@@ -285,7 +285,7 @@ for engine in shell deployd; do
   ok "$engine: every call of Compose has the same variables"
 
   job 'privileged: true' >apps/notes/extra.yml
-  for n in 0 1 2 3; do cp apps/notes/extra.yml "apps/notes/x-$n.yml"; done
+  for n in 0 1 2 3 '${SHLVL:-0}'; do job >"apps/notes/x-$n.yml"; done
   compose_file '' 'include:\n  - /opt/deploy/apps/notes/extra.yml'
   refused "an absolute include" "include path /opt/deploy/apps/notes/extra.yml" "Compose settings"
   compose_file '' 'include: [ "x-${SHLVL:-0}.yml" ]'
@@ -294,7 +294,7 @@ for engine in shell deployd; do
   refused "a volume with a variable for its source" "a volume whose source is a variable" "Compose settings"
   compose_file 'privileged: true\n    container_name: deploy-notes-zz-1' "$(job 'profiles: [never]' | sed 1d | sed 's/notes-job/notes-zz/')"
   refused "a service with its container's name set" "notes: privileged" "Compose settings"
-  rm apps/notes/{extra,x-?}.yml; cp /tmp/notes.yml apps/notes/docker-compose.yml
+  rm apps/notes/{extra,x-*}.yml; cp /tmp/notes.yml apps/notes/docker-compose.yml
 
   # A deploy after a stopped one recreates everything that changed since the
   # last completed deploy (docs/15). notes gets a mounted file, a rendered
