@@ -456,6 +456,7 @@
    "early_alerts": "Alerts can reach your phone before the server's domain resolves. They go through ntfy.sh, a public service, which receives the server's hostname and the title of each alert.",
    "no_early_alerts": "The repository holds no notify_fallback_url, so alerts wait on the server until its first deploy has finished and its domain resolves.",
    "none": "aws_profile is empty, so new-server changes nothing in AWS. The run keeps the log export and monitoring settings that this repository holds.",
+   "phone_alerts": "Alerts reach your phone through ntfy.sh, a public service, which receives the server's hostname and the title of each alert. The server keeps the full text of each alert.",
    "ready": "The AWS CLI profile {profile} works, and can use the region {region}.",
    "start": "new-server is setting up the S3 buckets, the IAM users and the CloudWatch alarm. This can take several minutes.",
    "would": "A real run uses the AWS CLI profile {profile} to create the S3 buckets for backups and logs, and the CloudWatch alarm for when the server's heartbeat stops."
@@ -558,6 +559,12 @@
    "token": "Hetzner accepts the API token.",
    "waiting": "new-server is waiting for the server to answer on SSH, port 22.",
    "would": "A real run creates a {type} server in {location} at Hetzner, named {alias}."
+  },
+  "server_alert": {
+   "body": "The server sends every alert in the same way.",
+   "done": "The server has sent a test alert, and ntfy.sh has received it for your phone.",
+   "missing": "The server's test alert has not reached ntfy.sh. This command shows the reason on the server: ssh {alias} sudo journalctl -t vps-notify-retry -n 20",
+   "title": "Test alert from your new server"
   },
   "settings": {
    "done": "The domain, ntfy's admin password and alert token, and the sign-in gateway's keys are encrypted with SOPS in secrets/.",

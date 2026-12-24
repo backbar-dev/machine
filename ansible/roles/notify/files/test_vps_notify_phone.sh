@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2016  # ok never fails; the stubs expand their own variables
+# Tests for NTFY_PHONE_TITLES: vps-notify saves each alert's title for the
+# ntfy.sh topic, and vps-notify-retry sends it. Needs GNU coreutils; every
+# program that reaches out is a stub.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+fails=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+check() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1: expected '$3', found '$2'"; fi; }
+
+mkdir "$TMP/bin"
+cat > "$TMP/bin/curl" <<'STUB'
+#!/bin/bash
+url="${*: -1}"
+body=""; prev=""
+for a in "$@"; do
+  if [[ "$prev" == --data-binary ]]; then body="$a"; [[ "$a" != @- ]] || body="$(cat)"; fi
+  if [[ "$prev" == -H ]]; then printf '%s\n' "$a" >> "$TMP/headers.new"; fi
+  prev="$a"
+done
+case "$url" in
+  *ntfy.sh*) where=phone; rc="${PHONE_RC:-0}" ;;
+  *) where=own; rc="${OWN_RC:-0}" ;;
+esac
+echo "$where" >> "$TMP/tried"
+if [[ "$rc" == 0 ]]; then
+  echo x >> "$TMP/$where.count"; mv "$TMP/headers.new" "$TMP/$where.headers"; printf '%s' "$body" > "$TMP/$where.body"
+fi
+rm -f "$TMP/headers.new"
+exit "$rc"
+STUB
+cat > "$TMP/bin/logger" <<'STUB'
+#!/bin/bash
+if [[ "$1" == -S ]]; then cat >> "$TMP/journal"; else echo "$*" >> "$TMP/log"; fi
+STUB
+printf '#!/bin/bash\necho "$*" >> "$TMP/systemctl"\n' > "$TMP/bin/systemctl"
+printf '#!/bin/bash\n[[ "${1:-}" == -s ]] && echo clinic || echo clinic.example.org\n' > "$TMP/bin/hostname"
+chmod +x "$TMP/bin/"*
+export TMP PATH="$TMP/bin:$PATH" VPS_NOTIFY_CONF="$TMP/conf" VPS_NOTIFY_SPOOL="$TMP/spool"
+printf 'NTFY_URL=http://127.0.0.1/alerts\nNTFY_TOKEN=tk_secret\nNTFY_FALLBACK_URL=https://ntfy.sh/topic\nNTFY_PHONE_TITLES=1\n' > "$TMP/conf"
+
+reset() { rm -rf "$TMP/spool" "$TMP"/{own,phone}.* "$TMP"/{tried,journal,log,systemctl}; : > "$TMP/tried"; : > "$TMP/log"; }
+send() { bash "$HERE/vps-notify" "$@"; }
+retry() { bash "$HERE/vps-notify-retry"; }
+count() { if [[ -f "$TMP/$1.count" ]]; then wc -l < "$TMP/$1.count" | tr -d ' '; else echo 0; fi; }
+saved() { find "$TMP/spool/phone" -type f | wc -l | tr -d ' '; }
+
+reset; send "Backup FAILED" "secret detail"
+check "the caller speaks only to the server's own ntfy" "$(cat "$TMP/tried")" own
+check "the job that sends the title starts without waiting" "$(cat "$TMP/systemctl")" "start --no-block vps-notify-retry.service"
+check "the journal holds the full alert" "$(cat "$TMP/journal")" $'Backup FAILED\nsecret detail'
+retry; retry
+check "the phone gets one message" "$(count phone)" 1
+check "its title is the hostname and the title" "$(grep Title: "$TMP/phone.headers")" "Title: [clinic.example.org] Backup FAILED"
+check "its text is the command that shows the alert" "$(cat "$TMP/phone.body")" \
+  "The full alert is on the server. To read it, run: ssh clinic sudo journalctl -t vps-notify -n 50"
+if grep -Eq 'secret|127\.0\.0\.1|Authorization' "$TMP/phone.headers" "$TMP/phone.body"; then bad "the phone got more than the title"; else ok "no detail, token or address reaches the phone"; fi
+
+reset; OWN_RC=7 send "Disk full" "secret detail"
+OWN_RC=7 retry; OWN_RC=7 retry; retry; retry
+check "with the server's own ntfy down, the phone still gets one message" "$(count phone)" 1
+check "the full alert goes to the server's own ntfy later" "$(cat "$TMP/own.body")" "secret detail"
+check "and only once" "$(count own)" 1
+
+reset; PHONE_RC=28 send "Unit failed" "detail" && ok "a dead ntfy.sh does not fail the caller"
+PHONE_RC=28 retry
+check "a title that ntfy.sh did not take is kept" "$(saved)" 1
+grep -q 'curl exit 28.*Unit failed' "$TMP/log" && ok "the journal says that ntfy.sh did not take it" || bad "no log line: $(cat "$TMP/log")"
+touch -d '1 hour ago' "$TMP"/spool/phone/*; retry
+[[ "$(cat "$TMP/phone.body")" == "The server made this alert at "*" UTC. The full alert"* ]] && ok "a late title says when the alert was made" || bad "a late title: $(cat "$TMP/phone.body")"
+send "Old" "detail"; touch -d '25 hours ago' "$TMP"/spool/phone/*; retry
+check "after a day the title is given up" "$(saved) $(count phone)" "0 1"
+grep -q 'within a day: \[clinic.example.org\] Old' "$TMP/log" && ok "with a log line" || bad "no log line for a title given up"
+
+reset; send $'One\r\nX-Injected: yes\nzwei \xc3\xa9' "detail"; retry
+check "a line break or non-ASCII character in a title stays in one ASCII header" "$(cat "$TMP/phone.headers")" \
+  $'Title: [clinic.example.org] One X-Injected: yes zwei ??\nPriority: high\nTags: warning'
+if grep -q '^X-Injected' "$TMP/own.headers"; then bad "a title added a header"; else ok "the server's own ntfy gets no added header"; fi
+
+# vps-access-guard writes to the spool itself, before the network is up.
+reset; mkdir "$TMP/spool"; printf 'title=[clinic] Host apply reverted\npriority=urgent\ntags=x\n\nsecret detail' > "$TMP/spool/20260101T000000Z.abc"
+OWN_RC=7 retry; retry; retry
+check "an alert that waited in the spool reaches the phone once and the server's own ntfy once" "$(count phone) $(count own)" "1 1"
+check "with its title" "$(grep Title: "$TMP/phone.headers")" "Title: [clinic] Host apply reverted"
+check "and is in the journal" "$(cat "$TMP/journal")" $'[clinic] Host apply reverted\nsecret detail'
+
+reset; : > "$TMP/spool"; send "Test" "detail" && ok "a spool that cannot be written does not fail the caller"
+grep -q 'could not be saved for the phone' "$TMP/log" && ok "and leaves a log line" || bad "no log line for a title that was not saved"
+
+[[ $fails -eq 0 ]] || { echo "$fails failure(s)"; exit 1; }
+echo "vps-notify-phone: all passed"

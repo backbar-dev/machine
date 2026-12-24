@@ -5,6 +5,9 @@
 # This sends each one to NTFY_URL again, oldest first, and removes it once
 # sent. A message older than a day is sent with a note that it was delayed;
 # one older than a week is dropped with a log line. Installed by the notify role.
+#
+# With NTFY_PHONE_TITLES it first sends the titles in /var/spool/vps-notify/phone
+# to the ntfy.sh topic, each once, and gives up on one after a day.
 set -u
 CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
 # shellcheck disable=SC1090
@@ -13,6 +16,38 @@ CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
 SPOOL="${VPS_NOTIFY_SPOOL:-/var/spool/vps-notify}"
 [ -d "$SPOOL" ] || exit 0
 now="$(date -u +%s)"
+
+if [ "${NTFY_PHONE_TITLES:-}" = 1 ] && [ -n "${NTFY_FALLBACK_URL:-}" ]; then
+  # An alert that another program put in the spool by itself has no phone line.
+  for p in "$SPOOL"/*; do
+    { [ -f "$p" ] && ! sed '/^$/q' "$p" | grep -q '^phone='; } || continue
+    mkdir -p "$SPOOL/phone" || continue
+    new="$(mktemp "$SPOOL/phone/.title.XXXXXXXXXX")" || continue
+    { sed -n 's/^title=//p' "$p" | head -1; sed '1,/^$/d' "$p"; echo; } | logger -S 4000 -t vps-notify
+    sed '/^$/q' "$p" | grep -E '^(title|priority|tags)=' > "$new"
+    touch -r "$p" "$new" && sed -i '1i phone=1' "$p" && touch -r "$new" "$p" && mv "$new" "$SPOOL/phone/${p##*/}"
+  done
+  # Two rounds, so that a title which is saved during the first is sent too.
+  for _ in 1 2; do
+    for p in "$SPOOL"/phone/*; do
+      [ -f "$p" ] || continue
+      saved="$(stat -c %Y "$p")" title="$(sed -n 's/^title=//p' "$p" | head -1 | LC_ALL=C tr -c '\040-\176\n' '?' | head -c 200)"
+      if [ $((now - saved)) -gt 86400 ]; then
+        logger -t vps-notify-retry "ntfy.sh did not take the title of an alert within a day: $title"
+        rm -f "$p"
+        continue
+      fi
+      body="The full alert is on the server. To read it, run: ssh $(hostname -s) sudo journalctl -t vps-notify -n 50"
+      [ $((now - saved)) -lt 600 ] || body="The server made this alert at $(date -u -d "@$saved" '+%Y-%m-%d %H:%M') UTC. $body"
+      rc=0
+      curl -fsS --max-time 15 -H "Title: $title" -H "Priority: $(sed -n 's/^priority=//p' "$p" | head -1)" \
+        -H "Tags: $(sed -n 's/^tags=//p' "$p" | head -1)" --data-binary "$body" "$NTFY_FALLBACK_URL" >/dev/null 2>&1 || rc=$?
+      if [ "$rc" = 0 ]; then rm -f "$p"; continue; fi
+      logger -t vps-notify-retry "ntfy.sh has not taken the title of an alert (curl exit $rc), so the server tries again: $title"
+      [ "$rc" = 22 ] || break 2   # 22 is an answer of ntfy.sh's; anything else is no connection
+    done
+  done
+fi
 # A glob sorts by name, and the names start with their UTC time: oldest first.
 for p in "$SPOOL"/*; do
   [ -f "$p" ] || continue

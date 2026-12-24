@@ -272,6 +272,7 @@ steps:
   aws:
     none: "aws_profile is empty, so new-server changes nothing in AWS. The run keeps the log export and monitoring settings that this repository holds."  # approved by the owner, 24 December 2026
     early_alerts: "Alerts can reach your phone before the server's domain resolves. They go through ntfy.sh, a public service, which receives the server's hostname and the title of each alert."  # approved by the owner, 24 December 2026
+    phone_alerts: "Alerts reach your phone through ntfy.sh, a public service, which receives the server's hostname and the title of each alert. The server keeps the full text of each alert."  # awaiting the owner's approval
     alert_scan: "Install the ntfy app on your phone. In the app, choose the plus sign and scan the QR code below, or type the topic URL under the code."  # approved by the owner, 24 December 2026
     alert_type: "Install the ntfy app on your phone. In the app, choose the plus sign and type the topic URL below."  # awaiting the owner's approval
     alert_earlier: "The app may show an earlier alert with the title {alias} has stopped sending its heartbeat. new-server sent that alert to test the CloudWatch alarm."  # awaiting the owner's approval
@@ -296,6 +297,11 @@ steps:
     ses: "Amazon SES is set up, and your email address is verified, so you can receive sign-in codes."  # approved by the owner, 24 December 2026
     verify: "Amazon has sent a verification message to {email}. Open the link in that message within 24 hours, so that you can receive sign-in codes."  # approved by the owner, 24 December 2026
     sandbox: "Your Amazon SES account is in the sandbox, so it can send email only to verified addresses. Before other people sign in, open Amazon SES in the AWS console, choose the region {region}, open Account dashboard and choose Request production access."  # approved by the owner, 24 December 2026
+  server_alert:
+    title: "Test alert from your new server"  # awaiting the owner's approval
+    body: "The server sends every alert in the same way."  # awaiting the owner's approval
+    done: "The server has sent a test alert, and ntfy.sh has received it for your phone."  # awaiting the owner's approval
+    missing: "The server's test alert has not reached ntfy.sh. This command shows the reason on the server: ssh {alias} sudo journalctl -t vps-notify-retry -n 20"  # awaiting the owner's approval
   backup:  # approved by the owner, 24 December 2026
     done: "The backup settings are in SOPS for these apps: {apps}."
     would: "A real run writes the backup settings into SOPS for these apps: {apps}."

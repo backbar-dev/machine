@@ -48,6 +48,10 @@ notify_deadman_url: ""
 # the alert title only; the detail waits in /var/spool/vps-notify until
 # vps-notify-retry can send it. Empty disables the fallback.
 notify_fallback_url: ""
+# true: that topic gets the hostname and title of every alert, once, and no bare
+# notice. new-server sets it for a new server, whose own ntfy has no public
+# route, so that alerts reach a phone.
+notify_phone_titles: false
 notify_deadman_token: ""
 notify_deadman_interval_min: 5
 notify_deadman_accept_none: false

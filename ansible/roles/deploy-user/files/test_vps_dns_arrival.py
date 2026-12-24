@@ -109,7 +109,7 @@ class DnsArrival(unittest.TestCase):
         self.assertEqual(lines[0], f"vps-compose-project {self.root}/opt/deploy docker compose up -d --no-deps caddy")
         self.assertEqual([ln.split()[0] for ln in lines[1:]], ["curl", "curl", "vps-deploy-probes", "vps-notify"])
         # The title alone reaches the ntfy.sh topic, so it carries the news.
-        self.assertIn("vps-notify Your server is ready at https://clinic.example.org", lines[-1])
+        self.assertIn("vps-notify Your server is ready", lines[-1])
         self.assertFalse(self.hold.exists() or self.released.exists())
         self.assertEqual(self.run_it("check"), (0, "", ""))
 

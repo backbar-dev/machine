@@ -218,8 +218,8 @@ def finish(domain, hosts, wait):
                              f"The server's own HTTPS request to these hostnames failed: {failed}. The server checks again "
                              "every five minutes. On the server, sudo docker ps shows whether Caddy is running.")
     # The alert comes first: a stop between the two sends it again, never not at all.
-    notify(f"Your server is ready at https://{domain}",
-           "Every hostname resolves only to the server and answers over HTTPS: " + ", ".join(hosts) + ".", "default", "white_check_mark")
+    notify("Your server is ready",
+           f"The server is ready at https://{domain}. Every hostname resolves only to the server and answers over HTTPS: " + ", ".join(hosts) + ".", "default", "white_check_mark")
     RELEASED.unlink()
     WAITED.unlink(missing_ok=True)
     return 0

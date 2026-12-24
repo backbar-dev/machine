@@ -7,6 +7,9 @@
 #   NTFY_URL    (required; if empty this is a silent no-op)
 #   NTFY_TOKEN  (optional bearer token for protected topics)
 #   NOTIFY_DEFAULT_PRIORITY (optional; default "high")
+#   NTFY_FALLBACK_URL (optional; an ntfy.sh topic for hostnames and titles)
+#   NTFY_PHONE_TITLES (1: that topic gets the title of every alert, not only
+#               when NTFY_URL does not answer)
 #
 # Designed to never fail the caller: missing config or a failed POST exits 0.
 # With VPS_NOTIFY_REPORT=1 it prints "sent" once the server has accepted the
@@ -25,9 +28,41 @@ message="${2:-}"
 priority="${3:-${NOTIFY_DEFAULT_PRIORITY:-high}}"
 tags="${4:-warning}"
 host="$(hostname -f 2>/dev/null || hostname)"
+# The title is a header, so a line break in it must not start another one.
+title="$(printf '%s' "$title" | tr -s '\000-\037\177' ' ')"
 
 # ntfy caps message size; keep it sane.
 message="$(printf '%s' "$message" | head -c 3500)"
+SPOOL="${VPS_NOTIFY_SPOOL:-/var/spool/vps-notify}"
+
+# save_whole DIR — keep stdin in DIR as one file whose name begins with its UTC
+# time. The retry job reads DIR/*, so a file appears there complete or not at all.
+save_whole() {
+  local f name
+  mkdir -p "$1" 2>/dev/null && [ -w "$1" ] || return 1
+  f="$(mktemp "$1/.$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXXXX" 2>/dev/null)" || return 1
+  name=${f##*/}
+  chmod 600 "$f" && cat > "$f" && ln "$f" "$1/${name#.}"
+  local rc=$?
+  rm -f "$f"
+  return $rc
+}
+
+# The phone's topic is on ntfy.sh, a public service, so it gets the hostname and
+# the title only. The message stays on this server, in the journal and in the
+# server's own ntfy. vps-notify-retry sends the title from a job of its own,
+# because an ntfy.sh that is slow or down must not hold up the caller.
+phone=0
+if [ "${NTFY_PHONE_TITLES:-}" = 1 ] && [ -n "${NTFY_FALLBACK_URL:-}" ]; then
+  phone=1
+  printf '%s\n%s\n' "$title" "$message" | logger -S 4000 -t vps-notify 2>/dev/null || true
+  plain="$(printf '[%s] %s' "$host" "$title" | LC_ALL=C tr -c '\040-\176' '?' | head -c 200)"
+  if printf 'title=%s\npriority=%s\ntags=%s\n' "$plain" "$priority" "$tags" | save_whole "$SPOOL/phone"; then
+    systemctl start --no-block vps-notify-retry.service >/dev/null 2>&1 || true  # else its timer does
+  else
+    logger -t vps-notify "the title of this alert could not be saved for the phone" 2>/dev/null || true
+  fi
+fi
 
 args=(-fsS --max-time 20
       -H "Title: [${host}] ${title}"
@@ -39,25 +74,17 @@ args=(-fsS --max-time 20
 # a bare notice to the fallback topic: the failure that matters most (Docker
 # down, the disk full, ntfy itself gone) is the one most likely to stop the
 # local ntfy (2026-11-04 review). The fallback carries the host and the title
-# only, never the detail, because it is a public ntfy.sh topic.
+# only, never the detail, because it is a public ntfy.sh topic. With
+# NTFY_PHONE_TITLES that topic has the title already.
 if printf '%s' "$message" | curl "${args[@]}" --retry 2 --retry-delay 3 --retry-all-errors \
      --data-binary @- "$NTFY_URL" >/dev/null 2>&1; then
   if [ "${VPS_NOTIFY_REPORT:-}" = 1 ]; then echo sent; fi
   exit 0
 fi
-SPOOL="${VPS_NOTIFY_SPOOL:-/var/spool/vps-notify}"
-if mkdir -p "$SPOOL" 2>/dev/null && [ -w "$SPOOL" ]; then
-  # The retry timer scans "$SPOOL"/*. Publish a complete message in one step.
-  if f="$(mktemp "$SPOOL/.$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXXXX" 2>/dev/null)"; then
-    name=${f##*/}
-    if chmod 600 "$f" &&
-       printf 'title=%s\npriority=%s\ntags=%s\n\n%s' "[${host}] ${title}" "$priority" "$tags" "$message" > "$f"; then
-      ln "$f" "$SPOOL/${name#.}"
-    fi
-    rm -f "$f"
-  fi
-fi
-if [ -n "${NTFY_FALLBACK_URL:-}" ]; then
+{ [ "$phone" = 0 ] || echo phone=1
+  printf 'title=%s\npriority=%s\ntags=%s\n\n%s' "[${host}] ${title}" "$priority" "$tags" "$message"
+} | save_whole "$SPOOL"
+if [ "$phone" = 0 ] && [ -n "${NTFY_FALLBACK_URL:-}" ]; then
   curl -fsS --max-time 20 \
     -H "Title: [${host}] ${title}" -H "Priority: ${priority}" -H "Tags: ${tags}" \
     --data-binary "The usual alert channel could not be reached." \

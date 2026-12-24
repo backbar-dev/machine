@@ -476,7 +476,7 @@ STOP_CODES = [k for k in STRINGS["stops"]]
 STEP_IDS = ["answers", "repo", "tools", "github", "signing", "age-key", "recovery-key", "ssh-keys", "server",
             "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "email", "mail-relay", "backup",
             "check-inventory", "hosts",
-            "commit", "dns", "push", "provision", "laptop", "sign-in", "sites", "unfinished"]
+            "commit", "dns", "push", "provision", "laptop", "sign-in", "sites", "server-alert", "unfinished"]
 
 
 # The DNS records a person still has to add, as an assistant reads them.
@@ -2418,10 +2418,11 @@ class Run:
             known = self.alias in hosts or len(hosts) == 1
             entry = hosts.get(self.alias) if self.alias in hosts or not known else next(iter(hosts.values()))
             keep = {k: v for k, v in (entry or {}).items() if k not in self.OWNED + self.OMIT}
-            # A new server gets the Go engine. One that has an entry, or that this
-            # clone has bootstrapped, keeps the engine it runs.
+            # A new server gets the Go engine, and sends its alerts to a phone. One that
+            # has an entry, or that this clone has bootstrapped, stays as it is.
             if not known and not (self.state and self.state.get("bootstrapped")):
                 keep["deploy_engine"] = "deployd"
+                keep["notify_phone_titles"] = True
             left = [] if self.alias in hosts else [k for k in keep if k in self.ONE_SERVER or k.startswith(self.ONE_SERVER_ROLES)]
             for k in left:
                 del keep[k]
@@ -2551,7 +2552,7 @@ class Run:
         if not (topic or have):
             self.step("aws", "warn", S("steps.aws.no_early_alerts"))
             return
-        self.step("aws", "done", S("steps.aws.early_alerts"))
+        self.step("aws", "done", S("steps.aws.phone_alerts" if self.phone_titles() else "steps.aws.early_alerts"))
         if self.state.get("alert_seen"):
             return
         if not topic or not self.interactive:
@@ -2572,6 +2573,38 @@ class Run:
             if answer == "skip":
                 self.step("aws", "warn", S("steps.aws.alert_unproved"))
                 return
+
+    def phone_titles(self):
+        return on((self.inventory_hosts().get(self.alias) or {}).get("notify_phone_titles"))
+
+    def server_alert(self):
+        """Once the server is finished: a real alert, sent by the server in the
+        way of every other, and read back from ntfy.sh."""
+        if self.pending or self.state.get("server_alert") or not self.phone_titles():
+            return
+        topic = sops_settings("secrets/host/vars.env.sops").get("notify_fallback_url")
+        if not topic:
+            return
+        title, since = S("steps.server_alert.title"), int(time.time()) - 60
+
+        def arrived():
+            try:
+                with urllib.request.urlopen(f"{topic}/json?poll=1&since={since}", timeout=20) as r:
+                    got = [json.loads(ln) for ln in r.read().decode().splitlines() if ln.strip()]
+            except (OSError, ValueError):
+                return set()
+            return {m.get("id") for m in got if str(m.get("title", "")).endswith("] " + title)}
+
+        before = arrived()
+        p = run_cmd(["ssh", "-o", "BatchMode=yes", self.alias, "sudo -n /usr/local/bin/vps-notify "
+                     + " ".join(shlex.quote(x) for x in (title, S("steps.server_alert.body"), "default", "white_check_mark"))])
+        for _ in range(12 if p.returncode == 0 else 0):
+            if arrived() - before:
+                self.state.set(server_alert=True)
+                self.step("server-alert", "done", S("steps.server_alert.done"))
+                return
+            time.sleep(5)
+        self.step("server-alert", "warn", S("steps.server_alert.missing", alias=self.alias))
 
     def send_test_alert(self, topic):
         req = urllib.request.Request(topic, data=S("steps.aws.alert_body").encode(), method="POST",
@@ -2826,6 +2859,7 @@ class Run:
         self.ip = self.state.get("address")
         self.pending = self.sites_waiting()
         self.state.set(sites_pending=bool(self.pending))
+        self.server_alert()
         return True
 
     def dns(self):
@@ -3063,6 +3097,7 @@ class Run:
         if not self.dry:
             self.push()
             self.state.set(sites_pending=bool(self.pending), answers_id=self.answers_id)
+            self.server_alert()
 
 
 def rerun_command(args):

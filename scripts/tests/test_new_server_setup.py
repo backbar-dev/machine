@@ -1251,7 +1251,10 @@ class NewServerSetup(unittest.TestCase):
             with patch.object(self.ns.Run, "inventory_vars", lambda s: {"ansible_host": "192.0.2.10"}):
                 for _ in range(2):  # the second run finds what the first one wrote
                     r.inventory()
-            return self.ns.Run.inventory_hosts()["clinic-example"].get("deploy_engine")
+            entry = self.ns.Run.inventory_hosts()["clinic-example"]
+            # Alerts go to a phone on a new server only.
+            self.assertEqual(entry.get("notify_phone_titles"), None if hosts or state else True, hosts)
+            return entry.get("deploy_engine")
         for hosts in (None, ""):
             self.assertEqual(engine_after(hosts), "deployd", hosts)
         for hosts, want in (("clinic-example: {custom_setting: 7}", None), ("clinic-example: ", None),
@@ -1875,6 +1878,29 @@ class NewServerSetup(unittest.TestCase):
             self.assertEqual(posts, [topic] * sent)
             self.assertNotIn(topic, json.dumps(events))
             self.assertEqual(bool(r.state.get("alert_seen")), typed[-1] == "yes")
+
+    def test_a_finished_server_sends_an_alert_that_is_read_back_from_ntfy_sh(self):
+        topic = "https://ntfy.sh/a-private-topic-that-must-not-show"
+        for arrives, phone, want in ((True, True, ["done"]), (False, True, ["warn"]), (True, False, [])):
+            shutil.rmtree(self.dir / "state", True)
+            r, asked, held = run_for(self.ns, self.dir / "state"), [], [{"id": "old", "title": "[clinic-example] Test alert from your new server"}]
+            r.pending = []
+
+            def ssh(cmd, **kw):
+                asked.append(cmd)
+                if arrives:
+                    held.append({"id": "new", "title": "[clinic-example] Test alert from your new server"})
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            with patch.object(self.ns, "sops_settings", lambda rel, **kw: {"notify_fallback_url": topic}), \
+                    patch.object(self.ns, "run_cmd", ssh), patch.object(self.ns.time, "sleep"), \
+                    patch.object(self.ns.Run, "phone_titles", lambda s: phone), \
+                    patch.object(self.ns.urllib.request, "urlopen", lambda *a, **kw: io.BytesIO("\n".join(map(json.dumps, held)).encode())):
+                events = self.events(r.server_alert)
+                if arrives:
+                    self.assertEqual(self.events(r.server_alert), [])  # once is enough
+            self.assertEqual([e["state"] for e in events], want)
+            self.assertEqual(len(asked), int(phone))
+            self.assertNotIn(topic, json.dumps(events) + str(asked))
 
     # --- answers ----------------------------------------------------------------
     def test_a_blank_aws_answer_is_refused_by_check_as_by_run(self):

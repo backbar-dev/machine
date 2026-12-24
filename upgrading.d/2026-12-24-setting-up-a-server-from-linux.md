@@ -37,3 +37,7 @@ The other points concern the computer that sets up or changes a server:
   tell only when a public resolver gives no valid answer.
 - A new server's entry in `ansible/inventory.yml` gets `deploy_engine: deployd`.
   An entry that is already there stays as it is.
+- The entry of a new server also gets `notify_phone_titles: true`, so the
+  hostname and title of every alert go to the ntfy.sh topic in
+  `notify_fallback_url`. An existing server keeps its behaviour. To change it,
+  add the setting to the server's entry in `ansible/inventory.yml`.
