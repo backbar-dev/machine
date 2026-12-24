@@ -193,9 +193,10 @@ use two answers, and recreate a service that either one names:
   files with the new release's. This needs no record, so it also holds after a
   deploy that stopped part-way through, a rollback or a restart.
 
-An unattended deploy uses the same two commits for its migration check. It waits
-for a person when a service that declares an incompatible migration has a
-different image in either one.
+An unattended deploy compares images with the same two commits when it decides
+whether an update may change an app's data. With the shell engine, it waits for
+a person when a service that declares an incompatible migration has a different
+image in either one.
 
 When `vps-deploy-stale-mounts` is missing, fails, runs for more than five minutes
 or cannot tell which release a mount came from, the deploy goes on with what it
@@ -295,8 +296,10 @@ cause has been fixed outside the repo. The deploy still exits non-zero, so
 
 A new image may migrate its data as it starts, and a changed hook may migrate
 it directly, and the previous release may not read the result. Whether it
-can is declared in the server repo, on each service, with
-`vps-scaffold.deploy.migration` (docs/04):
+can is what the deploy engine finds out from the images and the data
+(docs/deploy-engine.md, "Updates that change data"). The shell engine reads it
+from the server repo, on each service, in `vps-scaffold.deploy.migration`
+(docs/04):
 - `none` or `compatible`: the previous version reads the data, so a deploy
   whose only image changes are of such services is rolled back like any
   other, and the previous image (still on the host) serves again;
@@ -360,7 +363,8 @@ and holds the failed commit.
   already in its history entered the first time it is written.
 - **Changes that cannot be reversed.** Switching images cannot undo a
   migration an app has already run, a volume the new release changed, or a
-  Postgres major version. The service's declaration decides: `none` and
+  Postgres major version. With the shell engine, the service's declaration
+  decides: `none` and
   `compatible` allow a rollback, and `incompatible` or no declaration does
   not (the deploy stays live and the alert says why). A service that declares
   `incompatible` goes further: `vps-deploy --auto` does not apply a commit that

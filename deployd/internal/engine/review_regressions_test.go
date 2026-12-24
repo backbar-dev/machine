@@ -137,7 +137,7 @@ func TestM2NamesThatCouldStandInAreRefused(t *testing.T) {
 // fit is brought up stop-first.
 func TestM3CandidatesShareTheMemory(t *testing.T) {
 	r := newRig(t)
-	bg := map[string]string{"vps-scaffold.deploy.strategy": "blue-green", "vps-scaffold.deploy.migration": "none"}
+	bg := map[string]string{"vps-scaffold.deploy.strategy": "blue-green"}
 	for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
 		x := r.h.S.Releases[d].Services["api"]
 		x.Labels = bg
@@ -169,14 +169,15 @@ func TestM4AppWithAHookIsStopFirst(t *testing.T) {
 	}
 }
 
-// M8: blue/green needs the migration declared.
-func TestM8UndeclaredMigrationIsStopFirst(t *testing.T) {
+// M8: blue/green needs evidence that both versions can use the data.
+func TestM8UnknownDataIsStopFirst(t *testing.T) {
 	r := newRig(t)
 	x := r.h.S.Releases[fake.Dir(B)].Services["web"]
 	x.Labels = map[string]string{"vps-scaffold.deploy.strategy": "blue-green"}
 	r.h.S.Releases[fake.Dir(B)].Services["web"] = x
+	keepsData(r, "web")
 	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitOK || r.h.S.CandidateRuns != 0 || !strings.Contains(r.out.String(), "needs vps-scaffold.deploy.migration set") {
+	if code := r.run("deploy"); code != engine.ExitOK || r.h.S.CandidateRuns != 0 || !strings.Contains(r.out.String(), "nothing shows that the old and new versions can use the data at the same time") {
 		t.Fatalf("exit %d runs %d\n%s", code, r.h.S.CandidateRuns, r.out)
 	}
 }
@@ -222,9 +223,9 @@ func TestL7CandidateWithoutReleaseID(t *testing.T) {
 func TestL10GatewayIsShared(t *testing.T) {
 	r := newRig(t)
 	for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
-		r.h.S.Releases[d].Services["auth"] = fake.Svc{Image: "auth@1", Labels: map[string]string{"vps-scaffold.deploy.strategy": "blue-green", "vps-scaffold.deploy.migration": "none"}}
+		r.h.S.Releases[d].Services["auth"] = fake.Svc{Image: "auth@1", Labels: map[string]string{"vps-scaffold.deploy.strategy": "blue-green"}}
 	}
-	r.h.S.Releases[fake.Dir(B)].Services["auth"] = fake.Svc{Image: "auth@2", Labels: map[string]string{"vps-scaffold.deploy.strategy": "blue-green", "vps-scaffold.deploy.migration": "none"}}
+	r.h.S.Releases[fake.Dir(B)].Services["auth"] = fake.Svc{Image: "auth@2", Labels: map[string]string{"vps-scaffold.deploy.strategy": "blue-green"}}
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitFailed || !strings.Contains(r.out.String(), "shared auth service") {
 		t.Fatalf("exit %d\n%s", code, r.out)

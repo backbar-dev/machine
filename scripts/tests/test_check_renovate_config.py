@@ -192,6 +192,10 @@ def rule_applies(rule, package, manager, update_type, datasource="docker", file_
         return fnmatch.fnmatch(name, pattern.replace("**", "*"))
     if "matchCurrentVersion" in rule and (version is None or not glob(rule["matchCurrentVersion"], version)):
         return False
+    if "matchDepNames" in rule and package not in rule["matchDepNames"]:
+        return False
+    if "matchCurrentValue" in rule and version != rule["matchCurrentValue"]:
+        return False
     if "matchFileNames" in rule and not any(glob(g, file_name) for g in rule["matchFileNames"]):
         return False
     if "matchManagers" in rule and manager not in rule["matchManagers"]:
@@ -255,6 +259,17 @@ nginx = applied(config, "nginx", "docker-compose", "minor", "docker", "docker/eg
 report([v for v in ("1.30.9-alpine-slim", "1.31.2-alpine-slim", "1.32.0-alpine-slim", "2.0.0-alpine-slim")
         if re.search(nginx[1:-1], v)] == ["1.30.9-alpine-slim", "1.32.0-alpine-slim", "2.0.0-alpine-slim"],
        "scaffold config: nginx is offered its stable versions only", nginx)
+# The jobs that test a server's scripts stay on the servers' Ubuntu.
+ci = (ROOT / ".github/workflows/ci.yml").read_text()
+images = re.findall(r"\bubuntu:(\S+?)@", ci)
+report(images == ["24.04"] * 6 and ci.count("runs-on: ubuntu-24.04") == 4,
+       "CI tests the servers' scripts on Ubuntu 24.04", f"{images}, {ci.count('runs-on: ubuntu-24.04')} runners")
+for manager, source in (("github-actions", "github-runners"), ("custom.regex", "docker")):
+    for now, held in (("24.04", True), ("26.04", False)):
+        e = applied(config, "ubuntu", manager, "major", source, ".github/workflows/ci.yml", now)
+        report(("allowedVersions" in e) is held and (not held or [v for v in ("24.04", "24.10", "26.04", "28.04")
+               if re.search(e["allowedVersions"][1:-1], v)] == ["24.04"]),
+               f"scaffold config: Ubuntu {now} from {source} {'stays' if held else 'may move'}", str(e))
 for image in (GATEWAY, "ghcr.io/backbar-dev/interlock"):
     for update in ("digest", "major"):
         bridge = applied(LOCAL, image, "docker-compose", update)

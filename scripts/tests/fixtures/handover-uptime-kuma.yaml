@@ -25,7 +25,6 @@ writable:
 memory: 256m
 pids: 128
 data_class: none
-migration: incompatible
 guard:
   site: user
   paths:

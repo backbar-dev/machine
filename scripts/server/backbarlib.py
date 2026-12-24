@@ -281,6 +281,10 @@ def ecma_pattern(pattern: str) -> re.Pattern:
     return re.compile("".join(out))
 
 
+# Nobody's promise decides whether an update is safe for the data.
+REMOVED_MIGRATION = "Remove deploy.migration from backbar.yaml and delete deploy if it is empty."
+
+
 class Validator:
     """The draft 2020-12 keywords the two schemas use, and no others. The
     same subset as scripts/tests/test_backbar_yaml_spec.py, which also
@@ -318,6 +322,12 @@ class Validator:
 
     def validate(self, instance, kind: str) -> list[str]:
         schema = self.schemas[kind]
+        if kind == "backbar" and isinstance(instance, dict):
+            deploy = instance.get("deploy")
+            if isinstance(deploy, dict) and "migration" in deploy:
+                rest = {k: v for k, v in instance.items() if k != "deploy"}
+                left = {k: v for k, v in deploy.items() if k != "migration"}
+                return [REMOVED_MIGRATION] + self.validate({**rest, "deploy": left} if left else rest, kind)
         return self.errors(instance, schema, schema["$id"])
 
     def resolve(self, ref, base):

@@ -9,6 +9,8 @@
 #   NOTIFY_DEFAULT_PRIORITY (optional; default "high")
 #
 # Designed to never fail the caller: missing config or a failed POST exits 0.
+# With VPS_NOTIFY_REPORT=1 it prints "sent" once the server has accepted the
+# message, for a caller that must not claim an alert which did not go out.
 set -u
 
 CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
@@ -40,6 +42,7 @@ args=(-fsS --max-time 20
 # only, never the detail, because it is a public ntfy.sh topic.
 if printf '%s' "$message" | curl "${args[@]}" --retry 2 --retry-delay 3 --retry-all-errors \
      --data-binary @- "$NTFY_URL" >/dev/null 2>&1; then
+  if [ "${VPS_NOTIFY_REPORT:-}" = 1 ]; then echo sent; fi
   exit 0
 fi
 SPOOL="${VPS_NOTIFY_SPOOL:-/var/spool/vps-notify}"

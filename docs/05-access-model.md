@@ -241,8 +241,8 @@ the failure and the unit's `OnFailure` alert fires as well. What happens to
 the deploy depends on the layout, and the alert always says which:
 
 - Under the release tree, when the deploy changed no `apps/*/deploy.sh`
-  file, and every service whose image changed declares
-  `vps-scaffold.deploy.migration: none` or `compatible`,
+  file, and the previous version can read the data of every service whose
+  image changed (docs/04, "Whether a failed deploy can go back"),
   `vps-deploy` rolls back automatically: it switches `/opt/deploy` to the
   previous release, brings it up, runs the probes against it, records it as
   the deployed commit and holds the failed commit, so `auto-deploy` does not

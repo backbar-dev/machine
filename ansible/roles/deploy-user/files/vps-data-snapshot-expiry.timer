@@ -1,0 +1,14 @@
+# vps-data-snapshot-expiry.timer: daily. Installed by the deploy-user role.
+# A missed run is caught up, because the snapshots hold personal data.
+
+[Unit]
+Description=Delete data snapshots whose time is up, daily
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=vps-data-snapshot-expiry.service
+
+[Install]
+WantedBy=timers.target

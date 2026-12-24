@@ -29,3 +29,10 @@ func IncludedApps(rootCompose []byte) map[string]bool {
 func IsShared(name string) bool {
 	return name == "caddy" || name == "caddy-init" || name == "auth" || strings.HasPrefix(name, "auth-")
 }
+
+// Shared is IsShared for a service whose definition is at hand. It also knows
+// a sign-in gateway under another name by its restore guard.
+func (s *Service) Shared() bool {
+	_, guard := s.Env["RESTORE_GUARD_DIR"]
+	return IsShared(s.Name) || guard
+}

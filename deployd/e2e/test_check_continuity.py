@@ -98,6 +98,15 @@ class Checker(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("1 failures inside them, 0 outside", out)
 
+    def test_only_the_time_an_app_is_closed_for_its_data_is_excused(self):
+        steps = lambda app: [{"at": at(a), "name": "data-update", "note": f"{app} {p}"}
+                             for a, p in ((80, "rehearsing"), (88, "closing"), (90, "opening"), (92, "opened"))]
+        for app, when, want in (("records", 90, 0), ("records", 84, 1), ("records", 96, 1), ("web", 90, 1)):
+            journal = [{"id": "d1", "plan": {"services": [{"name": "records", "strategy": "safe-update"}]}, "history": steps(app)}]
+            log = base_log() + [dict(start=at(when), end=at(when + 0.1), kind="get", target="r/healthz", status=503)]
+            rc, out = self.run_case(log, None, journal)
+            self.assertEqual(rc, want, (app, when, out))
+
     def test_a_blue_green_recreate_is_not_a_window(self):
         journal = [{"id": "d1", "plan": {"services": [{"name": "records", "strategy": "blue-green"}]},
                     "history": [{"at": at(88), "name": "recreate-start", "note": "records"},

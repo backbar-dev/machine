@@ -338,7 +338,7 @@ def accounts_yaml(app, accounts, settings):
 INIT_IMAGE = "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
 
 IMAGE_TOP = {"handover", "app", "label", "repository", "image", "host", "port", "user", "entrypoint",
-             "command", "health", "writable", "memory", "pids", "tier", "data_class", "migration", "guard",
+             "command", "health", "writable", "memory", "pids", "tier", "data_class", "guard",
              "roles", "outbound", "environment", "settings", "accounts", "notes"}
 IMAGE_OPTIONAL = {"repository", "entrypoint", "command", "writable", "tier", "environment", "notes"}
 _COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
@@ -481,6 +481,9 @@ def check_image(h, root):
     """Check an image handover; return the files to write and what the person must do."""
     want(h, dict, "the handover", "the file must be a YAML mapping of the fields in "
                                   "docs/adding-an-existing-image.md")
+    if "migration" in h:
+        raise Refused("Remove migration from the handover file. The server judges from the images and the data "
+                      "whether an update is safe")
     unknown = sorted(set(h) - IMAGE_TOP)
     if unknown:
         raise Refused("it has fields this format does not have: " + ", ".join(clean(k)[:40] for k in unknown[:10])
@@ -631,10 +634,6 @@ def check_image(h, root):
     data_class = h["data_class"]
     if data_class not in ("none", "personal", "health"):
         raise Refused("data_class must be none, personal or health")
-    migration = h["migration"]
-    if migration not in ("none", "compatible", "incompatible"):
-        raise Refused("migration must be none, compatible or incompatible. Say incompatible unless the app's "
-                      "release notes promise that an older version reads what a newer one writes")
 
     guard = h["guard"]
     fields(guard, {"site", "reason", "paths"}, {"site"}, "guard")
@@ -761,7 +760,7 @@ def check_image(h, root):
     spec = {"app": app, "label": label, "image": image, "host": host, "port": port, "uid": uid, "gid": gid,
             "entrypoint": entrypoint, "command": command, "test": test, "timing": timing, "retries": retries,
             "volumes": volumes, "tmpfs": tmpfs, "memory": memory, "pids": pids, "tier": tier,
-            "data_class": data_class, "migration": migration, "site": site, "reason": reason, "rules": rules,
+            "data_class": data_class, "site": site, "reason": reason, "rules": rules,
             "labels": labels, "egress": egress, "env": env, "required": required, "optional": optional}
     files = {"docker-compose.yml": image_compose(spec), f"{app}.caddy": image_caddy(spec),
              ".env.example": image_env(app, required, optional),
@@ -884,9 +883,9 @@ def image_compose(sp):
             f"      retries: {sp['retries']}",
             f"      start_period: {sp['timing']['start_period']}",
             "    labels:",
-            "      # Whether the previous image can read what this one writes, which decides",
-            "      # whether a failed deploy may go back by itself (docs/04).",
-            f'      vps-scaffold.deploy.migration: "{sp["migration"]}"',
+            "      # For the shell deploy engine only: it waits for a person when this image",
+            "      # changes. The Go engine judges from the images and the data (docs/04).",
+            '      vps-scaffold.deploy.migration: "incompatible"',
             "    # No ports: Caddy reaches the app on its generated proxy network."]
     if sp["volumes"]:
         out += ["", "volumes:"] + [f"  {app}_{v}:" for v, _, _ in sp["volumes"]]

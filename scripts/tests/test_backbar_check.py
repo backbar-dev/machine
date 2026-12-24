@@ -213,6 +213,17 @@ class SharedExamples(unittest.TestCase):
                 self.assertIn(path.name[:-len(".backbar-decisions.yaml")], names, path.name)
         self.assertEqual(set(TOOL_REFUSALS), names, "TOOL_REFUSALS names an example that is gone")
 
+    def test_deploy_migration_is_refused_whatever_its_value(self):
+        says = "Remove deploy.migration from backbar.yaml and delete deploy if it is empty."
+        for value in ("none", "compatible", "incompatible", "maybe", None, ["none"]):
+            errors = self.validator.validate({**load(BASE), "deploy": {"migration": value}}, "backbar")
+            self.assertEqual(errors, [says])
+        errors = self.validator.validate({**load(BASE), "deploy": {"migration": "none", "strategy": "recreate"}}, "backbar")
+        self.assertEqual(errors[0], says)
+        self.assertEqual(len(errors), 2)
+        for other in ({}, None, "migration"):
+            self.assertTrue(self.validator.validate({**load(BASE), "deploy": other}, "backbar"))
+
     def test_every_schema_example_fails_this_validator(self):
         for path in sorted((EXAMPLES / "invalid").glob("*.yaml")):
             if marked(path) != "schema":

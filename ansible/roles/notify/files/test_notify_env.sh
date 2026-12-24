@@ -90,6 +90,13 @@ PATH="$TMP/bin:$PATH" CURL_RC=7 VPS_NOTIFY_SPOOL="$TMP/no-directory" VPS_NOTIFY_
   bash "$HERE/vps-notify" "Test" "body" >/dev/null 2>&1
 [[ "$(cat "$TMP/last-payload")" == "The usual alert channel could not be reached." ]] \
   && ok "fallback reports the outage" || bad "unexpected fallback when the alert could not be saved"
+report() { PATH="$TMP/bin:$PATH" VPS_NOTIFY_SPOOL="$TMP/spool" bash "$HERE/vps-notify" "Test" "body" 2>/dev/null; }
+[[ "$(VPS_NOTIFY_REPORT=1 VPS_NOTIFY_CONF="$TMP/notify.env" report)" == sent ]] \
+  && ok "vps-notify says sent when asked, once the server has the alert" || bad "vps-notify did not say that the alert was sent"
+[[ -z "$(VPS_NOTIFY_CONF="$TMP/notify.env" report)" ]] && ok "vps-notify says nothing unasked" || bad "vps-notify printed something unasked"
+[[ -z "$(CURL_RC=7 VPS_NOTIFY_REPORT=1 VPS_NOTIFY_CONF="$TMP/notify.env" report)" \
+   && -z "$(VPS_NOTIFY_REPORT=1 VPS_NOTIFY_CONF="$TMP/absent" NTFY_URL='' report)" ]] \
+  && ok "vps-notify does not say sent for a failed or unconfigured alert" || bad "vps-notify claimed an alert that did not go out"
 ran="$(cd "$TMP" && ls ran-* 2>/dev/null || true)"
 [[ -z "$ran" ]] && ok "vps-notify ran nothing" || bad "vps-notify ran a command: $ran"
 

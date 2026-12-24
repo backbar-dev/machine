@@ -69,9 +69,21 @@ func (r *Runner) command(ctx context.Context, dir string, extraEnv []string, nam
 // Output runs a program and returns its stdout. Stderr is returned in the
 // error on failure.
 func (r *Runner) Output(timeout time.Duration, dir string, extraEnv []string, name string, args ...string) ([]byte, error) {
+	return r.output(timeout, dir, extraEnv, nil, name, args...)
+}
+
+// input is Output with something for the program to read.
+func (r *Runner) input(timeout time.Duration, dir string, extraEnv []string, stdin []byte, name string, args ...string) ([]byte, error) {
+	return r.output(timeout, dir, extraEnv, stdin, name, args...)
+}
+
+func (r *Runner) output(timeout time.Duration, dir string, extraEnv []string, stdin []byte, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := r.command(ctx, dir, extraEnv, name, args...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb

@@ -44,8 +44,9 @@ docker run -d --restart always --name e2e-registry -p 127.0.0.1:5000:5000 regist
 if [[ ! -d "$E/tpl" ]]; then
   git clone -q https://github.com/backbar-dev/gas "$E/tpl"
 fi
+data_label() { printf 'run.backbar.data=sha256:%s' "$(printf %s "$1" | sha256sum | cut -d" " -f1)"; }
 for r in r1 r2; do
-  docker build -q --build-arg RELEASE_ID="e2e-$r" -t "localhost:5000/starter:$r" "$E/tpl" >/dev/null
+  docker build -q --label "$(data_label starter)" --build-arg RELEASE_ID="e2e-$r" -t "localhost:5000/starter:$r" "$E/tpl" >/dev/null
   docker push -q "localhost:5000/starter:$r" >/dev/null
   docker image inspect --format '{{index .RepoDigests 0}}' "localhost:5000/starter:$r" >"$E/image-$r"
 done
@@ -53,10 +54,13 @@ done
 # The records app (recordsapp/, CRM-008 and HB-031): r1 and r2 are the same
 # schema with different release IDs; r2a adds a nullable column; r2b renames
 # a column the earlier builds read; rbad is r1 under another release ID, for
-# the deploy whose candidate never becomes ready.
-for spec in r1:v1 r2:v1 r2a:v2a r2b:v2b rbad:v1; do
-  r="${spec%%:*}" schema="${spec#*:}"
-  docker build -q --network host --build-arg SCHEMA="$schema" --build-arg RELEASE_ID="e2e-$r" \
+# the deploy whose candidate never becomes ready. The builds with the first
+# schema carry its data fingerprint. r2a and r2b carry none, as a vendor's
+# image. rlie is r2b with the first schema's fingerprint, which is false.
+for spec in r1:v1:v1 r2:v1:v1 r2a:v2a: r2b:v2b: rlie:v2b:v1 rbad:v1:v1; do
+  IFS=: read -r r schema form <<<"$spec"
+  label=(); [[ -z "$form" ]] || label=(--label "$(data_label "records-$form")")
+  docker build -q --network host "${label[@]}" --build-arg SCHEMA="$schema" --build-arg RELEASE_ID="e2e-$r" \
     -t "localhost:5000/records:$r" "$base/deployd/e2e/recordsapp" >/dev/null
   docker push -q "localhost:5000/records:$r" >/dev/null
   docker image inspect --format '{{index .RepoDigests 0}}' "localhost:5000/records:$r" >"$E/records-$r"
@@ -193,16 +197,13 @@ EOF
 }
 bg_labels='    labels:
       vps-scaffold.deploy.strategy: blue-green
-      vps-scaffold.deploy.drain: "30"
-      vps-scaffold.deploy.migration: none'
+      vps-scaffold.deploy.drain: "30"'
 app_compose web "$(cat "$E/image-r1")" "$bg_labels" 10.232.201
 app_compose plain "$(cat "$E/image-r1")" "" 10.232.202
-# The records app: blue/green, its migrations declared compatible (v2a's is;
-# continuity.sh changes the declaration where a scenario needs another).
+# The records app: blue/green where the images carry the same fingerprint.
 app_compose records "$(cat "$E/records-r1")" '    labels:
       vps-scaffold.deploy.strategy: blue-green
-      vps-scaffold.deploy.drain: "30"
-      vps-scaffold.deploy.migration: compatible'
+      vps-scaffold.deploy.drain: "30"'
 sed -i 's#^      EMAIL_BACKEND: "off"$#      EMAIL_BACKEND: "off"\n      FAIL_ROOT: "0"\n      NEVER_READY: "0"#' apps/records/docker-compose.yml
 # Each app's route, public (the rig has no gateway), rendered by the
 # scaffold's own renderer: the stack gate checks .generated/caddy against a

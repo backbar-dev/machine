@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"github.com/backbar-dev/machine/deployd/internal/plan"
 	"time"
 )
 
@@ -59,7 +60,14 @@ type Container struct {
 	Service string
 	Running bool
 	Healthy bool // true when it has no healthcheck and is running
-	Image   string
+	// Health is what its own healthcheck last said: starting, healthy or
+	// unhealthy. It is empty when the container has none.
+	Health  string
+	Started time.Time // when it last started
+	// Restarting: it has stopped, and Docker is about to start it again. Docker
+	// calls it running meanwhile, since the time it last started.
+	Restarting bool
+	Image      string
 	// CandidateOf names the service a candidate stands in for.
 	CandidateOf string
 	DeployID    string
@@ -85,6 +93,9 @@ type Stack interface {
 	// ImageLabels reads a pulled image's labels (data only: never trusted
 	// for what an app may do, only to know it is a kit app).
 	ImageLabels(ref string) (map[string]string, error)
+	// BaseCaddy resolves the Compose file that Machine ships Caddy in, by
+	// itself, as the release carries it.
+	BaseCaddy(dir string) ([]byte, error)
 	// CandidateIP is a container's IP on the network it shares with Caddy.
 	CandidateIP(name string) (string, error)
 	MemoryUsage(name string) (int64, error)
@@ -104,6 +115,16 @@ type Router interface {
 	// the port, and loads the result through a graceful reload. Caddy
 	// validates the configuration before it replaces the running one.
 	Retarget(from, to string) error
+	// Close makes Caddy answer 503 in place of a service, and leaves every
+	// check that comes before it, such as sign-in, as it was. Open undoes it.
+	// Both may be repeated.
+	Close(service string) error
+	// Stop is Close with the page for a service that needs a person. The page
+	// says that an alert was sent only when alerted is true.
+	Stop(service string, alerted bool) error
+	Open(service string) error
+	// Closed names the services that Close or Stop has closed.
+	Closed() ([]string, error)
 }
 
 // Probe is one HTTP answer.
@@ -138,7 +159,8 @@ type Host interface {
 	// SaveContainerLogs keeps the containers' log lines before compose
 	// replaces them (vps-container-logs save), where the host has it.
 	SaveContainerLogs() error
-	Notify(title, body, priority, tags string)
+	// Notify sends one alert, and reports whether it is known to have gone out.
+	Notify(title, body, priority, tags string) bool
 	HeavyLockHeld() (present, held bool)
 	HostPlayNotice(oldScaffold, newScaffold string) (title, body string)
 	Sleep(d time.Duration)
@@ -196,4 +218,87 @@ type World struct {
 	Prober   Prober
 	Host     Host
 	Gates    Gates
+	// Data is what an update that changes an app's data needs beyond the
+	// rest. Without it the engine reads no fingerprint.
+	Data Data
+}
+
+// Running is a service's own container, as Docker reports it.
+type Running struct {
+	Container string
+	Image     string // the reference it was created from
+	ImageID   string
+	Labels    map[string]string // the image's labels, never the container's
+	Running   bool
+	ExitCode  int    // when it is not running
+	NeverRan  bool   // it was created and never started
+	Restart   string // its restart policy, as docker update takes it
+	Mounts    []Mounted
+}
+
+// Mounted is one mount of a container.
+type Mounted struct {
+	Type     string // volume, bind, tmpfs
+	Name     string // a volume's name
+	Source   string
+	Target   string
+	ReadOnly bool
+	// Plain: a volume of Docker's own local driver with no options, whose
+	// folder is Source.
+	Plain bool
+}
+
+// PrivateRun is one start of a service's new version with no network.
+type PrivateRun struct {
+	Dir     string // the release
+	Service string
+	Name    string
+	Deploy  string
+	Env     map[string]string
+	// Health runs the service's own health check in the container, every
+	// HealthEvery and with this many Retries.
+	Health  bool
+	Retries int
+	// Replace maps a volume's name to the folder mounted in its place.
+	Replace map[string]string
+}
+
+// HealthEvery is how often a copy's health check runs, whatever the app sets.
+// An app that clears out its expired rows a minute after it starts has then
+// said that it is ready, and is stopped, before it does.
+const HealthEvery = 2 * time.Second
+
+// Data is the part of the host an update that changes an app's data uses.
+type Data interface {
+	Running(service string) (Running, bool, error)
+	// Users names the containers, running or not, that mount a volume.
+	Users(volume string) ([]Container, error)
+	// Place looks at a volume, by the name Docker knows it by, or at a folder of
+	// the server, and reports whether anything is in it. One that does not
+	// exist holds nothing, and one that cannot be looked into counts as holding
+	// something.
+	Place(typ, source string) (m Mounted, holds bool, err error)
+	// MountPoints lists the host's mount points.
+	MountPoints() ([]string, error)
+	// Halt takes away a container's restart policy and stops it.
+	Halt(container string, timeout time.Duration) error
+	// Resume starts a halted container and gives the policy back.
+	Resume(container, restart string) error
+	// StartPrivate starts a one-off container of the service from the
+	// release, with no network, no published port and no restart policy.
+	StartPrivate(p PrivateRun) error
+	// AskPrivate asks a private container from inside its own network.
+	AskPrivate(name, port, path string) Probe
+	// ImageHealth reads the health check built into an image.
+	ImageHealth(image string) (plan.Health, error)
+	// KeepOutput keeps the end of a private container's output for root
+	// alone, in place of the service's last one, and says where. An app may
+	// print personal data.
+	KeepOutput(name, service string) (path string, err error)
+	// ExpireOutput deletes what KeepOutput kept for longer than maxAge.
+	ExpireOutput(maxAge time.Duration) error
+	// Privates lists the private containers.
+	Privates() ([]string, error)
+	// BackupLock keeps a backup from reading data that is being changed.
+	BackupLock(wait time.Duration) (release func(), err error)
 }

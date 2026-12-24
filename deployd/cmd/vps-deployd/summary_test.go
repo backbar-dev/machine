@@ -83,6 +83,38 @@ func TestStatusSummaryReadsLatestWithoutChangingJournal(t *testing.T) {
 	}
 }
 
+// A record of a data update has a later version than the summary's.
+func TestSummaryOfADataUpdateKeepsItsOwnVersion(t *testing.T) {
+	for _, c := range []struct {
+		state journal.State
+		exit  int
+		held  []string
+		want  string
+	}{
+		{journal.Committed, engine.ExitOK, nil, `"state":"committed","new_head":"HEAD","exit_code":0}`},
+		{journal.Failed, engine.ExitAttention, []string{"records"}, `"state":"failed","new_head":"HEAD","exit_code":5,"held_services":["records"]}`},
+	} {
+		dir := t.TempDir()
+		at := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+		store := &journal.Store{Dir: dir, Now: func() time.Time { return at }}
+		r := &journal.Record{Schema: journal.SchemaVersion, ID: "20261224T090000Z-00000001", Action: "auto", NewHead: strings.Repeat("b", 40)}
+		r.AddSafe(&journal.Safe{Service: "records"})
+		r.State, r.ExitCode, r.HeldServices = c.state, c.exit, c.held
+		if err := store.Save(r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Schema != journal.SchemaSafe {
+			t.Fatalf("the record has version %d", r.Schema)
+		}
+		var out, stderr bytes.Buffer
+		code := statusSummary(dir, &out, &stderr)
+		want := `{"schema":1,"updated":"2026-12-24T09:00:00Z","action":"auto",` + strings.Replace(c.want, "HEAD", r.NewHead, 1) + "\n"
+		if code != engine.ExitOK || out.String() != want || stderr.Len() != 0 {
+			t.Errorf("%s: exit %d, summary = %s, want %s, stderr %q", c.state, code, out.String(), want, stderr.String())
+		}
+	}
+}
+
 func TestStatusSummaryEmptyJournal(t *testing.T) {
 	dir := t.TempDir()
 	absent := filepath.Join(dir, "absent")

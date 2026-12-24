@@ -89,11 +89,18 @@ and `auth.db-shm`, and `restore.sh` does this.
 
 The log export ships `/var/lib/docker/volumes/deploy_auth_guard/_data/ledger`
 every hour (`log_export_extra_paths`). Only `ledger/` leaves the box:
-`log-export.sh` never ships a guard's `generation` file, even when a setting
-names the whole volume or reaches the guard through a link, and it never
-follows a link out of an exported directory. A second gateway's ledger is added to
+`log-export.sh` never ships a guard's `generation` file, or its `lines` file,
+which holds the number of the last line in the ledger. That holds even when a
+setting names the whole volume or reaches the guard through a link, and
+`log-export.sh` never follows a link out of an exported directory. A second gateway's ledger is added to
 `log_export_extra_paths` in the server's inventory, with the four default
 entries kept.
+
+## Going back after an update
+
+A person's deploy that changes the form of the gateway's data keeps a snapshot
+of both volumes first. docs/deploy-engine.md, section 7, "Updates that change
+data", gives the steps to go back to it.
 
 ## Restoring on the same host
 

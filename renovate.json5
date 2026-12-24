@@ -78,9 +78,9 @@
   ],
   "packageRules": [
     {
-      // Change the audited OS together with the host benchmark and report.
-      "matchFileNames": [".github/workflows/compliance-audits.yml"],
-      "matchDepTypes": ["github-runner"],
+      // Servers run Ubuntu 24.04, and so do the jobs that test their scripts,
+      // the audited OS and the host benchmark. A person moves them together.
+      "description": "Ubuntu 24.04, as a runner or an image, stays at the servers' release",
       "matchDepNames": ["ubuntu"],
       "matchCurrentValue": "24.04",
       "allowedVersions": "/^24[.]04$/",
@@ -90,6 +90,16 @@
       // SCAFFOLD_COMMIT; check-server-files.sh fills both in on each server,
       // so there is nothing here for Renovate to look up.
       "matchDepNames": ["SCAFFOLD_REPO/.github"],
+      "enabled": false,
+    },
+    {
+      // The lab's module moves with the rest of the Interlock pin
+      // (pins/interlock.json), in one pull request:
+      // scripts/coverage/check.py fails while they differ.
+      "description": "The security lab's Interlock module follows Machine's Interlock pin, by hand",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["scripts/security-lab/labctl/go.mod"],
+      "matchPackageNames": ["github.com/backbar-dev/interlock"],
       "enabled": false,
     },
     {

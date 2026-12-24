@@ -35,13 +35,15 @@ fi
 step bluegreen "$bg"
 step stopfirst "$sf"
 step unhealthy
-step hb031-compatible
+step rollback
 # The negative control for the drain: the broken engine must be noticed.
 install -m 0750 "$E/vps-deployd-e2e-broken" /usr/local/sbin/vps-deployd
 step broken 5
 install -m 0750 "$E/vps-deployd-e2e" /usr/local/sbin/vps-deployd
 step reset-records
-step hb031-incompatible
+step hb031-added
+step reset-records
+step hb031-renamed
 step reset-records
 step hb031-control
 echo "== $status"

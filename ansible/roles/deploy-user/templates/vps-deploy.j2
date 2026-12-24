@@ -37,8 +37,19 @@ cd /opt/deploy
 #   --watch=COMMIT  the post-deploy watch (vps-deploy-watch): one check of the
 #                   live release, which must still be COMMIT, rolled back like
 #                   a failed probe when it fails (release tree only)
+{% if deploy_engine | default('shell') == 'deployd' %}
+#   --accept-data-changes=COMMIT  the deploy engine only: let this one commit
+#                   change existing data in a way its images do not declare
+#                   (docs/deploy-engine.md, "Updates that change data")
+#   --no-snapshot=COMMIT:SERVICE[,SERVICE]...  the deploy engine only: deploy
+#                   this one commit even though the data of the services named
+#                   cannot be copied first
+{% endif %}
 # shellcheck disable=SC2034  # watch_commit is read in the release-tree layout only
 action=deploy allow_rewind=0 watch_commit=""
+{% if deploy_engine | default('shell') == 'deployd' %}
+engine_only=""
+{% endif %}
 for arg in "$@"; do
   case "$arg" in
 {% if deploy_release_tree | default(false) | bool %}
@@ -52,6 +63,9 @@ for arg in "$@"; do
     --auto) action=auto ;;
     --allow-rewind) allow_rewind=1 ;;
     --watch=*) action=watch; watch_commit="${arg#--watch=}" ;;
+{% if deploy_engine | default('shell') == 'deployd' %}
+    --accept-data-changes=* | --no-snapshot=*) engine_only="${arg%%=*}" ;;
+{% endif %}
     *) echo "usage: vps-deploy [--auto] [--rollback] [--allow-rewind] [--watch=COMMIT]" >&2; exit 2 ;;
   esac
 done
@@ -177,6 +191,11 @@ elif ! /usr/local/sbin/vps-deployd version >/dev/null 2>&1; then
     high warning || true
 else
   exec /usr/local/sbin/vps-deployd deploy "$@"
+fi
+# The shell compares and copies no data, so it must not appear to have honoured this.
+if [[ -n "$engine_only" ]]; then
+  echo "vps-deploy: $engine_only needs the deploy engine, which did not take this deploy, so nothing was deployed." >&2
+  exit 2
 fi
 {% endif %}
 {% if deploy_release_tree | default(false) | bool %}
