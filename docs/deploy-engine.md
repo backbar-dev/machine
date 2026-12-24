@@ -417,10 +417,10 @@ If an app fails later, a person decides what to do.
 The server's health watch (`vps-container-watch`) reports such an app. It runs
 every five minutes and alerts when a container has been unhealthy, restarting or
 stopped after an error for ten minutes, so the alert arrives about 10 to 15 minutes
-after the failure and names the container. It also reports memory-limit kills and containers that
-never started. Otherwise it looks only at the state at that
-moment. It does not report an app that crashes and is running again each time it
-looks, or an app without a health check that runs but does not answer.
+after the failure and names the container. It also reports memory-limit kills,
+containers that never started, and a container that Docker has restarted three
+times in about 15 minutes. Otherwise it looks only at the state at that moment.
+It does not report an app without a health check that runs but does not answer.
 
 ## 7. Admission and the per-app gates
 
