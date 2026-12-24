@@ -788,6 +788,30 @@ func machineInit(name string, s *plan.Service) bool {
 	return false
 }
 
+// vendor reports an image that has no data fingerprint.
+func (e *Engine) vendor(s *plan.Service) bool {
+	labels, err := e.W.Stack.ImageLabels(s.Image)
+	return err == nil && appdata.Read(labels).State != appdata.Valid
+}
+
+// closePage closes a service to people. One that Caddy sends nobody to has no
+// page.
+func (e *Engine) closePage(svc string) error {
+	to, err := e.routed(svc)
+	if err != nil || !to {
+		return err
+	}
+	return e.W.Router.Close(svc)
+}
+
+// staysClosed says that a service's page stays closed, if it has one.
+func (e *Engine) staysClosed(svc string) string {
+	if to, err := e.routed(svc); err == nil && !to {
+		return ""
+	}
+	return " The page of " + svc + " stays closed."
+}
+
 // unsupported says why a service's data cannot be copied, put back and
 // checked in private, or returns "" and fills x in.
 func (e *Engine) unsupported(c *plan.ServiceChange, s *plan.Service, run Running, hook bool, x *journal.Safe) string {
@@ -802,7 +826,9 @@ func (e *Engine) unsupported(c *plan.ServiceChange, s *plan.Service, run Running
 		return "the service is not on the stack's own networks"
 	}
 	port, err := e.relayPort(c.Name)
-	if err != nil {
+	// An image with no fingerprint is asked through its own health check, so it
+	// needs no port, and no page is closed where Caddy sends nobody to it.
+	if none := (unrelayable{}); err != nil && !(errors.As(err, &none) && e.vendor(s)) {
 		return "the port it listens on is not known (" + err.Error() + ")"
 	}
 	points, err := e.W.Data.MountPoints()
@@ -1116,7 +1142,7 @@ func (e *Engine) untried(x *journal.Safe, why string) error {
 	e.forgetAttempt(x.Service)
 	if e.rec.Action == "auto" {
 		return e.holdUpdate("Deploy needs you: the update of "+x.Service+" waits for you",
-			fmt.Sprintf("the server could not try the new version of %s first: %s. If you know why, and still want the update, run sudo vps-deploy: it closes %s, takes a snapshot of its data and starts the new version", x.Service, strings.TrimSuffix(why, "."), x.Service))
+			fmt.Sprintf("the server could not try the new version of %s first: %s. If you know why, and still want the update, run sudo vps-deploy: it stops %s, takes a snapshot of its data and starts the new version", x.Service, strings.TrimSuffix(why, "."), x.Service))
 	}
 	x.NotRehearsed = why
 	e.logf("%s: the new version was not tried on a copy: %s. A person started this deploy, so it goes on, after a snapshot.", x.Service, why)
@@ -1637,7 +1663,7 @@ func (e *Engine) prepareOne(x *journal.Safe) error {
 	if err := e.phase(x, journal.Closing); err != nil {
 		return err
 	}
-	if err := e.W.Router.Close(x.Service); err != nil {
+	if err := e.closePage(x.Service); err != nil {
 		return fmt.Errorf("Caddy could not close %s for the update: %w", x.Service, err)
 	}
 	if err := e.phase(x, journal.Stopping); err != nil {
@@ -1797,10 +1823,13 @@ func (e *Engine) leaveDown(x *journal.Safe, why string) {
 	} else if err == nil {
 		s += fmt.Sprintf(" The snapshot has become the live data again, and what the update had made of the data is kept in its folder, %s.", id)
 	}
-	if x.Serving {
+	page := e.staysClosed(x.Service) != ""
+	if x.Serving && page {
 		s += " Its page was not closed."
-	} else {
+	} else if page {
 		s += " Its page stays closed."
+	}
+	if !x.Serving {
 		e.shut = append(e.shut, x.Service)
 	}
 	e.logf("%s", s)
@@ -1942,7 +1971,13 @@ func (e *Engine) safeAttention() error {
 		return nil
 	}
 	e.tellDown("Another service could not be put back as it was before its update. A second alert names it.")
-	msg := calm(strings.Join(e.stuck, "; ")) + ". The page of the service stays closed. The next deploy tries again: run sudo vps-deploy."
+	msg := calm(strings.Join(e.stuck, "; ")) + "."
+	if slices.ContainsFunc(e.rec.SafeNames(), func(svc string) bool {
+		return e.rec.Safe[svc].Phase != journal.Returned && e.staysClosed(svc) != ""
+	}) {
+		msg += " The page of the service stays closed."
+	}
+	msg += " The next deploy tries again: run sudo vps-deploy."
 	e.stuck = nil
 	e.tell("Deploy needs attention", msg)
 	return stop(ExitAttention, journal.NeedsAttention, "%s", msg)
@@ -2066,8 +2101,8 @@ func (e *Engine) openFailed(x *journal.Safe, cause error) error {
 	if led, lerr := e.Ledgers.Load(x.Service); lerr == nil && led.Snapshot != "" {
 		kept = led.Snapshot
 	}
-	lead := fmt.Sprintf("The new version of %s passed its checks and then did not come up: %s. The page of %s stays closed. The data has not been put back, because the new version may have saved something since it started. The data from when %s last served people is in the snapshot %s, which the server keeps until %s serves again.",
-		x.Service, err, x.Service, x.Service, kept, x.Service)
+	lead := fmt.Sprintf("The new version of %s passed its checks and then did not come up: %s.%s The data has not been put back, because the new version may have saved something since it started. The data from when %s last served people is in the snapshot %s, which the server keeps until %s serves again.",
+		x.Service, err, e.staysClosed(x.Service), x.Service, kept, x.Service)
 	return &upFailed{msg: fmt.Sprintf("%s did not come up after its data was updated: %s", x.Service, err), lead: lead, closed: x.Service}
 }
 
@@ -2077,6 +2112,9 @@ func (e *Engine) tell(title, body string) {
 	sent := e.W.Host.Notify(title, body, "high", "warning")
 	e.owed = nil
 	for _, svc := range e.shut {
+		if to, err := e.routed(svc); err == nil && !to {
+			continue
+		}
 		if err := e.W.Router.Stop(svc, sent); err != nil {
 			e.logf("%s: its page still says that the site is being updated: %v", svc, err)
 		}
@@ -2101,26 +2139,27 @@ func (e *Engine) afterFailedOpening(uf *upFailed) error {
 // opened, and which has not been seen to serve since.
 func (e *Engine) finishOpening(svc string) error {
 	failed := func(err error) error {
-		msg := fmt.Sprintf("%s has still not come up after its data was updated: %s. The page of %s stays closed, and its data stays as the new version left it.", svc, calm(err.Error()), svc)
+		msg := fmt.Sprintf("%s has still not come up after its data was updated: %s.%s Its data stays as the new version left it.", svc, calm(err.Error()), e.staysClosed(svc))
 		return &upFailed{msg: msg, lead: msg, closed: svc}
 	}
 	led, err := e.Ledgers.Load(svc)
 	if err != nil {
 		return failed(err)
 	}
+	vendor := led.Pending.Value().State != appdata.Valid
 	port, err := e.relayPort(svc)
-	if err != nil {
+	if err != nil && !vendor {
 		return failed(err)
 	}
 	// Closed again: Caddy may have restarted since, and forgotten.
-	if err := e.W.Router.Close(svc); err != nil {
+	if err := e.closePage(svc); err != nil {
 		return failed(err)
 	}
 	if err := e.up(UpOptions{Services: []string{svc}, ForceRecreate: true, NoDeps: true}); err != nil {
 		return failed(err)
 	}
 	c := e.loadPlan().Service(svc)
-	if err := e.comesUp(svc, port, led.Pending.Value().State != appdata.Valid, c.Answers, c.AnswersPort); err != nil {
+	if err := e.comesUp(svc, port, vendor, c.Answers, c.AnswersPort); err != nil {
 		return failed(err)
 	}
 	if err := e.W.Router.Open(svc); err != nil {

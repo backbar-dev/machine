@@ -615,7 +615,7 @@ before that opening until the app serves again. If several such updates follow
 each other, it keeps the one from before the first.
 
 **An image without a fingerprint**, such as a vendor's, is updated on the safe
-path with three differences.
+path with four differences.
 
 - Its rehearsal is an ordinary start on the copy, with no network. It passes
   when the image's own health check passes, or when the app answers the path in
@@ -633,6 +633,11 @@ path with three differences.
   and cannot see a change that touches only what people saved during the
   rehearsal. The snapshot holds the data from before. A version that then fails
   to start stays closed, and is not taken back by the engine.
+- Caddy need not have a route to the app, because the engine asks the health
+  check and not a port. Such an app, for example ntfy on its local port, has no
+  page to close. The engine stops the old version, takes the snapshot and starts
+  the new version. A program that sends something to the app in that time has to
+  try again itself, as `vps-notify` does.
 
 Two harmless updates still wait for a person, because the engine cannot tell
 them from a loss. The first is of an app that empties a table as it starts. The

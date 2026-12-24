@@ -22,6 +22,8 @@
 #   bash scripts/setup.sh ntfy-password   generate ntfy's NTFY_ADMIN_PASSWORD and the host's
 #                                         alert token into SOPS, unseen; a value
 #                                         already set is left unchanged
+#   bash scripts/setup.sh deploy-trigger  declare the user, topic and token with which a push
+#                                         to GitHub starts a deploy, in SOPS and unseen
 #   bash scripts/setup.sh age-keys [--recovery]
 #                                         create this laptop's owner age key as a hybrid
 #                                         post-quantum key, unless one exists; with
@@ -246,6 +248,55 @@ do_ntfy_password() {
   ((made == 0)) || info "Commit $f and secrets/host/vars.env.sops signed and push. The first deploy declares the admin user and its token to ntfy."
 }
 
+# --- setup.sh deploy-trigger -------------------------------------------------
+# Push-to-deploy: GitHub's Deploy Ping workflow publishes to an ntfy topic, and
+# the server's deploy-trigger service listens on it. This declares the user
+# deploy-trigger to ntfy with that topic alone (NTFY_AUTH_USERS,
+# NTFY_AUTH_ACCESS) and one token (NTFY_AUTH_TOKENS), and gives the site play
+# the same topic and token. A topic and token that the site play already has are
+# kept. Nobody signs in with the user's password, so it is not stored.
+do_deploy_trigger() {
+  local f=secrets/apps/ntfy/.env.sops h=secrets/host/vars.env.sops app="" host="" users="" tokens="" access="" url="" tok="" topic="" hash="" domain=""
+  [[ -d apps/ntfy ]] || die "deploy-trigger: there is no apps/ntfy/ folder in this repo."
+  command -v openssl >/dev/null || die "deploy-trigger: openssl is not installed."
+  command -v sops >/dev/null || die "deploy-trigger: sops is not installed (macOS: brew install sops age)."
+  [[ -f "$f" && -f "$h" ]] || die "deploy-trigger: run bash scripts/setup.sh ntfy-password first."
+  { app="$(sops_dotenv "$f")" && host="$(sops_dotenv "$h")"; } \
+    || die "$f and $h could not both be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+  users="$(sed -n "s/^NTFY_AUTH_USERS='\(..*\)'\$/\1/p" <<< "$app")"
+  tokens="$(sed -n 's/^NTFY_AUTH_TOKENS=//p' <<< "$app")"
+  access="$(sed -n 's/^NTFY_AUTH_ACCESS=//p' <<< "$app")"
+  url="$(sed -n 's/^deploy_push_trigger_url=//p' <<< "$host")"
+  tok="$(sed -n 's/^deploy_push_trigger_token=//p' <<< "$host")"
+  app="" host=""
+  [[ -n "$users" && -n "$tokens" ]] || die "deploy-trigger: run bash scripts/setup.sh ntfy-password first."
+  topic="${url##*/}"
+  [[ -n "$topic" ]] || { topic="deploy-$(openssl rand -hex 8)"; url="http://127.0.0.1:8080/$topic"; }
+  [[ "$topic" =~ ^[-_A-Za-z0-9]{1,64}$ ]] || die "deploy-trigger: deploy_push_trigger_url in $h does not end in an ntfy topic."
+  [[ -n "$tok" ]] || tok="tk_$(openssl rand -hex 15 | cut -c1-29)"
+  if [[ ",$users" != *",deploy-trigger:"* ]]; then
+    hash="$(openssl rand -base64 33 | ntfy_bcrypt)" && [[ "$hash" == \$2a\$* ]] \
+      || die "deploy-trigger: the user's password could not be hashed. Install htpasswd (apache2-utils) or Python's bcrypt module."
+    users+=",deploy-trigger:$hash:user"
+  fi
+  [[ ",$tokens," == *",deploy-trigger:$tok,"* ]] || tokens+=",deploy-trigger:$tok"
+  [[ ",$access," == *",deploy-trigger:$topic:rw,"* ]] || access="${access:+$access,}deploy-trigger:$topic:rw"
+  # The users go first: ntfy does not start with a token for an unknown user.
+  { printf "'%s'" "$users" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_USERS \
+      && printf '%s' "$access" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_ACCESS \
+      && printf '%s' "$tokens" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_TOKENS \
+      && printf '%s' "$url" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" --host deploy_push_trigger_url \
+      && printf '%s' "$tok" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" --host deploy_push_trigger_token
+  } >/dev/null || die "set-app-secret.sh could not write every value to $f and $h; see its message above. Run this again before you commit."
+  users="" tokens="" hash="" tok=""
+  ok "the deploy-trigger user, its topic and its token are in $f and $h"
+  domain="$(sops_dotenv secrets/.env.sops 2>/dev/null | sed -n 's/^DOMAIN=//p' | head -1)" || domain=""
+  info "1. Set deploy_push_trigger: true in ansible/inventory.yml, commit it with both files, signed, and push. ntfy needs its public route (apps/ntfy/README.md), so that GitHub can reach it."
+  info "2. Give GitHub the same topic and token. Neither command shows them:"
+  info "  sops -d --input-type dotenv --output-type dotenv $h | sed -n 's|^deploy_push_trigger_url=.*/|https://ntfy.${domain:-<domain>}/|p' | gh secret set NTFY_DEPLOY_URL"
+  info "  sops -d --input-type dotenv --output-type dotenv $h | sed -n 's/^deploy_push_trigger_token=//p' | gh secret set NTFY_DEPLOY_TOKEN"
+}
+
 # --- setup.sh age-keys -------------------------------------------------------
 # The owner and recovery keys are age keys, the same for every server
 # (docs/13-secrets.md). New keys are hybrid post-quantum keys: ML-KEM-768
@@ -306,6 +357,7 @@ case "${1:-}" in
     HOST_ALIAS="$(inv_host_alias)"; export HOST_ALIAS; DRY_RUN=0; seal_inventory; exit 0 ;;
   gateway-keys) shift; require_repo_root; do_gateway_keys "$@"; exit 0 ;;
   ntfy-password) shift; (($# == 0)) || { usage >&2; exit 2; }; require_repo_root; do_ntfy_password; exit 0 ;;
+  deploy-trigger) shift; (($# == 0)) || { usage >&2; exit 2; }; require_repo_root; do_deploy_trigger; exit 0 ;;
   --json) JSON=1 ;;
   "") ;;
   *) usage >&2; exit 2 ;;
