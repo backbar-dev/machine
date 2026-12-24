@@ -785,8 +785,8 @@ The gateway still accepts `MEMBER_READERS=<app>=<group>,<group>` in
 `apps/auth/.env` and takes the union of it and the file, but a server whose
 apps carry the marker no longer needs it.
 
-After deploying, `docker compose exec <app> /app -members <group>` shows what
-the app receives. The gateway's README ("Group members for apps") describes
+After deploying, `sudo docker exec deploy-<app>-1 /app -members <group>` on the
+server shows what the app receives. The gateway's README ("Group members for apps") describes
 the endpoint, and its access log lists each app's reads.
 
 ### A link between two apps

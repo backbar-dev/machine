@@ -83,7 +83,7 @@
 #                   as raised per-address sign-in limits for a run that
 #                   signs the same people in many times
 #
-# Needs Docker with Compose v2.24 or later, Go, git, curl and python3.
+# Needs Docker with Compose 5.0.0 or later, Go, git, curl and python3.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -124,7 +124,7 @@ need() {
   for c in docker git curl python3 go; do
     command -v "$c" >/dev/null || die "the lab needs $c"
   done
-  docker compose version >/dev/null 2>&1 || die "the lab needs Docker Compose v2"
+  [[ "$(docker compose version --short 2>/dev/null)" =~ ^v?([5-9]|[1-9][0-9]+)\. ]] || die "the lab needs Docker Compose 5.0.0 or later"
 }
 
 build_labctl() {

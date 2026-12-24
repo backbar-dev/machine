@@ -423,7 +423,9 @@ class Setup(unittest.TestCase):
         p = self.run_cmd("qr")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn(url, p.stdout)
-        self.assertIn("qrencode is not installed", p.stdout)
+        self.assertIn("type this topic URL", p.stdout)
+        self.assertNotIn("QR code", p.stdout)
+        self.assertNotIn("ntfy app", self.run_cmd("qr", "--address-only").stdout)
 
     # --- enable: the one command for a server without the heartbeat ---------
 

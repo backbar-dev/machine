@@ -11,6 +11,7 @@ Run: python3 scripts/tests/test_server_push.py
 """
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -104,7 +105,8 @@ class Fixture:
         self.msg.write_text("Change something\n")
 
     def git_in(self, d, *a):
-        sh("git", "-C", str(d), "-c", "user.name=T", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", *a)
+        sh("git", "-C", str(d), "-c", "user.name=T", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false",
+           "-c", "maintenance.auto=false", "-c", "gc.auto=0", *a)
 
     def git(self, *a, **kw):
         return sh("git", "-C", str(self.srv), *a, **kw)
@@ -133,6 +135,12 @@ class Fixture:
         return list((self.tmp / "tmpdir").iterdir())
 
 
+def tracked():
+    """Every file of this checkout, less its tests."""
+    files = sh("git", "-C", str(REPO), "ls-files", "-co", "--exclude-standard").stdout.splitlines()
+    return [f for f in files if not re.search(r"(^|/)(tests|molecule|e2e)/", f) and (REPO / f).is_file()]
+
+
 def make_stale(fx):
     snip = fx.srv / "apps" / "ntfy" / "ntfy.caddy"
     snip.write_text(snip.read_text().replace('respond "ok" 200', 'respond "changed" 200'))
@@ -154,6 +162,54 @@ class Check(unittest.TestCase):
         marker = marker if marker.is_absolute() else fx.srv / marker
         self.assertEqual(json.loads(marker.read_text())["tree"], fx.git("write-tree").stdout.strip())
         self.assertEqual(fx.leftovers(), [])
+
+    def test_a_change_goes_from_check_to_push_with_the_real_checks(self):
+        """The whole of this scaffold and its own server files, as on a server,
+        and no Docker daemon: DOCKER_HOST names a socket that does not exist."""
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"
+        settings = {"ansible_host": "192.0.2.10", "provision_data_class": "public",
+                    "deploy_user_public_key": key + "A" * 43 + " deploy@example.org",
+                    "deploy_admin_public_key": key + "B" * 43 + " admin@example.org",
+                    "deploy_repo_url": "git@github.com:example/server.git",
+                    "notify_deadman_accept_none": True, "notify_alerts_accept_none": True, "log_export_accept_none": True}
+        fx = Fixture(self, scaffold_copy=tracked(),
+                     inventory_extra="".join(f"          {k}: {json.dumps(v)}\n" for k, v in settings.items()))
+        fx.write("Caddyfile", "# Routes come from the apps.\n")
+        fx.write(".env.example", "DOMAIN=myserver.example.com\n")
+        sh("bash", "scaffold/scripts/server/check-server-files.sh", "--fix", cwd=fx.srv, check=False)
+        fx.render()
+        fx.git("add", "-A")
+        fx.git("commit", "-q", "-m", "server files")
+        fx.git("push", "-q", "origin", "main")
+        change(fx)
+        nowhere = {"DOCKER_HOST": f"unix://{fx.tmp}/none.sock"}
+        r = fx.sp("--json", "check", **nowhere)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        body = json.loads(r.stdout)
+        names = {c["name"]: c for c in body["checks"]}
+        for name in ("server files", "docker compose resolves the stack", "stack gate: outbound access", "stack gate: volume owners"):
+            self.assertTrue(names[name]["ok"] and not names[name].get("skipped"), name)
+        r = fx.sp("--json", "sign", str(fx.msg), **nowhere)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sh("git", "-C", str(fx.remote), "rev-parse", "main").stdout.strip(), json.loads(r.stdout)["commit"])
+        # check stages the scaffold commit that is checked out. Another one that
+        # is staged afterwards was not checked, so it is not signed.
+        fx.write("apps/ntfy/notes.txt", "a second change\n")
+        self.assertEqual(fx.sp("check", **nowhere).returncode, 0)
+        fx.git("update-index", "--cacheinfo", f"160000,{'1' * 40},scaffold")
+        self.assertEqual(fx.sp("sign", str(fx.msg), **nowhere).returncode, EXIT["not_checked"])
+
+    def test_an_old_compose_is_refused_with_both_versions(self):
+        fx = Fixture(self)
+        change(fx)
+        bindir = fx.tmp / "bin"
+        bindir.mkdir()
+        for name in ("docker", "docker-compose"):
+            (bindir / name).write_text("#!/bin/sh\necho 2.40.3\n")
+            (bindir / name).chmod(0o755)
+        r = fx.sp("check", PATH=f"{bindir}:{os.environ['PATH']}")
+        self.assertEqual(r.returncode, EXIT["not_ready"], r.stderr)
+        self.assertIn("Docker Compose 2.40.3 is installed on this computer, and version 5.0.0 or later is needed", r.stderr)
 
     def test_json_goes_to_stdout_and_text_to_stderr(self):
         fx = Fixture(self)
@@ -204,7 +260,7 @@ class Check(unittest.TestCase):
         bindir = fx.tmp / "bin"
         bindir.mkdir()
         fake = bindir / "docker"
-        fake.write_text("#!/bin/sh\nif [ \"$1\" = compose ]; then echo '{\"services\":{}}'; fi\n")
+        fake.write_text("#!/bin/sh\nif [ \"$2\" = version ]; then echo 5.0.0; exit; fi\nif [ \"$1\" = compose ]; then echo '{\"services\":{}}'; fi\n")
         fake.chmod(0o755)
         r = fx.sp("check", PATH=f"{bindir}:{os.environ['PATH']}")
         self.assertEqual(r.returncode, EXIT["not_ready"], r.stderr)

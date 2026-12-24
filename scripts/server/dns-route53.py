@@ -703,7 +703,7 @@ def _parse(msg, qid, qtype, expected=None):
         raise ValueError(f"rcode {flags & 0xF}")
     strict = expected is not None
     # Both public resolvers must answer a recursive lookup successfully.
-    if strict and (flags & 0xF88F != 0x8080 or qd != 1):
+    if strict and (flags & 0xF880 != 0x8080 or qd != 1):
         raise ValueError("expected one successful DNS question")
     off = 12
     for _ in range(qd):
@@ -778,7 +778,17 @@ def _parse(msg, qid, qtype, expected=None):
         if not out and (aliases or ns):
             if not zone or not (expected == zone or expected.endswith("." + zone)):
                 raise ValueError("missing negative answer for the final name")
+        # NXDOMAIN, whole and for the name that was asked. It is no successful
+        # answer during a cutover, so only a caller that asks for it takes it.
+        if flags & 0x000F == 3:
+            if out:
+                raise ValueError("records for a name that does not exist")
+            raise NoSuchName(f"{expected} does not exist.")
     return out, False
+
+
+class NoSuchName(Refused):
+    """The resolver says that the name does not exist."""
 
 
 class Unreachable(Refused):

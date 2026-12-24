@@ -5,14 +5,73 @@
 # This sends each one to NTFY_URL again, oldest first, and removes it once
 # sent. A message older than a day is sent with a note that it was delayed;
 # one older than a week is dropped with a log line. Installed by the notify role.
+#
+# With NTFY_PHONE_TITLES it first sends the titles in /var/spool/vps-notify/phone
+# to the ntfy.sh topic, each once, and gives up on one after a day.
+#
+#   vps-notify-retry --title TITLE PRIORITY TAGS
+#
+# sends one title now, for vps-notify when it cannot save it.
 set -u
 CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 [ -n "${NTFY_URL:-}" ] || exit 0
 SPOOL="${VPS_NOTIFY_SPOOL:-/var/spool/vps-notify}"
+
+# to_phone TITLE PRIORITY TAGS [WHEN] — 0 when ntfy.sh has taken the title, 2
+# when the next title can still be tried, 1 when this run must stop trying.
+to_phone() {
+  local title code body
+  title="$(printf '%s' "$1" | LC_ALL=C tr -c '\040-\176' '?' | head -c 200)"
+  body="${4:-}The full alert is on the server. To read it, run: ssh $(hostname -s) sudo journalctl -t vps-notify -n 50"
+  code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -H "Title: $title" -H "Priority: $2" \
+    -H "Tags: $3" --data-binary "$body" "$NTFY_FALLBACK_URL" 2>/dev/null)" || code=000
+  case "$code" in 2??) return 0 ;; esac
+  logger -t vps-notify-retry "ntfy.sh has not taken the title of an alert (HTTP status $code): $title"
+  case "$code" in 429) return 1 ;; 4??) return 2 ;; *) return 1 ;; esac
+}
+if [ "${1:-}" = --title ]; then
+  [ -z "${NTFY_FALLBACK_URL:-}" ] || to_phone "${2:-Alert}" "${3:-high}" "${4:-warning}" || true
+  exit 0
+fi
 [ -d "$SPOOL" ] || exit 0
 now="$(date -u +%s)"
+
+# A folder that cannot be written keeps a title that has been sent, which would
+# then go out again in every run.
+if [ "${NTFY_PHONE_TITLES:-}" = 1 ] && [ -n "${NTFY_FALLBACK_URL:-}" ] \
+   && mkdir -p "$SPOOL/phone" 2>/dev/null && [ -w "$SPOOL/phone" ]; then
+  # An alert that another program put in the spool by itself has no phone line.
+  for p in "$SPOOL"/*; do
+    { [ -f "$p" ] && ! sed '/^$/q' "$p" | grep -q '^phone='; } || continue
+    new="$(mktemp "$SPOOL/phone/.title.XXXXXXXXXX")" || break
+    marked="$(mktemp "$SPOOL/phone/.marked.XXXXXXXXXX")" || { rm -f "$new"; break; }
+    if sed '/^$/q' "$p" | grep -E '^(title|priority|tags)=' > "$new" && { echo phone=1; cat "$p"; } > "$marked" \
+       && touch -r "$p" "$new" "$marked" && mv "$marked" "$p"; then
+      mv "$new" "$SPOOL/phone/${p##*/}"
+      { sed -n 's/^title=//p' "$p" | head -1; sed '1,/^$/d' "$p"; echo; } | logger -S 4000 -t vps-notify
+    else
+      rm -f "$new" "$marked"
+    fi
+  done
+  # Two rounds, so that a title which is saved during the first is sent too.
+  for _ in 1 2; do
+    for p in "$SPOOL"/phone/*; do
+      [ -f "$p" ] || continue
+      saved="$(stat -c %Y "$p")" title="$(sed -n 's/^title=//p' "$p" | head -1)" late=""
+      if [ $((now - saved)) -gt 86400 ]; then
+        logger -t vps-notify-retry "ntfy.sh did not take the title of an alert within a day: $title"
+        rm -f "$p"
+        continue
+      fi
+      [ $((now - saved)) -lt 600 ] || late="The server made this alert at $(date -u -d "@$saved" '+%Y-%m-%d %H:%M') UTC. "
+      rc=0
+      to_phone "$title" "$(sed -n 's/^priority=//p' "$p" | head -1)" "$(sed -n 's/^tags=//p' "$p" | head -1)" "$late" || rc=$?
+      case "$rc" in 0) rm -f "$p" ;; 1) break 2 ;; esac
+    done
+  done
+fi
 # A glob sorts by name, and the names start with their UTC time: oldest first.
 for p in "$SPOOL"/*; do
   [ -f "$p" ] || continue

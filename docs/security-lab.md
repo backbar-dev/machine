@@ -12,7 +12,7 @@ and nothing in it is evidence that anyone has.
 
 ## Starting and stopping the lab
 
-The lab needs Docker with Compose v2.24 or later (Docker Desktop on macOS,
+The lab needs Docker with Compose 5.0.0 or later (Docker Desktop on macOS,
 or Docker Engine on Linux), Go, git, curl and python3. From the root of this
 repository:
 

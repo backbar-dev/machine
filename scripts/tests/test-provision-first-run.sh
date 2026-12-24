@@ -199,13 +199,15 @@ first_stage() { # first_stage PF_ROOT_KEY NO_ASK_PASS
     PF_ROOT_KEY=$1 NO_ASK_PASS=$2 FORCE_ASK_PASS=0 DRY_RUN=0 IMAGE_REVIEWED=false SSH_IDENTITY="" BOX_IP=192.0.2.10
     die() { echo "ERROR: $*"; exit 1; }
     for f in stage info refuse_second_bootstrap deploy_reachable_reset bootstrap_record ssh; do eval "$f() { return 0; }"; done
-    [[ "$1" != "" ]] || ssh() { return 255; }
+    eval "$(sed -n '/^root_key_works() {/,/^}/p; /^root_key_problem() {/,/^}/p' "$here/scripts/server/lib/preflight.sh")"
+    ROOT_KEY_SAID="root@192.0.2.10: Permission denied (publickey)."  # as the preflight left it
+    [[ "$1" != "" ]] || ssh() { echo "$ROOT_KEY_SAID" >&2; return 255; }
     deploy_reachable() { return 1; }
     ans_as_root() { echo "plays $*"; }
     eval "$stage1")" || rc=$?
 }
 for key in no ""; do
-  first_stage "$key" 1; [[ $rc -eq 1 && "$out" == *"refused the key"* && "$out" != *plays* ]] && ok_ "a refused key asks for no password with --no-ask-pass" || bad "--no-ask-pass (rc $rc): $out"
+  first_stage "$key" 1; [[ $rc -eq 1 && "$out" == *"refused the SSH sign-in as root"*"Permission denied"* && "$out" != *plays* ]] && ok_ "a refused key asks for no password with --no-ask-pass" || bad "--no-ask-pass (rc $rc): $out"
   first_stage "$key" 0; [[ $rc -eq 0 && "$out" == *"plays "*--ask-pass* ]] && ok_ "a refused key asks for the password otherwise" || bad "the fallback (rc $rc): $out"
 done
 first_stage yes 1; [[ $rc -eq 0 && "$out" == *"plays "* && "$out" != *--ask-pass* ]] && ok_ "a key that works needs no password" || bad "a working key (rc $rc): $out"

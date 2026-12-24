@@ -140,6 +140,19 @@ class Names(unittest.TestCase):
         self.assertIn("checked 3 SQLite files: 1 corrupt", self.watch())
         self.assertEqual(len(self.alert_lines()), 1)
 
+    def test_a_title_names_the_volume_and_never_the_file(self):
+        name = "Jane Citizen jane@example.org call 0400000000.db"
+        for volume, where in (("deploy_app-1.x", "the volume deploy_app-1.x"), ("jane citizen", "a volume")):
+            self.data = os.path.join(self.tmp, "volumes", volume, "_data")
+            os.makedirs(self.data)
+            path = self.database(name)
+            self.watch(self.helper("print('5\\nbad page'); sys.exit(1)"))
+            self.watch()
+            self.assertEqual(self.alert_lines(), [f"SQLite database corrupt in {where}".encode(),
+                                                  f"SQLite database healthy again in {where}".encode()])
+            os.remove(path)
+            os.remove(self.alerts)
+
     def alert_lines(self):
         with open(self.alerts, "rb") as f:
             return f.read().splitlines()
