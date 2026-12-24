@@ -605,7 +605,7 @@ URL and setup key once — treat as a secret). On a restricted-mode server the
 deploy account cannot run `docker compose`, so connect as the admin account:
 
 ```bash
-cd /opt/deploy && docker compose exec -T auth /app -totp-enroll admin@example.org
+sudo docker exec deploy-auth-1 /app -totp-enroll admin@example.org
 ```
 
 Subsequent admins are minted from the `/admin/totp` page by an already

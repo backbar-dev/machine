@@ -1008,20 +1008,27 @@ guard_volumes_dirs() {  # the volumes directory as written, and its real path wh
   [[ "$real" == "$d" ]] || printf '%s\n' "$real"
 }
 guard_volume_globs() {  # one restic --exclude pattern per volumes directory
-  local d
-  guard_volumes_dirs > /dev/null || return 1
-  while IFS= LC_ALL=C read -r d; do printf '%s/*_guard\n' "$d"; done < <(guard_volumes_dirs)
+  local d dirs
+  dirs="$(guard_volumes_dirs)" || return 1
+  while IFS= LC_ALL=C read -r d; do printf '%s/*_guard\n' "$d"; done <<< "$dirs"
 }
-in_guard_volume() {  # in_guard_volume PATH: is PATH a guard volume or inside one?
-  local p="$1" d rest cand
-  for cand in "$p" "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$p")"; do
-    cand="$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$cand")"
+# in_guard_volume PATH: is PATH a guard volume or inside one? It returns 0 or
+# 1, or 2 when a link in PATH cannot be resolved.
+in_guard_volume() {
+  local d rest cand dirs forms
+  dirs="$(guard_volumes_dirs)" || return 2
+  forms="$(python3 -c '
+import os, sys
+for p in (sys.argv[1], os.path.realpath(sys.argv[1])):
+    sys.stdout.buffer.write(os.fsencode(os.path.normpath(p)) + b"\n")
+' "$1" 2> /dev/null)" || return 2
+  while IFS= LC_ALL=C read -r cand; do
     while IFS= LC_ALL=C read -r d; do
       [[ "$cand" == "$d"/* ]] || continue
       rest="${cand#"$d"/}"
       [[ "${rest%%/*}" == *_guard ]] && return 0
-    done < <(guard_volumes_dirs)
-  done
+    done <<< "$dirs"
+  done <<< "$forms"
   return 1
 }
 
@@ -1166,6 +1173,17 @@ backup_service() {
   if [[ $missing -ne 0 ]]; then
     record_failure "$failure_id" "$(basename "$env_file" .env)" "config" "no snapshot attempted" \
       "required service configuration is missing"
+    return 1
+  fi
+
+  # A restore that did not finish has left files from before it and after it
+  # side by side, and a backup of them would become the latest one.
+  if [[ -e "${RESTORE_UNFINISHED_DIR:-/var/lib/vps-backup/restore-unfinished}/$SERVICE_NAME" ]]; then
+    warn "[$SERVICE_NAME] The last restore of '$SERVICE_NAME' did not finish, so it has not been backed up."
+    warn "  To finish the restore, run: sudo /opt/backup/restore.sh --service $SERVICE_NAME"
+    warn "  To leave the files as they are, run: sudo /opt/backup/restore.sh --service $SERVICE_NAME --give-up"
+    record_failure "$failure_id" "$SERVICE_NAME" "restore" "no snapshot attempted" \
+      "the last restore of '$SERVICE_NAME' did not finish. Finish it with sudo /opt/backup/restore.sh --service $SERVICE_NAME, or add --give-up to leave the files as they are"
     return 1
   fi
 
@@ -1351,9 +1369,15 @@ backup_service() {
       return 1
     fi
     local -a _kept=()
-    local _gp
+    local _gp _in
     for _gp in "${_paths[@]}"; do
-      if in_guard_volume "$_gp"; then
+      _in=0; in_guard_volume "$_gp" || _in=$?
+      if [[ $_in -eq 2 ]]; then
+        record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
+          "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
+          "could not resolve the links in $_gp"
+        return 1
+      elif [[ $_in -eq 0 ]]; then
         warn "[$SERVICE_NAME] BACKUP_PATHS names $_gp, inside a gateway's restore guard, which is never backed up; leaving it out."
       else
         _kept+=("$_gp")
@@ -1614,6 +1638,9 @@ main() {
         flock -w "$BACKUP_LOCK_WAIT" 9 \
           || die "A restore has held $BACKUP_LOCK for ${BACKUP_LOCK_WAIT}s, so this run backed nothing up."
       fi
+      # No restore runs now, so a copy that restic was writing for one that
+      # was killed is of no use.
+      rm -rf -- "${RESTORE_STAGING_DIR:-/var/lib/vps-backup/restore-staging}"
     else
       warn "flock is not installed, so this run does not hold the backup lock."
     fi

@@ -122,13 +122,16 @@ or `--no-gateway-ledger`. A copy given with `--gateway-ledger-dir` must hold
 lines of the same lineage. `restore.sh` refuses a copy that belongs to another
 gateway before it stops anything, and the server's own record is left as it is.
 
-1. It stops the gateway, and moves the database's `-wal`, `-shm` and
-   `-journal` files aside, to a root-only directory outside the volume.
-2. It restores the files. If the restore fails, the side files go back, the
-   gateway is left stopped, and the commands that finish the job are printed.
-   Once the restore has succeeded, the side files are deleted.
-3. It runs `docker compose run --rm --no-deps auth -after-restore`.
-4. It starts the gateway with `docker compose up -d auth`.
+1. It reads the snapshot into a private folder, and then stops the gateway.
+2. It moves the files into place, and deletes the `-wal`, `-shm` and
+   `-journal` files of the database that it replaces. If a file cannot be
+   placed, its side files stay, the gateway is left stopped, and the command
+   that repeats the restore is printed. A repeat uses the same snapshot and the
+   same `--gateway-ledger-dir`, which has to be there still. If the restore
+   is given up before the ledger copy is in place, `--give-up` says so. Do
+   not start the gateway then, and restore it again before the next deploy.
+3. It runs `cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T auth -after-restore`.
+4. It starts the gateway with `cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose up -d auth`.
 5. Once the gateway is healthy, it runs `-check-revocations`, which must pass.
 
 If `-check-revocations` fails, the gateway keeps serving with everyone
@@ -173,7 +176,7 @@ and `restore.sh` runs the gateway's steps only when it restores the live
 files.
 
 If `-after-restore` fails, the gateway is left stopped, and `restore.sh`
-prints the two commands that finish the job. A gateway image older than
+prints the command that repeats the restore. A gateway image older than
 0fb9a4c cannot run `-after-restore`. For one, `restore.sh` says so and starts
 it, and an administrator signs everyone out from the admin pages.
 

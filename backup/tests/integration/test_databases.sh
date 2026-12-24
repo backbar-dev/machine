@@ -74,10 +74,22 @@ WORK="$(mktemp -d /tmp/bbt34.XXXXXX)"
 export BACKUP_CONFIG_DIR="$WORK/restic" RESTIC_CACHE_DIR="$WORK/cache"
 export BACKUP_STAMP_DIR="$WORK/success" SQLITE_STAGING_DIR="$WORK/sqlite" DRILL_STATE_DIR="$WORK/drill"
 export BACKUP_NOTIFY=/bin/true RESTORE_DEPLOY_LOCK="$WORK/deploy.lock" RESTORE_DEPLOY_DIR="$WORK/deploy"
-export RESTORE_SIDEFILE_DIR="$WORK/sidefiles" DRILL_MIN_FREE_MB=1 BACKUP_LOCK="$WORK/backup.lock"
+export RESTORE_STAGING_DIR="$WORK/staging" DRILL_MIN_FREE_MB=1 BACKUP_LOCK="$WORK/backup.lock"
+export RESTORE_UNFINISHED_DIR="$WORK/unfinished"
 mkdir -p "$BACKUP_CONFIG_DIR/services" "$RESTORE_DEPLOY_DIR"
 # The deployed release restore.sh reads to find sign-in gateways: none here.
 printf 'services:\n  web:\n    image: %s\n' "$BUSYBOX_IMAGE" > "$RESTORE_DEPLOY_DIR/docker-compose.yml"
+# restore.sh sees only this test's own containers, so that it stops neither
+# this runner, which mounts every volume, nor another on this computer.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+[ "\$*" != "ps --quiet --no-trunc" -a "\$*" != "ps --all --quiet --no-trunc" ] || set -- "\$@" --filter "name=^/?deploy-.*$COPY"
+exec "\$real" "\$@"
+EOF
+chmod +x "$WORK/bin/docker"
+PATH="$WORK/bin:$PATH"
 REPO="$WORK/repo"
 export RESTIC_PASSWORD=bbt34-test
 restic init -r "$REPO" --quiet > /dev/null
@@ -123,7 +135,7 @@ postgres_start() {  # postgres_start SERVICE DB [NAME PROJECT LABEL]: as Compose
   docker run --pull=never -d --name "$name" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
     --label "com.docker.compose.project=${4:-deploy}" --label "com.docker.compose.service=${5:-$COPY--$svc}" \
     -e POSTGRES_PASSWORD="pw-$svc" -e POSTGRES_DB="$2" \
-    --mount "type=volume,src=$v,dst=/var/lib/postgresql/data,volume-nocopy" "$POSTGRES_IMAGE" > /dev/null || return 1
+    --mount "type=volume,src=$v,dst=/var/lib/postgresql/data,volume-nocopy" ${PG_MOUNT[@]+"${PG_MOUNT[@]}"} "$POSTGRES_IMAGE" > /dev/null || return 1
   for _ in $(seq 1 60); do
     docker exec "$name" psql -U postgres -d "$2" -c 'select 1' > /dev/null 2>&1 && return 0
     sleep 1
@@ -136,11 +148,14 @@ tree_sum() { (cd "$1" && find . -type f ! -name '*.sqlite*' -print0 | sort -z | 
 
 # =============================================================================
 header "Setting up one copy with all four methods"
+FILESV="$(volume app uploads)" || exit 1     # backup: files
+# This database container also reads a folder that is backed up as files.
+PG_MOUNT=(--mount "type=volume,src=$FILESV,dst=/uploads,readonly")
 postgres_start db notices || exit 1
+PG_MOUNT=()
 postgres_start reports reports || exit 1
 pq db notices "create table n (id int primary key, body text); insert into n select g, md5(g::text) from generate_series(1, 5000) g;" > /dev/null
 pq reports reports "create table r (id int primary key, total numeric); insert into r select g, g * 1.5 from generate_series(1, 3000) g;" > /dev/null
-FILESV="$(volume app uploads)" || exit 1     # backup: files
 SQLV="$(volume app data)" || exit 1          # backup: sqlite
 NONEV="$(volume app thumbnails)" || exit 1   # backup: none
 mkdir -p "$(path_of "$FILESV")/a/b"
@@ -263,8 +278,8 @@ check "the dry run of the first files snapshot succeeds" [ "$rc" -eq 0 ]
 check "the dry run reports a preview without claiming a restore" \
   bash -c "grep -q 'DRY-RUN: restic restore' $WORK/r.log && ! grep -q 'Restore complete' $WORK/r.log"
 check "the dry run leaves the temporary SQLite copy in place" test -f "$staged_dir/later.sqlite"
-check "the preview shows the SQLite interruption and restart condition" \
-  bash -c "grep -q 'DRY-RUN: docker stop .*SQLite' $WORK/r.log && grep -q 'DRY-RUN: docker start .*left stopped on failure' $WORK/r.log"
+check "the preview shows the interruption and restart condition" \
+  bash -c "grep -q 'DRY-RUN: docker stop (every running container' $WORK/r.log && grep -q 'DRY-RUN: docker start .*stay stopped if it fails' $WORK/r.log"
 check "preview leaves the reader running" [ "$(docker inspect -f '{{.State.StartedAt}}' "$reader")" = "$started" ]
 sqlite3 "$(path_of "$SQLV")/app.sqlite" 'delete from visits where id > 100'
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
@@ -278,22 +293,35 @@ live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select 
 check "SQLite integrity, count and last ID match the first snapshot" [ "$live" = "$first_s_rows" ]
 check "the newer SQLite file is preserved byte for byte" cmp -s "$later_db" "$WORK/later.sqlite"
 check "the other copy's staging is preserved" grep -qxF 'other copy' "$SQLITE_STAGING_DIR/other-copy/pending"
-check "the restored copy's staging is cleared" test ! -e "$SQLITE_STAGING_DIR/$COPY"
+check "the private folder is removed" test ! -e "$RESTORE_STAGING_DIR"
 rm -f "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'changed\n' > "$(path_of "$FILESV")/a/readme.txt"
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from visits where id > 100"); c.commit()' "$(path_of "$SQLV")/app.sqlite"
-# A folder in the place of its journal stops the SQLite copy, then retry.
+# A folder in the place of its journal is found before the reader stops. One
+# that is made later stops the SQLite copy; then retry.
 blocked="$(path_of "$SQLV")/app.sqlite-journal"
 mkdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
+check "a folder in the place of a side file is refused" bash -c "[ $rc -ne 0 ] && grep -qF '$blocked' '$WORK/r.log'"
+check "the reader still runs, and there is no record" \
+  [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = true -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+rmdir "$blocked"
+cat > "$WORK/late.py" <<EOF
+import os, runpy, sys
+if sys.argv[1] == "place":
+    os.mkdir("$blocked")
+runpy.run_path("$FILES/restore-files.py", run_name="__main__")
+EOF
+RESTORE_FILES_HELPER="$WORK/late.py" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the file restore reports a failed SQLite copy" [ "$rc" -ne 0 ]
 check "the reader stays down on a failed placement" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
-check "the failed copy leaves no staged files for the next restore" [ ! -e "$SQLITE_STAGING_DIR/$COPY" ]
+check "the failed restore leaves a record" [ -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
 rmdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the live restore of the files succeeds" [ "$rc" -eq 0 ]
-check "a retry leaves a previously stopped reader down" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
-docker rm "$reader" >/dev/null || exit 1
+check "the retry starts the reader that the failed restore stopped" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = true ]
+check "the retry leaves no record and no private folder" [ ! -e "$RESTORE_UNFINISHED_DIR/$COPY" -a ! -e "$RESTORE_STAGING_DIR" ]
+docker rm -f "$reader" >/dev/null || exit 1
 check "the files match the snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$f_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 echo "    the restored SQLite database: $live"
@@ -381,7 +409,7 @@ echo "--- SQLite without PostgreSQL can restore an earlier files snapshot"
 sed '/^BACKUP_DUMPS=/d' "$WORK/env.saved" > "$ENV" || exit 1
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
 check "SQLite-only: the earlier files snapshot previews successfully" [ "$rc" -eq 0 ]
-check "SQLite-only: the preview names the selected snapshot" grep -Fq "DRY-RUN: restic restore $first_files_id --target /" "$WORK/r.log"
+check "SQLite-only: the preview names the selected snapshot" grep -Fq "DRY-RUN: restic restore $first_files_id --target " "$WORK/r.log"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$other_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
 check "SQLite-only: the preview rejects a PostgreSQL snapshot" [ "$rc" -ne 0 ]
 check "SQLite-only: the refusal identifies the snapshot family" grep -Fq 'not one of the family' "$WORK/r.log"
@@ -413,6 +441,138 @@ drop_latest_dump() {
   restic -r "$REPO" forget --quiet "$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-db" --latest 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["id"])')" > /dev/null
 }
 restic -r "$REPO" dump latest --tag "$COPY-dump-db" "/deploy-$COPY--db-1.sql" > "$WORK/db.sql"
+
+echo "--- A restore that was killed is repeated as the same restore"
+cat > "$WORK/kill.py" <<EOF
+import os, runpy, signal, sys
+if sys.argv[1] == "place":
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+runpy.run_path("$FILES/restore-files.py", run_name="__main__")
+EOF
+killed() {  # killed ARGS...: a restore that is killed as it begins to move files
+  RESTORE_FILES_HELPER="$WORK/kill.py" RESTORE_NO_CONFIRM=true setsid -w "$RESTORE" --service "$COPY" "$@" > "$WORK/r.log" 2>&1; rc=$?
+}
+again() { RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" "$@" > "$WORK/r.log" 2>&1; rc=$?; }
+recorded() { sed -n "s/^$1\t//p" "$RESTORE_UNFINISHED_DIR/$COPY" 2> /dev/null; }
+row() { pq db notices "select count(*) from n where id = 777777"; }
+pq db notices "insert into n values (777777, 'saved after the backup')" > /dev/null
+killed --component @files --snapshot "$first_files_id"
+check "a restore of the files is killed, and its record says so" [ "$rc $(recorded component) $(recorded state)" = "137 @files changing" ]
+for args in "--component db" "--no-files" "--host elsewhere" "--snapshot $own_id"; do
+  # shellcheck disable=SC2086  # an option and its value
+  again $args
+  check "a repeat with $args is refused, and names --give-up" \
+    bash -c "[ $rc -ne 0 ] && grep -qF 'with other options than these: ${args%% *}. Nothing' $WORK/r.log && grep -q -- '--give-up' $WORK/r.log"
+done
+again --component db --target probe3
+check "a restore into another database goes on beside it" [ "$rc $(recorded component) $(db_count "deploy-$COPY--db-1" probe3)" = "0 @files 1" ]
+sed -i "s/^snapshot\t.*/snapshot\t$(printf 'f%.0s' {1..64})/" "$RESTORE_UNFINISHED_DIR/$COPY"
+again
+check "with its snapshot gone, the others are offered, since a part can be restored from any" \
+  [ "$rc $(grep -cE 'To restore one of them, first run|--list' "$WORK/r.log")" = "1 2" ]
+sed -i "s/^snapshot\t.*/snapshot\t$first_files_id/" "$RESTORE_UNFINISHED_DIR/$COPY"
+again
+check "the repeat restores the same files" [ "$rc $(tree_sum "$(path_of "$FILESV")")" = "0 $first_files_sum" ]
+check "and touches no database" [ "$(row)" = 1 ]
+
+killed
+pinned="$(recorded dump | sort)"
+check "a restore of every part is killed, and its record names each dump's snapshot" [ "$rc $(grep -c . <<< "$pinned") $(row)" = "137 2 0" ]
+pq db notices "insert into n values (777777, 'in a newer dump')" > /dev/null
+docker exec "deploy-$COPY--db-1" pg_dump -U postgres notices > "$WORK/newer.sql"
+put_dump "$WORK/newer.sql"
+kept_first="$(recorded kept | cut -f3,4 | sed -n 's/^notices\t//p')"
+killed
+check "killed again, the record is the same" [ "$rc $(recorded dump | sort)" = "137 $pinned" ]
+kept_names="$(recorded kept | cut -f3,4 | sed -n 's/^notices\t//p' | paste -sd ' ' -)"
+check "and it still names the database as it was before the restore, first" \
+  [ "${kept_names%% *} $(wc -w <<< "$kept_names") $(pq db "$kept_first" "select count(*) from n where id = 777777")" = "$kept_first 2 1" ]
+again
+check "the repeat restores the same dump, not a newer one" [ "$rc $(row)" = "0 0" ]
+check "and says which copy is the oldest" \
+  grep -qF "From the oldest to the newest they are: $kept_names. The oldest is the database as it was before the restore." "$WORK/r.log"
+check "also at its end" grep -qF "preserved as: '$kept_first'" "$WORK/r.log"
+drop_latest_dump
+
+# As a database is renamed into place.
+at_rename() {  # at_rename SIGNAL ARGS...: the restore gets it after the first rename
+  local signal="$1"; shift
+  mkdir -p "$WORK/shim"
+  cat > "$WORK/shim/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+if printf '%s ' "\$@" | grep -qE 'RENAME TO "notices_pre_restore_'; then "\$real" "\$@"; kill -$signal 0; sleep 5; exit 143; fi
+exec "\$real" "\$@"
+EOF
+  chmod +x "$WORK/shim/docker"
+  sleep 1  # a new second, so that the kept copy's name is new
+  PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true setsid -w "$RESTORE" --service "$COPY" "$@" > "$WORK/r.log" 2>&1; rc=$?
+  rm -rf -- "$WORK/shim"
+}
+at_rename TERM
+check "a restore stopped at the first rename puts the database back and leaves no record" \
+  [ "$rc $(row)" = "143 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+at_rename KILL
+check "one that is killed there has a record that says that a change was made" [ "$rc $(recorded state)" = "137 changing" ]
+again --give-up --dry-run
+check "the dry run of --give-up changes nothing" [ "$rc $(recorded state)" = "0 changing" -a -d "$RESTORE_STAGING_DIR" ]
+check "and says what state the data is in" grep -q "Some files and databases may be from the snapshot" "$WORK/r.log"
+again
+check "the repeat finishes it" [ "$rc $(row)" = "0 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+for args in "" "--component db" --no-files; do
+  row_in() { db_count "deploy-$COPY--db-1" "$1"; }
+  pq db notices "insert into n values (777777, 'saved after the backup')" > /dev/null
+  kept_before="$(row_in 'notices_pre_restore_%')"
+  # shellcheck disable=SC2086  # no option, or one and its value
+  at_rename KILL $args
+  check "${args:-every part}: killed at the first rename, no database has the live name and the record names the kept one" \
+    [ "$rc $(row_in notices) $(row_in 'notices_pre_restore_%') $(recorded kept | cut -f3,4 | grep -c '^notices	notices_pre_restore_')" = "137 0 $((kept_before + 1)) 1" ]
+  again --give-up
+  check "${args:-every part}: --give-up puts the database back with its newest row" \
+    [ "$rc $(row) $(row_in 'notices_pre_restore_%')" = "0 1 $kept_before" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+  check "${args:-every part}: and says so" grep -q "The live database is notices, renamed back from notices_pre_restore_" "$WORK/r.log"
+done
+again --component db
+check "a restore of one database leaves no record" [ "$rc $(row)" = "0 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+at_rename TERM --component db
+check "nor does one that is stopped at the first rename" [ "$rc $(row)" = "143 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+pq db notices "insert into n values (777777, 'saved after the backup')" > /dev/null
+file="$(find "$(path_of "$FILESV")" -type f ! -name '*.sqlite*' | sort | head -n 1)"
+cp -p "$file" "$WORK/file.saved"
+echo later >> "$file"  # a restore of the files would take this away
+now="$(tree_sum "$(path_of "$FILESV")")"
+at_rename KILL --component db
+kept="$(recorded kept | cut -f4)"
+again
+check "a repeat of one database restores that alone, and keeps the one from before the first run" \
+  [ "$rc $(row) $(tree_sum "$(path_of "$FILESV")") $(row_in "$kept")" = "0 0 $now 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+cp -p "$WORK/file.saved" "$file"
+kept="$(sed -n "s/.*preserved as: '\(.*\)'/\1/p" "$WORK/r.log")"
+check "under a new name" [ "$(pq db "$kept" "select count(*) from n where id = 777777")" = 1 ]
+at_rename KILL --component db
+docker stop "deploy-$COPY--db-1" > /dev/null
+again --give-up
+kept="$(sed -n "s/.*the database as it was is '\([^']*\)'.*/\1/p" "$WORK/r.log")"
+bash -c "$(sed -n 's/.*To start the container, run: //p' "$WORK/r.log")" > /dev/null
+for _ in $(seq 60); do docker exec "deploy-$COPY--db-1" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
+check "without its container, --give-up names the kept database and prints the command" \
+  [ "$rc $(row_in "$kept") $(grep -c 'ALTER DATABASE\|docker exec -it' "$WORK/r.log")" = "0 1 2" ]
+docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "$(sed -n 's/.*Put it back with: //p' "$WORK/r.log")" > /dev/null
+check "which works" [ "$(row)" = 0 ]
+# The databases that the killed restores were filling are still there.
+for left in $(docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -At -c "select datname from pg_database where datname like 'restore\_%'"); do
+  docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$left\"" > /dev/null
+done
+n_now="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
+
+echo "--- Two dumps, and the second has no snapshot"
+restic -r "$REPO" backup --quiet --host first-only --stdin --stdin-filename "deploy-$COPY--db-1.sql" --tag "$COPY-dump-db" < "$WORK/db.sql" > /dev/null
+pq db notices "insert into n values (777777, 'after the backup')" > /dev/null
+again --no-files --host first-only
+check "the restore is refused before the first database is replaced" [ "$rc $(row)" = "1 1" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+check "so what it says is true" grep -q "holds no snapshot tagged $COPY-dump-reports from the host first-only. Nothing has been restored." "$WORK/r.log"
+pq db notices "delete from n where id = 777777" > /dev/null
+drop_latest_dump
 
 echo "--- M4: a dump that is cut short, or fails part-way, is not taken for a restore"
 pq db notices "insert into n values (888888, 'after the backup')" > /dev/null
@@ -576,16 +736,19 @@ check "a second SIGTERM during the rollback does not stop it: the live database 
   bash -c "[ $rc -eq 143 ] && [ \"\$1\" = \"\$2\" ] && grep -q 'renamed back from notices_pre_restore_' $WORK/r.log" _ "$(live_now)" "$live_sum"
 rm -rf -- "$WORK/shim"
 kept_now="$(others 'notices_pre_restore_%')"
-now="$(date -u +%s)"
-for i in $(seq 0 15); do
-  docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database \"notices_pre_restore_$(date -u -d "@$((now + i))" +%Y%m%dT%H%M%SZ)\"" > /dev/null
-done
-RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+taken=notices_pre_restore_20260101T000000Z
+docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database \"$taken\"" > /dev/null
+# The clock stands still for the kept name.
+mkdir -p "$WORK/clock"
+cat > "$WORK/clock/date" <<EOF
+#!/bin/bash
+case "\$*" in *+%Y%m%dT%H%M%SZ*) echo 20260101T000000Z ;; *) exec $(command -v date) "\$@" ;; esac
+EOF
+chmod +x "$WORK/clock/date"
+PATH="$WORK/clock:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
 check "a kept name an earlier database holds is never taken as this run's" \
   bash -c "[ $rc -ne 0 ] && [ \"\$1\" = \"\$3\" ] && grep -q 'already exist' $WORK/r.log && ! grep -q 'kept as' $WORK/r.log && [ \"\$2\" = 0 ]" _ "$(live_now)" "$(others 'restore_%')" "$live_sum"
-for i in $(seq 0 15); do
-  docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"notices_pre_restore_$(date -u -d "@$((now + i))" +%Y%m%dT%H%M%SZ)\"" > /dev/null
-done
+docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$taken\"" > /dev/null
 check "and the databases it found are as they were" [ "$(others 'notices_pre_restore_%')" = "$kept_now" ]
 mkdir -p "$WORK/shim"
 cat > "$WORK/shim/docker" <<EOF
@@ -601,12 +764,10 @@ check "a rollback that cannot reach the database says so, and names the database
 rm -rf -- "$WORK/shim"
 docker start "deploy-$COPY--db-1" > /dev/null
 for _ in $(seq 1 30); do pq db template1 'select 1' > /dev/null 2>&1 && break; sleep 1; done
-# Put the live database back by hand, as the message asks.
-left="$(grep -o "kept before the restore 'notices_pre_restore_[0-9TZ]*'" "$WORK/r.log" | grep -o "notices_pre_restore_[0-9TZ]*")"
-docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "alter database \"$left\" rename to notices" > /dev/null
+again --give-up
 tmpleft="$(docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -At -c "select datname from pg_database where datname like 'restore_%'")"
 [ -z "$tmpleft" ] || docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$tmpleft\"" > /dev/null
-check "and the database put back by hand is the live one as it was" [ "$(live_now)" = "$live_sum" ]
+check "and --give-up then puts the live database back as it was" [ "$rc $(live_now)" = "0 $live_sum" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
 
 echo "--- The check counts tables in any schema of the app's"
 docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database schemas" > /dev/null
