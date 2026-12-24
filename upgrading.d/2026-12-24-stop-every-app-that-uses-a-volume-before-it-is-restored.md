@@ -15,4 +15,8 @@ alert at once and then once a day. Run `restore.sh --service NAME` to finish
 the same restore, or add `--give-up` to leave the files as they are (docs/09,
 "A restore that did not finish").
 
+A restore writes only to the folders that the service backs up now. If the
+snapshot does not hold one of them, the script asks before it restores the
+others, or needs `--keep-missing-folders`.
+
 Nothing needs doing on the server.

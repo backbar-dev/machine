@@ -88,7 +88,7 @@ if running; then
   exit 75
 fi
 seen="$(mktemp)"
-trap 'rm -f "$seen"' EXIT
+trap 'rm -f "$seen" || true' EXIT
 # output prints what the unit has written since the last time.
 output() { journalctl --quiet --unit="$UNIT" --output=cat --no-pager --cursor-file="$seen" _TRANSPORT=stdout 2>/dev/null || true; }
 journalctl --quiet --lines=1 --no-pager --cursor-file="$seen" > /dev/null 2>&1 || true

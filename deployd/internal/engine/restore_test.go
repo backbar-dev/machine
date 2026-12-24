@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/engine"
@@ -76,9 +77,15 @@ func (r *rig) open() {
 }
 
 func (r *rig) newest() string {
-	s := r.snapshots()
-	slices.Sort(s)
-	return s[len(s)-1]
+	// Two names from the same second have no order, so the files' own time counts.
+	var last string
+	var at time.Time
+	for _, n := range r.snapshots() {
+		if i, err := os.Stat(filepath.Join(r.restorer().Snapshots.Root, n, "meta.json")); err == nil && i.ModTime().After(at) {
+			last, at = n, i.ModTime()
+		}
+	}
+	return last
 }
 
 func TestRestoreASnapshotAndGoBack(t *testing.T) {
@@ -412,6 +419,45 @@ func TestARestoreKilledAtEveryStep(t *testing.T) {
 				r.neverSays("before its update")
 			})
 		}
+	}
+}
+
+// With --replace-unfinished-update, restore.sh puts its own data in place of an
+// unfinished restore's, and says so in the record.
+func TestTheAlertDoesNotNameDataThatWasReplaced(t *testing.T) {
+	r, id := restoreRig(t)
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestCrashHelper$")
+	cmd.Env = append(os.Environ(), "DEPLOYD_CRASH_HELPER=1", "DEPLOYD_DIR="+r.dir, "DEPLOYD_CRASH_AT=safe:notes:checking", "DEPLOYD_RESTORE="+id)
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the helper was not killed\n%s", out)
+	}
+	var err error
+	if r.h, err = fake.Load(filepath.Join(r.dir, "host.json")); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := r.j.Current()
+	if err != nil || rec == nil {
+		t.Fatalf("no unfinished record: %v", err)
+	}
+	x := rec.Safe["notes"]
+	x.Phase = journal.Restored
+	if err := r.j.Save(rec); err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(r.restorer().Snapshots.Root, x.Snapshot)
+	if err := os.Rename(own, own+".before-restore"); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run("auto"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.open()
+	i := slices.Index(r.h.S.Notifications, "Restore interrupted: notes")
+	if i < 0 {
+		t.Fatalf("no alert: %q", r.h.S.Notifications)
+	}
+	if want := "The restore of notes stopped without finishing. To see the copies that can be restored, run: sudo vps-app-restore notes"; r.h.S.Bodies[i] != want {
+		t.Fatalf("the alert says %q", r.h.S.Bodies[i])
 	}
 }
 

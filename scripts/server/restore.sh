@@ -728,6 +728,15 @@ else
 fi
 
 stage "Done"
+if [[ "$DRY_RUN" != 1 ]]; then
+  # Written by /opt/backup/restore.sh, perhaps in an earlier run of this script.
+  if ! folders="$(ssh_box 'sudo -n sh -c "cat /var/lib/vps-backup/rebuild-folders 2>/dev/null || :"')"; then
+    warn "The server did not say whether every folder was in its snapshot. Read /var/lib/vps-backup/rebuild-folders there."
+  elif [[ -n "$folders" ]]; then
+    warn "The folders of these snapshots and the folders that are backed up now differ:"
+    while IFS= read -r line; do warn "  $line"; done <<< "$folders"
+  fi
+fi
 if [[ "$MODE" == drill ]]; then
   ok "Drill complete. Record the time-to-serving in scaffold/docs/09-recovery.md (RTO log)."
   info "When you have finished with the drill box, destroy it at the provider, then remove the drill branch and this run's files:"

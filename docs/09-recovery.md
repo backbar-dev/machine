@@ -346,16 +346,43 @@ repeat names each such container and says that what it has saved since then is
 replaced. The repeat goes on only when a person types the service's name, or
 `RESTORE_NO_CONFIRM=true` is set.
 
+A restore writes only to the folders that the service backs up now
+(`BACKUP_PATHS`), whichever snapshot is chosen. When the snapshot also holds
+other folders, for example those of another app, the script names them and
+does not restore them. When the snapshot does not hold a folder that the
+service backs up now, the script names it and says that it keeps its present
+data. The restore goes on once a person has typed the service's name, or with
+`--keep-missing-folders`. A repeated restore does not ask. Neither does a
+rebuild, which names these folders again at its end.
+`--dry-run` names the folders of both kinds.
+
+When a service with one database has no snapshot of its files at all, the
+script treats all its folders as missing ones and restores the database. A
+service with several dumps is refused then: add `--no-files` to restore the
+databases alone.
+
+If one of an app's volumes was renamed after the backup, a rebuild restores the
+others, starts the app with the renamed volume empty, and names it at its end
+as a folder that the snapshot does not hold. Before anyone uses the app, stop it
+and move the data by hand, as in "A snapshot of other folders" below. The old
+data can replace whatever is saved in the app before that.
+
 If an update of the app's data did not finish, the next deploy can put the
 data back as it was before the update (docs/deploy-engine.md, section 7,
 "Updates that change data"). `restore.sh` then refuses to restore the app's
 folders until `sudo vps-deploy` has finished the update or put the old data
 back. If the deploy can do neither, for example because its snapshot is gone,
-add `--replace-unfinished-update` to the restore. The present data and what is
-left of the engine's snapshot are then kept for up to 7 days in a folder of
-`backbar-snapshots` in Docker's root directory whose name ends in
-`.before-restore`, and `sudo vps-deploy` starts the app on the restored data. A
-new server has no such update.
+add `--replace-unfinished-update` to the restore. The present data is then
+copied first, into a folder of `backbar-snapshots` in Docker's root directory
+whose name ends in `.before-restore`. The folder is kept for up to 7 days.
+Once the restored files are in place, the engine's own snapshot is moved into
+the same folder, and `sudo vps-deploy` starts the app on the restored data. A
+repeat does not need the option again. If such a restore is given up before
+that, the next deploy tries to put the data back as it was before the update.
+
+If the update also changed a volume that the restore does not replace, the
+script names the volume and asks, as it does for a missing folder. A new
+server has no such update.
 
 A restore has these limits:
 
@@ -367,6 +394,39 @@ A restore has these limits:
 - The space for a file with holes is counted as if it had none, because
   restic does not report them. The restored file has its holes again.
 - Folders more than 1000 deep are refused before anything stops.
+
+### A snapshot of other folders
+
+`restore.sh` refuses a snapshot that holds none of the folders that the
+service backs up now, for example after its volume was renamed. The data can
+be moved by hand:
+
+1. Restore the snapshot into a folder of its own. `ID` is its ID in
+   `sudo /opt/backup/restore.sh --service NAME --list`:
+
+   ```bash
+   sudo bash -c 'set -a; . /etc/restic/config.env; . /etc/restic/services/NAME.env; restic restore ID --target /root/NAME-snapshot'
+   ```
+
+2. Stop every container that uses the folder (`sudo docker stop`), and copy
+   the files into it with `sudo cp -a`.
+3. The copies of the SQLite databases are under
+   `/root/NAME-snapshot/var/lib/vps-backup/sqlite/NAME/`, each with the path
+   that it had. Copy each one to its place, with the owner and mode of the
+   other files, and remove the `-wal`, `-shm` and `-journal` files beside it.
+4. Start the containers again, check the data, and then remove
+   `/root/NAME-snapshot`.
+
+Do not move the data of a sign-in gateway in this way, because access that was
+removed since the backup would come back
+([gateway-restores.md](gateway-restores.md)).
+
+During a rebuild the other services are still restored. The rebuild then stops
+before it starts the apps, and names each service that was not restored. Set
+the volume or folder back to its old name in the server repository, push the
+signed commit, and run the rebuild again. The script says when it stops
+whether `--force-data` is needed. The second run restores every service again
+from its snapshot. Rename the folder once the server is live.
 
 ### RTO log
 

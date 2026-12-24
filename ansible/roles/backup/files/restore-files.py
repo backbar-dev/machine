@@ -4,11 +4,19 @@
 restore.sh has restic write the snapshot into a private folder, stops the apps
 and then calls this script, which moves each file into its live folder.
 
-  restore-files.py check VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE < restic ls --json
+  restore-files.py folders HELD SQLITE PLAN < restic ls --json SQLITE
+      What of the snapshot is restored: one line for each path, "restore" or
+      "other" (in the snapshot and not in PLAN), a tab and the path.
+  restore-files.py inner HELD SQLITE PLAN
+      The paths of PLAN that are inside a path of the snapshot, for which
+      "folders" needs the lines of "restic ls --json" too.
+  restore-files.py check VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE PLAN < restic ls --json
       Before anything is stopped: whether every path can be restored and the
-      disk has the space. It prints the live folders, one on each line. The
-      reasons for a refusal go to standard error.
-  restore-files.py copies PRIVATE SQLITE
+      disk has the space. It prints the live folders, one on each line, and
+      then "missing" or "empty", a tab and the path for each path of PLAN
+      that the snapshot does not hold: "empty" when the server has nothing
+      there either. The reasons for a refusal go to standard error.
+  restore-files.py copies PRIVATE SQLITE PATHS
       Whether each SQLite copy in the private folder is a database.
   restore-files.py place VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE
       Move the files into place.
@@ -16,8 +24,9 @@ and then calls this script, which moves each file into its live folder.
       After a restore that was killed: put back the side files (-wal, -shm and
       -journal) of each database that it had not replaced yet.
 
-VOLUMES is Docker's folder of volumes, PATHS the snapshot's paths separated by
-colons, SQLITE the folder in the snapshot that holds the copies of SQLite
+VOLUMES is Docker's folder of volumes, HELD the snapshot's paths separated by
+colons, PLAN the paths that the service backs up now, PATHS the paths to
+restore, as "folders" prints them, SQLITE the folder in the snapshot that holds the copies of SQLite
 databases, and PRIVATE the private folder. DOCKER has one JSON line for each
 volume, [name, driver, options], and one for each folder that a container can
 write to, "folder". ASIDE is a file that lists the folders where a restore gave files
@@ -94,6 +103,59 @@ def beneath(path, above):
     return above == "/" or path.startswith(above + "/")
 
 
+def clean_paths(paths):
+    return list(dict.fromkeys(os.path.normpath("/" + p.lstrip("/")) for p in paths.split(":") if p))
+
+
+def within(path, paths):
+    return any(path == p or beneath(path, p) for p in paths)
+
+
+def named(path, inner):
+    """PATH as a person reads it, when what is INNER is treated differently."""
+    inner = [p for p in inner if p != path and beneath(p, path)]
+    return path + (", apart from " + " and ".join(inner) if inner else "")
+
+
+def inner_paths(held, sqlite, plan):
+    """The paths of PLAN that are inside a path which the snapshot holds. The
+    snapshot can lack them all the same."""
+    held = [p for p in clean_paths(held) if p != os.path.normpath(sqlite)]
+    return [p for p in clean_paths(plan) if p not in held and within(p, held)]
+
+
+def folders(held, sqlite, plan, listing):
+    """The paths are compared as they are written. An app can change what a
+    link points to, so a real path must not add to what is replaced."""
+    sqlite = os.path.normpath(sqlite)
+    inner = inner_paths(held, sqlite, plan)
+    held, plan = [p for p in clean_paths(held) if p != sqlite], clean_paths(plan)
+    copied, there = [], set()
+    for line in filter(str.strip, listing):
+        entry = json.loads(line)
+        path = entry.get("path") or ""
+        there.add(path)
+        if entry.get("type") == "file" and path.startswith(sqlite + "/"):
+            copied.append(path[len(sqlite):])
+    # A database that the plan names itself is in the snapshot as a copy only.
+    restore = [p for p in plan if p in held or p in inner and p in there or p in copied]
+    restore += [h for h in held if h not in restore and within(h, plan)]
+    other = [named(h, restore) for h in held if not within(h, plan)]
+    other += [c for c in copied if not within(c, plan) and not within(c, held)]
+    for word, paths in ("restore", restore), ("other", other):
+        for path in paths:
+            sys.stdout.buffer.write(word.encode() + b"\t" + os.fsencode(path) + b"\n")
+
+
+def nothing_at(path):
+    try:
+        return not os.listdir(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 def aside_name(name, st):
     """The name for the side files of the live database NAME while it is being
     replaced. It is made from the database itself, so that a later run can tell
@@ -103,13 +165,13 @@ def aside_name(name, st):
 
 
 class Restore:
-    def __init__(self, volumes, paths, sqlite, private, docker, aside):
+    def __init__(self, volumes, paths, sqlite, private, docker, aside, plan=""):
         self.volumes = os.path.normpath(volumes)
         self.forms = {self.volumes, os.path.realpath(volumes)}
         self.sqlite = os.path.normpath(sqlite)
         self.private, self.aside, self.listed = private, aside, set()
-        self.paths = [p for p in dict.fromkeys(os.path.normpath("/" + p.lstrip("/")) for p in paths.split(":") if p)
-                      if p != self.sqlite]
+        self.paths = [p for p in clean_paths(paths) if p != self.sqlite]
+        self.plan = clean_paths(plan)
         self.devices, self.unmounted, folders = {}, {}, set()
         for line in filter(None, docker.splitlines()):
             line = json.loads(line)
@@ -231,6 +293,7 @@ class Restore:
         need, largest, folders, total = dict.fromkeys(roots, 0), dict.fromkeys(roots, 0), set(), 0
         single, unmounted, over = file_mounts(), set(), []
         names, deepest = {os.path.basename(p) for p in single}, None
+        absent = {p for p in self.plan if not self.left_alone(p)} - {"/"}
         for line in listing:
             try:
                 entry = json.loads(line)
@@ -244,13 +307,19 @@ class Restore:
                 continue
             size = -(-(entry.get("size") or 0) // 4096) * 4096
             total += size
+            root = next((r for r in roots if r == "/" or path == r or path.startswith(r + "/")), None)
+            if path.startswith(self.sqlite + "/") and entry.get("type") == "file":
+                copy = path[len(self.sqlite):]
+                absent.discard(copy)
+                if within(copy, roots):
+                    self.attempt(self.in_the_way, path, copy, "file", True)
+            if root is None:
+                continue
+            absent.discard(path)
             for data, name in self.unmounted.items():
                 if path.startswith(data + "/"):
                     unmounted.add(name)
-            root = next((r for r in roots if r == "/" or path == r or path.startswith(r + "/")), None)
-            if path.startswith(self.sqlite + "/") and entry.get("type") == "file":
-                self.attempt(self.in_the_way, path, path[len(self.sqlite):], "file", True)
-            if root is None or self.left_alone(path):
+            if self.left_alone(path):
                 continue
             if path.count("/") > DEEPEST:
                 deepest = deepest or path
@@ -304,6 +373,10 @@ class Restore:
                 self.failed.append(f"The disk of {asks[on].path} has {mb(free)} MB free, and the restore needs {mb(size + SPARE)} MB, so {mb(size + SPARE - free)} MB is missing.")
         if not self.failed:
             sys.stdout.buffer.write(b"\n".join(map(os.fsencode, real.values())) + b"\n")
+            for path in self.plan:
+                if path in absent:
+                    word = b"empty\t" if nothing_at(self.live(path)) else b"missing\t"
+                    sys.stdout.buffer.write(word + os.fsencode(named(path, roots)) + b"\n")
 
     def in_the_way(self, path, kind, database):
         """Find what would stop the move of one entry of the snapshot."""
@@ -375,7 +448,7 @@ class Restore:
             for name in files:
                 copy = os.path.join(root, name)
                 path = copy[len(self.private + self.sqlite):]
-                if not self.left_alone(path) and self.attempt(self.place_copy, path, copy, path):
+                if within(path, self.paths) and not self.left_alone(path) and self.attempt(self.place_copy, path, copy, path):
                     # As bytes: a name that is not UTF-8 would stop print() part way.
                     sys.stdout.buffer.write(b"placed " + os.fsencode(path) + b"\n")
         sys.stdout.flush()
@@ -674,12 +747,12 @@ def mb(size):
     return -(-size // (1 << 20))
 
 
-def copies(private, sqlite):
-    bad = []
+def copies(private, sqlite, paths):
+    bad, paths = [], clean_paths(paths)
     for root, _, files in os.walk(private + os.path.normpath(sqlite)):
         for name in files:
             path = os.path.join(root, name)
-            if not has_header(path):
+            if within(path[len(private + os.path.normpath(sqlite)):], paths) and not has_header(path):
                 bad.append(f"The copy of {path[len(private + os.path.normpath(sqlite)):]!r} is not an SQLite database.")
     return bad
 
@@ -687,6 +760,13 @@ def copies(private, sqlite):
 def main():
     mode, *args = sys.argv[1:]
     os.umask(0)  # every mode is given in full
+    if mode == "inner":
+        for path in inner_paths(*args):
+            sys.stdout.buffer.write(os.fsencode(path) + b"\n")
+        return
+    if mode == "folders":
+        folders(*args, sys.stdin)
+        return
     if mode == "copies":
         failed = copies(*args)
     else:

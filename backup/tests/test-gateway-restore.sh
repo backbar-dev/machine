@@ -183,7 +183,7 @@ export BACKUP_DOCKER_VOLUMES_DIR="$VOL"
 export STUB_GUARD_DOCKER_LOG="$W/guard-docker.log"
 export STUB_NOTIFY_LOG="$W/notify.log"
 export RESTORE_DOCKER="$stubs/guard-docker" RESTORE_UTILITY_IMAGE=stub/caddy:test
-export RESTORE_STAGING_DIR="$W/staging" RESTORE_UNFINISHED_DIR="$W/unfinished"
+export RESTORE_STAGING_DIR="$W/staging" RESTORE_UNFINISHED_DIR="$W/unfinished" RESTORE_FOLDER_NOTES="$W/folder-notes"
 # backup.sh and restore.sh each hold the backup lock for their whole run.
 export BACKUP_LOCK="$W/backup.lock" RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 export PATH="$stubs:$PATH"
@@ -402,7 +402,15 @@ fi
 # 3. restore.sh and the gateway
 # =============================================================================
 echo "--- restore.sh"
-export RESTORE_COMPOSE="$stubs/compose"
+# The deploy's launcher, which records the folder and the project's name.
+cat > "$stubs/launcher" <<'EOF'
+#!/usr/bin/env bash
+printf '%s %s %s\n' "$1" "$PWD" "$COMPOSE_PROJECT_NAME" >> "${STUB_LAUNCHER_LOG:?}"
+shift
+exec "$@"
+EOF
+chmod +x "$stubs/launcher"
+export RESTORE_COMPOSE="$stubs/compose" RESTORE_LAUNCHER="$stubs/launcher" STUB_LAUNCHER_LOG="$W/launcher.log"
 export RESTORE_DEPLOY_DIR="$W/deploy"
 export RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 # vps-release verify, which the restore runs once it holds the deploy lock:
@@ -875,13 +883,17 @@ vol_case() {
   [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && "$(cat "$DATA/auth.db")" == db-snap ]] \
     && ok "finding 1: $3: the gateway is stopped and marked, and its database restored" || bad "finding 1: $3 (exit $rrc, db $(cat "$DATA/auth.db")): $(calls | tr '\n' ';')"
 }
-vol_case "$VOL/./deploy_auth_data" "$DATA" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
+vol_case "$VOL/./deploy_auth_data" "$VOL/deploy_auth_data" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
 vol_case "${VOL%/volumes}//volumes" "$VOL" "BACKUP_PATHS with // (…/docker//volumes)"
 vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes)"
-vol_case "$VOL/caf"$'\xc3' "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
+vol_case "$VOL/caf"$'\xc3'":$DATA" "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
 # The configuration changed since the backup: BACKUP_PATHS now names another
-# volume, but the snapshot holds the gateway's; the snapshot's paths decide.
-vol_case "$VOL/deploy_notes/_data" "$DATA" "BACKUP_PATHS changed since the backup (the snapshot holds the gateway's volume)"
+# volume, but the snapshot holds the gateway's, which is left alone.
+restore_fixture
+service_env vols "$VOL/deploy_notes/_data" "$W/repos/vols"
+do_restore --service vols --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 && "$rout" == *"They are not restored: $DATA."* && "$rout" == *"none of the folders that 'vols' backs up now"* ]] \
+  && ok "a gateway's volume that the service no longer backs up is left alone" || bad "a gateway's volume that is no longer in BACKUP_PATHS (exit $rrc): $rout"
 # Many links, one after the other. Python 3.12 and earlier cannot resolve them.
 restore_fixture
 LINKS="$VOL/links/_data"
@@ -893,8 +905,8 @@ for i in range(1500):
 PY
 RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" init >/dev/null
 RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" backup --tag links-files \
-  --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$DATA" >/dev/null
-service_env links "$VOL/deploy_notes/_data:$LINKS/l0:$DATA" "$W/repos/links"
+  --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$DATA" "$LINKS/l0" >/dev/null
+service_env links "$LINKS/l0:$DATA" "$W/repos/links"
 do_restore --service links --gateway-ledger-dir "$W/ledgers"
 if python3 -c 'import os, sys; os.path.realpath(sys.argv[1])' "$LINKS/l0" 2> /dev/null; then
   [[ -n "$(first_line "$STOP_RE")" ]] && ok "a path of many links: the gateway is stopped" || bad "a path of many links (exit $rrc): $(calls | tr '\n' ';')"
@@ -1188,7 +1200,7 @@ do_restore --service auth
 
 # /opt/deploy is a link to a folder with another name, so a compose command
 # without the project's name would start a second gateway, with no accounts.
-bare="$(grep -nE 'docker compose' "$RESTORE_SCRIPT" | grep -vE '^[0-9]+: *#' | grep -vE 'COMPOSE_PROJECT_NAME=deploy (docker compose|\$\{RESTORE_COMPOSE:-docker compose\})' || true)"
+bare="$(grep -nE 'docker compose' "$RESTORE_SCRIPT" | grep -vE '^[0-9]+: *#' | grep -vE 'COMPOSE_PROJECT_NAME=deploy docker compose|in_release \$\{RESTORE_COMPOSE:-docker compose\} "\$@"' || true)"
 bare+="$(grep -nE 'docker compose (run|up|start|stop|exec|logs)' "$here/docs/gateway-restores.md" "$here/docs/09-recovery.md" | grep -v 'COMPOSE_PROJECT_NAME=deploy docker compose' || true)"
 [[ -z "$bare" ]] && ok "every compose command for a person names the project" || bad "a compose command without the project's name: $bare"
 restore_fixture
@@ -1196,6 +1208,18 @@ killed mark
 do_restore --service auth --give-up
 [[ "$(grep -c 'docker compose' <<< "$rout")" == 2 && "$(grep -c '  cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose ' <<< "$rout")" == 2 ]] \
   && ok "each command that --give-up prints is complete by itself" || bad "the commands that --give-up prints: $rout"
+
+# restore.sh runs Compose through the deploy's launcher, or not at all.
+restore_fixture
+: > "$STUB_LAUNCHER_LOG"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+real="$(cd -P "$RESTORE_DEPLOY_DIR" && pwd)"
+[[ $rrc -eq 0 && "$(sort -u "$STUB_LAUNCHER_LOG")" == "$real $real deploy" && "$(wc -l < "$STUB_LAUNCHER_LOG")" -eq "$(wc -l < "$STUB_LOG")" ]] \
+  && ok "every compose command goes through the deploy's launcher" || bad "the launcher's calls (exit $rrc): $(cat "$STUB_LAUNCHER_LOG")"
+restore_fixture
+RESTORE_LAUNCHER="$W/none" do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && ! -s "$STUB_LOG" && "$(cat "$DATA/auth.db")" == db-v2 && ! -e "$W/unfinished/auth" && "$rout" == *"$W/none is not installed"*"Nothing has been restored."* ]] \
+  && ok "without the launcher nothing is started, stopped or restored" || bad "a restore without the launcher (exit $rrc, $(calls | tr '\n' ';')): $rout"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all gateway restore checks passed"
