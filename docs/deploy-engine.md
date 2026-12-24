@@ -644,8 +644,9 @@ health check once more. That check runs inside the app's container, so it also
 passes for a version that listens only on the container's own loopback address,
 which nothing outside the container can reach. The engine does not ask a port
 that the app publishes on the server, because such a port need not speak HTTP:
-PostgreSQL's does not. `vps-scaffold.deploy.answers` finds the fault where Caddy
-shares a network with the app, because Caddy's container asks the path then.
+PostgreSQL's does not. `vps-scaffold.deploy.answers` finds the fault, because
+Caddy's container asks the path. Use this label only where Caddy shares a
+network with the app.
 
 Two harmless updates still wait for a person, because the engine cannot tell
 them from a loss. The first is of an app that empties a table as it starts. The

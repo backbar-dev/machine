@@ -182,8 +182,8 @@ func TestAVendorUpdateThatDoesNotOpenGoesForwardOnly(t *testing.T) {
 	r.served(notesV2, "2")
 }
 
-// The alert does not say that a version passed checks when nothing ran it
-// before its start on the live data.
+// The alert does not say that a version passed its checks when no trial on a
+// copy had passed.
 func TestAnUntriedVendorUpdateThatDoesNotOpenSaysSo(t *testing.T) {
 	r := vendorRig(t, fake.App{Migrate: addColumn, Fails: "live-start"})
 	r.h.S.MemAvailable = 1 << 20
@@ -191,7 +191,7 @@ func TestAnUntriedVendorUpdateThatDoesNotOpenSaysSo(t *testing.T) {
 	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
-	r.alerted("was not tried on a copy of its data first, and it did not come up")
+	r.alerted("did not pass a trial on a copy of its data first, and it did not come up")
 	if strings.Contains(strings.Join(r.h.S.Bodies, "\n"), "passed its checks") {
 		t.Fatalf("%q", r.h.S.Bodies)
 	}

@@ -28,11 +28,12 @@ ntfy keeps its accounts and tokens, including a `deploy-trigger` account that
 `deploy.sh` made. If ntfy's volumes are ever lost and not restored, that account
 is made again only if ntfy's settings declare it. `bash scripts/setup.sh
 deploy-trigger` does that, and keeps the topic and token that
-`secrets/host/vars.env.sops` holds.
+`secrets/host/vars.env.sops` holds. Follow the three steps that the command
+prints.
 
 A token that `deploy.sh` made with `ntfy token add` works until someone removes
-it, also after the account is declared. Once the account is declared and
-deployed, list its tokens on the server. ntfy marks a declared token with
+it, also after the account is declared. Once GitHub and the server both use the
+declared token, list the account's tokens on the server. ntfy marks a declared token with
 "(server config)". Remove each of the others:
 
 ```bash

@@ -36,11 +36,20 @@ logger -t deploy-trigger "subscribing to ${DEPLOY_TRIGGER_URL}"
 while [[ ! -e "$DRILL_MARKER" ]]; do
   # Stream messages as JSON lines. --max-time bounds a silently-wedged
   # connection and forces a periodic clean reconnect; ntfy's keepalive events
-  # are filtered out by the "message" check.
-  curl -fsN --max-time 3600 \
+  # are filtered out by the "message" check. curl's last line is the status.
+  curl -fsN --max-time 3600 -w '\n%{http_code}\n' \
        -H "Authorization: Bearer ${DEPLOY_TRIGGER_TOKEN}" \
        "${DEPLOY_TRIGGER_URL}/json" 2>/dev/null \
   | while IFS= read -r line; do
+      # ntfy counts refused sign-ins for each address, and the host's own
+      # alerts come from this one. A token that is replaced is refused until
+      # the next host apply, so ask seldom enough not to use up that allowance.
+      case "$line" in
+        401 | 403 | 429)
+          logger -t deploy-trigger "ntfy refused the subscription (HTTP $line); trying again in two minutes"
+          sleep 120
+          continue ;;
+      esac
       printf '%s' "$line" | grep -q '"event":"message"' || continue
       # A start on a oneshot unit that is already running joins that run
       # rather than queueing another, and that run may have fetched main

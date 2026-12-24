@@ -101,6 +101,13 @@ class DeployTrigger(unittest.TestCase):
             self.assertEqual(app["NTFY_AUTH_ACCESS"], f"reader:news:ro,deploy-trigger:{url.rsplit('/', 1)[1]}:rw")
             self.assertEqual(app["NTFY_AUTH_USERS"].count("deploy-trigger:"), 1)
 
+    def test_it_stops_at_a_list_in_quotation_marks(self):
+        for line in ("NTFY_AUTH_TOKENS='admin:tk_host'", "NTFY_AUTH_TOKENS=admin:tk_host\nNTFY_AUTH_ACCESS=\"reader:news:ro\""):
+            self.write("repo/" + APP, f"NTFY_AUTH_USERS='{ADMIN}'\n{line}\n")
+            before = self.read(APP), self.read(HOST)
+            self.assertIn("starts with a quotation mark, so nothing was written", self.run_it(1))
+            self.assertEqual((self.read(APP), self.read(HOST)), before)
+
     def test_it_asks_for_the_admin_user_first(self):
         self.write("repo/" + APP, "NTFY_ALERT_TOPIC=alerts\n")
         self.assertTrue(re.search("run bash scripts/setup.sh ntfy-password first", self.run_it(1)))

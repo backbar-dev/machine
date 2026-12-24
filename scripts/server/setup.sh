@@ -276,6 +276,7 @@ do_deploy_trigger() {
   tok="$(sed -n 's/^deploy_push_trigger_token=//p' <<< "$host")"
   app="" host=""
   [[ -n "$users" && -n "$tokens" ]] || die "deploy-trigger: run bash scripts/setup.sh ntfy-password first."
+  [[ "$tokens" != [\'\"]* && "$access" != [\'\"]* ]] || die "deploy-trigger: NTFY_AUTH_TOKENS or NTFY_AUTH_ACCESS in $f starts with a quotation mark, so nothing was written. Write the value again without quotation marks (bash scripts/set-app-secret.sh --prompt ntfy <name>), then run this again."
   topic="${url##*/}"
   [[ -n "$topic" ]] || { topic="deploy-$(openssl rand -hex 8)"; url="http://127.0.0.1:8080/$topic"; }
   [[ "$topic" =~ ^[-_A-Za-z0-9]{1,64}$ ]] || die "deploy-trigger: deploy_push_trigger_url in $h does not end in an ntfy topic."
@@ -305,6 +306,7 @@ do_deploy_trigger() {
   info "2. Give GitHub the same topic and token. Neither command shows them:"
   info "  sops -d --input-type dotenv --output-type dotenv $h | sed -n 's|^deploy_push_trigger_url=.*/|https://ntfy.${domain:-<domain>}/|p' | gh secret set NTFY_DEPLOY_URL"
   info "  sops -d --input-type dotenv --output-type dotenv $h | sed -n 's/^deploy_push_trigger_token=//p' | gh secret set NTFY_DEPLOY_TOKEN"
+  info "3. Once the server has deployed the commit, run sudo vps-host-apply --notes-done on the server, so that the server uses the same topic and token. The command also accepts any other host change that waits for a person."
 }
 
 # --- setup.sh age-keys -------------------------------------------------------
