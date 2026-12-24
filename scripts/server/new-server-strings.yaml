@@ -296,7 +296,7 @@ steps:
     would: "A real run writes the backup settings into SOPS for these apps: {apps}."
   inventory:
     written: "The inventory has been written to ansible/inventory.yml and passes check-inventory.sh."
-    not_carried: "The server's alias has changed, so these settings of the earlier server are no longer in ansible/inventory.yml: {settings}. Add any that the new server needs."  # awaiting the owner's approval
+    not_carried: "The server's alias has changed, so these settings of the earlier server are no longer in ansible/inventory.yml: {settings}. Add any that the new server needs."  # approved by the owner, 24 December 2026
     unchanged: "ansible/inventory.yml already holds these answers and passes check-inventory.sh."
     would_check: "check-inventory.sh runs once the AWS settings exist, which a dry run does not create."
   hosts: "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this computer."  # approved by the owner, 24 December 2026
@@ -391,14 +391,14 @@ stops:
     message: "new-server has already used the user {old} on the server at {ip}, and login_account in the answers is now {new}. This run has not deleted any user."  # approved by the owner, 24 December 2026
     action: "Put {old} back as login_account in the answers. Then run new-server again with this command: {rerun}"
   server-has-another-name:  # approved by the owner, 24 December 2026
-    message: "new-server created server {id} at Hetzner, at {ip}, for {old}, and the domain in the answers is now {new}. This run has not created a server."  # awaiting the owner's approval
-    action: "To go on with that server, put its domain back as domain in the answers. To use {new} instead, first check that nobody uses server {id} and that it holds nothing you need, then delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    message: "new-server created server {id} at Hetzner, at {ip}, for {old}, and the domain in the answers is now {new}. This run has not created a server."  # approved by the owner, 24 December 2026
+    action: "To go on with that server, put its domain back as domain in the answers. To use {new} instead, first check that nobody uses server {id} and that it holds nothing you need, then delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   server-without-labels:
-    message: "new-server created server {id} at Hetzner earlier, and that server no longer has the labels backbar-server and backbar-alias, which record the domain that it is for. This run has not created a server."  # awaiting the owner's approval
-    action: "If server {id} is for {domain}, add the labels backbar-server=1 and backbar-alias={alias} to it in the Hetzner Console. Otherwise, first check that nobody uses server {id} and that it holds nothing you need, then delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    message: "new-server created server {id} at Hetzner earlier, and that server no longer has the labels backbar-server and backbar-alias, which record the domain that it is for. This run has not created a server."  # approved by the owner, 24 December 2026
+    action: "If server {id} is for {domain}, add the labels backbar-server=1 and backbar-alias={alias} to it in the Hetzner Console. Otherwise, first check that nobody uses server {id} and that it holds nothing you need, then delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   server-without-ipv4:
-    message: "Server {id} at Hetzner is running and has no public IPv4 address, which new-server needs."  # awaiting the owner's approval
-    action: "In the Hetzner Console, turn off server {id}, add a primary IPv4 address to it, and turn it on. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    message: "Server {id} at Hetzner is running and has no public IPv4 address, which new-server needs."  # approved by the owner, 24 December 2026
+    action: "In the Hetzner Console, turn off server {id}, add a primary IPv4 address to it, and turn it on. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   host-key-unconfirmed:  # approved by the owner, 24 December 2026
     message: "Nobody has confirmed the SSH host key fingerprint of the server at {ip}, so new-server has not used the server's password."  # approved by the owner, 24 December 2026
     action: "If your provider shows the server's SSH host key fingerprint, put it in the answers as host_key_fingerprint. Otherwise, run this command at a terminal, where new-server shows the fingerprint and how to compare it: {rerun} If the fingerprints differ, do not type the password, and ask your provider for help."  # approved by the owner, 24 December 2026
@@ -512,7 +512,7 @@ why:
   no_certificate: "{hostname} (no trusted TLS certificate yet, curl exit {status})"  # approved by the owner, 24 December 2026
   account_refused: "new-server could not add the administrator key for root on the server at {ip} through the user {account}."  # approved by the owner, 24 December 2026
   fix_account_refused: "Check in your provider's console that the user {account} can sign in and use sudo, and that sshd allows root to sign in with a key."  # approved by the owner, 24 December 2026
-  domain_of_alias: "the domain that gave the alias {alias}"  # awaiting the owner's approval
+  domain_of_alias: "the domain that gave the alias {alias}"  # approved by the owner, 24 December 2026
   no_address: "an IP address that new-server has not recorded"  # approved by the owner, 24 December 2026
   left_backup: "The S3 bucket {bucket} holds backups under {folder}, encrypted with a restic password that this repository does not hold."  # approved by the owner, 24 December 2026
   ses_key_unknown: "The IAM user {user} already has an access key, and this repository does not hold its secret access key. An earlier run of new-server may have created the access key just before it was interrupted. If nothing else sends email with that access key, delete it in the AWS console."  # approved by the owner, 24 December 2026
