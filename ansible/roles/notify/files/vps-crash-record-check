@@ -114,10 +114,10 @@ $(ramoops_log)" \
 ${log}" \
           low white_check_mark
       elif [ "$verdict" = cleared ]; then
-        notify "Crash record did NOT survive the reboot" \
+        notify "No crash record was kept over the last restart" \
           "ramoops found no valid header from the previous boot. Either this was a cold start (a power cycle or a provider-side reset, which never preserves RAM) or the hypervisor clears guest memory on every reboot, in which case a panic record cannot be kept on this box and a network console is the remaining option. Check which: a second clean reboot that also reports no valid data means the latter.
 ${log}" \
-          high warning
+          low information_source
       fi
     fi
     : > "$MARKER_ACTIVE"

@@ -1158,6 +1158,33 @@ for v in x 0 1.5 -1 '' '1 2'; do
     && ok "a malformed marker 'guard-contract: $v' is refused" || bad "a malformed marker 'guard-contract: $v' is refused (rc $rc)"
 done
 
+# --- the Compose that the check uses, on a computer and on a server -------------
+# An old Compose stops the check on a person's computer. The server's own gate
+# runs the check too, and goes on with the Compose that it has.
+old="$work/old-compose"; mkdir -p "$old/bin" "$old/root/apps/auth"
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\ncase "$*" in *"version --short"*) echo 2.40.3 ;; *) echo "{}" ;; esac\n' "$old" > "$old/bin/docker"
+printf '#!/bin/sh\nexit 1\n' > "$old/bin/docker-compose"
+chmod +x "$old/bin/"*
+printf 'include:\n  - apps/auth/docker-compose.yml\n' > "$old/root/docker-compose.yml"
+printf 'services: {auth: {environment: {RESTORE_GUARD_DIR: /guard}}}\n' > "$old/root/apps/auth/docker-compose.yml"
+run_old() {  # run_old SERVER-FOLDER: main() as on a computer (no such folder) or a server
+  : > "$old/calls"
+  PATH="$old/bin:$PATH" python3 - "$here/docker/check-restore-guard.py" "$1" "$old/root" 2>&1 <<'EOF' || true
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.SERVER = pathlib.Path(sys.argv[2])
+m.main([sys.argv[3]])
+EOF
+}
+out="$(run_old "$old/none")"
+[[ "$out" == *"Docker Compose 2.40.3 is installed on this computer"* ]] && ! grep -q config "$old/calls" \
+  && ok "an old Compose on a computer is named" || bad "an old Compose on a computer: $out"
+out="$(run_old "$old")"
+[[ "$out" != *"setup-laptop"* ]] && grep -q "compose .*config" "$old/calls" \
+  && ok "a server's check goes on with the server's own Compose" || bad "an old Compose on a server: $out"
+
 # --- check-guard-contract.sh with a stub docker --------------------------------
 stub_bin="$work/stub-bin"
 mkdir -p "$stub_bin"

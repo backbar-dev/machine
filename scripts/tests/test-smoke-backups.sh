@@ -91,5 +91,14 @@ check "the final check says that it waits for DNS" "[WAIT] waiting for DNS" "the
 grep -qF "[WAIT] the public endpoint is not tested" "$work/out" || { echo "FAIL: the public endpoint is tested while names wait"; fails=$((fails + 1)); }
 check "the final check says that it waits for certificates" "[WAIT] waiting for certificates" "" "PATHS=$v/" NAMES=certificates
 check "a finished server waits for nothing" "Summary" "[WAIT]" "PATHS=$v/"
+
+# A computer that cannot offer the hybrid key exchange says nothing about the server.
+printf '#!/bin/sh\necho "OpenSSL 3.0.13 30 Jan 2024"\n' > "$work/old-openssl"; chmod +x "$work/old-openssl"
+pq=("CHECK_TLS_PQ_OPENSSL=$work/old-openssl" CHECK_TLS_PQ_CLIENT=openssl)
+check "a test that this computer cannot make is not a failure" "[NOT TESTED] tls-pq: whether clinic.example.test" "[FAIL] tls-pq" "PATHS=$v/" "${pq[@]}"
+check "the summary names it" "Not tested on this computer: 1" "[PASS] tls-pq" "PATHS=$v/" "${pq[@]}"
+# shellcheck disable=SC2016  # the stub reads its own argument
+printf '#!/bin/sh\n[ "$1" = version ] && echo "OpenSSL 3.5.6 7 Apr 2026" || echo "connect: Connection refused"\n' > "$work/old-openssl"
+check "a client that can offer it but gets no connection fails" "[FAIL] tls-pq:" "[NOT TESTED]" "PATHS=$v/" "${pq[@]}"
 if ((fails)); then echo "$fails test(s) failed"; exit 1; fi
 echo "all final-check backup tests passed"

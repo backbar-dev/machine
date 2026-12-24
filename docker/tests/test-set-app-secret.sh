@@ -47,6 +47,13 @@ got="$(plain secrets/apps/submissions/.env.sops)"
 out="$(run 'tk_second' submissions NTFY_TOKEN)" && [[ "$out" == *"nothing changed"* ]] \
   && ok "the same value again changes nothing" || bad "the same value again changes nothing"
 
+# Two at once: each keeps what the other wrote.
+for n in 1 2 3 4 5 6; do run "value-$n" submissions "RACE_$n" >/dev/null & done
+wait
+[[ "$(plain secrets/apps/submissions/.env.sops | grep -c '^RACE_[1-6]=value-')" == 6 ]] \
+  && ok "writers at the same time lose nothing" || bad "writers at the same time lose nothing"
+! compgen -G "$repo/.git/set-app-secret.*" >/dev/null && ok "no working copy is left" || bad "no working copy is left"
+
 run 'pw' --backup submissions RESTIC_PASSWORD >/dev/null
 [[ "$(plain secrets/backup/services/submissions.env.sops)" == "RESTIC_PASSWORD=pw" ]] \
   && ok "--backup writes the backup settings file" || bad "--backup writes the backup settings file"

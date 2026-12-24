@@ -54,6 +54,7 @@ Exit status: 0 when every guard is sound, 1 when one is not.
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -180,8 +181,12 @@ def mentions(root, app, files):
     return False
 
 
-def compose_json(root, app, files):
-    cmd = ["docker", "compose", "-p", PROJECT, "--project-directory", str(root / "apps" / app)]
+COMPOSE_TOOL = runpy.run_path(str(Path(__file__).resolve().with_name("compose_tool.py")))
+SERVER = Path("/etc/vps-scaffold")  # only a provisioned server has it
+
+
+def compose_json(root, app, files, compose):
+    cmd = [*compose, "-p", PROJECT, "--project-directory", str(root / "apps" / app)]
     for f in files:
         cmd += ["-f", str(root / f)]
     cmd += ["config", "--format", "json", "--no-interpolate"]
@@ -379,6 +384,10 @@ def check_writers(cfg, where, problems):
 def main(argv):
     root = Path(argv[0] if argv else ".").resolve()
     problems = []
+    compose, found = COMPOSE_TOOL["find"]()
+    # A server uses the Compose of its own Docker packages, whatever its version.
+    if not compose and SERVER.is_dir() and shutil.which("docker"):
+        compose = ["docker", "compose"]
     resolved = []  # (app, resolved configuration), for the writer check
     for app, files in sorted(include_entries(root).items()):
         files = [f for f in files if (root / f).is_file()]
@@ -393,12 +402,12 @@ def main(argv):
         # has, say) is refused only when a file the app reads mentions the
         # variable.
         mentioned = mentions(root, app, files)
-        if not shutil.which("docker"):
+        if not compose:
             if mentioned:
-                problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), which is not installed here.")
+                problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), and there is none that can be used here. {COMPOSE_TOOL['problem'](found)}.")
             continue
         try:
-            cfg = compose_json(root, app, files)
+            cfg = compose_json(root, app, files, compose)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
             if mentioned:
                 problems.append(f"apps/{app} mentions {GUARD_VAR}, and Docker Compose could not read its configuration: {e}")

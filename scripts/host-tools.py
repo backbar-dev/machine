@@ -42,6 +42,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PINS = "pins/host-tools.yml"
+SETUP_PINS = "pins/setup-tools.yml"
 KEYS = ROOT / "pins/keys"
 RESTIC_SIGNER = "CF8F18F2844575973F79D4E191A6868BD3F7A907"
 SIGSUM_VERIFY = "sigsum.org/sigsum-go/cmd/sigsum-verify@v0.13.1"
@@ -245,9 +246,38 @@ def refuse_older(pins, base):
             raise Refused(f"{tool} would go back from {base[tool]['amd64'][0]} to {pins[tool]['amd64'][0]}")
 
 
-def install(tool, pins, dest, get=fetch):
+def architecture():
     machine = platform.machine().lower()
-    arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[machine]
+    arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
+    if not arch:
+        raise Refused(f"there is no pinned release for the architecture {machine}")
+    return arch
+
+
+def install_compose(dest, get=fetch):
+    """The Compose program of pins/setup-tools.yml, for the computer that sets up
+    a server. A server takes Compose from Docker's own packages."""
+    arch = architecture()
+    pins = {m[1]: (m[2], m[3]) for m in map(LINE.fullmatch, (ROOT / SETUP_PINS).read_text().splitlines())
+            if m and m[4] == "docker/compose"}
+    if set(pins) != set(ARCHES):
+        raise Refused(f"{SETUP_PINS} must pin docker/compose for {' and '.join(ARCHES)}")
+    version, sha = pins[arch]
+    name = {"amd64": "docker-compose-linux-x86_64", "arm64": "docker-compose-linux-aarch64"}[arch]
+    data = get(f"https://github.com/docker/compose/releases/download/{version}/{name}")
+    got = hashlib.sha256(data).hexdigest()
+    if got != sha:
+        raise Refused(f"{name} has the checksum {got}, not the pinned {sha}")
+    dest = pathlib.Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    new = dest / ".docker-compose.new"
+    new.write_bytes(data)
+    new.chmod(0o755)
+    new.replace(dest / "docker-compose")
+
+
+def install(tool, pins, dest, get=fetch):
+    arch = architecture()
     version, sha = pins[arch]
     name = FILES[tool].format(v=version[1:], a=arch)
     data = download(tool, version, name, sha, get)

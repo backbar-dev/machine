@@ -261,7 +261,15 @@ def set_inventory_vars(path: Path, updates: dict) -> None:
             end += 1
         else:
             lines[hit] = line
-    path.write_text("\n".join(lines) + "\n")
+    # In one step, so that a run that is killed leaves no half of the inventory.
+    path = path.resolve()
+    new = path.with_name(path.name + ".new")
+    with open(new, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    new.chmod(path.stat().st_mode & 0o777)
+    new.replace(path)
 
 
 def set_host_secret(root: Path, name: str, value: str) -> None:

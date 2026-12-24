@@ -63,7 +63,7 @@ bad() { echo "FAIL: $1"; failures=$((failures + 1)); }
 
 work="$(mktemp -d)"
 apipid="" dnspid=""
-cleanup() { if [[ -n "$dnspid" ]]; then kill "$dnspid" 2>/dev/null || true; fi; if [[ -n "$apipid" ]]; then kill "$apipid" 2>/dev/null || true; wait "$apipid" 2>/dev/null || true; fi; rm -rf "$work"; }
+cleanup() { if [[ -n "${box:-}" ]]; then docker stop -t 1 "$box" >/dev/null 2>&1 || true; fi; if [[ -n "$dnspid" ]]; then kill "$dnspid" 2>/dev/null || true; fi; if [[ -n "$apipid" ]]; then kill "$apipid" 2>/dev/null || true; wait "$apipid" 2>/dev/null || true; fi; rm -rf "$work"; }
 trap cleanup EXIT; [[ -z "${KEEP:-}" ]] || { trap - EXIT; echo "work: $work"; }
 stubs="$work/bin" log="$work/argv.log"
 mkdir -p "$stubs" "$work/home/.ssh"
@@ -534,6 +534,10 @@ case "\$1" in
       ansible) make ansible-playbook x; make ansible-galaxy x ;;
       gh) make gh "gh version 2.80.0" ;;
       awscli) make aws "aws-cli/2.32.0 Python/3.13" ;;
+      curl) make curl x ;;
+      docker-compose) make docker-compose 5.8.1 ;;
+      httpd) make htpasswd x ;;
+      qrencode) make qrencode x ;;
     esac; done ;;
 esac
 EOF
@@ -550,7 +554,7 @@ ln -s "$work/brew" "$iso/brew"
 rc=0; NEW_SERVER_TEST_PLATFORM=darwin laptop --json > "$work/laptop1.jsonl" 2>&1 || rc=$?
 python3 "$work/validate.py" "$work/events.schema.json" "$work/laptop1.jsonl" \
   && [[ $rc == 0 && "$(tail -1 "$work/laptop1.jsonl")" == *'"outcome": "done"'* ]] \
-  && grep -q '^brew install git openssh openssl@3 sops age ansible gh awscli$' "$work/brew.log" \
+  && grep -Eq '^brew install git openssh openssl@3 sops age ansible gh awscli curl docker-compose( httpd)? qrencode$' "$work/brew.log" \
   && ok "setup-laptop installs every missing tool with one brew install, and its lines match the events schema" || bad "setup-laptop installs the tools (rc $rc): $(tail -2 "$work/laptop1.jsonl")"
 : > "$work/brew.log"
 printf '#!/bin/sh\necho "sops 3.11.0"\n' > "$iso/sops"
@@ -600,11 +604,13 @@ rc=0
 (cd "$repo" && PATH="$work/old-tools:$PATH" scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) \
   > "$work/old.jsonl" 2> "$work/old.err" || rc=$?
 [[ $rc == 3 ]] && grep -Fq '"code": "tools-missing"' "$work/old.jsonl" \
-  && grep -Fq 'sops 3.12+' "$work/old.jsonl" && grep -Fq 'age-keygen 1.3+' "$work/old.jsonl" \
+  && grep -Fq 'sops 3.12 or later' "$work/old.jsonl" && grep -Fq 'age-keygen 1.3 or later' "$work/old.jsonl" \
   && ok "run stops for old and unreadable tools" || bad "run preflight with old tools (rc $rc)"
+rc=0
 (cd "$repo" && PATH="$work/old-tools:$PATH" scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) \
-  > "$work/old-dry.jsonl" 2> "$work/old-dry.err" && grep -Fq '"step": "tools", "state": "warn"' "$work/old-dry.jsonl" \
-  && ok "a preview warns and continues with old tools" || bad "preview with old tools"
+  > "$work/old-dry.jsonl" 2> "$work/old-dry.err" || rc=$?
+[[ $rc == 3 ]] && grep -Fq 'tools-missing' "$work/old-dry.jsonl" \
+  && ok "a dry run stops for old tools as a real run does, before anything is bought" || bad "a dry run with old tools (rc $rc)"
 
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) > "$work/dry.jsonl" 2> "$work/dry.err" || rc=$?
@@ -800,9 +806,11 @@ python3 "$work/validate.py" "$work/events.schema.json" "$work/r1.jsonl" "$work/r
   && [[ -s "$work/admin-pass-length" ]] && grep -qxF "$(cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub")" "$work/keychain" \
   && "$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-deploy" >/dev/null 2>&1 \
   && ok "the admin key has a passphrase, held only by the keychain; the deploy key has none" || bad "the admin key's passphrase"
-grep -q '^  UseKeychain yes$' "$work/home/.ssh/backbar/clinic-example-test.conf" \
+if [[ "$(uname -s)" == Darwin ]]; then keychain=1; else keychain=0; fi  # Linux's ssh does not know UseKeychain
+[[ "$(grep -c '^  UseKeychain yes$' "$work/home/.ssh/backbar/clinic-example-test.conf")" -le $keychain ]] \
+  && ! grep -q IgnoreUnknown "$work/home/.ssh/backbar/clinic-example-test.conf" \
   && grep -q '^  AddKeysToAgent yes$' "$work/home/.ssh/backbar/clinic-example-test.conf" \
-  && ok "the SSH alias loads the admin key from the keychain" || bad "the SSH alias has AddKeysToAgent and UseKeychain"
+  && ok "the SSH alias adds the admin key to the agent, and names the keychain only on macOS" || bad "the SSH alias has AddKeysToAgent and UseKeychain"
 grep -q '^192.0.2.10 ssh-ed25519 ' "$work/home/.ssh/known_hosts" && ok "the host key is pinned in known_hosts" || bad "the host key is pinned"
 grep -q "^Include $work/home/.ssh/backbar/\*.conf$" "$work/home/.ssh/config" \
   && grep -q 'HostName 192.0.2.10' "$work/home/.ssh/backbar/clinic-example-test.conf" \
@@ -855,6 +863,67 @@ python3 "$work/validate.py" "$work/events.schema.json" "$work/r6.jsonl" && [[ "$
   && ok "whatever provision.sh does next, the run ends in a result line" || bad "the run after the push ends in a result line"
 [[ "$(code "$work/r6.jsonl")" == preflight-gates ]] && grep -q 'problem(s) before changing the server' "$work/r6.jsonl" \
   && ok "provision's failed preflight gates become the preflight-gates stop, each gate in the message" || bad "failed gates map to preflight-gates ($(code "$work/r6.jsonl"))"
+
+# --- provision.sh against a server that has only root and its image -----------
+# A real Ubuntu 24.04 container with a real sshd and a real ssh client, because
+# a stub answers whatever the script expects. provision.sh runs as new-server
+# runs it, from its own checks to stage 2, and Ansible's part is a small
+# stand-in that makes the admin account as bootstrap does.
+if ! docker info >/dev/null 2>&1; then
+  if [[ -n "${CI:-}" ]]; then bad "the first stages against a real server need Docker"; else echo "skip: the first stages against a real server need Docker"; fi
+else
+  image="ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b"
+  box="$(docker run -d --rm --init --memory 1g -p 127.0.0.1::22 "$image" sleep 1800)"
+  docker exec "$box" sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server sudo && mkdir -p /run/sshd /root/.ssh && chmod 700 /root/.ssh && /usr/sbin/sshd' >/dev/null 2>&1 \
+    || bad "the test server could not be prepared"
+  port="$(docker port "$box" 22/tcp | sed -n 's/^127\.0\.0\.1://p')"
+  ssh-keygen -q -t ed25519 -N '' -C test -f "$work/box-key"
+  # The way to the container, and then the person's own settings with what
+  # new-server wrote into them. The admin key's passphrase is in the stand-in
+  # keychain, so a key without one is offered beside it.
+  printf 'Host clinic-example-test 192.0.2.10\n  HostName 192.0.2.10\n  ProxyCommand nc 127.0.0.1 %s\n  HostKeyAlias box\n  UserKnownHostsFile %s\n  IdentityFile %s\nHost *\nInclude %s\n' \
+    "$port" "$work/box-known-hosts" "$work/box-key" "$work/home/.ssh/config" > "$work/box-ssh-config"
+  mkdir "$work/box-bin"
+  real_ssh="$(PATH="${PATH#"$stubs:"}" command -v ssh)"
+  printf '#!/bin/sh\nexec "%s" -F "%s" "$@"\n' "$real_ssh" "$work/box-ssh-config" > "$work/box-bin/ssh"
+  cat > "$work/box-bin/ansible-playbook" <<EOF
+#!/usr/bin/env bash
+printf 'ansible-playbook %s\n' "\$*" >> "$work/box-plays"
+[[ "\$*" == *bootstrap.yml* && "\$*" != *--syntax-check* ]] || exit 0
+ssh -n root@192.0.2.10 'useradd -m -s /bin/bash admin && echo "admin ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/admin && install -d -m 700 -o admin /home/admin/.ssh && install -m 600 -o admin /root/.ssh/authorized_keys /home/admin/.ssh/'
+EOF
+  chmod +x "$work/box-bin"/*
+  first_stages() {
+    rc=0
+    out="$(cd "$repo" && PATH="$work/box-bin:$PATH" PF_TCP_OPEN=true \
+      bash scaffold/scripts/server/provision.sh clinic-example-test --no-ask-pass --skip-dns-check </dev/null 2>&1)" || rc=$?
+  }
+  : > "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-provision-bootstrapped"
+  # The server accepts no key yet.
+  first_stages
+  [[ $rc != 0 && "$out" == *"refused the SSH sign-in as root with the key"*"Permission denied"* && "$out" != *"2/11"* ]] \
+    && ok "a refused key is called refused, with ssh's own words" || bad "a refused key (rc $rc): $(tail -5 <<< "$out")"
+  docker exec -i "$box" sh -c 'cat > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys' < "$work/box-key.pub"
+  # One line that ssh does not know breaks every connection from this computer.
+  cp "$work/box-ssh-config" "$work/box-ssh-config.good"
+  printf 'Host another\n  NoSuchOption yes\n' >> "$work/box-ssh-config"
+  first_stages
+  [[ $rc != 0 && "$out" == *"ssh cannot read its settings on this computer"* && "$out" != *"refused the"* && "$out" != *"1/11"* ]] \
+    && ok "a fault in this computer's SSH settings is not called a refused key" || bad "broken SSH settings (rc $rc): $(tail -5 <<< "$out")"
+  cp "$work/box-ssh-config.good" "$work/box-ssh-config"
+  # The release that the server's own file names decides, so another one stops the run.
+  docker exec "$box" sh -c 'mv /etc/os-release /root/os-release && sed "s/24\.04/22.04/" /root/os-release > /etc/os-release'
+  first_stages
+  [[ $rc != 0 && "$out" == *"the server runs ubuntu 22.04, and Backbar needs Ubuntu 24.04"* && "$out" != *"1/11"* ]] \
+    && ok "another Ubuntu release stops the run before stage 1" || bad "Ubuntu 22.04 (rc $rc): $(tail -5 <<< "$out")"
+  docker exec "$box" cp /root/os-release /etc/os-release
+  first_stages
+  [[ "$out" == *"the server is ubuntu 24.04 with "*" MB of memory"* && "$out" != *"gate(s) failed"* ]] \
+    && ok "the preflight reads a real Ubuntu 24.04 server and lets it pass" || bad "the preflight on a real server (rc $rc): $(grep -v ✓ <<< "$out" | tail -8)"
+  [[ "$out" == *"1/11"*"2/11"*"admin has passwordless sudo"*"3/11"* ]] && grep -q 'bootstrap.yml' "$work/box-plays" \
+    && ok "provision.sh goes from a server with only root to the admin account, and past stage 2" || bad "stages 1 and 2 on a real server (rc $rc): $(tail -8 <<< "$out")"
+  docker stop -t 1 "$box" >/dev/null
+fi
 
 # Run only provision against a stage 4 stub that requires review.
 mkdir "$work/rekey-checkpoint"
