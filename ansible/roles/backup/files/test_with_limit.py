@@ -32,7 +32,7 @@ class WithLimit(unittest.TestCase):
         # Its parent is timeout, which leads its process group, and it has no
         # descriptor but the first three.
         r = self.run_it(5, 60, sys.executable, "-I", "-c",
-                        "import os\nprint(os.getppid(), os.getpgrp(), [f for f in range(3, 20) if os.path.exists(f'/dev/fd/{f}')])\n"
+                        "import os\nprint(os.getppid(), os.getpgrp(), [f for f in range(3, 256) if os.path.exists(f'/dev/fd/{f}')])\n"
                         "print(open(f'/proc/{os.getppid()}/cmdline').read().split('\\0')[0] if os.path.exists('/proc') else 'timeout')")
         parent, group, rest = r.stdout.decode().split(None, 2)
         self.assertEqual(parent, group)
@@ -54,10 +54,18 @@ class WithLimit(unittest.TestCase):
             began = time.monotonic()
             r = self.run_it(2, 2, sys.executable, "-I", "-c", body)
             took = time.monotonic() - began
-            self.assertEqual((r.returncode, r.stdout), (137 if r.returncode > 0 else -9, b"term"))
+            self.assertEqual(r.returncode, 137 if r.returncode > 0 else -9)
+            # timeout sends TERM to the command and then to its group, which it is in.
+            self.assertIn(r.stdout, (b"term", b"termterm"))
             self.assertTrue(4 <= took < 12, took)
-            with open(file) as f, self.assertRaises(ProcessLookupError):
-                os.kill(int(f.read()), 0)
+            with open(file) as f:
+                pid = int(f.read())
+            # The killed process is there until its new parent has reaped it.
+            end = time.monotonic() + 5
+            with self.assertRaises(ProcessLookupError):
+                while time.monotonic() < end:
+                    os.kill(pid, 0)
+                    time.sleep(0.05)
 
     def test_nothing_runs_unless_every_argument_arrives(self):
         with tempfile.TemporaryDirectory() as tmp:
