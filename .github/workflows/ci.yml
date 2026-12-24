@@ -944,7 +944,7 @@ jobs:
       # A server installs the binary named by deployd/VERSION from the
       # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
       # a published version would fail every host play, so a change to
-      # SHA256SUMS needs a new VERSION.
+      # SHA256SUMS needs a higher VERSION than the base's.
       - name: New bytes come with a new version
         if: github.event_name == 'pull_request'
         env:
@@ -958,11 +958,13 @@ jobs:
           if git diff --quiet FETCH_HEAD -- deployd/SHA256SUMS; then
             echo "SHA256SUMS is unchanged."; exit 0
           fi
-          if git diff --quiet FETCH_HEAD -- deployd/VERSION; then
-            echo "::error::deployd/SHA256SUMS changed but deployd/VERSION did not. Bump the version, so servers download the new bytes under a new release."
+          base="$(git show FETCH_HEAD:deployd/VERSION | tr -d '[:space:]')"
+          here="$(tr -d '[:space:]' < deployd/VERSION)"
+          if [[ "$here" == "$base" || "$(printf '%s\n' "$base" "$here" | sort -V | tail -1)" != "$here" ]]; then
+            echo "::error::deployd/SHA256SUMS changed, so deployd/VERSION ($here) must be higher than the base's ($base). Servers download the new bytes under the new release."
             exit 1
           fi
-          echo "SHA256SUMS and VERSION both changed."
+          echo "SHA256SUMS changed, and VERSION went from $base to $here."
 
   molecule-default:
     name: Molecule Default
@@ -1134,6 +1136,10 @@ jobs:
 
       - name: Run Molecule engine scenario
         if: steps.scope.outputs.run == 'true'
+        env:
+          # The server repository's scaffold is this commit. A fork's commit is
+          # not in Machine, so its run takes the head of main.
+          ENGINE_SCAFFOLD_COMMIT: ${{ !github.event.pull_request.head.repo.fork && (github.event.pull_request.head.sha || github.sha) || '' }}
         run: molecule test -s engine
 
   # The first dry run on a server that has never been provisioned. The on-box

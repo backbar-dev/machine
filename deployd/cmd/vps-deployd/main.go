@@ -52,9 +52,25 @@ const (
 	backupEnv  = "/etc/restic/config.env"
 )
 
-// vps-dns-arrival keeps one of these while a new server waits for its DNS
-// records or for its first certificates.
-var awaitsDNS = []string{"/etc/vps-scaffold/dns-waiting", "/var/lib/vps-deploy/dns-released"}
+// vps-dns-arrival keeps dnsWaiting while a new server waits for its DNS records,
+// and then dnsReleased until every site can be reached.
+var dnsWaiting, dnsReleased = "/etc/vps-scaffold/dns-waiting", "/var/lib/vps-deploy/dns-released"
+
+// awaitsDNS reports whether this server waits for its DNS records or its first
+// certificates. In vps-dns-arrival's state "fault" it has both, and a site
+// still does not answer as it should, so the server waits for nothing.
+func awaitsDNS() bool {
+	if _, err := os.Lstat(dnsWaiting); err == nil {
+		return true
+	}
+	b, err := os.ReadFile(dnsReleased)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	// vps-dns-arrival takes a damaged file as a wait that has just begun.
+	var state struct{ Fault int }
+	return json.Unmarshal(b, &state) != nil || state.Fault == 0
+}
 
 var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -250,11 +266,7 @@ func flock(f *os.File, wait time.Duration) bool {
 // config reads the deploy settings from release.env as data.
 func config(out *os.File) engine.Config {
 	c := engine.DefaultConfig(out)
-	for _, p := range awaitsDNS {
-		if _, err := os.Lstat(p); err == nil {
-			c.AwaitsDNS = true
-		}
-	}
+	c.AwaitsDNS = awaitsDNS()
 	if d := backupAge(backupEnv); d > 0 && d < c.SnapshotAge {
 		c.SnapshotAge = d
 	}

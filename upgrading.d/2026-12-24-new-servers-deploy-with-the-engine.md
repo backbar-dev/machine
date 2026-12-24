@@ -13,3 +13,8 @@ sites can be reached.
 
 Each Machine release is now made after its engine is published, so a server
 can always download the engine that the release names.
+
+The site play downloads the engine from Machine's own releases, tries again when
+the connection fails, and names the version, the address and the reason if it
+cannot download the engine. An inventory that sets `deploy_engine_release_urls`
+needs one address there; the play uses the first.

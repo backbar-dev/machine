@@ -183,9 +183,9 @@ class ReleaseTags(unittest.TestCase):
         workflows = Path(HERE).parents[1] / ".github/workflows"
         alert = yaml.safe_load((workflows / "release.yml").read_text())["jobs"]["upgrade-alert"]
         self.assertEqual(alert["needs"], ["engine", "upgrade"])
-        self.assertEqual(alert["if"], "always() && (needs.engine.result == 'failure' || needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')")
+        self.assertEqual(alert["if"], "always() && (needs.engine.result == 'failure' || needs.engine.result == 'cancelled' || needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')")
         (send,) = alert["steps"]
-        self.assertEqual(send["env"]["VERDICT"], "${{ needs.engine.result == 'failure' && 'engine' || needs.upgrade.outputs.verdict }}")
+        self.assertEqual(send["env"]["VERDICT"], "${{ (needs.engine.result == 'failure' || needs.engine.result == 'cancelled') && 'engine' || needs.upgrade.outputs.verdict }}")
         test = yaml.safe_load((workflows / "upgrade-test.yml").read_text())
         self.assertEqual(test[True]["workflow_call"]["outputs"]["verdict"]["value"], "${{ jobs.upgrade.outputs.verdict }}")
         job = test["jobs"]["upgrade"]
@@ -213,7 +213,7 @@ class ReleaseTags(unittest.TestCase):
                     self.assertIn(words, (work / "sent").read_text())
             subprocess.run(["bash", "-c", send["run"]], check=True, capture_output=True, env={**env, "VERDICT": "engine"})
             said = (work / "sent").read_text()
-            self.assertIn("because the deploy engine could not be published", said)
+            self.assertIn("because the deploy engine was not published", said)
             self.assertNotIn("the upgrade test did not pass", said)
             (work / "sent").unlink()
             quiet = subprocess.run(["bash", "-c", send["run"]], check=True, capture_output=True, text=True,
@@ -235,7 +235,8 @@ class ReleaseTags(unittest.TestCase):
 echo "$*" >> "$GH_CALLS"
 r="$GH_RELEASES/$3"
 case "$1 $2" in
-  "release view") [[ -d "$r" ]] || exit 1; if [[ -e "$r.draft" ]]; then echo true; else echo false; fi ;;
+  "release view") [[ -d "$r" ]] || exit 1; if [[ -e "$r.draft" ]]; then echo true; else echo false; fi
+    if [[ -e "$r.looks" ]]; then rm "$r.looks" "$r.draft"; fi ;;
   "release download") mkdir -p "$5" && cp "$r"/* "$5"/ ;;
   "release create")
     if [[ -n "${GH_RACE:-}" ]]; then mkdir "$r"; cp deployd/dist/* "$r"/; exit 1; fi
@@ -269,6 +270,8 @@ esac
                 (work / folder).mkdir(parents=True)
             (work / "bin/gh").write_text(self.GH)
             (work / "bin/gh").chmod(0o755)
+            (work / "bin/sleep").write_text('#!/bin/sh\necho "$1" >> "$RUNNER_TEMP/slept"\n')
+            (work / "bin/sleep").chmod(0o755)
             env = dict(os.environ, PATH=f"{d}/bin{os.pathsep}{os.environ['PATH']}", RUNNER_TEMP=d, SHA="0" * 40,
                        GH_CALLS=d + "/calls", GH_RELEASES=d + "/releases")
             (work / "deployd/VERSION").write_text("1.0\n")
@@ -280,8 +283,13 @@ esac
             self.assertEqual(run()[:2], (0, False))
             # A draft cannot be downloaded by a server.
             (work / "releases/deployd-v1.0.draft").touch()
-            self.assertEqual(run()[:2], (1, False))
-            (work / "releases/deployd-v1.0.draft").unlink()
+            code, created, said = run()
+            self.assertEqual((code, created), (1, False))
+            self.assertIn("has stayed a draft", said)
+            self.assertEqual((work / "slept").read_text(), "10\n" * 6)
+            # Another run is uploading its files, and then publishes the draft.
+            (work / "releases/deployd-v1.0.looks").touch()
+            self.assertEqual(run()[:2], (0, False))
             # Other bytes under the same version are refused, and replace nothing.
             build("two")
             code, created, said = run()

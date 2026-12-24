@@ -402,7 +402,9 @@ root.
 A new server may deploy before its DNS records have arrived or before Caddy has
 its first certificates. Until then the external layer cannot pass, so the
 engine leaves it out and records why. `vps-dns-arrival` checks both every five
-minutes and reports the result (docs/03). The other layers run as usual.
+minutes and reports the result (docs/03). The other layers run as usual. Once the
+server has its records and certificates, the external layer runs again, also
+while `vps-dns-arrival` reports a fault in a site.
 
 ### After the deploy
 
@@ -414,7 +416,8 @@ If an app fails later, a person decides what to do.
 The server's health watch (`vps-container-watch`) reports such an app. It runs
 every five minutes and alerts when a container has been unhealthy, restarting or
 stopped after an error for ten minutes, so the alert arrives about 10 to 15 minutes
-after the failure and names the container. It looks only at the state at that
+after the failure and names the container. It also reports memory-limit kills and containers that
+never started. Otherwise it looks only at the state at that
 moment. It does not report an app that crashes and is running again each time it
 looks, or an app without a health check that runs but does not answer.
 
@@ -805,11 +808,8 @@ downloads the binary for the server's architecture and installs it only if
 it matches the checksum in the scaffold commit the play runs from; the
 release host is untrusted transport.
 
-During the repository move, `deploy_engine_release_urls` tries new Machine's
-release source first and old Machine's once if that fails. Both attempts
-must match the same committed checksum; neither installs a partial or
-unchecked download. This temporary fallback is removed after the crossings.
-To avoid the download, set `deploy_engine_binary_src` to a copy on the
+The role downloads from the address in `deploy_engine_release_urls` and tries again when the
+connection fails. To avoid the download, set `deploy_engine_binary_src` to a copy on the
 controller, which is checked against the same checksum.
 
 A Renovate bump of the Go image changes the bytes, so the bump also needs a

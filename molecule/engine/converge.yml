@@ -11,9 +11,7 @@
     deploy_admin_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmoleculeAdminFixtureKeyNotARealKeyAAAA molecule-admin"
     deploy_allowed_signers:
       - "molecule@example.invalid {{ signing_key.content | b64decode | trim }}"
-    deploy_engine_release_urls:
-      - http://127.0.0.1:8099
-      - http://127.0.0.1:8099/no-second-publisher
+    deploy_engine_release_urls: [http://127.0.0.1:8099]
     ansible_ssh_private_key_file: "{{ playbook_dir }}/../default/fixtures/id_ed25519_molecule"
   pre_tasks:
     - name: Mark this as a Molecule test run (disables kernel-level hardening)

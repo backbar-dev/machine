@@ -63,32 +63,43 @@ func TestParityDeployLock(t *testing.T) {
 }
 
 func TestConfigKnowsAServerThatAwaitsItsDNS(t *testing.T) {
-	was := awaitsDNS
-	defer func() { awaitsDNS = was }()
+	waiting, released := dnsWaiting, dnsReleased
+	defer func() { dnsWaiting, dnsReleased = waiting, released }()
 	script, err := os.ReadFile("../../../ansible/roles/deploy-user/files/vps-dns-arrival")
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, words := range []string{`ROOT / "` + waiting[1:] + `"`, `ROOT / "` + released[1:] + `"`, `json.dumps(state | {"fault": 1})`} {
+		if !strings.Contains(string(script), words) {
+			t.Fatalf("vps-dns-arrival has no %s", words)
+		}
+	}
 	dir := t.TempDir()
-	awaitsDNS = nil
-	for _, p := range was {
-		if !strings.Contains(string(script), `ROOT / "`+p[1:]+`"`) {
-			t.Fatalf("vps-dns-arrival does not use %s", p)
-		}
-		awaitsDNS = append(awaitsDNS, filepath.Join(dir, filepath.Base(p)))
-	}
-	if len(awaitsDNS) != 2 || config(os.Stdout).AwaitsDNS {
-		t.Fatalf("%v: a server that awaits nothing", awaitsDNS)
-	}
-	for _, p := range awaitsDNS {
-		if err := os.WriteFile(p, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if !config(os.Stdout).AwaitsDNS {
-			t.Fatalf("%s is not read", p)
-		}
-		if err := os.Remove(p); err != nil {
-			t.Fatal(err)
-		}
+	dnsWaiting, dnsReleased = filepath.Join(dir, "waiting"), filepath.Join(dir, "released")
+	for _, c := range []struct {
+		name, waiting, released string
+		awaits                  bool
+	}{
+		{"nothing is awaited", "", "", false},
+		{"DNS records", "192.0.2.10\n", "", true},
+		{"certificates", "", `{"since": 1, "caddy": 1}`, true},
+		{"certificates again, after a fault", "", `{"since": 1, "caddy": 1, "fault": 0}`, true},
+		{"a damaged file, which counts as just begun", "", "{", true},
+		{"a fault", "", `{"since": 1, "caddy": 1, "fault": 1}`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for path, text := range map[string]string{dnsWaiting: c.waiting, dnsReleased: c.released} {
+				if text == "" {
+					continue
+				}
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Remove(path)
+			}
+			if got := config(os.Stdout).AwaitsDNS; got != c.awaits {
+				t.Fatalf("awaits %v, want %v", got, c.awaits)
+			}
+		})
 	}
 }

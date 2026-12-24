@@ -74,7 +74,7 @@ jobs:
   upgrade-alert:
     name: Alert on a failed upgrade test
     needs: [engine, upgrade]
-    if: always() && (needs.engine.result == 'failure' || needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')
+    if: always() && (needs.engine.result == 'failure' || needs.engine.result == 'cancelled' || needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -82,7 +82,7 @@ jobs:
         env:
           NTFY_URL: ${{ secrets.NTFY_URL }}
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
-          VERDICT: ${{ needs.engine.result == 'failure' && 'engine' || needs.upgrade.outputs.verdict }}
+          VERDICT: ${{ (needs.engine.result == 'failure' || needs.engine.result == 'cancelled') && 'engine' || needs.upgrade.outputs.verdict }}
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -90,7 +90,7 @@ jobs:
           what="the upgrade test did not pass"
           case "$VERDICT" in
             engine)
-              what="the deploy engine could not be published"
+              what="the deploy engine was not published"
               why="Servers download the engine that a release names, so the engine comes first." ;;
             candidate) why="A server on the last release could not move itself safely to the new commit, so the fault is probably in the new commit or in the last release's updater." ;;
             server) why="The test server could not be built on the last release, or GitHub did not answer a question about a release, so the new commit was not tested." ;;
