@@ -646,6 +646,78 @@ func TestWithoutASnapshotOnlyWhereNoneCanBeTaken(t *testing.T) {
 	}
 }
 
+// Two services that a person names, each with data of its own, get a snapshot
+// each, and the output does not say that either has no copy.
+func TestAServiceWithItsOwnSnapshotIsNotCalledUncopied(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+	for i, d := range []string{fake.Dir(A), fake.Dir(B)} {
+		image := []string{"db@sha256:01", "db@sha256:02"}[i]
+		r.h.S.Releases[d].Services["db"] = fake.Svc{Image: image, Volumes: map[string]string{"/db": "db"}, Networks: []string{"backend"}}
+		s := r.h.S.Releases[d].Services["notes"]
+		s.Networks = append(s.Networks, "backend")
+		r.h.S.Releases[d].Services["notes"] = s
+		r.h.S.ImageIDs[image] = "sha256:id-of-" + image
+	}
+	fill(t, r.h.VolumePath("deploy_db"))
+	r.h.S.Containers["deploy-db-1"] = &fake.Ctr{Name: "deploy-db-1", Service: "db", Image: "db@sha256:01", Running: true, Ready: true, Restart: "unless-stopped", Volumes: map[string]string{"/db": "deploy_db"}}
+	r.h.Save()
+	if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes", "db"}}); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if s := strings.Join(r.snapshots(), " "); !strings.Contains(s, "--notes") || !strings.Contains(s, "--db") {
+		t.Fatalf("snapshots %s\n%s", s, r.out)
+	}
+	r.neverSays("no copy from before this update")
+}
+
+// An old version that does not start again after the copy does not keep a
+// person from the update that they have asked for. If the update then stops
+// before the release is switched, the alert says that the app is down.
+func TestAPersonsWordAndAnOldVersionThatDoesNotStart(t *testing.T) {
+	broken := func(t *testing.T) *rig {
+		r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+		dir := filepath.Join(r.dir, "srv")
+		fill(t, dir)
+		r.h.S.Containers["deploy-notes-1"].Binds = map[string]string{"/srv": dir}
+		r.h.S.Fail["resume"], r.h.S.Fail["up:notes@"+fake.Dir(A)] = true, true
+		r.h.Save()
+		return r
+	}
+	word := engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes"}}
+
+	r := broken(t)
+	if code := r.engine().Run(word); code != engine.ExitOK || r.version() != "2" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	if c := r.h.S.Containers["deploy-notes-1"]; c.Image != notesV2 || !c.Running || c.Restart != "unless-stopped" {
+		t.Fatalf("%+v\n%s", c, r.out)
+	}
+	r.says("could not be started again after its data was copied")
+	r.says("A person has chosen to update it all the same.")
+	if len(r.h.S.Notifications) > 0 {
+		t.Fatalf("alerts %q", r.h.S.Notifications)
+	}
+
+	r = broken(t)
+	r.h.S.Fail["switch"] = true
+	r.h.Save()
+	if code := r.engine().Run(word); code == engine.ExitOK || r.version() != "1" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	r.alerted("Deploy needs you: an app is not running")
+	r.alerted("The snapshot does not hold the folder /srv.")
+
+	// A service that nobody named keeps the update from going on.
+	r = broken(t)
+	r.h.S.Containers["deploy-notes-1"].Binds = nil
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitAttention || r.version() != "1" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	r.alerted("Deploy needs you: an app is not running")
+	r.neverSays("The snapshot does not hold")
+}
+
 // cannotBeCopied puts folders into a volume that lie deeper than a path can
 // name, so that cp fails, for root too.
 func cannotBeCopied(t *testing.T, r *rig) {

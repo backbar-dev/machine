@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -231,10 +232,20 @@ func (s *Store) Take(m Meta) (*Meta, error) {
 		return nil, fmt.Errorf("snapshot: %s already exists", m.ID)
 	}
 	tmp := final + ".partial"
-	if err := os.RemoveAll(tmp); err != nil {
+	// A second try, without a volume that failed, keeps what is copied already.
+	// The app is still stopped, and every copy is checked below.
+	if err := dropOthers(filepath.Join(tmp, "volumes"), m.Volumes); err != nil {
 		return nil, err
 	}
-	if err := eachVolume(m.Volumes, filepath.Join(tmp, "volumes"), s.copyStopped); err != nil {
+	if err := eachVolume(m.Volumes, filepath.Join(tmp, "volumes"), func(from, to string) error {
+		if have, err := exists(to); err != nil || have {
+			return err
+		}
+		if err := s.copyStopped(from, to); err != nil {
+			return errors.Join(err, os.RemoveAll(to))
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	// Made now, so that a restore creates nothing and works on a full disk.
@@ -244,6 +255,7 @@ func (s *Store) Take(m Meta) (*Meta, error) {
 	for _, v := range m.Volumes {
 		n, size, err := sameTree(v.Path, filepath.Join(tmp, "volumes", v.Name))
 		if err != nil {
+			_ = os.RemoveAll(filepath.Join(tmp, "volumes", v.Name))
 			return nil, &VolumeError{v.Name, fmt.Errorf("the snapshot of the volume %s is not complete: %w", v.Name, plain(err))}
 		}
 		m.Files, m.Bytes = m.Files+n, m.Bytes+size
@@ -259,6 +271,20 @@ func (s *Store) Take(m Meta) (*Meta, error) {
 		return nil, err
 	}
 	return &m, syncDir(s.Root)
+}
+
+// dropOthers removes the copies in a folder that are of none of these volumes.
+func dropOthers(dir string, vols []Volume) error {
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	for _, e := range ents {
+		if !slices.ContainsFunc(vols, func(v Volume) bool { return v.Name == e.Name() }) {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(dir, e.Name())))
+		}
+	}
+	return err
 }
 
 // VolumeError is a copy that failed because of one volume.
@@ -363,7 +389,8 @@ func (s *Store) Unrestored(id string) (int, error) {
 // the present data aside. It can be run again after being cut short at any
 // point, and does what is left: a volume whose copy is no longer in the
 // snapshot has already been restored. A snapshot whose update has opened is
-// refused unless byPerson is set.
+// refused unless byPerson is set. A snapshot without some of the data is always
+// refused, because the rest would then be from another time.
 func (s *Store) Restore(id string, byPerson bool) error {
 	m, err := s.Load(id)
 	if err != nil {
@@ -371,6 +398,9 @@ func (s *Store) Restore(id string, byPerson bool) error {
 	}
 	if m.Opened && !byPerson {
 		return fmt.Errorf("snapshot: %s is from before an update that has opened, so only a person may restore it", id)
+	}
+	if len(m.Without) > 0 {
+		return fmt.Errorf("snapshot: %s does not hold all of the data, because these could not be copied: %s", id, strings.Join(m.Without, ", "))
 	}
 	dir, _ := s.dir(id)
 	aside := filepath.Join(dir, "replaced")
@@ -481,7 +511,8 @@ func (s *Store) List() (metas []*Meta, unreadable []string, err error) {
 }
 
 // Expire deletes the snapshots older than maxAge and all but the newest keep
-// of each service, and never the one named in spare. It goes by the time in
+// of each service, and never the one named in spare. The count does not delete
+// a service's newest snapshot that lacks nothing. It goes by the time in
 // the snapshot's name when its description cannot be read, so that damage
 // never keeps personal data for longer.
 func (s *Store) Expire(maxAge time.Duration, keep int, spare map[string]bool) (deleted []string, err error) {
@@ -495,19 +526,21 @@ func (s *Store) Expire(maxAge time.Duration, keep int, spare map[string]bool) (d
 			continue
 		}
 		_, svc, _ := strings.Cut(id, "--")
-		metas = append(metas, &Meta{ID: id, Service: svc, Taken: t})
+		metas = append(metas, &Meta{ID: id, Service: svc, Taken: t, Without: []string{"its description"}})
 	}
 	sort.SliceStable(metas, func(i, j int) bool { return metas[i].Taken.After(metas[j].Taken) })
-	seen := map[string]int{}
+	seen, whole := map[string]int{}, map[string]bool{}
 	now := s.Now()
 	for _, m := range metas {
 		if spare[m.ID] {
 			continue
 		}
 		seen[m.Service]++
+		newestWhole := len(m.Without) == 0 && !whole[m.Service]
+		whole[m.Service] = whole[m.Service] || newestWhole
 		// A clock that has jumped back makes a snapshot look newer than now;
 		// the count still limits it.
-		if now.Sub(m.Taken) < maxAge && seen[m.Service] <= keep {
+		if now.Sub(m.Taken) < maxAge && (seen[m.Service] <= keep || newestWhole) {
 			continue
 		}
 		if derr := s.Discard(m.ID); derr != nil {

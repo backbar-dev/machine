@@ -1432,7 +1432,12 @@ func (e *Engine) keepers(p *plan.Plan) ([]*journal.Safe, error) {
 	}
 	var out []*journal.Safe
 	var not []*noCopy
-	by, kept := map[string]*journal.Safe{}, map[string]bool{}
+	type lacking struct {
+		svc  string
+		data []string
+	}
+	var lacks []lacking
+	by, kept, looked := map[string]*journal.Safe{}, map[string]bool{}, map[string]bool{}
 	for _, c := range p.Waiting() {
 		if e.isHeld(c.Name) {
 			continue
@@ -1449,9 +1454,7 @@ func (e *Engine) keepers(p *plan.Plan) ([]*journal.Safe, error) {
 		for _, n := range left {
 			without = append(without, n.data)
 		}
-		if len(left) > 0 {
-			e.goesWithout(c.Name, without)
-		}
+		looked[c.Name], lacks = true, append(lacks, lacking{c.Name, without})
 		for _, v := range vols {
 			if kept[v.Name] {
 				continue
@@ -1474,6 +1477,17 @@ func (e *Engine) keepers(p *plan.Plan) ([]*journal.Safe, error) {
 	}
 	if len(not) > 0 {
 		return nil, e.refuse(not)
+	}
+	for _, l := range lacks {
+		// Another service that this deploy updates gets a snapshot of its own,
+		// and says itself what that one lacks.
+		data := slices.DeleteFunc(l.data, func(d string) bool {
+			svc, other := strings.CutPrefix(d, "the service ")
+			return other && looked[svc] && by[svc] != nil
+		})
+		if len(data) > 0 {
+			e.goesWithout(l.svc, data)
+		}
 	}
 	return out, nil
 }
@@ -1634,12 +1648,27 @@ func (e *Engine) keepFirst(x *journal.Safe) error {
 		}
 		e.leaveOut(x, one.Volume)
 	}
-	if x.StartOld {
-		if err := e.startOld(x); err != nil {
-			return fmt.Errorf("%s could not be started again after its data was copied: %w", svc, err)
+	if len(x.Volumes) == 0 {
+		// Nothing was copied in full, so what there is of a copy is no use.
+		if err := e.Snapshots.Discard(snapshot.ID(e.rec.ID, svc)); err != nil {
+			e.logf("%s: the unfinished copy could not be removed: %v", svc, err)
 		}
-		if _, err := e.waitUp(svc); err != nil {
-			return fmt.Errorf("%s was started again after its data was copied, and did not come up: %w", svc, err)
+	}
+	if x.StartOld {
+		var down error
+		if err := e.startOld(x); err != nil {
+			down = fmt.Errorf("%s could not be started again after its data was copied: %w", svc, err)
+		} else if _, err := e.waitUp(svc); err != nil {
+			down = fmt.Errorf("%s was started again after its data was copied, and did not come up: %w", svc, err)
+		}
+		if down != nil {
+			if !e.goWithout(svc, down) {
+				return down
+			}
+			// The new version may be what gets it running again. Until the
+			// switch, a failure still tries the old one.
+			e.passed = append(e.passed, x)
+			return nil
 		}
 	}
 	return e.phase(x, journal.Returned)
@@ -1738,7 +1767,7 @@ func (e *Engine) unused(x *journal.Safe) error {
 		}
 		for _, u := range users {
 			if u.Running {
-				return fmt.Errorf("%s is still running and uses the volume %s", u.Name, v.Name)
+				return &snapshot.VolumeError{Volume: v.Name, Err: fmt.Errorf("%s is still running and uses the volume %s", u.Name, v.Name)}
 			}
 		}
 	}
@@ -1851,6 +1880,9 @@ func (e *Engine) leaveDown(x *journal.Safe, why string) {
 	id := snapshot.ID(e.rec.ID, x.Service)
 	if n, err := e.Snapshots.Unrestored(id); err == nil && n > 0 {
 		s += fmt.Sprintf(" A copy of that data is kept in the snapshot %s.", id)
+		if len(x.Without) > 0 {
+			s += fmt.Sprintf(" The snapshot does not hold %s.", strings.Join(x.Without, " or "))
+		}
 	} else if err == nil {
 		s += fmt.Sprintf(" The snapshot has become the live data again, and what the update had made of the data is kept in its folder, %s.", id)
 	}

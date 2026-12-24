@@ -608,8 +608,8 @@ more. With less than the first, the update does not start and an alert says so.
 
 **Snapshots.** A snapshot is as private as the data. Only root can read it, no
 app mounts it, and it is in neither the backups nor AIDE's checks. The engine
-keeps the newest two for each app, for at most 7 days, or for as long as the
-server keeps its backups if that is shorter. `vps-data-snapshot-expiry.timer`
+keeps the newest two for each app, and the newest one that lacks nothing, for at
+most 7 days, or for as long as the server keeps its backups if that is shorter. `vps-data-snapshot-expiry.timer`
 deletes older ones daily, with any copy that an interrupted deploy left. If a
 new version has opened and has not come up, the engine keeps the snapshot from
 before that opening until the app serves again. If several such updates follow
@@ -669,6 +669,10 @@ alert gives:
 sudo vps-deploy --no-snapshot=<commit>:<service>[,<service>]...
 ```
 
+If the old version does not start again after the copy, the engine goes on with
+the update of a service that the command names. While a backup is running, the
+engine waits up to 10 minutes for it, and then deploys nothing.
+
 The command covers only the services that it names, and the engine still copies
 each of their volumes that it can. If there is too little space, it leaves out
 the largest volume first, until the rest fits. The deploy's output names what
@@ -704,7 +708,9 @@ When a person deploys such an update, the snapshot holds the gateway's data
 volume and its guard volume, and nobody can sign in during the copy. To go back to it:
 
 1. Find the snapshot. The deploy log names it, and it is a folder in
-   `backbar-snapshots` in Docker's root directory.
+   `backbar-snapshots` in Docker's root directory. Read `without` in its
+   `meta.json` first. If it names a volume, the snapshot does not hold that
+   volume, and only a backup does.
 2. Stop the gateway: `sudo docker stop deploy-auth-1`.
 3. Move the files of the live data volume to a folder that only root can read,
    and copy the snapshot's `volumes/deploy_auth_data` into the volume with

@@ -2,10 +2,12 @@ package snapshot
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +172,87 @@ func TestAnOpenedSnapshotNeedsAPerson(t *testing.T) {
 }
 
 // Each fault in a copy must be found before its name says it is whole.
+func TestAnIncompleteSnapshotIsNeverPutBack(t *testing.T) {
+	s, vols := setUp(t)
+	m, err := s.Take(Meta{Service: "notes", Deploy: deploy, Volumes: vols[:1], Without: []string{"the volume deploy_more"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(t, vols)
+	before := listing(t, vols[0].Path)
+	for _, byPerson := range []bool{false, true} {
+		if err := s.Restore(m.ID, byPerson); err == nil || !strings.Contains(err.Error(), "the volume deploy_more") {
+			t.Fatalf("by a person %v: %v", byPerson, err)
+		}
+	}
+	if now := listing(t, vols[0].Path); now != before {
+		t.Fatalf("it has changed the data:\n%s\nwas\n%s", now, before)
+	}
+}
+
+func TestIncompleteSnapshotsDoNotPushOutAWholeOne(t *testing.T) {
+	s, vols := setUp(t)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	add := func(age time.Duration, without ...string) string {
+		at := now.Add(-age)
+		s.Now = func() time.Time { return at }
+		m, err := s.Take(Meta{Service: "notes", Deploy: at.Format("20060102T150405Z") + "-0123abcd", Volumes: vols[:1], Without: without})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	older, whole := add(5*time.Hour), add(4*time.Hour)
+	add(3*time.Hour, "the volume two")
+	add(2*time.Hour, "the volume two")
+	add(time.Hour, "the volume two")
+	left := func(at time.Time) []string {
+		s.Now = func() time.Time { return at }
+		if _, err := s.Expire(7*24*time.Hour, 2, nil); err != nil {
+			t.Fatal(err)
+		}
+		metas, _, err := s.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, m := range metas {
+			ids = append(ids, m.ID)
+		}
+		return ids
+	}
+	if ids := left(now); len(ids) != 3 || !slices.Contains(ids, whole) || slices.Contains(ids, older) {
+		t.Fatalf("left %v, want the newest two and %s", ids, whole)
+	}
+	if ids := left(now.Add(7*24*time.Hour - 210*time.Minute)); slices.Contains(ids, whole) {
+		t.Fatalf("%s is older than 7 days and still there", whole)
+	}
+}
+
+// A second try without the volume that failed copies nothing again.
+func TestASecondTryKeepsWhatIsCopied(t *testing.T) {
+	s, vols := setUp(t)
+	cp, log := filepath.Join(t.TempDir(), "cp"), filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(cp, []byte("#!/bin/sh\nfor last; do :; done\nbasename \"$last\" >> "+log+"\n/bin/cp \"$@\"\n[ \"$(basename \"$last\")\" != two ]\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.CP = cp
+	var one *VolumeError
+	if _, err := s.Take(Meta{Service: "notes", Deploy: deploy, Volumes: vols}); !errors.As(err, &one) || one.Volume != "two" {
+		t.Fatalf("%v", err)
+	}
+	m, err := s.Take(Meta{Service: "notes", Deploy: deploy, Volumes: vols[:1], Without: []string{"the volume two"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(log); string(b) != "one\ntwo\n" {
+		t.Fatalf("copied %q", b)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(s.Root, m.ID, "volumes")); len(ents) != 1 {
+		t.Fatalf("the snapshot holds %v", ents)
+	}
+}
+
 func TestADifferentCopyIsRefused(t *testing.T) {
 	for name, harm := range map[string]string{
 		"a file is missing":      `rm "$last/uploads/a.txt"`,
