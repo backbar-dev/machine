@@ -71,7 +71,7 @@ run
 cat > "$TMP/bin/docker" <<EOF
 #!/bin/sh
 case "\$*" in
-  "ps -aq") echo app1 ;;
+  "ps -aq") [ ! -e "$TMP/stopped" ] || exit 1; echo app1 ;;
   "inspect -f {{.Id}} {{.RestartCount}} {{.Name}} app1") echo "\$(cat "$TMP/id") \$(cat "$TMP/count") /app" ;;
   "ps -a --filter name=^app$ --format"*) echo "app: Up 2 minutes (image app:1)" ;;
   *) : ;;
@@ -92,7 +92,7 @@ alert="[Container keeps restarting: app]"
 
 fresh; at 5 1; at 5 2; at 5 3
 is "[][]$alert" "three restarts in 15 minutes are sent, though the app is up at each run"
-grep -q "restarted app 3 times in the last 15 minutes" "$TMP/sent" && ok "the alert counts them" || bad "the alert counts them ($(cat "$TMP/sent"))"
+grep -q "restarted app 3 times in the last 15 minutes, because app kept stopping" "$TMP/sent" && ok "the alert counts them" || bad "the alert counts them ($(cat "$TMP/sent"))"
 grep -q "docker logs --tail 100 app" "$TMP/sent" && ok "the alert gives the command for the logs" || bad "the alert gives the command for the logs"
 got=""; at 5 4; at 5 4; at 5 5; at 5 5
 is "[][][][]" "no second alert while it goes on"
@@ -112,6 +112,11 @@ fresh; at 5 2; at 5 5 c2; at 5 7
 is "[][][]" "a deploy that replaces the container starts a new count"
 fresh; at 5 1; echo 300.00 1 > "$TMP/proc/uptime"; at 6 5; at 5 5
 is "[][][]" "restarts while the server starts do not count"
+fresh; at 5 1; at 5 2; echo "old 1 0 0" > "$TMP/state/restarts/deploy-app-run-1a2b"; touch "$TMP/stopped"; at 1 2
+[[ -e "$TMP/state/restarts/deploy-app-run-1a2b" ]] && ok "a stopped Docker removes no counts" || bad "a stopped Docker removes no counts"
+rm "$TMP/stopped"; got=""; at 4 3
+is "$alert" "the counts go on when Docker is back"
+[[ "$(ls "$TMP/state/restarts")" == app ]] && ok "the counts of a container that is gone are removed" || bad "the counts of a container that is gone are removed"
 
 (( fails == 0 )) || { echo "$fails failure(s)"; exit 1; }
 echo "all container-watch tests passed"

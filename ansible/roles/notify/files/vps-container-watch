@@ -84,9 +84,17 @@ up=""
 [ -r "$PROC_ROOT/uptime" ] && read -r up _ < "$PROC_ROOT/uptime"
 up="${up%%.*}"
 case "$up" in ''|*[!0-9]*) ;; *) [ $((now - up)) -le "$since" ] || since=$((now - up)) ;; esac
+# The counts of a container that is gone go too, but only when Docker has
+# listed every container, so that a stopped Docker loses none.
+if ids="$(docker ps -aq 2>/dev/null)" \
+  && list="$(printf '%s\n' "$ids" | xargs -r docker inspect -f '{{.Id}} {{.RestartCount}} {{.Name}}' 2>/dev/null)"; then
+  for state_file in "$STATE_DIR"/restarts/*; do
+    printf '%s\n' "$list" | cut -d' ' -f3 | grep -qxF "/${state_file##*/}" || rm -f "$state_file"
+  done
+fi
 # "<name> <restarts> <minutes>" for each container that keeps restarting.
-restarts="$(docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Id}} {{.RestartCount}} {{.Name}}' 2>/dev/null \
-  | while read -r id count name; do
+restarts="$(printf '%s\n' "${list:-}" | while read -r id count name; do
+  [ -n "$name" ] || continue
   name="${name#/}"
   state_file="$STATE_DIR/restarts/$name"
   touch "$state_file"
@@ -146,7 +154,7 @@ printf '%s\n' "$bad" | while read -r name reason; do
   if [ "$reason" = "keeps restarting" ]; then
     grace=0
     detail="$(printf '%s\n' "$restarts" | awk -v name="$name" \
-      '$1 == name { print "Docker has restarted " name " " $2 " times in the last " $3 " minutes, because it stopped by itself." }')"
+      '$1 == name { print "Docker has restarted " name " " $2 " times in the last " $3 " minutes, because " name " kept stopping." }')"
   fi
   if [ $((now - FIRST_SEEN)) -ge "$grace" ] && [ $((now - LAST_ALERT)) -ge "$COOLDOWN" ]; then
     LAST_ALERT="$now"
