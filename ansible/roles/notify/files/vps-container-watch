@@ -10,6 +10,9 @@
 #   - A container must be bad for two consecutive runs (>= grace period)
 #     before alerting — transient restarts and slow healthchecks don't page.
 #   - Per-container cooldown so a flapping container doesn't spam.
+#   - A container that its restart policy has restarted three times or more in
+#     about 15 minutes is bad at once, even if it is up at each run, and until
+#     it has gone as long without a restart.
 #   - A recovery notice when a previously-alerted container comes good.
 #
 # It also reports memory-limit kills. A process killed inside a container
@@ -35,7 +38,7 @@ COOLDOWN="${CONTAINER_WATCH_COOLDOWN_SECS:-21600}"
 STATE_DIR="${VPS_NOTIFY_STATE_DIR:-/var/lib/vps-notify}"
 CGROUP_ROOT="${VPS_CGROUP_ROOT:-/sys/fs/cgroup}"
 PROC_ROOT="${VPS_PROC_ROOT:-/proc}"
-mkdir -p "$STATE_DIR/containers" "$STATE_DIR/oom"
+mkdir -p "$STATE_DIR/containers" "$STATE_DIR/oom" "$STATE_DIR/restarts"
 now="$(date +%s)"
 
 # --- memory-limit kills ----------------------------------------------------
@@ -68,13 +71,45 @@ docker ps --format '{{.ID}} {{.Names}}' 2>/dev/null | while read -r id name; do
   printf '%s %s\n' "$full_id" "$kills" > "$state_file"
 done
 
+# --- restarts by the restart policy ----------------------------------------
+# Docker's RestartCount rises only when the restart policy restarts the
+# container. A person's restart or start of it, or of the server, sets it to 0,
+# and a deploy that replaces the container gives a new id. State per container
+# name, a line for each run: "<container id> <time> <RestartCount> <restarts
+# since the first line>". The 18 minutes hold three intervals of the timer,
+# which may be a minute late each time. The first run after a boot, or for a new
+# container, only starts the count, so that an app may wait for its database.
+since=$((now - 1080))
+up=""
+[ -r "$PROC_ROOT/uptime" ] && read -r up _ < "$PROC_ROOT/uptime"
+up="${up%%.*}"
+case "$up" in ''|*[!0-9]*) ;; *) [ $((now - up)) -le "$since" ] || since=$((now - up)) ;; esac
+# "<name> <restarts> <minutes>" for each container that keeps restarting.
+restarts="$(docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Id}} {{.RestartCount}} {{.Name}}' 2>/dev/null \
+  | while read -r id count name; do
+  name="${name#/}"
+  state_file="$STATE_DIR/restarts/$name"
+  touch "$state_file"
+  read -r rise mins < <(awk -v id="$id" -v n="$count" -v now="$now" -v since="$since" -v new="$state_file.new" '
+    $1 == id && $2 >= since { if (!seen++) { first = $2; base = $4 } last = $3; total = $4; print > new }
+    END { if (!seen) { first = now; base = total = 0; last = n }
+          total += n >= last ? n - last : n
+          print id, now, n, total > new
+          print total - base, int((now - first + 30) / 60) }' "$state_file")
+  mv "$state_file.new" "$state_file"
+  if [ "$rise" -ge 3 ] || { [ "$rise" -gt 0 ] && grep -q '^LAST_ALERT=[1-9]' "$STATE_DIR/containers/$name.state" 2>/dev/null; }; then
+    echo "$name $rise $mins"
+  fi
+done)"
+
 # Bad = unhealthy (healthcheck failing), restarting (crash-loop backoff),
 # created (never started -- e.g. the engine refused it mid-upgrade; this is the
 # state Authelia sat in for 2.5 h on a production server 2026-09-05 without an alert),
 # dead, or exited with a non-zero code. Exited (0) is left alone: one-shot init
 # containers finish that way by design. The GRACE window below keeps a deploy's
 # momentary Created state from paging.
-bad="$( { docker ps --filter health=unhealthy --format '{{.Names}} unhealthy';
+bad="$( { printf '%s\n' "$restarts" | awk 'NF { print $1 " keeps restarting" }';
+          docker ps --filter health=unhealthy --format '{{.Names}} unhealthy';
           docker ps -a --filter status=restarting --format '{{.Names}} restarting';
           docker ps -a --filter status=created --format '{{.Names}} created';
           docker ps -a --filter status=dead --format '{{.Names}} dead';
@@ -107,11 +142,17 @@ printf '%s\n' "$bad" | while read -r name reason; do
   [ -r "$state_file" ] && . "$state_file"
   [ "$FIRST_SEEN" -eq 0 ] && FIRST_SEEN="$now"
 
-  if [ $((now - FIRST_SEEN)) -ge "$GRACE" ] && [ $((now - LAST_ALERT)) -ge "$COOLDOWN" ]; then
+  grace="$GRACE" detail="Bad for over $(( (now - FIRST_SEEN) / 60 )) min."
+  if [ "$reason" = "keeps restarting" ]; then
+    grace=0
+    detail="$(printf '%s\n' "$restarts" | awk -v name="$name" \
+      '$1 == name { print "Docker has restarted " name " " $2 " times in the last " $3 " minutes, because it stopped by itself." }')"
+  fi
+  if [ $((now - FIRST_SEEN)) -ge "$grace" ] && [ $((now - LAST_ALERT)) -ge "$COOLDOWN" ]; then
     LAST_ALERT="$now"
     vps-notify "Container ${reason}: ${name}" \
       "$(docker ps -a --filter "name=^${name}$" --format '{{.Names}}: {{.Status}} (image {{.Image}})' 2>/dev/null)
-Bad for over $(( (now - FIRST_SEEN) / 60 )) min. Logs: docker logs --tail 100 ${name}" \
+${detail} Logs: docker logs --tail 100 ${name}" \
       max rotating_light
   fi
   printf 'FIRST_SEEN=%s\nLAST_ALERT=%s\n' "$FIRST_SEEN" "$LAST_ALERT" > "$state_file"

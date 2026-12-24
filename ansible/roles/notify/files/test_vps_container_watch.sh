@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015  # ok never fails, so A && ok || bad is if-then-else here
-# Tests for vps-container-watch's memory-limit kill report, with a stub
-# docker, a fake /proc and a fake cgroup tree. No Docker or root needed.
+# Tests for vps-container-watch's reports of memory-limit kills and of
+# containers that keep restarting, with a stub docker, a fake /proc and a fake
+# cgroup tree. No Docker or root needed.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,7 +30,7 @@ esac
 EOF
 cat > "$TMP/bin/vps-notify" <<EOF
 #!/bin/sh
-echo "\$1|\$2" >> "$TMP/sent"
+echo "\$1|\$2" | tr '\n' ' ' >> "$TMP/sent"; echo >> "$TMP/sent"
 EOF
 chmod +x "$TMP/bin/docker" "$TMP/bin/vps-notify"
 
@@ -64,6 +65,53 @@ run
 printf 'oom_kill 1\n' > "$events"
 run
 [[ "$(sent)" == "Memory limit kill in db" ]] && ok "a kill in the recreated container is sent" || bad "a kill in the recreated container is sent"
+
+# --- containers that keep restarting ---
+# A docker with one container "app", up at each run; "date" gives the test's time.
+cat > "$TMP/bin/docker" <<EOF
+#!/bin/sh
+case "\$*" in
+  "ps -aq") echo app1 ;;
+  "inspect -f {{.Id}} {{.RestartCount}} {{.Name}} app1") echo "\$(cat "$TMP/id") \$(cat "$TMP/count") /app" ;;
+  "ps -a --filter name=^app$ --format"*) echo "app: Up 2 minutes (image app:1)" ;;
+  *) : ;;
+esac
+EOF
+printf '#!/bin/sh\ncat "%s"\n' "$TMP/now" > "$TMP/bin/date"; chmod +x "$TMP/bin/date"
+fresh() {  # fresh: no state, a server that has been up for a day, and a first run
+  rm -rf "$TMP/state"; echo 1000000 > "$TMP/now"; echo 86400.00 1 > "$TMP/proc/uptime"
+  echo c1 > "$TMP/id"; got=""; at 0 "${1:-0}"; got=""
+}
+at() {  # at MINUTES COUNT [ID]: a run that many minutes later; adds what was sent to $got
+  echo $(( $(cat "$TMP/now") + $1 * 60 )) > "$TMP/now"
+  echo "$2" > "$TMP/count"; [[ -z "${3:-}" ]] || echo "$3" > "$TMP/id"
+  run; got="${got}[$(sent)]"
+}
+is() { [[ "$got" == "$1" ]] && ok "$2" || bad "$2 (sent: $got)"; }
+alert="[Container keeps restarting: app]"
+
+fresh; at 5 1; at 5 2; at 5 3
+is "[][]$alert" "three restarts in 15 minutes are sent, though the app is up at each run"
+grep -q "restarted app 3 times in the last 15 minutes" "$TMP/sent" && ok "the alert counts them" || bad "the alert counts them ($(cat "$TMP/sent"))"
+grep -q "docker logs --tail 100 app" "$TMP/sent" && ok "the alert gives the command for the logs" || bad "the alert gives the command for the logs"
+got=""; at 5 4; at 5 4; at 5 5; at 5 5
+is "[][][][]" "no second alert while it goes on"
+got=""; at 5 5; at 5 5; at 5 5
+is "[][Container recovered: app][]" "a recovery is sent after 15 minutes without a restart"
+fresh; at 6 1; at 6 2; at 6 3
+is "[][]$alert" "a timer that is a minute late misses none"
+fresh; for n in 1 1 2 2 3 3 4; do at 5 "$n"; done
+is "[][][][][][][]" "a restart every ten minutes is not sent"
+fresh 40; at 5 40; at 5 41
+is "[][]" "restarts before the first run do not count"
+fresh; at 5 2; at 5 0; at 5 0; at 5 0
+is "[][][][]" "a person's restart, which sets the count to 0, is not one"
+fresh; at 5 2; at 5 1
+is "[]$alert" "a person's restart does not hide the app's own"
+fresh; at 5 2; at 5 5 c2; at 5 7
+is "[][][]" "a deploy that replaces the container starts a new count"
+fresh; at 5 1; echo 300.00 1 > "$TMP/proc/uptime"; at 6 5; at 5 5
+is "[][][]" "restarts while the server starts do not count"
 
 (( fails == 0 )) || { echo "$fails failure(s)"; exit 1; }
 echo "all container-watch tests passed"
