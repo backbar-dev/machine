@@ -17,6 +17,7 @@
 set -euo pipefail
 grace="$1" seconds="$2"
 shift 2
+exec 3< <(printf '%s\0' "$@")
 # shellcheck disable=SC2016  # the inner shell expands it
 exec timeout -k "$grace" "$seconds" bash -c '
   words=()
@@ -26,4 +27,4 @@ exec timeout -k "$grace" "$seconds" bash -c '
     exit 125
   fi
   exec 3<&-
-  exec "${words[@]}"' with-limit "$#" 3< <(printf '%s\0' "$@")
+  exec "${words[@]}"' with-limit "$#"

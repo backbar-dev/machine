@@ -99,9 +99,10 @@ jobs:
           echo "$files"
           echo "$(wc -l <<<"$files") files"
           # Ubuntu 24.04 has an older version, which warns of other things.
+          image=koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+          python3 -I scripts/ci-pull-image.py "$image"
           # shellcheck disable=SC2086
-          docker run --rm --network none -v "$PWD":/mnt:ro -w /mnt \
-            koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d $files
+          docker run --rm --network none -v "$PWD":/mnt:ro -w /mnt "$image" $files
 
       # Every tracked Python file, found the same way: each file ending .py,
       # and each file whose first line is a python shebang.
@@ -901,6 +902,7 @@ jobs:
       # may make only with these settings.
       - name: Format, vet and test
         run: |
+          python3 -I scripts/ci-pull-image.py golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
           docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
             -v "$PWD":/repo -w /repo/deployd -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
@@ -942,7 +944,7 @@ jobs:
       # A server installs the binary named by deployd/VERSION from the
       # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
       # a published version would fail every host play, so a change to
-      # SHA256SUMS needs a new VERSION.
+      # SHA256SUMS needs a higher VERSION than the base's.
       - name: New bytes come with a new version
         if: github.event_name == 'pull_request'
         env:
@@ -956,11 +958,13 @@ jobs:
           if git diff --quiet FETCH_HEAD -- deployd/SHA256SUMS; then
             echo "SHA256SUMS is unchanged."; exit 0
           fi
-          if git diff --quiet FETCH_HEAD -- deployd/VERSION; then
-            echo "::error::deployd/SHA256SUMS changed but deployd/VERSION did not. Bump the version, so servers download the new bytes under a new release."
+          base="$(git show FETCH_HEAD:deployd/VERSION | tr -d '[:space:]')"
+          here="$(tr -d '[:space:]' < deployd/VERSION)"
+          if [[ "$here" == "$base" || "$(printf '%s\n' "$base" "$here" | sort -V | tail -1)" != "$here" ]]; then
+            echo "::error::deployd/SHA256SUMS changed, so deployd/VERSION ($here) must be higher than the base's ($base). Servers download the new bytes under the new release."
             exit 1
           fi
-          echo "SHA256SUMS and VERSION both changed."
+          echo "SHA256SUMS changed, and VERSION went from $base to $here."
 
   molecule-default:
     name: Molecule Default
@@ -1085,6 +1089,59 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: molecule test -s ssh-socket
 
+  # A new server installs vps-deployd from a release through the host play, and
+  # makes its first deploy with it.
+  molecule-engine:
+    name: Molecule Deploy Engine
+    runs-on: ubuntu-latest
+    env:
+      ANSIBLE_HOME: /tmp/ansible
+      XDG_CACHE_HOME: /tmp/.cache
+      ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
+      ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-engine
+
+      - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core==2.21.7
+          python -m pip install -r requirements.txt
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
+
+      # The scenario serves these files as the release that the play downloads
+      # from.
+      - name: Build the deploy engine
+        if: steps.scope.outputs.run == 'true'
+        run: bash deployd/build.sh
+
+      - name: Run Molecule engine scenario
+        if: steps.scope.outputs.run == 'true'
+        env:
+          # The server repository's scaffold is this commit. A fork's commit is
+          # not in Machine, so its run takes the head of main.
+          ENGINE_SCAFFOLD_COMMIT: ${{ !github.event.pull_request.head.repo.fork && (github.event.pull_request.head.sha || github.sha) || '' }}
+        run: molecule test -s engine
+
   # The first dry run on a server that has never been provisioned. The on-box
   # apply (vps-host-apply) runs site-quick.yml with --check before every real
   # run, and --check creates nothing, so a task that needs a directory, file,
@@ -1144,9 +1201,15 @@ jobs:
         if: always() && steps.scope.outputs.run == 'true'
         run: molecule destroy -s check-fresh
 
-  backup-integration:
-    name: Backup Integration
+  # The backup's tests, in three jobs that run side by side. Backup Integration,
+  # below, passes only when all three did.
+  backup-tests:
+    name: Backup tests (${{ matrix.part }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [scripts, gateway, databases]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1177,22 +1240,29 @@ jobs:
           echo "$RUNNER_TEMP/restic-bin" >> "$GITHUB_PATH"
 
       - name: Restore an older restic's backup with the pinned one
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'scripts'
         run: bash backup/tests/integration/test-restic-update.sh
 
       - name: Run backup integration tests
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'scripts'
         run: |
           sudo python3 ansible/roles/backup/files/test_sqlite_snapshot.py
           sudo python3 ansible/roles/backup/files/test_restore_placement.py
           python3 ansible/roles/backup/files/test_with_limit.py
           sudo python3 ansible/roles/notify/files/test_vps_sqlite_watch.py
           bash backup/tests/integration/run_tests.sh
-          # The gateway's restore guard: never backed up or exported in
-          # full, and restored with -after-restore (restic, a stub compose).
-          bash backup/tests/test-gateway-restore.sh
-          # Each snapshot records the app's version, and retention keeps the
-          # same snapshots with that record as without it.
+
+      # The gateway's restore guard: never backed up or exported in
+      # full, and restored with -after-restore (restic, a stub compose).
+      - name: Run gateway restore tests
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'gateway'
+        run: bash backup/tests/test-gateway-restore.sh
+
+      # Each snapshot records the app's version, and retention keeps the
+      # same snapshots with that record as without it.
+      - name: Run version record tests
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
+        run: |
           docker pull --quiet postgres:17-alpine
           bash backup/tests/test-version-tags.sh
           bash backup/tests/test-version-tags-stub.sh
@@ -1200,14 +1270,30 @@ jobs:
       # The four backup methods against real containers under the hardening
       # the compose file writes (Docker, and the pinned restic installed above).
       - name: Run backup method tests against live containers
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
         run: bash backup/tests/integration/test_databases.sh
+
+  # The required check. The result of a job with a matrix is success only when
+  # every one of its jobs succeeded, so a failed, cancelled or skipped one
+  # fails this check.
+  backup-integration:
+    name: Backup Integration
+    needs: backup-tests
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every backup test passed
+        env:
+          RESULT: ${{ needs.backup-tests.result }}
+        run: |
+          echo "The backup tests ended with: $RESULT"
+          [ "$RESULT" = success ]
 
   # A scheduled run tests main in full with nobody watching, so its failure
   # is sent to ntfy, as the secret scan's is.
   scheduled-failure-alert:
     name: Alert on a failed scheduled run
-    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, molecule-check-fresh, backup-integration]
+    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, molecule-engine, molecule-check-fresh, backup-integration]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:

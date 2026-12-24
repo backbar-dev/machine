@@ -63,10 +63,13 @@ type Config struct {
 	MinFreeInodes  uint64
 	MemoryReserve  int64
 	VerifyExternal bool
-	Link           string
-	ReleasesDir    string
-	ReadyTimeout   time.Duration
-	StopTimeout    time.Duration
+	// AwaitsDNS: this new server still waits for its DNS records or its
+	// first certificates, which vps-dns-arrival checks and reports.
+	AwaitsDNS    bool
+	Link         string
+	ReleasesDir  string
+	ReadyTimeout time.Duration
+	StopTimeout  time.Duration
 	// DrainOverride replaces each service's drain time when set (tests).
 	DrainOverride time.Duration
 	Out           io.Writer
@@ -1443,6 +1446,8 @@ func (e *Engine) doVerify() error {
 	// 3. External HTTPS through the public name.
 	if !e.C.VerifyExternal {
 		record("external", "not configured (DEPLOY_VERIFY_EXTERNAL=0)", true)
+	} else if e.C.AwaitsDNS {
+		record("external", "not tested, because vps-dns-arrival still waits for this server's DNS records or certificates", true)
 	} else {
 		var notes []string
 		ok := true
