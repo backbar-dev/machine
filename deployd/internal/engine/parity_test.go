@@ -659,3 +659,18 @@ func TestParityRewindGuard(t *testing.T) {
 		t.Fatalf("--rollback: exit %d link %s", code, r.h.S.Link)
 	}
 }
+
+// When the hold cannot be written, the alert after a rollback says so, and does
+// not say that automatic deploys skip the commit.
+func TestARollbackWhoseHoldIsNotWritten(t *testing.T) {
+	for title, down := range map[string]bool{"Deploy probes failed: rolled back to aaaaaaa": false, "Deploy probes failed and the rollback did not come up": true} {
+		r := newRig(t)
+		r.h.S.Fail["probes:"+fake.Dir(B)], r.h.S.Fail["hold"] = true, true
+		r.h.S.Fail["up:api@"+fake.Dir(A)] = down
+		r.h.Save()
+		r.run("auto")
+		if b := r.body(title); !strings.Contains(b, "The hold could not be recorded, so auto-deploy may try bbbbbbb again.") || strings.Contains(b, "skip bbbbbbb") {
+			t.Fatalf("%s:\n%s", title, b)
+		}
+	}
+}

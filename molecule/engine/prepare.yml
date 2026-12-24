@@ -1,0 +1,70 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  become: true
+  vars:
+    engine_dist: "{{ playbook_dir }}/../../deployd/dist"
+    engine_version: "{{ lookup('file', playbook_dir ~ '/../../deployd/VERSION') | trim }}"
+  tasks:
+    # The Docker role does not install Docker in a Molecule container. Ubuntu's own
+    # Compose is too old for the way a server repository includes its files.
+    - name: Install Docker and what a provider's server image already carries
+      ansible.builtin.raw: |
+        set -e
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update
+        apt-get install -y python3 openssh-server openssh-client sudo git curl ca-certificates
+        install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL --retry 3 -o /etc/apt/keyrings/docker.asc https://download.docker.com/linux/ubuntu/gpg
+        echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" >/etc/apt/sources.list.d/docker.list
+        apt-get update
+        apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      changed_when: false
+
+    # A new server has its read-only deploy key before the site play.
+    - name: Make the folder of the server's deploy key
+      ansible.builtin.file:
+        path: /etc/vps-scaffold
+        state: directory
+        mode: "0755"
+
+    - name: Make the server's deploy key, and the key that signs its repository's commits
+      ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -f {{ item }}
+      args:
+        creates: "{{ item }}"
+      loop:
+        - /etc/vps-scaffold/deploy-key
+        - /root/signing
+
+    - name: Make the release's folder
+      ansible.builtin.file:
+        path: "/srv/releases/deployd-v{{ engine_version }}"
+        state: directory
+        mode: "0755"
+
+    - name: Put the files that deployd/build.sh made in the release
+      ansible.builtin.copy:
+        src: "{{ engine_dist }}/{{ item }}"
+        dest: "/srv/releases/deployd-v{{ engine_version }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - vps-deployd-linux-amd64
+        - vps-deployd-linux-arm64
+
+    - name: Serve the release
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/engine-release.service
+        mode: "0644"
+        content: |
+          [Service]
+          ExecStart=/usr/bin/python3 -m http.server 8099 --bind 127.0.0.1 --directory /srv/releases
+
+    - name: Start the release's web server, Docker and sshd
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+        daemon_reload: true
+      loop: [engine-release.service, docker.service, ssh.service]
+      vars:
+        lint_escape_systemd_unit: the scenario's own preparation, which never runs as a dry run

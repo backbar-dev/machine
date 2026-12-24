@@ -99,10 +99,12 @@ if command -v docker >/dev/null 2>&1 && [ $((now - last)) -ge "$VOL_EVERY" ]; th
     mp="$(docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>/dev/null)" || continue
     [ -d "$mp" ] || continue
     # du walks the whole volume, so it runs at the lowest CPU and I/O
-    # priority; sizes are in MiB.
-    size="$(nice -n 19 ionice -c3 du -sxm "$mp" 2>/dev/null | cut -f1)"
+    # priority; sizes are in MiB. It measures the current directory, because
+    # Ubuntu 26.04's nice accepts only arguments that are valid UTF-8.
+    size="$(cd "$mp" 2>/dev/null && nice -n 19 ionice -c3 du -sxm . 2>/dev/null | cut -f1)"
     total="$(df -m --output=size "$mp" 2>/dev/null | tail -1 | tr -d ' ')"
-    case "$size$total" in *[!0-9]*|"") continue ;; esac
+    # A volume that could not be measured keeps its last level.
+    case "$size:$total" in :*|*:|*[!0-9:]*) continue ;; esac
     [ "$total" -gt 0 ] || continue
     share=$((size * 100 / total))
 

@@ -153,6 +153,14 @@ probably failed, unless the run ended too early to tell. If the run stopped on
 something passing, such as a download or GitHub's request limit, run the failed
 CI again on the head of `main` first.
 
+**The deploy engine was not published.** The log of the job "Publish vps-deployd"
+gives the reason. If the job was cancelled or lost its connection, run it again. If
+the release `deployd-v<version>` has stayed a draft, check that no other run of the
+Release workflow is publishing it, delete the draft and run the job again. If the
+version was published with other bytes, leave the published release as it is,
+because servers may have installed it: raise `deployd/VERSION` in a pull request,
+and run `bash deployd/build.sh --write` in the same change.
+
 **Nothing has been released for 90 days.** This needs nothing from you. GitHub
 has then deleted the record that shows how the last release was published, and
 the test accepts that answer about a release of that age. A server that has yet
