@@ -1797,14 +1797,14 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	}
 	trouble := ""
 	unhold, again := "", ""
-	if skipped || err != nil {
+	if skipped {
 		unhold = fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", short(r.NewHead))
 		again = fmt.Sprintf("\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.", short(r.NewHead), short(r.NewHead))
 	}
 	if upErr := e.restoreUp(prevHead, w.Releases.Field(prev, "scaffold")); upErr != nil {
 		e.logf("the previous release %s did not come up: %v", short(prevHead), upErr)
 		e.owed = nil
-		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), unhold), "high", "warning")
+		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), unhold+holdNote), "high", "warning")
 		// Exit 1, as the shell's; the record stays current, so the next run
 		// reconciles it before it deploys.
 		return stop(ExitFailed, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
