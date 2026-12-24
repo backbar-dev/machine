@@ -409,7 +409,10 @@ directive and no control character.
 The deploy reads its files again after the check, so no container may write to
 them. A writable mount is refused when it is, or contains, a Compose file, a
 `.env` file, a `.caddy` file or `deploy.sh`. Add `:ro` to the mount, or mount
-a folder of the app that holds none of them.
+a folder of the app that holds none of them. A writable mount is also refused
+when the source of another mount lies inside it or is reached through a link in
+it, so keep the two folders apart. Do not let a container write to a script that
+`deploy.sh` calls.
 
 When a setting is refused, remove it from the app's `docker-compose.yml`. For
 `build`, publish the image and name it in `image`. For `configs` and `secrets`,

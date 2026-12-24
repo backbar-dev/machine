@@ -9,11 +9,12 @@ refuses every later deploy as well, until the app's `docker-compose.yml` is
 corrected. A check that cannot run also stops the deploy.
 
 This applies to a server whose stack gate only warns, too. Such a server now
-also refuses each privilege that it used to warn about, such as `cap_add` or
-`network_mode: host`. A service that runs as root is still a warning there. A
+also refuses each privilege that it used to warn about, such as the capability
+`SYS_ADMIN` or `network_mode: host`. A service that runs as root is still a warning there. A
 path in a Compose file must be written without a variable and stay in the app's
 own folder. The file holds no YAML tag, and no container may write to a file
-that the deploy reads, such as `docker-compose.yml` or `.env`.
+that the deploy reads, such as `docker-compose.yml` or `.env`. A folder that a
+container may write to must not hold the source of another mount.
 
 `docs/08-security-model.md` names the privileges that `deploy_stack_exceptions`
 can excuse. Apply such an exception on the server with the host play before you

@@ -307,6 +307,10 @@ for engine in shell deployd; do
   rm -r apps/notes/{extra.yml,x-*.yml,"${tagged%%/*}"}
   compose_file 'volumes: ["./:/x"]' ''
   refused "a service that may write to its own folder" "notes may write to apps/notes/" "Compose settings"
+  mkdir -p apps/notes/data/sub; touch apps/notes/data/sub/keep
+  compose_file 'volumes: ["./data:/x", "./data/sub:/y:ro"]' ''
+  refused "a mount inside a folder that a service may write to" "notes may write to apps/notes/data, a folder on the way to apps/notes/data/sub" "Compose settings"
+  rm -r apps/notes/data
   cp /tmp/notes.yml apps/notes/docker-compose.yml
 
   # A deploy after a stopped one recreates everything that changed since the

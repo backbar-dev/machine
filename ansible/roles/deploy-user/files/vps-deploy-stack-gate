@@ -86,8 +86,8 @@ if ! command -v python3 >/dev/null 2>&1 || ! command -v docker >/dev/null 2>&1; 
   echo "vps-deploy-stack-gate: python3 or docker is missing, so the gate cannot run" >&2
   exit 2
 fi
-if [[ ! -x "${compose[0]}" ]]; then
-  echo "vps-deploy-stack-gate: ${compose[0]} is missing, so the gate cannot run; run the host play (site-quick.yml)" >&2
+if [[ ! -x "${compose[0]}" ]] || ! grep -q compose-bin "${compose[0]}"; then
+  echo "vps-deploy-stack-gate: ${compose[0]} is missing or older than this gate, so the gate cannot run; run the host play (site-quick.yml)" >&2
   exit 2
 fi
 has_gate=0
@@ -138,6 +138,7 @@ if [[ $rc -eq 1 && "$out" == *"[REFUSE]"* ]]; then
   found+=$'\n\n'"docs/04-server-repo.md, \"The Compose settings a deploy accepts\", says what to do."
 elif [[ $rc -ne 0 ]]; then
   why="the check of the Compose settings could not run (exit $rc)" found="$out"
+  [[ "$out" != *"invalid choice"* ]] || found="$PRIVILEGE_CHECK is older than this gate; run the host play (site-quick.yml)"
 fi
 if [[ $rc -ne 0 ]]; then
   if rollback; then

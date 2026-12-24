@@ -2031,13 +2031,36 @@ def path_refusals(release, inspected=()):
                     return os.path.relpath(r, root)
         return None
 
-    for c in dict(inspected).values():
-        for m in c["Mounts"]:
-            if m["Type"] == "bind" and m["RW"]:
-                found = read_there(os.path.realpath(m["Source"]))
-                if found:
-                    out.append(f"{compose_service(c)} may write to {found}, which the deploy reads; add read_only to the "
-                               "mount, or mount a folder that holds no such file")
+    def steps(path, followed):
+        """Every path on the way to path, with the links and their targets."""
+        at, found = "/", []
+        for part in os.path.normpath(path).strip("/").split("/"):
+            at = os.path.join(at, part)
+            found.append(at)
+            if os.path.islink(at):
+                if at not in followed:
+                    followed.add(at)
+                    found += steps(os.path.join(os.path.dirname(at), os.readlink(at)), followed)
+                at = os.path.realpath(at)
+        return found
+
+    binds = [(compose_service(c), m) for c in dict(inspected).values() for m in c["Mounts"] if m["Type"] == "bind"]
+    ways = [(other, m["Source"], steps(m["Source"], set())) for other, m in binds]
+    for service, m in binds:
+        if not m["RW"]:
+            continue
+        own = os.path.realpath(m["Source"])
+        found = read_there(own)
+        if found:
+            out.append(f"{service} may write to {found}, which the deploy reads; add read_only to the "
+                       "mount, or mount a folder that holds no such file")
+        # The container could put a link in that source's place, and the
+        # mount would follow it at the next start.
+        for other, source, way in ways:
+            if any(step.startswith(own + os.sep) for step in way):
+                out.append(f"{service} may write to {os.path.relpath(own, root)}, a folder on the way to "
+                           f"{os.path.relpath(os.path.realpath(source), root)}, which {other} mounts; add read_only to the "
+                           "mount, or keep the two folders apart")
     return list(dict.fromkeys(out))
 
 
@@ -2100,7 +2123,7 @@ def main():
         help="privilege: judge only the controls that stand between a compose file and root on the host "
         "(privileged, capabilities, devices, root user, unconfined profiles, cap_drop ALL). "
         "settings: refuse every Compose setting that this check does not know, every privilege but the root user, and, "
-        "with --release, a path by which its Compose files leave their own folder and a writable mount of a file that the deploy reads. "
+        "with --release, a path by which its Compose files leave their own folder and a writable mount of a file that the deploy reads or of a folder that holds another mount's source. "
         "The stack gate runs the audit both ways before a deploy.",
     )
     ap.add_argument(

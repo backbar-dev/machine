@@ -68,6 +68,10 @@ class CaddyLimit(unittest.TestCase):
         # A checkout, the older layout, keeps the name that Compose gives it.
         for args in ([], ["--checkout-overrides"]):
             self.assertEqual(name([*launch, *args, str(self.project), *config], self.project), name(config, self.project))
+        main_file = self.project / "docker-compose.yml"
+        main_file.write_text("name: chosen\n" + main_file.read_text())
+        for args in ([], ["--checkout-overrides"]):
+            self.assertEqual(name([*launch, *args, str(self.project), *config], self.project), "chosen")
 
     @staticmethod
     def memory(config):

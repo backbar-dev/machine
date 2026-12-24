@@ -440,7 +440,13 @@ ok "warn mode stops as well when the checker is missing"
 mv /usr/local/lib/vps-scaffold/compose-bin /tmp/bin.hold
 gate; [[ $rc -eq 2 && "$out" == *"run the host play"* ]] || fail "a missing launcher was not named (exit $rc): $out"
 mv /tmp/bin.hold /usr/local/lib/vps-scaffold/compose-bin
-ok "a missing launcher stops the gate, which says what to run"
+for old in vps-compose-project check-compose-hardening.py; do
+  cp -p /usr/local/lib/vps-scaffold/$old /tmp/new.hold
+  if [[ $old == vps-* ]]; then printf '#!/bin/sh\nexit 1\n' >/usr/local/lib/vps-scaffold/$old; else sed -i 's/"settings"/"later"/' /usr/local/lib/vps-scaffold/$old; fi
+  gate; [[ $rc -eq 2 && "$out" == *"older than this gate"*"run the host play"* ]] || fail "an old $old was not named (exit $rc): $out"
+  cp -p /tmp/new.hold /usr/local/lib/vps-scaffold/$old
+done
+ok "a missing or old launcher, or an old checker, stops the gate, which says what to run"
 
 # The Compose settings, still in warn mode: only known ones pass.
 setting_refused() {  # setting_refused SETTING 'extra JSON' ['top-level JSON']
@@ -513,6 +519,10 @@ done
 setting_refused "networks_own_names" '{"networks":{"n":null}}' '{"networks":{"n":{"external":true,"name":"other"}}}'
 echo '{"deploy-web-1@app": ["cap_add_minimal"]}' >/etc/vps-scaffold/stack-exceptions.json
 passes "a capability the inventory excepts, in warn mode" '{"cap_add":["SYS_ADMIN"]}'
+echo '{"deploy-web-1@app": ["no_host_network", "no_sensitive_mounts", "binds_in_release", "no_group_add"]}' >/etc/vps-scaffold/stack-exceptions.json
+setting_refused "web: 5" '{"network_mode":"host"}'
+setting_refused "web: volumes" '{"volumes":[{"type":"bind","source":"/var/run/docker.sock","target":"/s"}]}'
+setting_refused "web: group_add" '{"group_add":["0"]}'
 rm -f /etc/vps-scaffold/stack-exceptions.json
 
 # Each service is judged under its own name, whatever its container is called.
@@ -589,6 +599,32 @@ bound /conf; path_case "a writable mount of a folder without them" passes "$uses
 for name in .env deploy.sh one.caddy docker-compose.override.yml; do
   echo x >"$rel/apps/one/conf/$name"; path_case "a writable mount of a folder with $name" refused "$uses" 'web may write to'; rm "$rel/apps/one/conf/$name"
 done
+# Nor may it write to a folder on the way to the source of another mount.
+two() {  # two WRITABLE OTHER [KIND]: job may write to the first and web mounts the second, read-only
+  python3 - "$hardened" "$rel/apps/one" "$@" >/tmp/two.json <<'PY'
+import json, sys
+svc, base, first, second, *kind = sys.argv[1:]
+def service(source, ro):
+    return json.loads(svc) | {"volumes": [{"type": "bind", "source": base + source, "target": "/x", "read_only": ro}]}
+doc = {"services": {"job": service(first, False), "web": service(second, True)}}
+if kind:
+    which, ro = ("job", False) if kind[0] == "writable" else ("web", True)
+    source = first if which == "job" else second
+    doc["services"][which]["volumes"] = [{"type": "volume", "source": "v", "target": "/x", "read_only": ro}]
+    doc["volumes"] = {"v": {"driver_opts": {"type": "none", "o": "bind", "device": base + source}}}
+print(json.dumps(doc))
+PY
+  mv /tmp/two.json /tmp/stack.json
+}
+mkdir -p "$rel/apps/one"/{store/sub/deep,store2,apart}; ln -s ../apart "$rel/apps/one/store/hop"; ln -s store/hop "$rel/apps/one/start"
+for pair in "/store /store/sub" "/store /store/sub/deep" "/store /store/none" "/store /store/hop" "/store /start"; do
+  two "${pair% *}" "${pair#* }"; path_case "a writable folder and a mount: $pair" refused "services: {}" 'job may write to apps/one/store, a folder on the way to'
+done
+two /store /store/sub writable; path_case "a writable volume that binds a folder on the way" refused "services: {}" 'job may write to apps/one/store'
+two /store /store/sub other; path_case "a volume that binds a folder inside a writable one" refused "services: {}" 'job may write to apps/one/store'
+for pair in "/store /store" "/store /store2" "/store/sub /store" "/apart /store/sub"; do two "${pair% *}" "${pair#* }"; path_case "mounts that stand apart: $pair" passes "services: {}"; done
+ln -s loop/loop "$rel/apps/one/loop"; two /store /loop; path_case "a link that leads to itself" passes "services: {}"
+rm -r "$rel/apps/one"/{store,store2,apart,start,loop}
 python3 - "$hardened" "$rel/apps/one" >/tmp/stack.json <<'PY'
 import json, sys
 svc = json.loads(sys.argv[1]) | {"volumes": [{"type": "volume", "source": "v", "target": "/x"}]}
