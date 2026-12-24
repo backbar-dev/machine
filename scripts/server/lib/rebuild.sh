@@ -123,9 +123,15 @@ case "$action" in
       [[ "$force" == 1 && ( "$phase" == loaded || "$phase" == restored || "$phase" == replacing ) ]] || exit 1
       record_phase replacing
     fi
+    # 93: the data is restored, and a gateway's record of removals has a gap
+    # that a person has to accept (EXIT_RECORD_GAP there, which has sent the
+    # alert). Restoring again would not fill it.
+    result=0
     RESTORE_DEPLOY_DIR="$prepared" RESTORE_NO_CONFIRM=true RESTORE_START_DATABASES=true \
-      /opt/backup/restore.sh "$@" </dev/null
-    record_phase loaded ;;
+      /opt/backup/restore.sh "$@" </dev/null || result=$?
+    [[ "$result" == 0 || "$result" == 93 ]] || exit "$result"
+    record_phase loaded
+    [[ "$result" == 0 ]] || echo "WARNING: the data is restored, and the sign-in gateway's record of removals has a gap. The alert says how to accept the gap. The rebuild carries on." >&2 ;;
   start)
     test -L "$prepared"
     test "$phase" = loaded

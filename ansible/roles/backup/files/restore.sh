@@ -39,6 +39,10 @@
 #                    Restore a gateway without a ledger copy on purpose: the
 #                    gateway then asks its administrators to repeat every
 #                    removal made since the backup.
+#                    On a new server, one of these two options is needed: the
+#                    guard there holds no record that reaches back to the
+#                    backup, so without either the restore is refused before
+#                    anything is stopped.
 #
 # CONFIGURATION
 #   Global config:   $BACKUP_CONFIG_DIR/config.env     (default: /etc/restic/config.env)
@@ -338,6 +342,14 @@ RESTORE_DEPLOY_LOCK="${RESTORE_DEPLOY_LOCK:-/run/vps-deploy.lock}"
 GATEWAY_HEALTH_WAIT="${GATEWAY_HEALTH_WAIT:-180}"
 # The gateway being restored, while it is stopped; read by _gateway_on_exit.
 GATEWAY_STOPPED=""
+# The gateways restored without a record of the removals since the backup.
+GATEWAY_NO_RECORD=""
+# The gateways whose check found a gap in the record and nothing else. A
+# restore that ends with one exits EXIT_RECORD_GAP, which scripts/server/lib/
+# rebuild.sh reads: the data is restored, so a rebuild carries on. No tool run
+# here exits with that code of its own.
+GATEWAY_GAP=""
+EXIT_RECORD_GAP=93
 SIDEFILES_DIR=""
 
 # compose ARGS...: docker compose on the deployed release, as vps-deploy runs
@@ -632,6 +644,91 @@ print(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-
 ' "$1" 2>/dev/null || echo unknown
 }
 
+# backup_lineage DATA-VOLUME SELECTOR...: the lineage of the gateway whose
+# database a snapshot holds, from its restore_guard table. When there is not
+# exactly one, it prints why instead, and returns 1. The database is read as a copy in a
+# directory of root's own, which is deleted at once. backup.sh stages its
+# consistent copies under the original path, so a file belongs to the volume
+# wherever its path goes through DATA-VOLUME/_data.
+backup_lineage() (
+  dvol="$1"; shift
+  umask 077
+  work="$(mktemp -d)" || { echo "the server has no room to read the backup"; exit 1; }
+  trap 'rm -rf -- "$work"' EXIT
+  restic ls --json "$@" > "$work/ls" 2>/dev/null || { echo "the backup cannot be read"; exit 1; }
+  n=0
+  while IFS= read -r path; do
+    n=$((n + 1))
+    restic dump "$@" "$path" > "$work/$n.db" 2>/dev/null || { echo "the backup cannot be read"; exit 1; }
+    # A write-ahead log is in a snapshot taken without the staged copies.
+    restic dump "$@" "$path-wal" > "$work/$n.db-wal" 2>/dev/null || rm -f "$work/$n.db-wal"
+  done < <(python3 -c '
+import json, sys
+for line in sys.stdin:
+    e = json.loads(line)
+    p = e.get("path") or ""
+    if e.get("type") == "file" and "/" + sys.argv[1] + "/_data/" in p and p.endswith(".db") and "\n" not in p:
+        print(p)
+' "$dvol" < "$work/ls" 2>/dev/null)
+  python3 -c '
+import glob, sqlite3, sys
+found, damaged = set(), False
+files = glob.glob(sys.argv[1] + "/*.db")
+for f in files:
+    try:
+        c = sqlite3.connect(f)
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name = ?", ("restore_guard",)).fetchone():
+            found.update(r[0] for r in c.execute("SELECT lineage FROM restore_guard") if r[0])
+    except sqlite3.Error:
+        damaged = True
+if len(found) == 1:
+    print(found.pop())
+    sys.exit()
+if found:
+    print("the backup holds the databases of more than one gateway")
+elif damaged:
+    print("a database in the backup cannot be read")
+elif files:
+    print("the backup is from before the gateway kept a record")
+else:
+    print("the backup holds no gateway database")
+sys.exit(1)
+' "$work" 2>/dev/null
+)
+
+# guard_record_reaches DIRECTORY SNAPSHOT-TIME LINEAGE: the record of removals
+# in DIRECTORY holds LINEAGE, the one of the gateway that the backup was
+# taken of, from no later than the backup (to the minute). On the server the
+# backup came from it does, since a gateway writes to it from its first start.
+# On a new server the record is missing, or holds the new gateway's lineage
+# alone, whenever that began. A line without a time or a lineage counts for
+# nothing. Nothing the gateway could have put in place of the directory or the
+# file is followed or waited for. A SNAPSHOT-TIME of "any" compares the lineage
+# alone: a copy that lacks its first lines is for -check-revocations to report.
+guard_record_reaches() {
+  python3 -c '
+import datetime, json, os, sys
+try:
+    d = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    f = os.open("revocations.jsonl", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+    data = os.fdopen(f, encoding="utf-8", errors="replace").read()
+    taken = float("inf")
+    if sys.argv[2] != "any":
+        taken = datetime.datetime.strptime(sys.argv[2], "%Y-%m-%d %H:%M UTC").replace(tzinfo=datetime.timezone.utc).timestamp()
+except (OSError, ValueError):
+    sys.exit(1)
+times = []
+for line in data.splitlines():
+    try:
+        e = json.loads(line)
+        if e["l"] == sys.argv[3]:
+            times.append(int(e["t"]))
+    except (ValueError, TypeError, KeyError):
+        continue
+sys.exit(0 if times and min(times) < taken + 60 else 1)
+' "$1" "$2" "$3"
+}
+
 # gateway_install_ledger GUARD-VOLUME: after a rebuild, the off-host copy of
 # the record of removals replaces the guard's own. The copy is written inside
 # a throwaway container as uid 65532 with only the guard volume mounted, so
@@ -698,10 +795,15 @@ gateway_mark() {
 # docs/gateway-restores.md), so a person must finish the job; the alert says
 # what failed and how.
 gateway_alert() {
-  local svc="$1" reason="$2" notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
+  local svc="$1" reason="$2" finish="${3:-}" notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
   [[ -x "$notifier" ]] || { warn "[$SERVICE_NAME] No notifier at $notifier, so no alert was sent."; return 0; }
-  "$notifier" "Gateway restore of $svc needs a person" \
-"$reason On the server, as root: cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T $svc -check-revocations. It lists what does not hold; remove each again from the gateway's admin pages, then run the check again until it passes (docs/gateway-restores.md)." \
+  local run="cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T $svc"
+  if [[ "$finish" == gap ]]; then
+    finish="Remove again, from the gateway's admin pages, any access whose removal the record may have lost. Then accept the gap on the server, as root: $run -accept-record-gap (docs/gateway-restores.md)."
+  else
+    finish="On the server, as root: $run -check-revocations. It lists what does not hold; remove each again from the gateway's admin pages, then run the check again until it passes (docs/gateway-restores.md)."
+  fi
+  "$notifier" "Gateway restore of $svc needs a person" "$reason $finish" \
     urgent rotating_light || warn "[$SERVICE_NAME] The alert could not be sent."
 }
 
@@ -709,7 +811,10 @@ gateway_alert() {
 # that every recorded removal holds. The check runs only after the start,
 # because the start is what repeats the removals; before it, the check reports
 # the restore as pending. Non-zero, with an urgent alert, when the gateway is
-# unhealthy or the check fails. The gateway is never stopped for this.
+# unhealthy or the check fails. A gap in the record that nobody has accepted,
+# with every other removal holding (exit 3 from the check), is alerted and
+# noted in GATEWAY_GAP, and is no failure: running the restore again would not
+# fill it. The gateway is never stopped for this.
 gateway_start() {
   local svc="$1" out rc=0 health waited=0
   info "[$SERVICE_NAME] Starting the gateway '$svc'; it signs everyone out and repeats the recorded removals."
@@ -726,20 +831,33 @@ gateway_start() {
     return 1
   fi
   out="$(compose run --rm --no-deps -T "$svc" -check-revocations 2>&1)" || rc=$?
-  printf '%s\n' "$out" | sed 's/^/  /'
+  if [[ " $GATEWAY_NO_RECORD " == *" $svc "* ]]; then
+    # With nothing to compare, the check passes and proves nothing.
+    printf '%s\n' "$out" | sed '/Every recorded removal holds/d; s/^/  /'
+    warn "[$SERVICE_NAME] The gateway '$svc' had no record of removals to compare with the backup, so check its administration pages against what you expect."
+  else
+    printf '%s\n' "$out" | sed 's/^/  /'
+  fi
   if [[ $rc -ne 0 ]] && grep -q 'flag provided but not defined' <<< "$out"; then
     warn "[$SERVICE_NAME] The gateway image cannot run -check-revocations."
     return 0
   fi
   if [[ $rc -ne 0 ]]; then
-    local reason="After the restore, -check-revocations failed (exit $rc): not every recorded removal holds. The gateway '$svc' is serving, with everyone signed out, but a removal made since the backup may have come back."
-    warn "[$SERVICE_NAME] -check-revocations failed (exit $rc): not every recorded removal holds."
+    local finish="" reason="After the restore, -check-revocations failed (exit $rc): not every recorded removal holds. The gateway '$svc' is serving, with everyone signed out, but a removal made since the backup may have come back."
+    if [[ $rc -eq 3 ]]; then
+      finish=gap
+      GATEWAY_GAP+=" $svc"
+      reason="After the restore, the gateway '$svc' is serving, with everyone signed out, and every removal that it can read in its record holds. The record has a gap, so a removal made since the backup may be missing from it."
+      warn "[$SERVICE_NAME] The gateway '$svc' is restored, and its record of removals has a gap. Remove again by hand any access whose removal the record may have lost, then run -accept-record-gap."
+    else
+      warn "[$SERVICE_NAME] -check-revocations failed (exit $rc): not every recorded removal holds."
+    fi
     if grep -qi 'cannot be read' <<< "$out"; then
       reason+=" Some ledger lines cannot be read: if DATA_ENCRYPTION_KEY was rotated after the copy was made, set DATA_ENCRYPTION_KEY_PREVIOUS to the earlier key in the gateway's settings, deploy, and restore again."
       warn "[$SERVICE_NAME] Some ledger lines cannot be read. If DATA_ENCRYPTION_KEY was rotated after the copy was made, set DATA_ENCRYPTION_KEY_PREVIOUS to the earlier key in the gateway's settings, deploy, and restore again."
     fi
-    gateway_alert "$svc" "$reason"
-    return 1
+    gateway_alert "$svc" "$reason" "$finish"
+    [[ $rc -eq 3 ]] || return 1
   fi
 }
 
@@ -807,6 +925,50 @@ sqlite_clients() {
   docker ps --quiet --no-trunc --filter label=com.docker.compose.project=deploy "${filters[@]}"
 }
 
+# check_gateway_records GATEWAYS SELECTOR...: refuse, before anything is
+# stopped, a restore of a gateway (a gateways_for_paths line) that lacks the
+# record of removals it needs, or that was given the record of another gateway.
+# The dry run makes the same check. It fills
+# GATEWAY_NO_RECORD, and a guard volume of "-" is skipped.
+check_gateway_records() {
+  local gws="$1" svc gvol dvol src snap_time lineage why
+  shift
+  [[ -n "$gws" ]] || return 0
+  snap_time="$(restic snapshots "$@" --json 2>/dev/null \
+    | python3 -c '
+import datetime, json, re, sys
+s = json.load(sys.stdin)
+if not s:
+    sys.exit(1)
+# restic gives the time in the zone of the server that made the backup.
+t = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", s[-1]["time"]).replace("Z", "+00:00"))
+print(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+' 2>/dev/null || echo unknown)"
+  while IFS=$'\t' read -r svc gvol dvol; do
+    [[ -n "$svc" && "$gvol" != "-" ]] || continue
+    src="$(ledger_copy "$gvol")" why=""
+    lineage="$(backup_lineage "$dvol" "$@")" || { why="$lineage"; lineage=""; }
+    if [[ -n "$GATEWAY_LEDGER_DIR" && -f "$src" && ! -L "$src" ]]; then
+      if [[ -n "$why" ]] || ! guard_record_reaches "$(dirname "$src")" any "$lineage"; then
+        warn "[$SERVICE_NAME] restore.sh could not match this backup of the gateway '$svc' to the copy for $gvol in --gateway-ledger-dir, because ${why:-the copy belongs to another gateway}. Nothing has been stopped or restored. Pass the copy that belongs to the backup, or take the copy out and add --no-gateway-ledger to restore without one."
+        return 1
+      fi
+      info "[$SERVICE_NAME] Gateway '$svc': the backup was taken at $snap_time, and the ledger copy for $gvol reaches $(ledger_newest "$src")."
+    elif [[ -n "$GATEWAY_LEDGER_DIR" ]] && ! "$NO_GATEWAY_LEDGER"; then
+      warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for $gvol (the guard of '$svc'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
+      return 1
+    elif [[ -n "$why" ]] || ! guard_record_reaches "$VOLUMES_DIR/$gvol/_data/ledger" "$snap_time" "$lineage"; then
+      # scripts/restore.sh asks for the record before a rebuild, and a
+      # drill goes without one, so only a restore run directly is refused.
+      if ! "$NO_GATEWAY_LEDGER" && [[ "${RESTORE_START_DATABASES:-}" != true ]]; then
+        warn "[$SERVICE_NAME] restore.sh could not match this backup to this server's record of removals for the gateway '$svc', because ${why:-the record holds nothing of the gateway in the backup from before the backup was taken}. Nothing has been stopped or restored. Pass the record with --gateway-ledger-dir DIR, or restore without it with --no-gateway-ledger."
+        return 1
+      fi
+      GATEWAY_NO_RECORD+=" $svc"
+    fi
+  done <<< "$gws"
+}
+
 # restore_live_files [SHOW_PATHS [FILE_ID]]: restore the selected files to /, the
 # live paths. Every gateway whose data the paths hold is stopped first (under
 # the deploy lock), its side files moved aside, its ledger copy put back and
@@ -819,7 +981,7 @@ restore_live_files() {
   if [[ -n "${2:-}" ]]; then
     selector=("$2")  # Full ID already resolved within this service's file family.
   fi
-  local gws line svc gvol dvol src failed=0 snap_time
+  local gws line svc gvol dvol src failed=0
   local -a g_svc=() g_guard=() g_data=() excludes=()
   # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
   # changed since the backup must not let a gateway's database past.
@@ -839,21 +1001,8 @@ restore_live_files() {
   done <<< "$gws"
   while IFS= read -r line; do excludes+=("$line"); done < <(guard_excludes)
 
-  if [[ ${#g_svc[@]} -gt 0 ]]; then
-    # The ledger copies are checked before anything is stopped.
-    snap_time="$(restic snapshots "${selector[@]}" --json 2>/dev/null \
-      | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s[-1]["time"][:16].replace("T"," ")+" UTC" if s else "unknown")' 2>/dev/null || echo unknown)"
-    for i in "${!g_svc[@]}"; do
-      [[ -n "$GATEWAY_LEDGER_DIR" && "${g_guard[$i]}" != "-" ]] || continue
-      src="$(ledger_copy "${g_guard[$i]}")"
-      if [[ -f "$src" && ! -L "$src" ]]; then
-        info "[$SERVICE_NAME] Gateway '${g_svc[$i]}': the backup was taken at $snap_time, and the ledger copy for ${g_guard[$i]} reaches $(ledger_newest "$src")."
-      elif ! "$NO_GATEWAY_LEDGER"; then
-        warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for ${g_guard[$i]} (the guard of '${g_svc[$i]}'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
-        return 1
-      fi
-    done
-  fi
+  # The ledger copies are checked before anything is stopped.
+  check_gateway_records "$gws" "${selector[@]}" || return 1
 
   clear_sqlite_stage "$SERVICE_NAME" || return 1
   local clients
@@ -1483,6 +1632,9 @@ restore_service() {
       fi
       snap="${selected#*:}"
       gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")"
+      if [[ -n "${selected%%:*}" ]]; then
+        check_gateway_records "$gws" "${selected%%:*}" || return 1
+      fi
       [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
       preview_file_restore "" "$gws" "${selected%%:*}" || return 1
       while IFS=$'\t' read -r svc gvol _; do
@@ -1571,6 +1723,36 @@ restore_service() {
   pg_restore_done
 }
 
+# check_service_gateways ENV-FILE: check_gateway_records for the files that
+# restore_service would restore for one service. It says nothing when all is
+# well, and leaves every other problem for restore_service to report. It is
+# called in a subshell, which it may leave.
+check_service_gateways() {
+  local id gws selected
+  local -a selector
+  set +eE
+  trap - ERR EXIT
+  RESTIC_REPOSITORY="" RESTIC_PASSWORD="" SERVICE_NAME="" DB_NAME="" BACKUP_PATHS="" BACKUP_DUMPS=""
+  [[ -f "$1" ]] || exit 0
+  # shellcheck source=/dev/null
+  source "$1"
+  export RESTIC_REPOSITORY RESTIC_PASSWORD
+  if "$NO_FILES" || [[ -z "$BACKUP_PATHS" || ( -n "$COMPONENT" && "$COMPONENT" != @files ) ||
+       ( -n "$TARGET_DB_ARG" && "$TARGET_DB_ARG" != "$DB_NAME" ) ]]; then
+    exit 0
+  fi
+  selector=(latest --tag "${SERVICE_NAME}-files")
+  if [[ "$SNAPSHOT" != latest && "$COMPONENT" == @files ]]; then
+    id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>/dev/null)" || exit 0
+    selector=("$id")
+  fi
+  selected="$(file_snapshot "${selector[@]}")" || exit 0
+  [[ -n "$selected" ]] || exit 0
+  gws="$(gateways_for_paths "$BACKUP_PATHS:${selected#*:}")" || exit 1
+  info() { :; }
+  check_gateway_records "$gws" "${selected%%:*}" || exit 1
+}
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -1630,21 +1812,32 @@ main() {
 
   "$DRY_RUN" || take_run_locks
 
+  # Every gateway is checked before the first service is restored, so that a
+  # refusal always finds everything as it was.
+  local refused=0 f
+  for f in "${service_files[@]}"; do
+    (check_service_gateways "$f") || refused=1
+  done
+  [[ $refused -eq 0 ]] || exit 1
+
   if [[ ${#service_files[@]} -eq 1 ]]; then
     # Single service: direct call so the ERR trap and rollback work at this level.
     restore_service "${service_files[0]}"
+    [[ -z "$GATEWAY_GAP" ]] || exit "$EXIT_RECORD_GAP"
   else
     # Multiple services: run each in a subshell. The ERR trap is inherited (-E)
     # so rollback fires correctly inside each subshell. Failures are accumulated.
     local failed_services=()
+    local gap=false
     for env_file in "${service_files[@]}"; do
       # Not "if ! ( ... )": inside a condition Bash ignores errexit, in the
       # subshell too, so a failed step would not stop the service.
       local rc=0
       set +e
-      ( set -e; restore_service "$env_file" )
+      ( set -e; restore_service "$env_file"; [[ -z "$GATEWAY_GAP" ]] || exit "$EXIT_RECORD_GAP" )
       rc=$?
       set -e
+      if [[ $rc -eq $EXIT_RECORD_GAP ]]; then gap=true; rc=0; fi
       [[ $rc -eq 0 ]] || failed_services+=("$(basename "$env_file" .env)")
     done
 
@@ -1657,6 +1850,7 @@ main() {
       warn "================================================================="
       exit 1
     fi
+    if "$gap"; then exit "$EXIT_RECORD_GAP"; fi
   fi
 }
 

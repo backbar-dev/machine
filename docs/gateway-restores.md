@@ -103,7 +103,17 @@ It takes a service's paths from the latest snapshot as well as from
 gateway's database past. It compares each path in its canonical form, with
 `./`, `//`, `..` and links resolved. When a path lies in or above the data
 volume of a compose service that sets `RESTORE_GUARD_DIR` (`/` included),
-`restore.sh` holds the deploy lock and then works through these steps:
+`restore.sh` holds the deploy lock and then works through the steps below.
+
+Before the first service is restored, `restore.sh` checks that the server has
+the record of removals that each gateway needs. It reads the gateway's lineage
+from the database in the backup, and looks for lines of that lineage in the
+guard's ledger, the first of them no later than the backup. When there are
+none, or when the backup holds no lineage or more than one, or cannot be read,
+it restores nothing, gives the reason, and asks for `--gateway-ledger-dir DIR`
+or `--no-gateway-ledger`. A copy given with `--gateway-ledger-dir` must hold
+lines of the same lineage. `restore.sh` refuses a copy that belongs to another
+gateway before it stops anything, and the server's own record is left as it is.
 
 1. It stops the gateway, and moves the database's `-wal`, `-shm` and
    `-journal` files aside, to a root-only directory outside the volume.
@@ -122,6 +132,27 @@ Stopping the gateway would close every app's sign-in, while a removed
 passkey or authenticator that works again can be removed by an
 administrator from the admin pages. The same alert is sent when the
 gateway is not healthy after the restore.
+
+The record itself can have a gap: a line that is missing or cannot be read, or
+a removal that the gateway made and could not write to it. When a gap is the
+only thing that keeps `-check-revocations` from passing, the check exits 3.
+`restore.sh` then sends its alert, finishes, and exits 93, because the data is
+restored and restoring again would not fill the gap. A rebuild with
+`scripts/restore.sh` prints a warning and carries on. First remove again, from
+the admin pages, any access whose removal the record may have lost. Then accept
+the gap on the server, as root:
+
+```bash
+cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T auth -accept-record-gap
+```
+
+The gateway adds a sealed line to its record that names the gap and the time,
+and the check passes from then on. A gap that appears later fails it again. So
+does a restore of a backup from before the gap was accepted, because that
+backup lacks what you removed by hand. A restore without the gateway's record
+leaves a gap to accept as well. If
+the lines cannot be read because `DATA_ENCRYPTION_KEY` was rotated, set the
+earlier key first (see "Rebuilding a host" below) instead of accepting the gap.
 
 A restore of every service reports each service that failed, the gateway
 included, and exits non-zero.

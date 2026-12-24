@@ -144,6 +144,18 @@ class Rebuild(unittest.TestCase):
         self.assertEqual((self.root / "calls").read_text().splitlines(),
                          ["prepare-restore", "restore", "Orchard shift"])
 
+    def test_a_gap_in_the_gateways_record_does_not_hold_the_rebuild(self):
+        self.step("prepare")
+        self.step("deploy")
+        self.tool("opt/backup/restore.sh", "exit 3")
+        self.step("restore", refuse=True)
+        self.assertEqual(self.step("status"), "pending")
+        self.tool("opt/backup/restore.sh", "exit 93")
+        self.step("restore")
+        self.assertEqual(self.step("status"), "loaded")
+        self.step("start")
+        self.assertEqual(self.step("status"), "restored")
+
     def test_force_before_replacement_keeps_the_requested_restore(self):
         src = (SERVER / "restore.sh").read_text()
         trap = src[src.index('PREVIEW_INVENTORY="" LEDGER_STAGE=""'):src.index('trap on_exit EXIT')]
