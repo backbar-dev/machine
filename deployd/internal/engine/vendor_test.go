@@ -723,6 +723,48 @@ func TestAPersonsWordAndAnOldVersionThatDoesNotStart(t *testing.T) {
 	r.alerted("Deploy needs you: an app is not running")
 	r.alerted("The snapshot does not hold the folder /srv.")
 
+	// The release is switched and a deploy hook fails, so the new version was
+	// never started. The alert names the app, which is down.
+	r = broken(t)
+	r.h.S.Fail["hooks"] = true
+	r.h.Save()
+	if code := r.engine().Run(word); code == engine.ExitOK || r.h.S.Link != fake.Dir(B) || r.version() != "1" || r.h.S.Containers["deploy-notes-1"].Image != notesV1 {
+		t.Fatalf("exit %d, link %s, data %s\n%s", code, r.h.S.Link, r.version(), r.out)
+	}
+	r.alerted("Deploy needs you: an app is not running")
+	r.alerted("The previous version of notes")
+	r.alerted("The deploy stopped first, for this reason: an app deploy hook failed")
+
+	// A hook that fails while the app is up sends no such alert.
+	r = broken(t)
+	r.h.S.Fail = map[string]bool{"hooks": true}
+	r.h.Save()
+	if code := r.engine().Run(word); code == engine.ExitOK || len(r.h.S.Notifications) > 0 {
+		t.Fatalf("exit %d, alerts %q\n%s", code, r.h.S.Notifications, r.out)
+	}
+
+	// Killed while it tries the old version again after a switch that failed:
+	// the next run tries it too, and tells a person.
+	r = broken(t)
+	r.h.S.Fail["switch"] = true
+	r.h.Save()
+	e, tries := r.engine(), 0
+	e.W.Data = killedAtResume{e.W.Data, &tries}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("it was not killed\n%s", r.out)
+			}
+		}()
+		e.Run(word)
+	}()
+	if cur, err := r.j.Current(); err != nil || cur == nil || cur.Safe["notes"].Phase != journal.Stopping {
+		t.Fatalf("%+v %v", cur, err)
+	}
+	r.run("auto")
+	r.alerted("Deploy needs you: an app is not running")
+	r.alerted("The previous version of notes")
+
 	// A service that nobody named keeps the update from going on.
 	r = broken(t)
 	r.h.S.Containers["deploy-notes-1"].Binds = nil
@@ -1086,4 +1128,18 @@ func TestAFailedUpdateOfAnAppWithNoRoute(t *testing.T) {
 			}
 		})
 	}
+}
+
+// killedAtResume is a run that is killed when it starts an old version for the
+// second time.
+type killedAtResume struct {
+	engine.Data
+	tries *int
+}
+
+func (k killedAtResume) Resume(container, restart string) error {
+	if *k.tries++; *k.tries == 2 {
+		panic("killed")
+	}
+	return k.Data.Resume(container, restart)
 }

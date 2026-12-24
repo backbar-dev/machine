@@ -1682,10 +1682,13 @@ func (e *Engine) keepFirst(x *journal.Safe) error {
 	}
 	if x.StartOld {
 		var down error
+		why := ""
 		if err := e.startOld(x); err != nil {
 			down = fmt.Errorf("%s could not be started again after its data was copied: %w", svc, err)
+			why = "could not be started again: " + err.Error()
 		} else if _, err := e.waitUp(svc); err != nil {
 			down = fmt.Errorf("%s was started again after its data was copied, and did not come up: %w", svc, err)
+			why = "was started again and did not come up: " + err.Error()
 		}
 		if down != nil {
 			if !e.goWithout(svc, down) {
@@ -1693,11 +1696,36 @@ func (e *Engine) keepFirst(x *journal.Safe) error {
 			}
 			// The new version may be what gets it running again. Until the
 			// switch, a failure still tries the old one.
-			e.passed = append(e.passed, x)
+			e.passed = append(e.passed, passedOver{x, why})
 			return nil
 		}
 	}
 	return e.phase(x, journal.Returned)
+}
+
+// passedOver is a service whose old version did not come up again after the
+// copy, and why. A person wants its update all the same.
+type passedOver struct {
+	x   *journal.Safe
+	why string
+}
+
+// notePassed notes each such service that is not up although the release has
+// been switched, for example because an app's deploy hook failed before the
+// stack came up. The old version is not started here: the release is another.
+func (e *Engine) notePassed() {
+	for _, o := range e.passed {
+		_, err := e.waitUpFor(o.x.Service, 2*e.C.SteadyFor, 0)
+		if err == nil {
+			continue
+		}
+		run, found, rerr := e.W.Data.Running(o.x.Service)
+		if rerr != nil || !found || run.ImageID == o.x.OldImageID {
+			e.leaveDown(o.x, o.why)
+			continue
+		}
+		e.down = append(e.down, downed{o.x, fmt.Sprintf("The new version of %s is not running: %s.", o.x.Service, calm(err.Error()))})
+	}
 }
 
 // leaveOut takes a volume out of the snapshot that a person has given up.

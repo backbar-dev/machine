@@ -142,7 +142,7 @@ type Engine struct {
 	uncopied []string // what this run could not copy
 	// passed are the services whose old version did not start again after the
 	// copy, and whose update a person wants all the same.
-	passed []*journal.Safe
+	passed []passedOver
 	// accepted are the undeclared changes that the trial on a copy made, by
 	// service, where a person has accepted this release's changes.
 	accepted map[string][]appdata.TableChange
@@ -1118,10 +1118,17 @@ func (e *Engine) doActivate() error {
 	// service that has not opened gets its data and old version back. One that
 	// cannot be put back needs a person, whatever else went wrong.
 	e.abandonRelays(bg)
+	var uf *upFailed
+	failedUp := errors.As(err, &uf) // its own alert names what is not running
+	if r.Switched && !failedUp {
+		e.notePassed()
+	}
 	if !r.Switched {
 		// The old version is still the live one, so it is tried once more.
-		for _, x := range e.passed {
-			x.Phase = journal.Stopping
+		for _, o := range e.passed {
+			if err := e.phase(o.x, journal.Stopping); err != nil {
+				e.logf("%s: the journal could not record %s: %v", o.x.Service, journal.Stopping, err)
+			}
 		}
 	}
 	e.returnSafe()
@@ -1134,8 +1141,7 @@ func (e *Engine) doActivate() error {
 			e.forgetAttempt(svc) // it ended by itself
 		}
 	}
-	var uf *upFailed
-	if !errors.As(err, &uf) {
+	if !failedUp {
 		return err
 	}
 	// The health wait failed, so the shell's rollback rule applies.
@@ -1155,8 +1161,8 @@ func (e *Engine) goLive(p *plan.Plan, bg []string) error {
 		return stop(ExitFailed, journal.Failed, "vps-release could not install the backup set of %s: %v. The running release is unchanged.", short(r.NewHead), err)
 	}
 	// From here on nothing may start the old version again.
-	for _, x := range e.passed {
-		if err := e.phase(x, journal.Returned); err != nil {
+	for _, o := range e.passed {
+		if err := e.phase(o.x, journal.Returned); err != nil {
 			return err
 		}
 	}
