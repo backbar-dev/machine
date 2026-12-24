@@ -147,8 +147,9 @@ an alert. If the deploy that would finish the interruption keeps failing
 every tick until it succeeds or a person runs `sudo vps-deployd status` and
 deals with the cause. When the tip is held, that run
 brings the live release up again in its place and leaves the hold as it
-is; a failing candidate in such a run, or in a `--rollback`, holds nothing
-new.
+is, whatever then fails; a failing candidate in a `--rollback` holds nothing
+new. A run that starts the live release's containers again also starts an app that a
+person had stopped, as any deploy does.
 
 Reconcile never moves the link and never touches data. The run that
 follows brings the containers to the release the link points at. When the

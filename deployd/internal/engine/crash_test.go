@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -235,7 +236,7 @@ func TestKilledBetweenSwitchAndItsRecordIsFinishedWhileHeld(t *testing.T) {
 	if code := r.run("auto"); code != engine.ExitFailed {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
-	r.alerted("No automatic deploy tries bbbbbbb again until a new commit reaches the branch. bbbbbbb is the live release, so the next automatic run starts its containers again.")
+	r.alerted("Automatic deploys skip bbbbbbb, which is the live release. If it is still the newest commit on the branch, the next automatic run starts its containers again.")
 	r.neverSays("deploys as usual")
 	delete(r.h.S.Fail, "prepare")
 	r.h.Save()
@@ -261,8 +262,8 @@ func TestKilledBeforeActivationWhileHeld(t *testing.T) {
 	if code := r.run("auto"); code != engine.ExitHeld || r.h.S.Link != fake.Dir(A) {
 		t.Fatalf("exit %d link %s\n%s", code, r.h.S.Link, r.out)
 	}
-	r.alerted("No automatic deploy tries bbbbbbb again until a new commit reaches the branch.")
-	r.neverSays("starts its containers again")
+	r.alerted("without finishing. The next run found that the live release is still aaaaaaa. Automatic deploys skip bbbbbbb.")
+	r.neverSays("newest commit on the branch")
 	r.neverSays("deploys as usual")
 }
 
@@ -282,7 +283,7 @@ func TestKilledBeforeTheSwitchWhileHeld(t *testing.T) {
 	if code := r.run("auto"); code != engine.ExitOK || r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B {
 		t.Fatalf("exit %d link %s hold %s\n%s", code, r.h.S.Link, r.h.S.Hold, r.out)
 	}
-	r.alerted("No automatic deploy tries bbbbbbb again until a new commit reaches the branch. aaaaaaa is the live release, so the next automatic run starts its containers again.")
+	r.alerted("Automatic deploys skip bbbbbbb. If bbbbbbb is still the newest commit on the branch, the next automatic run starts the containers of aaaaaaa, the live release, again.")
 	if _, ok := r.j.ConvergeNeeded(); ok {
 		t.Fatal("the marker is still there")
 	}
@@ -315,6 +316,129 @@ func TestAnInterruptionIsNotClosedWithoutItsMarker(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	r.assertLiveB()
+}
+
+// On a first switch there is no live release to bring up again, so no marker is
+// written, and a held commit waits for a person.
+func TestKilledOnTheFirstSwitchWhileHeld(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Hold, r.h.S.Link, r.h.S.LastDeployed = B, "", ""
+	r.h.Save()
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == string(journal.Activate) {
+			panic("killed")
+		}
+	}
+	func() { defer func() { _ = recover() }(); e.Run(engine.Options{Action: "deploy"}) }()
+	if code := r.run("auto"); code != engine.ExitHeld {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.alerted("Automatic deploys skip bbbbbbb.")
+	r.neverSays("newest commit on the branch")
+	if _, ok := r.j.ConvergeNeeded(); ok {
+		t.Fatal("a marker names a release that is not there")
+	}
+	if code := r.run("deploy"); code != engine.ExitOK || r.h.S.Link != fake.Dir(B) || r.h.S.Hold != "" {
+		t.Fatalf("exit %d link %s hold %s\n%s", code, r.h.S.Link, r.h.S.Hold, r.out)
+	}
+}
+
+// holdANewerCommit puts C, which is B's release under a new commit, on the branch.
+func holdANewerCommit(r *rig) {
+	c := *r.h.S.Releases[fake.Dir(B)]
+	c.Commit = C
+	r.h.AddRelease(&c)
+	r.h.S.Tip = C
+	r.h.S.Ancestors[C] = []string{A, B}
+	r.h.S.Hold = C
+	r.h.Save()
+}
+
+// A run that brings the live release up again in place of a held commit keeps
+// that hold, whatever becomes of the live release.
+func TestBringingTheLiveReleaseUpKeepsTheHold(t *testing.T) {
+	killed := func(r *rig, o engine.Options, at string) {
+		e := r.engine()
+		e.CrashPoint = func(p string) {
+			if p == at {
+				panic("killed")
+			}
+		}
+		func() { defer func() { _ = recover() }(); e.Run(o) }()
+	}
+	// kept runs automatic deploys, none of which may take C.
+	kept := func(t *testing.T, r *rig, want ...int) {
+		t.Helper()
+		for i, code := range want {
+			if got := r.run("auto"); got != code || r.h.S.Hold != C || r.h.S.Link == fake.Dir(C) {
+				t.Fatalf("run %d: exit %d, not %d; link %s hold %s\n%s", i, got, code, r.h.S.Link, r.h.S.Hold, r.out)
+			}
+		}
+		r.neverSays("Automatic deploys skip bbbbbbb until")
+	}
+	// closed is a live release with an app that did not open after its update.
+	closed := func(t *testing.T) *rig {
+		r := notesRig(t, fake.App{Migrate: addColumn})
+		onlyNotesChanges(r)
+		r.h.S.Fail["ready:notes"] = true
+		r.h.Save()
+		if code := r.run("auto"); code != engine.ExitLiveNotRolledBack || r.h.S.Link != fake.Dir(B) {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		r.h.S.Notifications, r.h.S.Bodies = nil, nil
+		r.out.Reset()
+		holdANewerCommit(r)
+		return r
+	}
+	t.Run("a closed app, after an interrupted deploy", func(t *testing.T) {
+		r := closed(t)
+		killed(r, engine.Options{Action: "deploy"}, string(journal.Activate))
+		kept(t, r, engine.ExitLiveNotRolledBack, engine.ExitLiveNotRolledBack)
+		r.alerted("notes did not open after its update")
+		delete(r.h.S.Fail, "ready:notes")
+		r.h.Save()
+		kept(t, r, engine.ExitOK, engine.ExitHeld)
+	})
+	t.Run("a closed app, with files that are out of date", func(t *testing.T) {
+		r := closed(t)
+		for _, c := range []string{B, C} {
+			rel := r.h.S.Releases[fake.Dir(c)]
+			rel.Files = maps.Clone(rel.Files)
+			rel.Files[mountedFile] = "two"
+			api := rel.Services["api"]
+			api.Mounts = []string{mountedFile}
+			rel.Services["api"] = api
+		}
+		for range 2 {
+			r.h.S.Containers["deploy-api-1"].From = fake.Dir(A)
+			r.h.Save()
+			kept(t, r, engine.ExitLiveNotRolledBack)
+		}
+	})
+	// The live release was never finished, so a failure takes the server back to
+	// the one before it.
+	interrupted := func(t *testing.T) *rig {
+		r := newRig(t)
+		killed(r, engine.Options{Action: "deploy"}, "switched")
+		r.h.S.Fail["probes:"+fake.Dir(B)] = true
+		holdANewerCommit(r)
+		return r
+	}
+	t.Run("a rollback", func(t *testing.T) {
+		r := interrupted(t)
+		kept(t, r, engine.ExitRolledBack, engine.ExitHeld)
+		r.alerted("rolled back to aaaaaaa")
+		r.neverSays("unhold")
+	})
+	t.Run("a rollback that was interrupted", func(t *testing.T) {
+		r := interrupted(t)
+		killed(r, engine.Options{Action: "auto"}, "rollback-switched")
+		kept(t, r, engine.ExitOK, engine.ExitHeld)
+		if r.h.S.Link != fake.Dir(A) {
+			t.Fatalf("link %s", r.h.S.Link)
+		}
+	})
 }
 
 func TestCrashWithAnAppHeldBack(t *testing.T) {

@@ -164,8 +164,9 @@ func (e *Engine) Reconcile() int {
 	}
 	// The bookkeeping that follows a switch is idempotent: replay it. An
 	// automatic rollback that switched back holds the commit it left; a
-	// --rollback holds the one it rolled back from.
-	if rolledBack(rec) && shaRe.MatchString(rec.NewHead) {
+	// --rollback holds the one it rolled back from. A run that was bringing the
+	// live release up again keeps the hold it found (holdNew).
+	if rolledBack(rec) && !rec.Converge && shaRe.MatchString(rec.NewHead) {
 		if err := e.W.Releases.Hold(rec.NewHead); err == nil {
 			found = append(found, fmt.Sprintf("the hold on %s was recorded", short(rec.NewHead)))
 		}
@@ -189,7 +190,8 @@ func (e *Engine) Reconcile() int {
 	// two releases. The marker outlives this run, so a run that fails before
 	// it brings the stack up cannot make the interruption forgotten. It is
 	// written first: once the record is closed, nothing else remembers this.
-	bringUp := at.Index() >= journal.Activate.Index() || rec.Switched || rolledBack(rec)
+	// Without a live release there is nothing to bring up.
+	bringUp := live != "" && (at.Index() >= journal.Activate.Index() || rec.Switched || rolledBack(rec))
 	if bringUp {
 		if err := e.J.MarkConverge(rec.ID); err != nil {
 			e.logf("cannot record that the stack must be brought up again: %v", err)
@@ -204,9 +206,11 @@ func (e *Engine) Reconcile() int {
 	e.logf("reconciled %s: %s. The deploy that follows brings the containers to the release %s points at.", rec.ID, summary, e.C.Link)
 	next := "It then deploys as usual."
 	if held, _ := e.W.Releases.Held(); held != "" {
-		next = fmt.Sprintf("No automatic deploy tries %s again until a new commit reaches the branch.", short(held))
-		if bringUp {
-			next += fmt.Sprintf(" %s is the live release, so the next automatic run starts its containers again.", liveName(live))
+		next = fmt.Sprintf("Automatic deploys skip %s.", short(held))
+		if bringUp && liveName(live) == short(held) {
+			next = fmt.Sprintf("Automatic deploys skip %s, which is the live release. If it is still the newest commit on the branch, the next automatic run starts its containers again.", short(held))
+		} else if bringUp {
+			next += fmt.Sprintf(" If %s is still the newest commit on the branch, the next automatic run starts the containers of %s, the live release, again.", short(held), liveName(live))
 		}
 	}
 	e.W.Host.Notify("Deploy interrupted and reconciled",
