@@ -852,7 +852,7 @@ def write_whole(path, text, mode=0o644):
     existing file keeps its mode."""
     path = os.path.realpath(path)
     tmp = f"{path}.new-server.tmp"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8") as f:
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
@@ -883,6 +883,7 @@ class State:
         except (OSError, ValueError):
             self.data = {}
         self.saved = self.data  # what the file holds; a dry run works on a copy
+        self.read_only = False  # true for a dry run beside another run
 
     # What is true of one server only. A run for another domain or another
     # address starts without it, so no step is skipped on the new server.
@@ -963,10 +964,18 @@ class State:
             os.close(fd)
             return False
         LOCKS[path] = fd
+        # Git's background programs outlive the command that starts them, and
+        # would keep the lock. The setting reaches git in every script as well.
+        n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+        for i, key in enumerate(("core.fsmonitor", "gc.autoDetach", "maintenance.autoDetach"), n):
+            os.environ[f"GIT_CONFIG_KEY_{i}"], os.environ[f"GIT_CONFIG_VALUE_{i}"] = key, "false"
+        os.environ["GIT_CONFIG_COUNT"] = str(n + 3)
         return True
 
     def set(self, **kw):
         self.data.update(kw)
+        if self.read_only:
+            return
         self.saved.update(kw)
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         tmp = self.path + ".tmp"
@@ -1315,6 +1324,7 @@ class Run:
         if not self.locked and not self.dry:
             raise Stop("another-run")
         self.state = State()  # as the run that held the lock before left it
+        self.state.read_only = not self.locked
         url = git_out("config", "--get", "remote.origin.url")
         self.slug = github_slug(url)
         if not self.slug:
@@ -1352,7 +1362,7 @@ class Run:
         """Around every step that changes one of NS_FILES. The mark is on disk
         before the first change, and the hashes replace it after the last, so
         a run that is killed anywhere leaves files that the next one knows."""
-        if self.state is None or not self.repo_checked:
+        if self.state is None or not self.repo_checked or not self.locked:
             yield
             return
         self.state.set(writing=True)
@@ -3316,7 +3326,7 @@ def install_compose():
     try:
         tool["install_compose"](os.path.expanduser("~/.local/bin"))
     except (tool["Refused"], OSError) as e:
-        raise Stop("install-failed", formulas="docker-compose", why=str(e))
+        raise Stop("install-failed", installer="new-server", formulas="docker-compose", why=str(e))
 
 
 def importable(python, module):
@@ -3350,16 +3360,16 @@ def setup_mac(out):
         out.step("laptop", "start", S("setup.installing", formulas=", ".join(missing)))
         p = run_cmd(["brew", "install", *missing], capture=not stream)
         if p.returncode != 0:
-            raise Stop("install-failed", formulas=", ".join(missing), why=last_line(p) if not stream else "see above")
+            raise Stop("install-failed", installer="Homebrew", formulas=", ".join(missing), why=last_line(p) if not stream else "see above")
     for formula in old:
         need = next(t[2] for t in LAPTOP_TOOLS if t[1] == formula)
         out.step("laptop", "start", S("setup.upgrading", formula=formula, need=need))
         p = run_cmd(["brew", "upgrade", formula], capture=not stream)
         if p.returncode != 0:
-            raise Stop("install-failed", formulas=formula, why=last_line(p) if not stream else "see above")
+            raise Stop("install-failed", installer="Homebrew", formulas=formula, why=last_line(p) if not stream else "see above")
     still = sorted({t[0] for t in LAPTOP_TOOLS if tool_problem(t)})
     if still:
-        raise Stop("install-failed", formulas=", ".join(still), why="still missing or too old after the install")
+        raise Stop("install-failed", installer="Homebrew", formulas=", ".join(still), why="still missing or too old after the install")
     brewed = prefix and os.path.realpath(sys.executable).startswith(os.path.realpath(prefix) + os.sep)
     for module, package in (("yaml", "pyyaml"), ("boto3", "boto3")):
         if importable(sys.executable, module):
@@ -3374,7 +3384,7 @@ def setup_mac(out):
             argv += ["--break-system-packages"] if brewed else []
         p = run_cmd(argv, capture=not stream)
         if p.returncode != 0 or not importable(sys.executable, module):
-            raise Stop("install-failed", formulas=package, why=last_line(p) if not stream else "see above")
+            raise Stop("install-failed", installer="Homebrew", formulas=package, why=last_line(p) if not stream else "see above")
     if run_cmd(["gh", "auth", "status"]).returncode != 0:
         out.step("laptop", "warn", S("setup.gh_signed_out"))
     out.step("laptop", "done", S("setup.done"))

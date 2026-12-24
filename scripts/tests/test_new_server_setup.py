@@ -613,7 +613,13 @@ class NewServerSetup(unittest.TestCase):
             dry = run_for(self.ns, self.dir / "state")
             dry.dry = True
             self.assertEqual(self.events(dry.repo)[-1]["state"], "done")
-            self.assertTrue(self.ns.State().get("writing"))
+            # What the first run records after the dry run began stays.
+            path = self.ns.State().path
+            Path(path).write_text(json.dumps({**json.loads(Path(path).read_text()), "server_id": 7}))
+            with dry.writes():
+                dry.state.set(bootstrapped=False)
+            self.assertEqual({k: self.ns.State().get(k) for k in ("writing", "server_id", "bootstrapped")},
+                             {"writing": True, "server_id": 7, "bootstrapped": None})
             os.kill(first, signal.SIGKILL)
             os.waitpid(first, 0)
             refused()
@@ -628,6 +634,14 @@ class NewServerSetup(unittest.TestCase):
         self.assertFalse(self.ns.State().get("writing"))
         held = self.ns.run_cmd(["python3", "-c", "import os, sys; os.fstat(int(sys.argv[1]))", str(next(iter(self.ns.LOCKS.values())))])
         self.assertEqual(held.returncode, 0, held.stderr)  # a program that new-server starts holds it too
+        for key in ("core.fsmonitor", "maintenance.autoDetach"):  # git leaves nothing behind that holds it
+            self.assertEqual(self.ns.git_out("config", key), "false")
+
+    def test_a_file_with_other_bytes_is_written_back_as_it_was(self):
+        f = self.dir / "alias.conf"
+        f.write_bytes(b"# caf\xe9\n")
+        self.ns.write_whole(str(f), f.read_text(encoding="utf-8", errors="surrogateescape") + "Host x\n")
+        self.assertEqual(f.read_bytes(), b"# caf\xe9\nHost x\n")
 
     # --- a run that is ended hard ---------------------------------------------
     def test_a_run_killed_at_any_write_knows_its_own_files(self):

@@ -472,7 +472,7 @@ stops:
     message: "Homebrew is installed in {prefix}, but brew is not on your PATH."  # approved by the owner, 24 December 2026
     action: "Add Homebrew to your PATH with the command below. Then start a new shell and run scripts/new-server setup-laptop. {command}"  # approved by the owner, 24 December 2026
   install-failed:
-    message: "Homebrew could not install {formulas}: {why}"  # approved by the owner, 15 December 2026
+    message: "{installer} could not install {formulas}: {why}"  # with Homebrew, approved by the owner, 15 December 2026; with new-server on Linux, awaiting the owner's approval
     action: "Check that this computer is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."  # approved by the owner, 24 December 2026
   another-run:
     message: "Another run of new-server is still working in this clone."  # awaiting the owner's approval

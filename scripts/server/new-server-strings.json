@@ -682,7 +682,7 @@
   },
   "install-failed": {
    "action": "Check that this computer is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address.",
-   "message": "Homebrew could not install {formulas}: {why}"
+   "message": "{installer} could not install {formulas}: {why}"
   },
   "internal-error": {
    "action": "This is a bug in new-server. If this message has appeared before, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address. Otherwise, run new-server again with this command. The steps already done are not repeated: {rerun}",

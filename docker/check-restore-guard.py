@@ -55,6 +55,7 @@ import json
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -181,6 +182,7 @@ def mentions(root, app, files):
 
 
 COMPOSE_TOOL = runpy.run_path(str(Path(__file__).resolve().with_name("compose_tool.py")))
+SERVER = Path("/etc/vps-scaffold")  # only a provisioned server has it
 
 
 def compose_json(root, app, files, compose):
@@ -383,6 +385,9 @@ def main(argv):
     root = Path(argv[0] if argv else ".").resolve()
     problems = []
     compose, found = COMPOSE_TOOL["find"]()
+    # A server uses the Compose of its own Docker packages, whatever its version.
+    if not compose and SERVER.is_dir() and shutil.which("docker"):
+        compose = ["docker", "compose"]
     resolved = []  # (app, resolved configuration), for the writer check
     for app, files in sorted(include_entries(root).items()):
         files = [f for f in files if (root / f).is_file()]
