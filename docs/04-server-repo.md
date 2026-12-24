@@ -401,7 +401,8 @@ to the file. The files that `include`, `extends`, `env_file` and `label_file`
 name must be in the app's own folder, `apps/<app>/`, and so must the
 `env_file` and `project_directory` of an `include`. The source of a volume and
 its `driver_opts` hold no variable either. The root `docker-compose.yml` may
-include any file of the release. The inventory cannot except a path.
+include any file of the release. No part of a path may be a symbolic link, so name
+the file or folder itself. The inventory cannot except a path.
 
 A Compose file holds no YAML tag such as `!!binary` or `!override`, no YAML
 directive and no control character.
@@ -410,8 +411,7 @@ The deploy reads its files again after the check, so no container may write to
 them. A writable mount is refused when it is, or contains, a Compose file, a
 `.env` file, a `.caddy` file or `deploy.sh`. Add `:ro` to the mount, or mount
 a folder of the app that holds none of them. A writable mount is also refused
-when the source of another mount lies inside it or is reached through a link in
-it, so keep the two folders apart. Do not let a container write to a script that
+when it holds the source of another mount, so keep the two folders apart. Do not let a container write to a script that
 `deploy.sh` calls.
 
 When a setting is refused, remove it from the app's `docker-compose.yml`. For

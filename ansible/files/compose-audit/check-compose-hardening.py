@@ -1945,18 +1945,29 @@ READ_BY_NAME = re.compile(r"(docker-)?compose[^/]*\.ya?ml|\.env|deploy\.sh|[^/]*
 
 def path_refusals(release, inspected=()):
     """The paths by which the release's Compose files name other files. Each
-    is written out and stays in the folder of the app that names it, or in the
-    release for the files that belong to no app; so the files that are judged
-    are the release's own. No container of inspected may write to them, because
-    Compose reads them again after this check."""
-    root, out, seen = os.path.realpath(release), [], set()
-    reads = {os.path.join(root, ".env")}
+    is written out, passes no link and stays in the folder of the app that names
+    it, or in the release for the files that belong to no app; so the files that
+    are judged are the release's own. No container of inspected may write to
+    them, or put a link in the place of a mount's source, because Compose reads
+    the files, and Docker the sources, again after this check."""
+    root, out, seen, reads = os.path.realpath(release), [], set(), set()
+
+    def link(path):
+        """Whether a part of path below the release is a link, which is then
+        refused. The path is read as it is written, before .. is reduced."""
+        at = "/"
+        for part in path.split("/"):
+            at = os.path.dirname(at) if part == ".." else os.path.join(at, part) if part not in ("", ".") else at
+            if at.startswith(root + os.sep) and os.path.islink(at):
+                out.append(f"'{os.path.relpath(at, root)}' is a link. Name the file or folder itself.")
+                return True
+        return False
 
     def visit(path, workdir):
         if (path, workdir) in seen:
             return
         seen.add((path, workdir))
-        reads.add(os.path.realpath(path))
+        reads.add(path)
         rel = os.path.relpath(path, root)
         if not os.path.isfile(path):
             out.append(f"{rel}: a Compose file names it, and it is not there")
@@ -1975,8 +1986,10 @@ def path_refusals(release, inspected=()):
             value = str(value)
             full = os.path.normpath(os.path.join(workdir, value))
             if "$" not in value and not os.path.isabs(value) and not value.startswith("~") \
-                    and all((p + os.sep).startswith(own + os.sep) for p in (full, os.path.realpath(os.path.join(workdir, value)))):
-                reads.add(os.path.realpath(full))
+                    and (full + os.sep).startswith(own + os.sep):
+                if link(os.path.join(workdir, value)):
+                    return None
+                reads.add(full)
                 return full
             where = "the release" if folder == "." else folder
             out.append(f"{rel}: the {what} path {value[:120]}, which must be written out and stay in {where}")
@@ -2005,62 +2018,49 @@ def path_refusals(release, inspected=()):
                 for key in ("env_file", "label_file"):
                     for p in _list(service.get(key)):
                         judged(key, p.get("path") if isinstance(p, dict) else p)
-                out.extend(f"{rel}: a volume whose source is a variable; write the source out"
-                           for m in _list(service.get("volumes")) if "$" in _volume_source(m))
+                for m in _list(service.get("volumes")):
+                    source = _volume_source(m)
+                    if "$" in source:
+                        out.append(f"{rel}: a volume whose source is a variable; write the source out")
+                    elif source.startswith((".", "/")) or _dict(m).get("type") == "bind":
+                        link(os.path.join(workdir, source))
             for name, volume in _dict(doc.get("volumes")).items():
                 if "$" in json.dumps(_dict(volume).get("driver_opts") or ""):
                     out.append(f"{rel}: volumes.{name}.driver_opts holds a variable; write the value out")
+                elif device_bind_source(_dict(volume)):
+                    link(os.path.join(workdir, device_bind_source(volume)))
 
     main_file = next((f for f in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
                       if os.path.isfile(os.path.join(root, f))), None)
     if main_file is None:
         return ["the release has no Compose file"]
+    for name in (".env", main_file):
+        link(os.path.join(root, name))
     visit(os.path.join(root, main_file), root)
 
-    def read_there(path):
-        """What the deploy reads at path or below it, or by a link there."""
-        entries = [path]
-        for folder, folders, files in os.walk(path):
-            entries += [os.path.join(folder, n) for n in folders + files]
-        for entry in entries:
-            if READ_BY_NAME.fullmatch(os.path.basename(entry)):
-                return os.path.relpath(entry, root)
-            real = os.path.realpath(entry) + os.sep
-            for r in sorted(reads):
-                if (r + os.sep).startswith(real):
-                    return os.path.relpath(r, root)
-        return None
-
-    def steps(path, followed):
-        """Every path on the way to path, with the links and their targets."""
-        at, found = "/", []
-        for part in os.path.normpath(path).strip("/").split("/"):
-            at = os.path.join(at, part)
-            found.append(at)
-            if os.path.islink(at):
-                if at not in followed:
-                    followed.add(at)
-                    found += steps(os.path.join(os.path.dirname(at), os.readlink(at)), followed)
-                at = os.path.realpath(at)
-        return found
-
-    binds = [(compose_service(c), m) for c in dict(inspected).values() for m in c["Mounts"] if m["Type"] == "bind"]
-    ways = [(other, m["Source"], steps(m["Source"], set())) for other, m in binds]
-    for service, m in binds:
-        if not m["RW"]:
+    binds = []
+    for c in dict(inspected).values():
+        for m in c["Mounts"]:
+            if m["Type"] == "bind":
+                inside = os.path.relpath(m["Source"], os.path.abspath(release))
+                source = m["Source"] if inside.startswith("..") else os.path.normpath(os.path.join(root, inside))
+                link(source)
+                binds.append((compose_service(c), source, m["RW"]))
+    for service, own, writable in binds:
+        if not writable:
             continue
-        own = os.path.realpath(m["Source"])
-        found = read_there(own)
-        if found:
-            out.append(f"{service} may write to {found}, which the deploy reads; add read_only to the "
+        named = [os.path.join(d, n) for d, folders, files in os.walk(own) for n in folders + files]
+        read = [p for p in [own, *named, *sorted(reads)] if (p + os.sep).startswith(own + os.sep)
+                and (p in reads or READ_BY_NAME.fullmatch(os.path.basename(p)))]
+        if read:
+            out.append(f"{service} may write to {os.path.relpath(read[0], root)}, which the deploy reads; add read_only to the "
                        "mount, or mount a folder that holds no such file")
         # The container could put a link in that source's place, and the
         # mount would follow it at the next start.
-        for other, source, way in ways:
-            if any(step.startswith(own + os.sep) for step in way):
-                out.append(f"{service} may write to {os.path.relpath(own, root)}, a folder on the way to "
-                           f"{os.path.relpath(os.path.realpath(source), root)}, which {other} mounts; add read_only to the "
-                           "mount, or keep the two folders apart")
+        for other, source, _ in binds:
+            if source.startswith(own + os.sep):
+                out.append(f"{service} may write to {os.path.relpath(own, root)}, which holds {os.path.relpath(source, root)}, "
+                           f"and {other} mounts that; add read_only to the mount, or keep the two folders apart")
     return list(dict.fromkeys(out))
 
 

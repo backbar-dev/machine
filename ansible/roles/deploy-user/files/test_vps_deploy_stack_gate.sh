@@ -546,7 +546,7 @@ printf 'include:\n  - apps/one/docker-compose.yml\n  - path: apps/two/docker-com
 path_case() {  # path_case NAME WANT(refused|passes) TEXT [WORDS], for apps/one's Compose file
   printf '%b\n' "$3" >"$rel/apps/one/docker-compose.yml"; gate
   if [[ "$2" == passes ]]; then [[ $rc -eq 0 ]] || fail "$1 was refused (exit $rc): $out"
-  else [[ $rc -eq 1 && "${out%%$'\n'*}" == "Compose settings"$'\t'* ]] && grep -qF "the stack: ${4:-apps/one/}" <<<"$out" || fail "$1 was not refused (exit $rc): $out"; fi
+  else [[ $rc -eq 1 && "${out%%$'\n'*}" == "Compose settings"$'\t'* ]] && grep -qF "the stack: ${4:-apps/one/}" <<<"${out//\'apps/apps}" || fail "$1 was not refused (exit $rc): $out"; fi
   ok "$1: $2"
 }
 path_case "files of the app's own folder" passes 'include:\n  - extra.yml\n  - { path: [./sub/more.yml, extra.yml], project_directory: ., env_file: .env }\nservices:\n  a:\n    extends: { file: extra.yml, service: b }\n    env_file: [.env, { path: sub/.env, required: false }]\n    labels: { on: 2024-13-45 }\n    environment: { A: "${B:-c}" }\n    volumes: ["data:/d", "./sub:/s:ro", "/v"]'
@@ -588,12 +588,11 @@ bound() {  # bound SOURCE [MORE]: the resolved service mounts apps/one/SOURCE
 }
 mkdir -p "$rel/apps/one"/{data,conf}; echo a >"$rel/apps/one/data/sites.yaml"; echo 'services: {}' >"$rel/apps/one/data/more.yml"; echo b >"$rel/apps/one/conf/b.txt"
 uses='include: [ data/more.yml ]\nservices: { a: { env_file: [ settings.txt ] } }'
-echo A=1 >"$rel/apps/one/settings.txt"; ln -s ../data "$rel/apps/one/conf/to-data"
-for source in "" /docker-compose.yml /data /data/more.yml /settings.txt /conf; do
+echo A=1 >"$rel/apps/one/settings.txt"
+for source in "" /docker-compose.yml /data /data/more.yml /settings.txt; do
   bound "$source"; path_case "a writable mount of apps/one$source" refused "$uses" 'web may write to'
   bound "$source" ',"read_only":true'; path_case "a read-only mount of apps/one$source" passes "$uses"
 done
-rm "$rel/apps/one/conf/to-data"
 bound /data/sites.yaml; path_case "a writable mount of one file beside them" passes "$uses"
 bound /conf; path_case "a writable mount of a folder without them" passes "$uses"
 for name in .env deploy.sh one.caddy docker-compose.override.yml; do
@@ -617,13 +616,42 @@ PY
   mv /tmp/two.json /tmp/stack.json
 }
 mkdir -p "$rel/apps/one"/{store/sub/deep,store2,apart}; ln -s ../apart "$rel/apps/one/store/hop"; ln -s store/hop "$rel/apps/one/start"
-for pair in "/store /store/sub" "/store /store/sub/deep" "/store /store/none" "/store /store/hop" "/store /start"; do
-  two "${pair% *}" "${pair#* }"; path_case "a writable folder and a mount: $pair" refused "services: {}" 'job may write to apps/one/store, a folder on the way to'
+for pair in "/store /store/sub" "/store /store/sub/deep" "/store /store/none"; do
+  two "${pair% *}" "${pair#* }"; path_case "a writable folder and a mount: $pair" refused "services: {}" 'job may write to apps/one/store, which holds'
 done
 two /store /store/sub writable; path_case "a writable volume that binds a folder on the way" refused "services: {}" 'job may write to apps/one/store'
 two /store /store/sub other; path_case "a volume that binds a folder inside a writable one" refused "services: {}" 'job may write to apps/one/store'
 for pair in "/store /store" "/store /store2" "/store/sub /store" "/apart /store/sub"; do two "${pair% *}" "${pair#* }"; path_case "mounts that stand apart: $pair" passes "services: {}"; done
-ln -s loop/loop "$rel/apps/one/loop"; two /store /loop; path_case "a link that leads to itself" passes "services: {}"
+# No part of a path may be a link, as the path is written.
+ln -s loop/loop "$rel/apps/one/loop"; ln -s store/sub/.. "$rel/apps/one/back"; ln -s . "$rel/apps/one/here"
+for source in /store/hop /start /back /loop /here/store2; do
+  two /store2 "$source"; path_case "a mount through a link: $source" refused "services: {}" "apps/one/"
+  grep -q 'is a link' <<<"$out" || fail "the refusal of $source names no link: $out"
+done
+two /store2 /start other; path_case "a volume that binds a link" refused "services: {}" "apps/one/start' is a link. Name the file or folder itself."
+stack '{}'
+echo 'services: {}' >"$rel/apps/one/part.txt"; echo A=1 >"$rel/apps/one/part.env"
+ln -s store/sub/../../part.txt "$rel/apps/one/begin.txt"; ln -s part.env "$rel/apps/one/begin.env"; ln -s ../part.env "$rel/apps/one/sub/.env"
+for text in 'include: [ begin.txt ]' 'include: [ here/part.txt ]' 'include: [ start/../part.txt ]' 'include: [ { path: part.txt, env_file: begin.env } ]' \
+    'include: [ { path: part.txt, project_directory: here } ]' 'services: { a: { extends: { file: begin.txt, service: b } } }' \
+    'services: { a: { env_file: begin.env } }' 'services: { a: { label_file: here/part.env } }' 'services: { a: { volumes: [ "./start/../store2:/x:ro" ] } }' \
+    'services: { a: { volumes: [ { type: bind, source: start/../store2, target: /x } ] } }' 'volumes: { v: { driver_opts: { type: none, o: bind, device: ./start/../store2 } } }' \
+    'include: [ { path: [ part.txt ], project_directory: sub } ]'; do
+  path_case "a link in $text" refused "$text" "apps/one/"
+  grep -q 'is a link' <<<"$out" || fail "the refusal of $text names no link: $out"
+done
+path_case "a named volume with the name of a link" passes 'services: { a: { volumes: [ "start:/x" ] } }'
+ln -s part.env "$rel/apps/one/.env"; path_case "an app's .env that is a link" refused "services: {}" "apps/one/.env' is a link"; rm "$rel/apps/one/.env"
+for file in .env docker-compose.yml apps/one/docker-compose.yml; do
+  [[ -e "$rel/$file" ]] || echo A=1 >"$rel/$file"
+  path_case "nothing" passes "services: {}" >/dev/null
+  mv "$rel/$file" "$rel/$file.txt"; ln -s "${file##*/}.txt" "$rel/$file"; gate
+  [[ $rc -eq 1 ]] && grep -qF "the stack: '$file' is a link. Name the file or folder itself." <<<"$out" || fail "$file was read through a link (exit $rc): $out"
+  rm "$rel/$file"; mv "$rel/$file.txt" "$rel/$file"
+done
+rm "$rel/.env"
+ok "a Compose file and a .env file that are links are refused"
+rm -r "$rel/apps/one"/{part.txt,part.env,begin.txt,begin.env,back,here,sub/.env}
 rm -r "$rel/apps/one"/{store,store2,apart,start,loop}
 python3 - "$hardened" "$rel/apps/one" >/tmp/stack.json <<'PY'
 import json, sys

@@ -309,19 +309,35 @@ for engine in shell deployd; do
   refused "a service that may write to its own folder" "notes may write to apps/notes/" "Compose settings"
   mkdir -p apps/notes/data/sub; touch apps/notes/data/sub/keep
   compose_file 'volumes: ["./data:/x", "./data/sub:/y:ro"]' ''
-  refused "a mount inside a folder that a service may write to" "notes may write to apps/notes/data, a folder on the way to apps/notes/data/sub" "Compose settings"
+  refused "a mount inside a folder that a service may write to" "notes may write to apps/notes/data, which holds apps/notes/data/sub" "Compose settings"
+  # No part of a path may be a link, wherever the link points.
+  ln -s data/sub/.. apps/notes/start; compose_file 'volumes: ["./data:/x", "./start:/y"]' ''
+  refused "a mount through a link" "'apps/notes/start' is a link. Name the file or folder itself." "Compose settings"
+  job >apps/notes/part.txt; ln -sfn data/sub/../../part.txt apps/notes/start
+  compose_file 'volumes: ["./data:/x"]' 'include: [start]'
+  refused "an included file that is a link" "'apps/notes/start' is a link" "Compose settings"
+  cp apps/notes/docker-compose.yml /tmp/linked.yml; sed '/^include/d' /tmp/linked.yml >apps/notes/part.txt; echo 'include: [start]' >apps/notes/docker-compose.yml
+  refused "an app's file that only includes a link" "'apps/notes/start' is a link" "Compose settings"
+  rm apps/notes/{start,part.txt}
+  # A link that a container leaves in its own folder is not in the next release.
+  compose_file 'volumes: ["./data:/x"]' ''; deploy; [[ $rc -eq 0 ]] || fail "$engine: a writable folder of the app was refused (exit $rc)"
+  docker exec -u 0 deploy-notes-1 sh -c 'rm -r /x/sub && ln -s / /x/sub'
+  [[ -L /opt/deploy/apps/notes/data/sub ]] || fail "$engine: the container left no link"
+  compose_file 'volumes: ["./data/sub:/y:ro"]' ''; deploy; [[ $rc -eq 0 ]] || fail "$engine: the deploy after it was refused (exit $rc)"
+  docker exec deploy-notes-1 sh -c '[ -e /y/keep ] && [ ! -e /y/etc ]' || fail "$engine: the deploy after it mounted what the container left"
+  ok "$engine: a link that a container leaves does not reach the next deploy"
   rm -r apps/notes/data
   cp /tmp/notes.yml apps/notes/docker-compose.yml
 
   # A deploy after a stopped one recreates everything that changed since the
   # last completed deploy (docs/15). notes gets a mounted file, a rendered
-  # secret and a mounted link, and the site above is the route file.
+  # secret and a second file, and the site above is the route file.
   cp apps/notes/docker-compose.yml /tmp/notes.yml
   printf '    volumes:\n      - ./settings.txt:/m/settings.txt:ro\n      - ./signing.key:/m/signing.key:ro\n      - ./cur:/m/cur:ro\n      - ./folder/f:/m/f:ro\n' >>apps/notes/docker-compose.yml
   mkdir apps/notes/folder; echo f >apps/notes/folder/f
   release() {  # release WORD: all four kinds of file say WORD
     echo "$1" >apps/notes/settings.txt
-    echo "$1" >"apps/notes/at-$1"; ln -sfn "at-$1" apps/notes/cur
+    echo "$1" >apps/notes/cur
     mkdir -p secrets/apps/notes; echo "$1" >secrets/apps/notes/signing.key.sops
     site "$good$engine $1\"
 }"
@@ -390,7 +406,7 @@ for engine in shell deployd; do
   answer="$(/usr/local/sbin/vps-deploy-stale-mounts "$(/usr/local/sbin/vps-release prepare)")"
   [[ "$answer" == "$(printf 'notes\tapps/notes/folder/f\nnotes\tapps/notes/settings.txt\nend')" ]] || fail "$engine: the check of the mounted files answered: $answer"
   ok "$engine: a folder that became a file is a difference like any other"
-  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt,folder,cur,at-*} secrets
+  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt,folder,cur} secrets
 
   # A container that was started from somewhere else than a release: the check
   # says that it cannot tell, rather than that everything matches.
