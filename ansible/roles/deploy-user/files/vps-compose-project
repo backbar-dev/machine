@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 DOCKER = "/usr/bin/docker"
+RELEASES = "/opt/deploy-releases"
 HOST_OVERRIDE = "/usr/local/lib/vps-scaffold/caddy.host.yml"
 
 
@@ -46,6 +47,10 @@ def checkout_files(project):
 
 
 def project_environment(project, unrestricted):
+    # /opt/deploy is a link to a release, and Compose would name the project after
+    # the release's commit: a second stack beside the one that runs.
+    if project.resolve().parent == Path(RELEASES).resolve():
+        os.environ.setdefault("COMPOSE_PROJECT_NAME", "deploy")
     # Only the host can ask for disposable certificates: during a rebuild, and
     # while a new server waits for its DNS records (vps-dns-arrival).
     # Override even a value in the project's dotenv, on hosts of any size.

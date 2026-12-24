@@ -132,6 +132,7 @@ require_cmd ansible-playbook ansible-galaxy ssh scp git python3 openssl sops age
 ensure_galaxy
 HOST_ALIAS="${HOST_ARG:-$(inv_host_alias)}"
 [[ -n "$HOST_ALIAS" ]] || die "no host found in ansible/hosts"
+check_ssh_settings
 # The ssh checks connect as the plays do: the inventory's ansible_user (admin
 # in restricted mode) at the alias's address, with the inventory's key.
 use_inventory_identity
@@ -204,9 +205,8 @@ else
     # first run.
     if [[ "$PF_ROOT_KEY" == yes ]]; then
       :
-    elif [[ "$PF_ROOT_KEY" == no ]] || ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
-        ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>/dev/null; then
-      [[ "$NO_ASK_PASS" == 0 ]] || die "root on $BOX_IP refused the key, and this run may not ask for a password (--no-ask-pass). Check that root still accepts the key, then run the same command again."
+    elif [[ "$PF_ROOT_KEY" == no ]] || ! root_key_works; then
+      [[ "$NO_ASK_PASS" == 0 ]] || die "$(root_key_problem) This run may not ask for a password (--no-ask-pass). Correct the cause, then run the same command again."
       askpass=(--ask-pass)
       info "root key login unavailable — will prompt for the root password"
     fi
@@ -354,6 +354,7 @@ if [[ "$DRY_RUN" != "1" ]]; then
   case "$NAMES" in
     done) ok "every hostname has its TLS certificate" ;;
     fault) warn "every hostname has its TLS certificate, but a site did not pass the deploy's probes. The server has sent an alert that names the hostname" ;;
+    failing) warn "the server's check of its hostnames is failing, and it tries again every five minutes" ;;
     waiting) warn "waiting for DNS: some hostnames do not resolve only to $BOX_IP yet" ;;
     *) NAMES=certificates; warn "waiting for the TLS certificates of some hostnames" ;;
   esac

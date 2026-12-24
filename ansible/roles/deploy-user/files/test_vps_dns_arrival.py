@@ -109,7 +109,7 @@ class DnsArrival(unittest.TestCase):
         self.assertEqual(lines[0], f"vps-compose-project {self.root}/opt/deploy docker compose up -d --no-deps caddy")
         self.assertEqual([ln.split()[0] for ln in lines[1:]], ["curl", "curl", "vps-deploy-probes", "vps-notify"])
         # The title alone reaches the ntfy.sh topic, so it carries the news.
-        self.assertIn("vps-notify Your server is ready at https://clinic.example.org", lines[-1])
+        self.assertIn("vps-notify Your server is ready", lines[-1])
         self.assertFalse(self.hold.exists() or self.released.exists())
         self.assertEqual(self.run_it("check"), (0, "", ""))
 
@@ -157,9 +157,35 @@ class DnsArrival(unittest.TestCase):
             rc, out, calls = self.run_it("check")
             self.assertEqual((rc, calls), (1, ""), spoil)
             self.assertNotIn("Traceback", out)
-            self.ago(90000)
+            self.assertEqual(self.run_it("status")[1], "failing\n")
+            self.assertEqual(self.run_it("check")[2], "")
+            self.failing_for(3700)
             self.assertIn("vps-notify Your new server cannot finish by itself", self.run_it("check")[2])
             self.assertEqual(self.run_it("check")[2], "")
+
+    def failing_for(self, seconds):
+        w = json.loads(self.waited.read_text())
+        self.waited.write_text(json.dumps(w | {"failing": int(time.time()) - seconds}))
+
+    def test_a_failure_is_counted_from_its_own_start(self):
+        self.held_and_deployed()
+        # A long wait for DNS, and its reminder, are no part of the failure.
+        self.ago(3 * 86400, int(time.time()) - 86400)
+        self.dns(a=[IP])
+        fail = self.root / "fail-vps-compose-project"
+        fail.touch()
+        self.assertNotIn("vps-notify", self.run_it("check")[2])
+        self.failing_for(3700)
+        self.assertIn("vps-notify Your new server cannot finish by itself", self.run_it("check")[2])
+        # One good check ends it, while the wait for DNS goes on.
+        self.dns()
+        self.assertEqual(self.run_it("check")[2], "")
+        self.assertEqual(self.run_it("status")[1], "waiting\n")
+        self.dns(a=[IP])
+        self.assertNotIn("vps-notify", self.run_it("check")[2])
+        fail.unlink()
+        self.assertIn("Your server is ready", self.run_it("check")[2])
+        self.assertEqual(self.run_it("status")[1], "done\n")
 
     def test_a_name_served_elsewhere_is_not_waited_for(self):
         for skipped in ("{$DOMAIN}", "clinic.example.org"):

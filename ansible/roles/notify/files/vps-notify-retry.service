@@ -1,6 +1,8 @@
 # Managed by Ansible (notify role) -- resend alerts vps-notify could not deliver.
 [Unit]
 Description=Resend undelivered alerts
+# vps-notify starts this once for every alert, and a burst is not a failure.
+StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/vps-notify-retry

@@ -374,6 +374,21 @@ stack '{}'; gate
 [[ -z "$(find "$rel" -name '__pycache__' -o -name '*.pyc' | head -1)" ]] || fail "the gate left bytecode in the release: $(find "$rel" -name '*.pyc')"
 ok "the gate writes no bytecode into the release"
 
+# server-push leaves the Docker version to this gate, which passes the server's
+# own to the release's check, and 0 when Docker gives none.
+printf 'import sys\nprint(sys.argv[3])\nsys.exit(int(sys.argv[3].split(".")[0]) < 26)\n' >"$rel/scaffold/docker/render-egress.py"
+cp /usr/local/bin/docker /tmp/docker.good
+for version in 25.0.5 ""; do
+  sed "s/echo 29.0.0; exit 0/echo '$version'; [ -n '$version' ]; exit/" /tmp/docker.good >/usr/local/bin/docker
+  stack '{}'; gate
+  [[ $rc -eq 1 && "${out%%$'\n'*}" == "outbound access"$'\t'* ]] || fail "Docker '$version' was not refused (exit $rc): $out"
+  grep -qx -- "[[:space:]]*${version:-0}" <<<"$out" || fail "the gate did not pass on Docker '$version': $out"
+done
+cp /tmp/docker.good /usr/local/bin/docker
+gate; [[ $rc -eq 0 ]] || fail "Docker 29 was refused (exit $rc): $out"
+ok "an old Docker, and one that gives no version, are refused"
+printf 'import sys\nsys.exit(0)\n' >"$rel/scaffold/docker/render-egress.py"
+
 # Warn mode, the default: nothing is refused, and one alert names each service
 # and the entry that would excuse it, repeated only when the findings change.
 rm -f /etc/vps-scaffold/stack-gate-mode /etc/vps-scaffold/stack-exceptions.json
