@@ -211,6 +211,8 @@ if [[ "$mode" == run && "$start_first" -eq 0 && "${VPS_HOST_APPLY_SERVICE:-}" !=
     || echo "The play first waits, for up to 30 minutes, because the server's lock for heavy jobs has been held $holder."
   echo "The play can run for 20 minutes or longer without a message here. To follow it, run this command in another terminal: sudo journalctl -f -u vps-host-apply -u vps-host-apply-check -u vps-host-apply-run"
   rc=0; systemctl start "$SERVICE" || rc=$?
+  # The run has ended, but journald may still have to write its last lines.
+  journalctl --sync || true
   journalctl -u "$SERVICE" --since "@$started" -o cat --no-pager | tail -n 40
   if [[ $rc -eq 0 && -e "$WAITED_OUT" ]]; then rc=75; fi
   exit "$rc"
