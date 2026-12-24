@@ -1050,11 +1050,11 @@ do_restore --service auth --dry-run; refused "a dry run with no ledger"
 no_gateway_calls "a refused dry run calls no gateway command"
 restore_fixture; rm -f "$LEDGER"
 do_restore --service auth --dry-run --no-gateway-ledger
-[[ $rrc -eq 0 && "$rout" == *"DRY-RUN: docker compose stop auth"* ]] \
+[[ $rrc -eq 0 && "$rout" == *"DRY-RUN: stop the sign-in gateway 'auth'"* ]] \
   && ok "a dry run with --no-gateway-ledger shows the plan" || bad "a dry run with --no-gateway-ledger (exit $rrc): $rout"
 restore_fixture; ledger_at 1 "$before_backup" > "$LEDGER"
 do_restore --service auth --dry-run
-[[ $rrc -eq 0 && "$rout" == *"DRY-RUN: docker compose stop auth"* ]] \
+[[ $rrc -eq 0 && "$rout" == *"DRY-RUN: stop the sign-in gateway 'auth'"* ]] \
   && ok "a dry run on the server that made the backup shows the plan" || bad "a dry run on the server that made the backup (exit $rrc): $rout"
 
 echo "--- a restore that did not finish"
@@ -1185,6 +1185,17 @@ RESTORE_START_DATABASES=true killed place
 do_restore --service auth
 [[ $rrc -eq 0 && ! -e "$W/unfinished/auth" ]] \
   && ok "the repeat goes without one too" || bad "the repeat of a drill (exit $rrc): $rout"
+
+# /opt/deploy is a link to a folder with another name, so a compose command
+# without the project's name would start a second gateway, with no accounts.
+bare="$(grep -nE 'docker compose' "$RESTORE_SCRIPT" | grep -vE '^[0-9]+: *#' | grep -vE 'COMPOSE_PROJECT_NAME=deploy (docker compose|\$\{RESTORE_COMPOSE:-docker compose\})' || true)"
+bare+="$(grep -nE 'docker compose (run|up|start|stop|exec|logs)' "$here/docs/gateway-restores.md" "$here/docs/09-recovery.md" | grep -v 'COMPOSE_PROJECT_NAME=deploy docker compose' || true)"
+[[ -z "$bare" ]] && ok "every compose command for a person names the project" || bad "a compose command without the project's name: $bare"
+restore_fixture
+killed mark
+do_restore --service auth --give-up
+[[ "$(grep -c 'docker compose' <<< "$rout")" == 2 && "$(grep -c '  cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose ' <<< "$rout")" == 2 ]] \
+  && ok "each command that --give-up prints is complete by itself" || bad "the commands that --give-up prints: $rout"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all gateway restore checks passed"

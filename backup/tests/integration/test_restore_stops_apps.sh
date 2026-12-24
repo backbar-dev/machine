@@ -44,6 +44,7 @@ REPO="$WORK/repo"
 export RESTIC_PASSWORD=bbrs BACKUP_CONFIG_DIR="$WORK/etc" RESTIC_CACHE_DIR="$WORK/cache"
 export SQLITE_STAGING_DIR="$WORK/sqlite" RESTORE_UNFINISHED_DIR="$WORK/unfinished" RESTORE_DEPLOY_DIR="$WORK/deploy"
 export RESTORE_STAGING_DIR="$WORK/staging" RESTORE_FILES_HELPER="$WORK/bin/helper.py"
+export RESTORE_ENGINE_JOURNAL="$WORK/journal"
 export RESTORE_DEPLOY_LOCK="$WORK/deploy.lock" BACKUP_LOCK="$WORK/backup.lock" RESTORE_NO_CONFIRM=true
 mkdir -p "$WORK/etc/services" "$WORK/deploy" "$WORK/bin"
 : > "$WORK/etc/config.env"
@@ -91,6 +92,11 @@ finally:
     if sys.argv[1] == "place":
         act("after")
 PY
+cat > "$WORK/bin/cp" <<SH
+#!/bin/bash
+[[ ! -e "$WORK/no-copy" ]] || exit 1
+exec "$(command -v cp)" "\$@"
+SH
 cat > "$WORK/bin/docker" <<SH
 #!/bin/bash
 [[ "\$*" != "ps --quiet --no-trunc" && "\$*" != "ps --all --quiet --no-trunc" ]] || exec "$real_docker" "\$@" --filter label=bbrs
@@ -438,6 +444,56 @@ if ! python3 -c 'import os, sys; os.path.realpath(sys.argv[1])' "$OUT/chain/data
   done
 fi
 docker rm -f bbrs-chain > /dev/null
+
+echo "--- An update of the app that did not finish"
+# The deploy engine puts the data back from its own snapshot in the first three
+# phases, and never in the others.
+mkdir -p "$WORK/journal"
+echo 20261224T000000Z-0123abcd > "$WORK/journal/current"
+update() {  # update PHASE VOLUME-PATH
+  printf '{"state": "activate", "safe": {"notes": {"phase": "%s", "volumes": [{"name": "v", "path": "%s"}]}}}\n' "$1" "$2" \
+    > "$WORK/journal/20261224T000000Z-0123abcd.json"
+}
+for phase in checking checked restoring; do
+  update "$phase" "$DATA"
+  restore photos
+  check "$phase: the restore is refused" refused photos
+  check "$phase: the report says how to finish the update" said "An update of 'notes' did not finish, and the next deploy will put its data back as it was before the update, so nothing has been restored. To finish the update first, run: sudo vps-deploy"
+done
+restore photos --dry-run
+check "the dry run says it too" said "An update of 'notes' did not finish"
+update opening "$DATA"
+restore photos
+check "once the new version has begun to open, the restore goes on" same "$rc" 0
+update checking "$VOLUMES/bbrs_other/_data"
+restore photos
+check "and so it does when the update is of another app's data" same "$rc" 0
+# The way through when the deploy cannot finish the update either.
+SNAPSHOTS="$(dirname "$VOLUMES")/backbar-snapshots"
+own=20261224T000000Z-0123abcd--notes
+mkdir -p "$SNAPSHOTS/$own/volumes"
+printf '{"state": "activate", "safe": {"notes": {"phase": "checking", "container": "c", "snapshot": "%s", "volumes": [{"name": "v", "path": "%s"}]}}}\n' "$own" "$DATA" \
+  > "$WORK/journal/20261224T000000Z-0123abcd.json"
+run private --label vps-scaffold.private-check-of=notes -v bbrs_data:/data "${SLEEP[@]}"
+echo half > "$DATA/note.txt"
+restore photos
+check "the report names the way through" said "add --replace-unfinished-update to this restore"
+touch "$WORK/no-copy"
+restore photos --replace-unfinished-update
+rm "$WORK/no-copy"
+check "nothing is replaced if the present data cannot be kept" same "$rc $(cat "$DATA/note.txt") $(ls "$SNAPSHOTS")" "1 half $own"
+docker start bbrs-private > /dev/null
+restore photos --replace-unfinished-update
+kept="$(find "$SNAPSHOTS" -maxdepth 1 -name '*--notes.before-restore')"
+check "the restore then goes on" same "$rc $(cat "$DATA/note.txt")" "0 older"
+check "the present data is kept, with the engine's own snapshot" same "$(cat "$kept/present/v/note.txt") $(cd "$kept" && echo *) $(cd "$SNAPSHOTS" && echo *)" "half present update ${kept##*/}"
+check "only root can read it" same "$(stat -c %a "$kept")" 700
+check "the journal says that the data is back, and nothing else has changed in it" same \
+  "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); n = r["safe"]["notes"]; print(r["state"], n["phase"], n["container"], n["snapshot"])' "$WORK/journal/20261224T000000Z-0123abcd.json")" "activate restored c $own"
+check "the engine's own check of the new version stays stopped, and the apps run" bash -c "! docker inspect -f '{{.State.Running}}' bbrs-private | grep -q true"
+check "the other apps run again" all_running "${KEPT[@]}"
+docker rm -f bbrs-private > /dev/null
+rm -r "$WORK/journal" "$kept"
 
 echo "--- Docker does not answer"
 mv "$WORK/bin/docker" "$WORK/docker.saved"

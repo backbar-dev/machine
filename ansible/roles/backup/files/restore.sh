@@ -69,6 +69,10 @@
 #   backed up, the server deploys nothing, and --service NAME alone repeats the
 #   same restore: the same part, snapshots, host and gateway ledger. Other
 #   options are refused. --give-up removes the record.
+#   If the deploy engine has still to put the app's data back after an update
+#   that was cut short, the restore is refused. --replace-unfinished-update
+#   goes on: the present data is kept beside the engine's own snapshots, and
+#   the engine then only starts the app again.
 #   For a plan with PostgreSQL dumps or required SQLite folders,
 #   --component @files --snapshot ID selects an older file snapshot.
 #
@@ -133,6 +137,7 @@ NO_FILES=false
 GATEWAY_LEDGER_DIR=""
 NO_GATEWAY_LEDGER=false
 GIVE_UP=false
+REPLACE_UPDATE=false
 COMPONENT=""
 PG_PASSWORD_INSIDE=false
 RESTORE_HOST=""
@@ -160,9 +165,10 @@ while [[ $# -gt 0 ]]; do
                 GATEWAY_LEDGER_DIR="$(cd -- "$2" && pwd -P)"; shift 2 ;;
     --no-gateway-ledger) NO_GATEWAY_LEDGER=true; shift ;;
     --give-up)  GIVE_UP=true;      shift ;;
+    --replace-unfinished-update) REPLACE_UPDATE=true; shift ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up]" >&2
+      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up] [--replace-unfinished-update]" >&2
       exit 1
       ;;
   esac
@@ -490,6 +496,8 @@ say_deploys_wait() {
 # a half-restored database or folder as its latest snapshot (#34 review,
 # M3). The kernel releases both when the restore ends or dies.
 BACKUP_LOCK="${BACKUP_LOCK:-/run/vps-backup.lock}"
+# The deploy engine's journal: "current" names the run that has not finished.
+RESTORE_ENGINE_JOURNAL="${RESTORE_ENGINE_JOURNAL:-/var/lib/vps-deploy/journal}"
 RUN_LOCKS_HELD=false
 take_run_locks() {
   if ! command -v flock > /dev/null 2>&1; then
@@ -509,14 +517,18 @@ take_run_locks() {
   RUN_LOCKS_HELD=true
 }
 
+# How a person runs Compose here, as root. /opt/deploy is a link to a folder
+# with another name, so without the project's name Compose would make a second
+# set of containers and volumes. Each command that is printed begins with this.
+PRINTED_COMPOSE="cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose"
+
 # gateway_commands SERVICE STEP...: the commands for a person. A STEP is "up",
 # or an option of the gateway's own program.
 gateway_commands() {
   local svc="$1" step
   shift
-  warn "  cd -P /opt/deploy; export COMPOSE_PROJECT_NAME=deploy"
   for step in "$@"; do
-    if [[ "$step" == up ]]; then warn "  docker compose up -d $svc"; else warn "  docker compose run --rm --no-deps -T $svc $step"; fi
+    if [[ "$step" == up ]]; then warn "  $PRINTED_COMPOSE up -d $svc"; else warn "  $PRINTED_COMPOSE run --rm --no-deps -T $svc $step"; fi
   done
 }
 
@@ -724,7 +736,7 @@ gateway_mark() {
 gateway_alert() {
   local svc="$1" reason="$2" finish="${3:-}" notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
   [[ -x "$notifier" ]] || { warn "[$SERVICE_NAME] No notifier at $notifier, so no alert was sent."; return 0; }
-  local run="cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T $svc"
+  local run="$PRINTED_COMPOSE run --rm --no-deps -T $svc"
   if [[ "$finish" == gap ]]; then
     finish="Remove again, from the gateway's admin pages, any access whose removal the record may have lost. Then accept the gap on the server, as root: $run -accept-record-gap (docs/gateway-restores.md)."
   else
@@ -761,8 +773,8 @@ gateway_start() {
     sleep 5; waited=$((waited + 5))
   done
   if [[ "$health" != healthy && "$health" != running ]]; then
-    warn "[$SERVICE_NAME] The gateway '$svc' is $health after ${waited}s, so -check-revocations has not run; check its log (docker compose logs $svc)."
-    gateway_alert "$svc" "After the restore the gateway is $health, not serving, after ${waited} s, so -check-revocations has not run. Read its log (docker compose logs $svc) first: a start refused for DATA_ENCRYPTION_KEY needs the key the backup was made with."
+    warn "[$SERVICE_NAME] The gateway '$svc' is $health after ${waited}s, so -check-revocations has not run; check its log. As root, run: $PRINTED_COMPOSE logs $svc"
+    gateway_alert "$svc" "After the restore the gateway is $health, not serving, after ${waited} s, so -check-revocations has not run. Read its log first (as root: $PRINTED_COMPOSE logs $svc): a start refused for DATA_ENCRYPTION_KEY needs the key the backup was made with."
     return 1
   fi
   out="$(compose run --rm --no-deps -T "$svc" -check-revocations 2>&1)" || rc=$?
@@ -1214,7 +1226,7 @@ docker_places() {
 }
 
 # apps_using PATHS GATEWAYS [SINCE]: one line, "id TAB name TAB removed when
-# stopped", for each running container that mounts one of the colon-separated
+# stopped" (true, false or private), for each running container that mounts one of the colon-separated
 # PATHS, a folder inside it or a folder above it. A container of a gateway (a
 # gateways_for_paths line) is left to gateway_stop, and one of DATABASES keeps
 # running. The oldest comes first, so that a container starts after one whose
@@ -1283,7 +1295,9 @@ for cid, name, removed, labels, mounts, _ in found:
         if m.get("Type") == "volume" and m.get("Name"):
             used |= forms_of(name, volumes + "/" + m["Name"] + "/_data")
     if any(inside(u, r) or inside(r, u) for u in used for r in restored):
-        using.append((cid, name, "true" if removed else "false"))
+        # A new version that the deploy engine was checking is not started again.
+        private = "vps-scaffold.private-check-of" in (labels or {})
+        using.append((cid, name, "private" if private else "true" if removed else "false"))
 for line in using:
     print(*line, sep="\t")
 ' "$1" "$2" "$VOLUMES_DIR" "${3:-}" "$events" ${DATABASES[@]+"${DATABASES[@]}"} <<< "$found"
@@ -1509,6 +1523,102 @@ files_helper() {  # files_helper MODE: restore-files.py with this snapshot
   python3 -I "$FILES_HELPER" "$1" "$VOLUMES_DIR" "$FILES_PATHS" "$FILES_SQLITE" "$RESTORE_STAGING_DIR" "$FILES_VOLUMES" "$(aside_file)"
 }
 
+# unfinished_updates [KEEP]: the services whose update was cut short before it
+# opened, and whose data the restore would replace. The next deploy puts the
+# engine's snapshot back over such data (docs/deploy-engine.md, "Updates that
+# change data"). The engine does nothing with a record that it cannot read.
+# With KEEP, a folder, the present data of each is first copied into it. The
+# engine's own snapshot is moved there too, and its record then says that the
+# data is back, so that the next deploy only starts the app again.
+unfinished_updates() {
+  python3 -c '
+import json, os, secrets, shutil, subprocess, sys, time
+journal, paths, keep = sys.argv[1:]
+def forms(p):
+    return {os.path.normpath("/" + p.lstrip("/")), os.path.realpath(p)}
+def sync(folder):
+    fd = os.open(folder, os.O_RDONLY)
+    os.fsync(fd)
+    os.close(fd)
+try:
+    with open(journal + "/current") as f:
+        name = f.read().strip().removesuffix(".json")
+    with open(f"{journal}/{name}.json") as f:
+        record = json.load(f)
+    safe = record.get("safe") or {}
+except (OSError, ValueError):
+    sys.exit()
+restored = set().union(*(forms(p) for p in paths.split(":") if p))
+def replaced(update):
+    return update.get("phase") in ("checking", "checked", "restoring") and any(
+        a == b or (a + "/").startswith(b.rstrip("/") + "/") or b.startswith(a + "/")
+        for volume in update.get("volumes") or [] for a in forms(volume["path"]) for b in restored)
+for service, update in sorted(safe.items()):
+    if not replaced(update):
+        continue
+    if keep:
+        # The daily timer deletes a folder with such a name after its time.
+        kept = "%s/%s-%s--%s.before-restore" % (keep, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), secrets.token_hex(4), service)
+        os.umask(0o077)
+        try:
+            os.makedirs(kept + ".partial/present")
+            for volume in update["volumes"]:
+                if os.path.lexists(volume["path"]):
+                    subprocess.run(["cp", "-a", "--", volume["path"], kept + ".partial/present/" + volume["name"]], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            # cp has said why.
+            shutil.rmtree(kept + ".partial", ignore_errors=True)
+            sys.exit(1)
+        os.sync()
+        os.rename(kept + ".partial", kept)
+        own = update.get("snapshot") or ""
+        if own and "/" not in own and os.path.isdir(f"{keep}/{own}"):
+            os.rename(f"{keep}/{own}", kept + "/update")
+        sync(keep)
+        update["phase"] = "restored"
+        new = f"{journal}/.{name}.restore"
+        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(record, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(new, f"{journal}/{name}.json")
+        sync(journal)
+        print(service, kept, sep="\t")
+    else:
+        print(service)
+' "$RESTORE_ENGINE_JOURNAL" "$FILES_PATHS" "${1:-}"
+}
+
+# no_update_unfinished: refuse a restore that the next deploy would undo.
+no_update_unfinished() {
+  local found
+  found="$(unfinished_updates | paste -sd ' ' -)" || return 1
+  [[ -n "$found" ]] || return 0
+  if "$REPLACE_UPDATE"; then
+    info "[$SERVICE_NAME] An update of '$found' did not finish. The restore first keeps a copy of its present data, and then replaces the data."
+    return 0
+  fi
+  warn "[$SERVICE_NAME] An update of '$found' did not finish, and the next deploy will put its data back as it was before the update, so nothing$(more) has been restored. To finish the update first, run: sudo vps-deploy"
+  warn "  If the update is still unfinished after that deploy, add --replace-unfinished-update to this restore. The present data is then kept for up to 7 days."
+  say_deploys_wait
+  return 1
+}
+
+# keep_unfinished_update: with every app stopped, keep the present data.
+keep_unfinished_update() {
+  local found svc kept
+  "$REPLACE_UPDATE" || return 0
+  if ! found="$(unfinished_updates "$(dirname "$VOLUMES_DIR")/backbar-snapshots")"; then
+    warn "[$SERVICE_NAME] The present data could not be copied, so nothing$(more) has been restored."
+    return 1
+  fi
+  while IFS=$'\t' read -r svc kept; do
+    [[ -n "$svc" ]] || continue
+    info "[$SERVICE_NAME] The present data of '$svc' is kept in $kept for up to 7 days."
+    warn "[$SERVICE_NAME] Once the restore has finished, start '$svc' again with: sudo vps-deploy"
+  done <<< "$found"
+}
+
 # prepare_files [SHOW_PATHS [ID]]: everything that can be done or refused
 # before an app is stopped. --dry-run ends once the refusals have been checked.
 prepare_files() {
@@ -1517,6 +1627,7 @@ prepare_files() {
   choose_snapshot "${2:-}" || return 1
   FILES_SQLITE="$(sqlite_staging)" || return 1
   if "${1:-false}"; then info "  Snapshot paths: $FILES_PATHS"; fi
+  no_update_unfinished || return 1
   # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
   # changed since the backup must not let a gateway's database past.
   FILES_GWS="$(gateways_for_paths "$BACKUP_PATHS:$FILES_PATHS")" || return 1
@@ -1578,7 +1689,7 @@ stop_files_apps() {
     ids+=("$id")
     if [[ "$removed" == true ]]; then
       warn "[$SERVICE_NAME] The container '$name' was started with --rm, so Docker removes the container when it stops, and restore.sh cannot start it again."
-    elif [[ "$(printf '%s\n' ${APPS_STOPPED[@]+"${APPS_STOPPED[@]}"})" != *"$id"* ]]; then
+    elif [[ "$removed" != private && "$(printf '%s\n' ${APPS_STOPPED[@]+"${APPS_STOPPED[@]}"})" != *"$id"* ]]; then
       APPS_STOPPED+=("$id"$'\t'"$name")
     fi
   done <<< "$found"
@@ -1588,7 +1699,7 @@ stop_files_apps() {
     info "[$SERVICE_NAME] The restore now stops every container that uses the folders to restore: $(cut -f2 <<< "$found" | paste -sd ' ' -)"
     docker stop "${ids[@]}" > /dev/null || true
   fi
-  no_app_uses && return 0
+  no_app_uses && keep_unfinished_update && return 0
   warn "[$SERVICE_NAME] The folders have not been restored."
   return 1
 }
@@ -1656,7 +1767,7 @@ finish_placed() {
   if "$DRY_RUN"; then
     [[ ${#APPS_STOPPED[@]} -eq 0 ]] || echo "DRY-RUN: docker start $(app_names)"
     while IFS=$'\t' read -r svc _; do
-      [[ -z "$svc" ]] || echo "DRY-RUN: docker compose up -d $svc; -check-revocations"
+      [[ -z "$svc" ]] || echo "DRY-RUN: start the sign-in gateway '$svc', and check the recorded removals"
     done <<< "$FILES_GWS"
     return 0
   fi
@@ -2153,14 +2264,14 @@ preview_file_restore() {
   echo "DRY-RUN: restic restore $FILES_SNAP --target $RESTORE_STAGING_DIR (every *_guard volume excluded)"
   echo "DRY-RUN: docker stop (every running container that uses the folders to restore)"
   while IFS=$'\t' read -r svc _; do
-    [[ -z "$svc" ]] || echo "DRY-RUN: docker compose stop $svc (a sign-in gateway)"
+    [[ -z "$svc" ]] || echo "DRY-RUN: stop the sign-in gateway '$svc'"
   done <<< "$FILES_GWS"
   echo "DRY-RUN: move the files into place, and remove the -wal and -shm of each database that is replaced"
   echo "DRY-RUN: docker start (the same containers, once the restore has finished; they stay stopped if it fails)"
   while IFS=$'\t' read -r svc gvol _; do
     [[ -n "$svc" ]] || continue
     [[ -z "$GATEWAY_LEDGER_DIR" ]] || echo "DRY-RUN: install $(ledger_copy "$gvol") as the ledger of $gvol, as uid 65532 in a container"
-    echo "DRY-RUN: docker compose run --rm --no-deps -T $svc -after-restore; docker compose up -d $svc; -check-revocations"
+    echo "DRY-RUN: mark the restored database (-after-restore), start the sign-in gateway '$svc', and check the recorded removals"
   done <<< "$FILES_GWS"
 }
 

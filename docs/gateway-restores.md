@@ -130,8 +130,8 @@ gateway before it stops anything, and the server's own record is left as it is.
    same `--gateway-ledger-dir`, which has to be there still. If the restore
    is given up before the ledger copy is in place, `--give-up` says so. Do
    not start the gateway then, and restore it again before the next deploy.
-3. It runs `docker compose run --rm --no-deps auth -after-restore`.
-4. It starts the gateway with `docker compose up -d auth`.
+3. It runs `cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T auth -after-restore`.
+4. It starts the gateway with `cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose up -d auth`.
 5. Once the gateway is healthy, it runs `-check-revocations`, which must pass.
 
 If `-check-revocations` fails, the gateway keeps serving with everyone

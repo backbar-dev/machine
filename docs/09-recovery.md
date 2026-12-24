@@ -315,7 +315,9 @@ come back. A path whose links cannot be resolved is neither backed up nor
 restored.
 
 A restored PostgreSQL database takes the place of the live one, which is kept
-as `NAME_pre_restore_` and the time. A restore that is killed can also leave
+as `NAME_pre_restore_` and the time. When a restore is repeated, every copy is
+kept, and the script says that the oldest is the database as it was before the
+restore. A restore that is killed can also leave
 a half-filled database named `restore_` and the time, which can be dropped.
 
 A container with `restart: always` that the restore had stopped starts again
@@ -323,6 +325,17 @@ when Docker or the server restarts, on data that is only partly restored. A
 repeat names each such container and says that what it has saved since then is
 replaced. The repeat goes on only when a person types the service's name, or
 `RESTORE_NO_CONFIRM=true` is set.
+
+If an update of the app's data did not finish, the next deploy can put the
+data back as it was before the update (docs/deploy-engine.md, section 7,
+"Updates that change data"). `restore.sh` then refuses to restore the app's
+folders until `sudo vps-deploy` has finished the update or put the old data
+back. If the deploy can do neither, for example because its snapshot is gone,
+add `--replace-unfinished-update` to the restore. The present data and what is
+left of the engine's snapshot are then kept for up to 7 days in a folder of
+`backbar-snapshots` in Docker's root directory whose name ends in
+`.before-restore`, and `sudo vps-deploy` starts the app on the restored data. A
+new server has no such update.
 
 A restore has these limits:
 
