@@ -46,6 +46,28 @@ class CaddyLimit(unittest.TestCase):
         return subprocess.check_output([*args, "docker", "compose", "config", "--format", "json"],
                                        cwd=self.project, env=self.env)
 
+    def test_a_release_is_always_the_stack_named_deploy(self):
+        """The live stack is a link to a folder named after its commit, and a
+        caller that names no project must not make a second stack of it."""
+        releases, link = self.project / "deploy-releases", self.project / "deploy"
+        commit = "7dba6facf08a0807040e2f7a7650054b42c5c3d7"
+        shutil.copytree(self.project, releases / commit, ignore=shutil.ignore_patterns("deploy-releases"))
+        link.symlink_to(releases / commit)
+        self.launcher.write_text(self.launcher.read_text().replace('"/opt/deploy-releases"', repr(str(releases))))
+        self.meminfo.write_text("MemTotal: 4194304 kB\n")
+        config = ["docker", "compose", "config", "--format", "json"]
+
+        def name(argv, cwd, **env):
+            env = {k: v for k, v in os.environ.items() if k != "COMPOSE_PROJECT_NAME"} | env
+            return json.loads(subprocess.check_output(argv, cwd=cwd, env=env))["name"]
+        launch = ["python3", "-I", str(self.launcher)]
+        self.assertEqual(name(config, link), commit)  # what Compose does by itself
+        for stack in (link, releases / commit):
+            self.assertEqual(name([*launch, str(stack), *config], stack), "deploy")
+        self.assertEqual(name([*launch, str(link), *config], link, COMPOSE_PROJECT_NAME="own"), "deploy")
+        # A checkout, the older layout, keeps the name that Compose gives it.
+        self.assertEqual(name([*launch, "--checkout-overrides", str(self.project), *config], self.project), name(config, self.project))
+
     @staticmethod
     def memory(config):
         return int(json.loads(config)["services"]["caddy"]["mem_limit"]) // 1048576

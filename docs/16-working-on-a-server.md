@@ -143,12 +143,15 @@ and of the scaffold at the commit the tree records, so no real `.env` file is
 read or altered and the checks see what the server's CI sees. It confirms
 that `.generated` is current, runs `check-inventory`, `check-server-files`,
 `check-template-consistency` and `check-image-pins` where the pinned scaffold
-has them, resolves the stack with `docker compose config` using throwaway
+has them, resolves the stack with Docker Compose 5.0.0 or later (no Docker is needed
+for that) using throwaway
 `.env` files and `DOMAIN=example.org`, refuses an empty result, and runs the
 deploy's stack gate on it: the Compose settings, outbound access, volume owners, and the privilege
 check with the inventory's `deploy_stack_exceptions`, which refuses only when
 the inventory sets `deploy_stack_gate: enforce` and otherwise shows a
-warning, as the deploy does. It also runs the app declaration check; an
+warning, as the deploy does. The Docker version is not checked here, because
+only the server's own version matters, and its gate checks that at each deploy.
+It also runs the app declaration check; an
 image's declaration that cannot be read from its registry from your computer
 is a warning. Only when everything passes does it record the staged tree's
 hash. A stale bundle is reported with the command that fixes it; the check
@@ -233,7 +236,8 @@ ssh myserver-admin 'sudo docker exec deploy-<app>-1 <command>'
 ```
 
 - Never run `docker compose` from `/opt/deploy`. Under the release tree it is
-  a link to a root-owned release that the deploy wrapper manages, and in
+  a link to a root-owned release that the deploy wrapper manages. Compose would
+  name the project after the release's commit and start a second stack. In
   either mode a compose run from there starts containers outside the
   wrapper's checks.
 - Running the deploy again by hand (`sudo vps-deploy`, or `./deploy` in the

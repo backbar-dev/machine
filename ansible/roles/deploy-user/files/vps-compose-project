@@ -22,6 +22,7 @@ SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # The options before Compose's own command that take a value.
 WITH_VALUE = {"-f", "--file", "-p", "--project-name", "--project-directory", "--profile", "--env-file", "--ansi",
               "--progress", "--parallel"}
+RELEASES = "/opt/deploy-releases"
 HOST_OVERRIDE = "/usr/local/lib/vps-scaffold/caddy.host.yml"
 
 
@@ -39,13 +40,16 @@ def caddy_budget(meminfo):
     return None
 
 
-def environment(isolated, unrestricted):
+def environment(project, isolated, unrestricted):
     env = {"PATH": SYSTEM_PATH, "HOME": pwd.getpwuid(os.geteuid()).pw_dir, "LANG": "C.UTF-8",
            # Compose takes every file from the release, none from the network.
            "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false", "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false",
            # Override even a value in the project's dotenv, on hosts of any size.
            "VPS_RESTORE_LOCAL_TLS": "1" if isolated else "0"}
-    if not unrestricted:
+    # /opt/deploy is a link to a release, and Compose would name the project after
+    # the release's commit: a second stack beside the one that runs. Only the
+    # unrestricted checkout, the older layout, keeps the name Compose gives it.
+    if not unrestricted or project.resolve().parent == Path(RELEASES).resolve():
         env["COMPOSE_PROJECT_NAME"] = "deploy"
     return env
 
@@ -126,9 +130,9 @@ def run(project, unrestricted, args, limit=None):
     # while a new server waits for its DNS records (vps-dns-arrival).
     isolated = not unrestricted and any(
         Path("/etc/vps-scaffold", name).is_file() for name in ("restore-isolated", "dns-waiting"))
-    env = environment(isolated, unrestricted)
+    env = environment(project, isolated, unrestricted)
     compose = Path(args[0]).name == "docker" and args[1:2] == ["compose"]
-    if compose and names_its_files(args[2:]):
+    if compose and (args[2:3] == ["version"] or names_its_files(args[2:])):
         os.execve(DOCKER, [DOCKER, *args[1:]], env)
     files = project_files(project, unrestricted, env)
     if limit is None:

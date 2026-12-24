@@ -48,6 +48,10 @@ notify_deadman_url: ""
 # the alert title only; the detail waits in /var/spool/vps-notify until
 # vps-notify-retry can send it. Empty disables the fallback.
 notify_fallback_url: ""
+# true: that topic gets the hostname and title of every alert, once, and no bare
+# notice. new-server sets it for a new server, whose own ntfy has no public
+# route, so that alerts reach a phone.
+notify_phone_titles: false
 notify_deadman_token: ""
 notify_deadman_interval_min: 5
 notify_deadman_accept_none: false
@@ -291,7 +295,7 @@ notify_panic_guard_on_hung_task: true
 # Limits, stated plainly: a power cycle or a provider-side reset never
 # preserves RAM, and a hypervisor may clear guest memory on reboot. The first
 # scheduled reboot after rollout shows which ("Crash record survives a
-# reboot" or "did NOT survive" over ntfy).
+# reboot" or "No crash record was kept over the last restart" over ntfy).
 notify_crash_record_enabled: true
 # Reserved region in MiB. Everything in it is dump space: the record slots.
 notify_crash_record_size_mib: 1
