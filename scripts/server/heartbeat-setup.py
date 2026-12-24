@@ -582,7 +582,10 @@ def setup(args):
     # enable also stops here while the alarm still waits for the first heartbeat,
     # so running it twice before the push does not page anyone twice.
     waiting = getattr(args, "proven_is_enough", False) and current[0].get("StateValue") in ("OK", "ALARM")
-    if earlier.get("holds") is True and (current[0].get("StateValue") == "OK" or waiting) and not args.retest:
+    # The proof is of one alarm: a server with another alias has another.
+    proven = earlier.get("holds") is True and any(
+        o.get("check") == "test-alarm" and o.get("alarm") == alarm for o in earlier.get("observations") or [])
+    if proven and (current[0].get("StateValue") == "OK" or waiting) and not args.retest:
         say("the heartbeat path was proven before and the alarm is OK, so no test alarm was sent "
             "(use --retest to send one).")
         return earlier

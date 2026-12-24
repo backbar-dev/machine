@@ -316,7 +316,7 @@ if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; }; then echo 
 if grep -qE "^$name[[:space:]]" /etc/sudoers; then echo "/etc/sudoers itself holds a rule for $name, so nothing was removed. Delete that line on the server with: sudo visudo"; exit 1; fi
 # On a new instance ID, as after a move or a restored snapshot, cloud-init would
 # make the account again. It keeps its other work, which may include the network.
-if [ -e /etc/cloud/cloud.cfg ]; then python3 -I - <<\PY || { echo "the cloud-init setting that prevents new users could not be written"; exit 1; }
+if command -v cloud-init >/dev/null; then python3 -I - <<\PY || { [ $? -eq 3 ] || echo "the cloud-init setting that prevents new users could not be written"; exit 1; }
 import json, os
 from cloudinit import util
 at, keys = "/etc/cloud/cloud.cfg.d/zz-vps-no-accounts.cfg", ("cloud_init_modules", "cloud_config_modules", "cloud_final_modules")
@@ -327,6 +327,11 @@ if new:
     with open(at + ".new", "w") as f:
         f.write("# Written by provision.sh: cloud-init creates no accounts on this server.\n" + json.dumps({"users": [], **new}, indent=1) + "\n")
     os.replace(at + ".new", at)
+# A file that is read after this one could bring the module back.
+cfg = util.read_conf_with_confd("/etc/cloud/cloud.cfg")
+if any(makes_accounts(m) for k in keys for m in cfg.get(k) or []):
+    print("a later file in /etc/cloud/cloud.cfg.d still makes cloud-init create users")
+    raise SystemExit(3)
 PY
 fi
 # Its rights go first, so that a stop part of the way leaves it without them.

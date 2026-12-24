@@ -357,6 +357,14 @@ class Setup(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         after = len([c for c in self.aws_calls() if "set-alarm-state" in c])
         self.assertEqual(before, after, "a proven, OK heartbeat was tested again")
+        # The proof of another server's alarm, from before the alias changed.
+        path = os.path.join(self.repo, "commissioning", "evidence", "heartbeat.json")
+        proof = read(path).replace("backbar-heartbeat-club-prod", "backbar-heartbeat-club-old")
+        with open(path, "w") as fh:
+            fh.write(proof)
+        p = self.run_cmd("setup", "--server", "club-prod")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertGreater(len([c for c in self.aws_calls() if "set-alarm-state" in c]), after)
 
     def test_alarm_already_in_alarm_is_reset_silently_first(self):
         self.state(alarm="ALARM")

@@ -697,6 +697,8 @@ release_check() {
   local w_applied="" w_deployed="" w_status="" runs=0 young=0 status why="" until left
   local checker="$TRUSTED/scripts/server/machine-release.py"
   if [[ -f "$RELEASE_WAIT" ]]; then read -r w_applied w_deployed runs w_status young why < "$RELEASE_WAIT" || true; fi
+  # An older version kept no count of young runs, so that word begins the reason.
+  if [[ -n "$young" && ! "$young" =~ ^[0-9]+$ ]]; then why="$young${why:+ $why}"; fi
   status="$w_status"
   [[ "$w_applied" == "$applied" && "$runs" =~ ^[0-9]{1,6}$ ]] || runs=0
   [[ "$w_applied $w_deployed" == "$applied $deployed" && "$young" =~ ^[0-9]{1,6}$ ]] || young=0
@@ -962,13 +964,14 @@ if (( ! first_run )) && superseded; then
   echo "vps-host-apply: a hold, a deploy or a site play came before this run had the lock, so nothing is applied; judging again in the next window"
   exit 0
 fi
-# Reserve the exact handover only after all planning gates and the site lock.
+# Prove the exact handover again, after all planning gates and the site lock.
+# The record that it is under way is written only just before the real play,
+# because a run that stops earlier must not leave an incomplete one.
 # --notes-done acknowledges ordinary reasons; it cannot bypass failed proof.
 handover=0
 if python3 -I -c 'import json,sys; sys.exit(0 if "handover" in json.load(open(sys.argv[1])) else 1)' "$workdir/plan.json"; then
   [[ "$(first_hex "$APPLIED_FILE")" == "$applied" && "$(first_hex "$APPLIED_REPO_FILE")" == "$applied_repo" ]] || exit 1
   upgrade_plan > "$workdir/plan.json" 2>/dev/null || exit 1
-  python3 -I -B "$HANDOVER_HELPER" pending --state "$HANDOVER_STATE" --plan "$workdir/plan.json"
   handover=1
 fi
 # With the lock held, nothing else can be using an older private directory.
@@ -1195,6 +1198,14 @@ if (( first_run )); then
 fi
 if [[ "$CHECK_FIRST" == true ]]; then
   run_play check --check
+  # The check run takes minutes, and a person may have put a hold in place.
+  if superseded; then
+    echo "vps-host-apply: a hold, a deploy or a site play came before the real run, so nothing is applied; judging again in the next window"
+    exit 0
+  fi
+fi
+if (( handover )); then
+  python3 -I -B "$HANDOVER_HELPER" pending --state "$HANDOVER_STATE" --plan "$workdir/plan.json"
 fi
 run_play run
 if (( handover )); then

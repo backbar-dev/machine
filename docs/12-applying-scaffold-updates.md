@@ -795,11 +795,11 @@ reason for a wait.
 
 After five nights without an answer the server sends "Host play needs you". A
 night on which the release was only too young does not count, unless the release
-replaced another that was also too young, or the server has already found the same
-release too young more than five times. A server that receives a newer release
-every night, or whose clock is days behind, would otherwise wait without an
-alert. If a hold, a deploy or a site play comes before the server has the
-site-play lock, the server applies nothing and judges again the next night. A
+replaced another that was also too young, or this is at least the sixth night on
+which the server has found the same release too young. A server that receives a
+newer release every night would otherwise wait without an alert, and so would one
+whose clock is days behind, for that many days. If a hold, a deploy or a site play comes before the server has the
+site-play lock, or before the real play begins, the server applies nothing and judges again the next night. A
 commit that is not an official release raises that alert on the first night. When
 a waiting upgrade note says `Urgent: yes`, the server sends "Urgent host change
 is waiting" on the first night. In each case `sudo vps-host-apply --notes-done` applies the change once a
