@@ -10,7 +10,7 @@ instead. For each play file it follows import_playbook, roles (with their
 dependencies), include_role, import_role, include_tasks and import_tasks,
 collects every ansible.builtin.assert and ansible.builtin.fail task (with the
 conditions of the blocks, roles and includes around it), and writes them into
-one generated playbook that runs on this laptop (ansible_connection=local),
+one generated playbook that runs on this computer (ansible_connection=local),
 with the inventory's own variables, the roles' defaults beneath them and the
 plays' own variables above them, as in a real run. A task whose condition
 cannot be evaluated here, because it needs a fact or a result from the server,

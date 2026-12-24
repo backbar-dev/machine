@@ -504,6 +504,7 @@
   },
   "hosts": "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this computer.",
   "inventory": {
+   "not_carried": "The server's alias has changed, so these settings of the earlier server are no longer in ansible/inventory.yml: {settings}. Add any that the new server needs.",
    "unchanged": "ansible/inventory.yml already holds these answers and passes check-inventory.sh.",
    "would_check": "check-inventory.sh runs once the AWS settings exist, which a dry run does not create.",
    "written": "The inventory has been written to ansible/inventory.yml and passes check-inventory.sh."
@@ -704,12 +705,20 @@
    "message": "The first SSH sign-in needs the server's password, and this run has no terminal where you can type it."
   },
   "server-has-another-name": {
-   "action": "To go on with {old}, put {old} back as the domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}",
-   "message": "new-server has already created server {id} at Hetzner, at {ip}, for the domain {old}, and the domain in the answers is now {new}. No other server has been created."
+   "action": "To go on with that server, put its domain back as domain in the answers. To use {new} instead, first check that nobody uses server {id} and that it holds nothing you need, then delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}",
+   "message": "new-server created server {id} at Hetzner, at {ip}, for {old}, and the domain in the answers is now {new}. This run has not created a server."
   },
   "server-unreachable": {
    "action": "{fix}",
    "message": "{why}"
+  },
+  "server-without-ipv4": {
+   "action": "In the Hetzner Console, turn off server {id}, add a primary IPv4 address to it, and turn it on. Then run new-server again with this command: {rerun}",
+   "message": "Server {id} at Hetzner is running and has no public IPv4 address, which new-server needs."
+  },
+  "server-without-labels": {
+   "action": "If server {id} is for {domain}, add the labels backbar-server=1 and backbar-alias={alias} to it in the Hetzner Console. Otherwise, first check that nobody uses server {id} and that it holds nothing you need, then delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}",
+   "message": "new-server created server {id} at Hetzner earlier, and that server no longer has the labels backbar-server and backbar-alias, which record the domain that it is for. This run has not created a server."
   },
   "settings-failed": {
    "action": "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}",
@@ -747,6 +756,7 @@
   "commit_unverified": "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it.",
   "dirty_paths": "These files have changes that new-server did not make, so new-server has not started: {paths}.",
   "dns_unknown": "{hostname} (1.1.1.1 and 8.8.8.8 did not both give a valid answer)",
+  "domain_of_alias": "the domain that gave the alias {alias}",
   "fail2ban": "The server refused the SSH connection. After failed sign-ins, fail2ban bans a computer's IP address for an hour.",
   "fix_account_refused": "Check in your provider's console that the user {account} can sign in and use sudo, and that sshd allows root to sign in with a key.",
   "fix_behind_main": "Run git pull --rebase origin main. Then run new-server again with this command: {rerun}",

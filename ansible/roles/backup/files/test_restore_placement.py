@@ -41,7 +41,8 @@ class Placement(unittest.TestCase):
         for path in paths:
             self.write(f"{staging}/svc{path}", "restored", 0o600)
         r = subprocess.run(["bash", "-c", FUNCTION + "place_sqlite_copies svc"], capture_output=True, text=True,
-                           env={**os.environ, "SQLITE_STAGING_DIR": staging, "VOLUMES_DIR": self.volumes})
+                           env={**os.environ, "SQLITE_STAGING_DIR": staging, "BACKUP_PATHS": f"/none:{self.data}",
+                                "SQLITE_SNAPSHOT_HELPER": os.path.join(HERE, "sqlite-snapshot.py")})
         self.assertFalse(os.path.exists(f"{staging}/svc"))
         return r
 
@@ -89,11 +90,21 @@ class Placement(unittest.TestCase):
             self.assertIn("could not place", r.stderr)
         self.assertEqual(os.listdir(self.elsewhere), [])
 
-    def test_the_folder_of_volumes_may_be_a_link(self):
-        os.rename(self.volumes, os.path.join(self.tmp, "disk"))
-        os.symlink(os.path.join(self.tmp, "disk"), self.volumes)
+    @unittest.skipUnless(os.geteuid() == 0, "needs a folder that only root can write in, all the way up")
+    def test_a_link_above_the_path_is_followed_where_only_root_can_write(self):
+        disk = tempfile.TemporaryDirectory(dir="/root")
+        self.addCleanup(disk.cleanup)
+        self.volumes = os.path.join(disk.name, "volumes")
+        self.data = os.path.join(self.volumes, "app", "_data")
+        self.db = os.path.join(self.data, "app.db")
+        os.makedirs(os.path.join(disk.name, "disk", "app", "_data"))
+        os.symlink("disk", self.volumes)
         self.assertEqual(self.place(self.db).returncode, 0)
         self.assertEqual(self.read(self.db), "restored")
+        os.chmod(disk.name, 0o777)
+        r = self.place(self.db)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a link is in its path", r.stderr)
 
 
 if __name__ == "__main__":

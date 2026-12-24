@@ -140,6 +140,9 @@ for t in getent id gpasswd pgrep sleep userdel loginctl visudo vps-access-guard;
 removal="$(HOST_ALIAS=x; source "$here/scripts/server/lib/orchestrate.sh" >/dev/null 2>&1; printf '%s' "$_REMOVE_ACCOUNT")"
 removal="${removal//\/etc\/sudoers.d/$sys/sudoers}"; removal="${removal//\/usr\/local\/sbin\//}"
 removal="${removal//\/etc\/sudoers/$sys/main-sudoers}"; removal="${removal//\/etc\/cloud\//$sys/cloud/}"
+# This computer may have cloud-init itself, as GitHub's runners do.
+removal="${removal//command -v cloud-init/command -v test-cloud-init}"
+removal="${removal//python3 -I -/PYTHONPATH="$sys/py" python3 -}"
 echo "root ALL=(ALL:ALL) ALL" > "$sys/main-sudoers"
 # BSD sed takes the suffix of -i as its own argument.
 sed --version >/dev/null 2>&1 || removal="${removal//sed -i /sed -i \'\' }"
@@ -163,6 +166,28 @@ for at in gpasswd visudo loginctl userdel; do
   remove
   [[ $stopped -ne 0 && $rc -eq 0 && ! -e "$sys/account" && ! -s "$sys/sudoers/cloud" ]] && ok_ "a removal stopped at $at is finished by the next run" || bad "stopped at $at ($stopped, then $rc): $out"
 done
+# cloud-init is told to create no accounts, and a later file that brings them
+# back stops the removal. Without cloud-init its leftover settings do not matter.
+mkdir -p "$sys/cloud/cloud.cfg.d" "$sys/py/cloudinit"; touch "$sys/py/cloudinit/__init__.py"
+cat > "$sys/py/cloudinit/util.py" <<'EOS'
+import glob, yaml
+def read_conf_with_confd(path):  # cloud-init's own order: the file, then its folder by name
+    cfg = {}
+    for f in [path, *sorted(glob.glob(path + ".d/*.cfg"))]:
+        cfg.update(yaml.safe_load(open(f)) or {})
+    return cfg
+EOS
+echo "cloud_init_modules: [bootcmd, users-groups, [ssh, always]]" > "$sys/cloud/cloud.cfg"
+fresh; remove
+[[ $rc -eq 0 && ! -e "$sys/cloud/cloud.cfg.d/zz-vps-no-accounts.cfg" ]] && ok_ "without cloud-init its settings are left alone" || bad "a server without cloud-init (rc $rc): $out"
+ln -s tool "$sys/bin/test-cloud-init"
+fresh; remove
+[[ $rc -eq 0 && ! -e "$sys/account" ]] && grep -q bootcmd "$sys/cloud/cloud.cfg.d/zz-vps-no-accounts.cfg" && ! grep -q users-groups "$sys/cloud/cloud.cfg.d/zz-vps-no-accounts.cfg" \
+  && ok_ "cloud-init is told to create no accounts" || bad "cloud-init's setting (rc $rc): $out"
+echo "cloud_init_modules: [users_groups]" > "$sys/cloud/cloud.cfg.d/zzz.cfg"
+fresh; remove
+[[ $rc -ne 0 && -e "$sys/account" && "$out" == *"a later file in $sys/cloud/cloud.cfg.d still makes cloud-init create users"* && "$out" != *"could not be written"* ]] && ok_ "a later file that makes accounts stops the removal" || bad "a later cloud-init file (rc $rc): $out"
+rm "$sys/bin/test-cloud-init"; rm -r "$sys/cloud"
 unset PROVIDER_ACCOUNT
 # Stage 1: new-server passes --no-ask-pass unless a person has compared the
 # server's fingerprint, and a refused key then stops the run before the plays.

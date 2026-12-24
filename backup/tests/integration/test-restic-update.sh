@@ -67,9 +67,22 @@ same first "$work/first"
 same third "$src"
 ok "the new restic adds to the old repository and prunes it, and the old snapshot still restores"
 
-# The check above can fail: one changed byte in the old repository's data.
+# The check above can fail: one byte of the old repository's data, with its
+# bits flipped. A fixed value would leave the file as it was once in 256 runs,
+# when the encrypted byte already had that value. restic names a pack by its
+# SHA-256, which shows that the pack was whole before and is not afterwards.
 pack="$(find "$work/repo/data" -type f -size +100k | head -1)"
+whole() { [[ "$(sha256sum < "$pack")" == "$(basename "$pack")  -" ]]; }
+whole || fail "the pack to damage is not whole"
 chmod u+w "$pack"
-printf 'X' | dd of="$pack" bs=1 seek=50000 conv=notrunc status=none
+python3 - "$pack" <<'PY'
+import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(50000)
+    byte = f.read(1)[0]
+    f.seek(50000)
+    f.write(bytes([byte ^ 0xFF]))
+PY
+if whole; then fail "the pack was not damaged"; fi
 if new check --read-data >/dev/null 2>&1; then fail "a damaged repository passed the check"; fi
 ok "a damaged repository is reported"

@@ -32,7 +32,7 @@ every app; the plan refuses it.
 
 ## Printing the plan
 
-On the laptop, in the server repo:
+On your computer, in the server repo:
 
 ```bash
 bash scaffold/scripts/server/quarantine-plan.sh <app>
@@ -58,9 +58,9 @@ done (docs/11 §1).
 | 1. Freeze deploys | Stop the deploy timer and trigger, as docs/11 §2 step 3, so that no deploy starts the app again | The box |
 | 2. Freeze and preserve | Pause the app's containers, then copy their state, image digests, journal, the access log, the release in use and each volume into a new evidence directory, and ship the logs off the box | The box |
 | 3. Stop | Kill the app's containers | The box |
-| 4. The quarantine commit | One signed commit takes the app out of the stack, renames its route snippet and deploy hook, stops Renovate updating it, and adds the record; deploys then resume | The laptop, then the box |
-| 5. Withdraw credentials | Remove the app's member-reader token from the gateway, and revoke the outside credentials the app held | The laptop and each provider |
-| 6. Reversal | Return the app only through another signed commit, with new secrets and a fixed image | The laptop |
+| 4. The quarantine commit | One signed commit takes the app out of the stack, renames its route snippet and deploy hook, stops Renovate updating it, and adds the record; deploys then resume | Your computer, then the box |
+| 5. Withdraw credentials | Remove the app's member-reader token from the gateway, and revoke the outside credentials the app held | Your computer and each provider |
+| 6. Reversal | Return the app only through another signed commit, with new secrets and a fixed image | Your computer |
 
 ### 1. Freeze deploys
 
@@ -90,7 +90,7 @@ into it:
 are made, and its processes, memory and connections stay as they were. The
 plan then starts the log export, so the journal up to that moment is in the
 Object-Locked bucket, and writes a checksum list. The directory is copied to
-the laptop and analysed there; the checksums go into the incident log.
+your computer and analysed there; the checksums go into the incident log.
 
 A provider snapshot of the disk is taken as well when there is any doubt about
 the host (docs/11 §2 step 1).
@@ -150,7 +150,7 @@ is missed.
 Who quarantined the app, and when, is recorded in four places, none of which
 the app can reach:
 
-- the incident log, kept on the laptop (docs/11 §1);
+- the incident log, kept on your computer (docs/11 §1);
 - the signed quarantine commit, which names its author and time and is
   verified before it deploys;
 - the audit log of the commands run as root on the box, which the log export
