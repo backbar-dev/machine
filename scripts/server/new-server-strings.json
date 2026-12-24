@@ -504,7 +504,7 @@
   },
   "hosts": "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this computer.",
   "inventory": {
-   "not_carried": "The domain has changed, so these settings of the earlier server are no longer in ansible/inventory.yml: {settings}. Add any that the new server needs.",
+   "not_carried": "The server's alias has changed, so these settings of the earlier server are no longer in ansible/inventory.yml: {settings}. Add any that the new server needs.",
    "unchanged": "ansible/inventory.yml already holds these answers and passes check-inventory.sh.",
    "would_check": "check-inventory.sh runs once the AWS settings exist, which a dry run does not create.",
    "written": "The inventory has been written to ansible/inventory.yml and passes check-inventory.sh."
