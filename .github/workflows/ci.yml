@@ -765,6 +765,8 @@ jobs:
           python3 cloudformation/tests/test_heartbeat_template.py
           python3 ansible/roles/notify/files/test_vps_heartbeat.py
           python3 scripts/tests/test_heartbeat_setup.py
+          python3 scripts/tests/test_setup_deploy_trigger.py
+          python3 scripts/tests/test_ses_bounce_lambda.py
           python3 cloudformation/tests/test_heartbeat_template_review.py
           python3 ansible/roles/notify/files/test_vps_heartbeat_review.py
 

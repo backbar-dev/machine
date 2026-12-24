@@ -558,6 +558,194 @@ def caddy(img):
     FILES.clear()
 
 
+# ---- ntfy, which has no Caddy route ------------------------------------------
+
+NTFY = {"old": "binwiederhier/ntfy:v2.38.2@sha256:ca35419d29a834824db2440fa9320897fbe40b026c5fc2360c76ed3501b5e716",
+        "new": "binwiederhier/ntfy:v2.38.4@sha256:921f9adcb8687d2e72904519b572f7dafdcba51fc37984d0df5466c88ec15559"}
+NTFY_TOKEN = "tk_" + "a1" * 14 + "b"
+NTFY_CACHE = "/var/lib/docker/volumes/deploy_ntfy_cache/_data/cache.db"
+
+# As Theatre ships it: no route, a port on the server alone, and its volumes'
+# owner set by an init in the form that Machine writes. %% is a literal %.
+NTFY_COMPOSE = """name: deploy
+services:
+  caddy:
+    image: %s
+    tmpfs: [/run/caddy-admin]
+    configs: [{source: caddyfile, target: /etc/caddy/Caddyfile}]
+    restart: unless-stopped
+  ntfy--init:
+    image: BUSYBOX
+    restart: "no"
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c", '[ "$$(stat -c %%u:%%g /var/cache/ntfy)" = "10011:10011" ] || chown -R 10011:10011 /var/cache/ntfy; [ "$$(stat -c %%u:%%g /var/lib/ntfy)" = "10011:10011" ] || chown -R 10011:10011 /var/lib/ntfy']
+    volumes: ["ntfy_cache:/var/cache/ntfy", "ntfy_lib:/var/lib/ntfy"]
+  ntfy:
+    image: %s
+    depends_on: {ntfy--init: {condition: service_completed_successfully}}
+    command: [serve]
+    restart: unless-stopped
+    user: "10011:10011"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 128m
+    pids_limit: 128
+    environment:
+      NTFY_LISTEN_HTTP: ":8080"
+      NTFY_AUTH_FILE: /var/lib/ntfy/user.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+      NTFY_AUTH_USERS: 'admin:HASH:admin'
+      NTFY_AUTH_TOKENS: "admin:<token>"
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["ntfy_cache:/var/cache/ntfy", "ntfy_lib:/var/lib/ntfy"]
+    networks: [ntfy_proxy]
+    healthcheck: {test: [CMD-SHELL, "wget -q -O - http://127.0.0.1:8080/v1/health | grep -q healthy.:true || exit 1"], interval: 30s, timeout: 5s, retries: 3, start_period: 10s}
+configs:
+  caddyfile:
+    content: |
+      {
+        admin unix//run/caddy-admin/admin.sock|0600
+        auto_https off
+      }
+      :80 {
+        respond "no route to ntfy"
+      }
+networks: {ntfy_proxy: {name: ntfy_proxy}}
+volumes: {ntfy_cache: {}, ntfy_lib: {}}
+"""
+
+
+def ntfy_compose():
+    r = subprocess.run(["docker", "run", "--rm", "-i", NTFY["new"], "user", "hash"], input="trial-only\ntrial-only\n", capture_output=True, text=True)
+    found = re.search(r"\$2[aby]\$\d+\$[./A-Za-z0-9]{53}", r.stdout + r.stderr)
+    if not found:
+        sys.exit(f"ntfy made no hash: {r}")
+    return NTFY_COMPOSE.replace("BUSYBOX", BUSYBOX).replace("HASH", found[0].replace("$", "$$")).replace("<token>", NTFY_TOKEN)
+
+
+def ntfy_ask(path, body=None):
+    head = {"Authorization": "Bearer " + NTFY_TOKEN}
+    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080" + path, body and body.encode(), head), timeout=5) as r:
+        return r.read().decode()
+
+
+def ntfy_wait():
+    for _ in range(60):
+        try:
+            return ntfy_ask("/v1/health")
+        except OSError as e:
+            last = e
+            time.sleep(0.5)
+    sys.exit(f"ntfy did not answer within 30 seconds: {last}\n" + sh("docker", "ps", "-a").stdout + sh("docker", "logs", "deploy-ntfy-1", check=False).stdout)
+
+
+def ntfy_messages():
+    return {json.loads(line)["message"] for line in ntfy_ask("/alerts/json?poll=1&since=all").splitlines()}
+
+
+class Publisher(threading.Thread):
+    """Publishes as the server's own programs do, on ntfy's local port. It
+    stays below ntfy's limit of one request in five seconds after the first 60."""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.acked, self.gap, self.stopped = set(), 0.0, threading.Event()
+
+    def run(self):
+        n, last = 0, time.monotonic()
+        while not self.stopped.is_set():
+            n += 1
+            try:
+                ntfy_ask("/v1/health")
+                self.gap, last = max(self.gap, time.monotonic() - last), time.monotonic()
+                if n % 25 == 1:
+                    ntfy_ask("/alerts", f"m{n}")
+                    self.acked.add(f"m{n}")
+            except OSError:
+                pass
+            time.sleep(0.2)
+
+    def end(self):
+        self.stopped.set()
+        self.join()
+
+
+def ntfy(img):
+    text, run = ntfy_compose(), {"caddy": img["caddy"], **NTFY}
+
+    def image():
+        return sh("docker", "inspect", "-f", "{{.Config.Image}} {{.State.Running}}", "deploy-ntfy-1", check=False).stdout.strip()
+
+    reset(run, "old", text)
+    ntfy_wait()
+    p = Publisher()
+    p.start()
+    time.sleep(3)
+    release(img["caddy"], NTFY["new"], text)
+    rc, log = deploy("--auto")
+    time.sleep(2)
+    p.end()
+    print(f"[PAUSE] ntfy: {p.gap:.1f} s without an answer", flush=True)
+    check(rc == 0 and image() == NTFY["new"] + " true" and "Deploy" not in alerts(), "ntfy: the update needs no person, although Caddy has no route to it", f"exit {rc} {image()}\n{log}\n{alerts()}")
+    check("passed on the copy" in log and len(glob.glob(SNAPSHOTS + "/*--ntfy")) == 1, "ntfy: it was tried on a copy, and a snapshot is kept", log)
+    check(p.acked and p.acked <= ntfy_messages(), f"ntfy: all {len(p.acked)} accepted messages are there, and the token works", str(p.acked - ntfy_messages()))
+
+    # Theatre's init had ntfy's own image and another name until December 2026.
+    # The change of name waits for a person once, and the next update does not.
+    before = re.sub(r"image: busybox\S+\n(.*?)entrypoint: .*?\n", lambda m: f'image: {NTFY["old"]}\n{m[1]}entrypoint: ["/bin/sh", "-c", "chown -R 10011:10011 /var/cache/ntfy /var/lib/ntfy"]\n', text, count=1, flags=re.S).replace("ntfy--init", "ntfy-init")
+    if before.count("ntfy-init") != 2 or "busybox" in before:
+        sys.exit("the earlier form of the init was not made:\n" + before)
+    reset(run, "old", before)
+    ntfy_wait()
+    ntfy_ask("/alerts", "before")
+    release(img["caddy"], NTFY["old"], text)
+    rc, log = deploy("--auto")
+    check(rc == 3 and "ntfy" in alerts() and ntfy_messages() == {"before"}, "ntfy: the new name of the init waits for a person", f"exit {rc}\n{log}\n{alerts()}")
+    rc, log = deploy()
+    check(rc == 0 and ntfy_messages() == {"before"}, "ntfy: sudo vps-deploy makes the change, and the messages and the token are kept", f"exit {rc}\n{log}")
+    check(len(glob.glob(SNAPSHOTS + "/*")) == 1, "ntfy: the server has a snapshot from before it", log)
+    check("ntfy-init" not in sh("docker", "ps", "-a", "--format", "{{.Names}}").stdout, "ntfy: the earlier init is gone", log)
+    os.path.exists("/tmp/alerts") and os.unlink("/tmp/alerts")
+    release(img["caddy"], NTFY["new"], text)
+    rc, log = deploy("--auto")
+    check(rc == 0 and image() == NTFY["new"] + " true" and "Deploy" not in alerts() and ntfy_messages() == {"before"}, "ntfy: the update after that needs no person", f"exit {rc} {image()}\n{log}\n{alerts()}")
+
+    # Every message has expired. ntfy deletes them a minute after it starts,
+    # and the trial has ended by then.
+    reset(run, "old", text)
+    ntfy_wait()
+    for n in range(3):
+        ntfy_ask("/alerts", f"old {n}")
+    time.sleep(2)
+    sh("docker", "stop", "deploy-ntfy-1")
+    db = sqlite3.connect(NTFY_CACHE)
+    old = db.execute("UPDATE messages SET expires=1").rowcount
+    db.commit()
+    db.close()
+    sh("docker", "start", "deploy-ntfy-1")
+    release(img["caddy"], NTFY["new"], text)
+    rc, log = deploy("--auto")
+    check(old == 3 and rc == 0 and image() == NTFY["new"] + " true" and "Deploy" not in alerts(), "ntfy: messages that have all expired do not hold the update", f"{old} exit {rc} {image()}\n{log}\n{alerts()}")
+
+    # The new version refuses its settings, so the trial fails.
+    reset(run, "old", text)
+    ntfy_wait()
+    ntfy_ask("/alerts", "before")
+    release(img["caddy"], NTFY["new"], text.replace(":admin'", ":boss'"))
+    rc, log = deploy("--auto")
+    check(rc == 3 and image() == NTFY["old"] + " true" and ntfy_messages() == {"before"}, "ntfy: a version that does not start is found in the trial, and the old one serves", f"exit {rc} {image()}\n{log}")
+    check("Deploy" in alerts() and " page " not in alerts(), "ntfy: the alert speaks of no page", alerts())
+    left = sh("docker", "ps", "-a", "--filter", "label=vps-scaffold.private-check-of", "--format", "{{.Names}}").stdout.split()
+    check(not left, "ntfy: no private container is left", str(left))
+
+
 def main():
     img = images()
     want = sys.argv[1:]
@@ -858,6 +1046,9 @@ configs:
 
     if run("gateway"):
         gateway(img)
+
+    if run("ntfy"):
+        ntfy(img)
 
     print(f"{len(failed)} failed" if failed else "All passed.")
     sys.exit(bool(failed))

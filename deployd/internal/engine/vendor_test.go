@@ -174,11 +174,27 @@ func TestAVendorUpdateThatDoesNotOpenGoesForwardOnly(t *testing.T) {
 		t.Fatalf("closed %v data %s hold %s", r.h.S.Closed, r.version(), r.h.S.Hold)
 	}
 	nothingLost(t, r.h, r.out.String())
+	r.alerted("passed its checks and then did not come up")
 	r.h.S.Apps[notesV2].Fails = ""
 	if code := r.run("deploy"); code != engine.ExitOK {
 		t.Fatalf("second run: exit %d\n%s", code, r.out)
 	}
 	r.served(notesV2, "2")
+}
+
+// The alert does not say that a version passed its checks when no trial on a
+// copy had passed.
+func TestAnUntriedVendorUpdateThatDoesNotOpenSaysSo(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, Fails: "live-start"})
+	r.h.S.MemAvailable = 1 << 20
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.alerted("did not pass a trial on a copy of its data first, and it did not come up")
+	if strings.Contains(strings.Join(r.h.S.Bodies, "\n"), "passed its checks") {
+		t.Fatalf("%q", r.h.S.Bodies)
+	}
 }
 
 // The server's strategy can ask for more care than the evidence allows, and
@@ -980,5 +996,94 @@ func TestWhatAwaitsAChangedOneShotIsNotSwitchedSideBySide(t *testing.T) {
 		if c := p.Service("notes"); c.Strategy != want || want == plan.StopFirst && c.Reason != "it starts only after notes-migrate has run" {
 			t.Fatalf("%s: %+v\n%s", want, c, r.out)
 		}
+	}
+}
+
+// noRoute takes the app's route out of Caddy, as Theatre ships ntfy: it is
+// reached only on a port of the server.
+func noRoute(r *rig) {
+	r.h.S.Dials = slices.DeleteFunc(r.h.S.Dials, func(d string) bool { return strings.HasPrefix(d, "notes:") })
+	delete(r.h.S.Hosts, "notes.example.org")
+	r.h.Save()
+}
+
+// An app that Caddy sends nobody to has no page to close. Its own health check
+// says whether it works, so its update is tried in the same way.
+func TestAnAppWithNoRouteIsTriedByItsHealthCheck(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn})
+	noRoute(r)
+	if code := r.run("auto"); code != engine.ExitOK || r.version() != "2" || len(r.snapshots()) != 1 {
+		t.Fatalf("exit %d, data %s, snapshots %v\n%s", code, r.version(), r.snapshots(), r.out)
+	}
+	r.logOrder("private", "halt")
+	if strings.Contains(strings.Join(r.h.S.Log, "\n"), "close notes") || len(r.h.S.Notifications) > 0 {
+		t.Fatalf("%v %q", r.h.S.Log, r.h.S.Notifications)
+	}
+	r.noViolations()
+}
+
+// It waits for a person where nothing would say whether the new version works,
+// or where Caddy does not say clearly how it is reached.
+func TestAnAppWithNoRouteWaitsWithoutACheck(t *testing.T) {
+	for name, c := range map[string]struct {
+		app  fake.App
+		set  func(*rig)
+		says string
+	}{
+		"no health check":           {fake.App{Migrate: addColumn, NoHealth: true}, noRoute, "it has no health check"},
+		"a fingerprint and no port": {fake.App{Migrate: addColumn, Labels: map[string]string{appdata.LabelData: fake.Value("2")}}, noRoute, "the port it listens on is not known"},
+		"no answer from Caddy":      {fake.App{Migrate: addColumn}, func(r *rig) { noRoute(r); r.h.S.Fail["caddy"] = true }, "the port it listens on is not known"},
+		"two ports":                 {fake.App{Migrate: addColumn}, func(r *rig) { r.h.S.Dials = append(r.h.S.Dials, "notes:9090") }, "the port it listens on is not known"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, c.app)
+			if c.app.Labels == nil {
+				r.h.S.Apps[notesV1].Labels, r.h.S.Apps[notesV2].Labels = map[string]string{}, map[string]string{}
+			}
+			onlyNotesChanges(r)
+			c.set(r)
+			r.h.Save()
+			if code := r.run("auto"); code != engine.ExitHeld || r.version() != "1" {
+				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+			}
+			r.alerted(c.says)
+		})
+	}
+}
+
+// A failed update is put back or left as for any other app, and no alert
+// speaks of a page.
+func TestAFailedUpdateOfAnAppWithNoRoute(t *testing.T) {
+	for name, c := range map[string]struct {
+		set     func(*rig)
+		version string
+		says    string
+	}{
+		"in the trial": {func(r *rig) { r.h.S.Apps[notesV2].Fails = "copy-start" }, "1", "the update of notes waits for you"},
+		"as it opens":  {func(r *rig) { r.h.S.Fail["up:notes@"+fake.Dir(B)] = true }, "2", "notes did not open after its update"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := vendorRig(t, fake.App{Migrate: addColumn})
+			noRoute(r)
+			c.set(r)
+			r.h.Save()
+			if code := r.run("auto"); code == engine.ExitOK {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if got := strings.Join(append(r.titles(), r.h.S.Bodies...), "\n"); !strings.Contains(got, c.says) || strings.Contains(got, "page") {
+				t.Fatalf("%s\n%s", got, r.out)
+			}
+			r.noViolations()
+			if name == "in the trial" {
+				r.served(notesV1, "1")
+				return
+			}
+			// The next run starts it again on the same data.
+			r.h.S.Fail = map[string]bool{}
+			r.h.Save()
+			if code := r.run("deploy"); code != engine.ExitOK || r.version() != "2" {
+				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+			}
+		})
 	}
 }
