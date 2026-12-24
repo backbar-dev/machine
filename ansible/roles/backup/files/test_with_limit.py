@@ -32,7 +32,7 @@ class WithLimit(unittest.TestCase):
         # Its parent is timeout, which leads its process group, and it has no
         # descriptor but the first three.
         r = self.run_it(5, 60, sys.executable, "-I", "-c",
-                        "import os\nprint(os.getppid(), os.getpgrp(), [f for f in range(3, 20) if os.path.exists(f'/dev/fd/{f}')])\n"
+                        "import os\nprint(os.getppid(), os.getpgrp(), [f for f in range(3, 256) if os.path.exists(f'/dev/fd/{f}')])\n"
                         "print(open(f'/proc/{os.getppid()}/cmdline').read().split('\\0')[0] if os.path.exists('/proc') else 'timeout')")
         parent, group, rest = r.stdout.decode().split(None, 2)
         self.assertEqual(parent, group)
