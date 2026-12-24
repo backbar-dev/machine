@@ -14,7 +14,8 @@
 # - docker compose config must resolve the stack;
 # - every Compose setting must be one that check-compose-hardening.py knows
 #   (--only settings), a path in a Compose file must be written out and stay in
-#   its app's folder, and no service may ask for a privilege of the next check,
+#   its app's folder, no container may write to a file that the deploy reads,
+#   and no service may ask for a privilege of the next check,
 #   apart from the root user. This holds in warn mode as well, and for the
 #   services of every profile. A check that cannot run refuses the deploy. For
 #   a rollback that a person runs, all of this is a warning, because that
@@ -83,6 +84,10 @@ JOURNAL=/var/lib/vps-deploy/journal
 PROJECT=deploy
 if ! command -v python3 >/dev/null 2>&1 || ! command -v docker >/dev/null 2>&1; then
   echo "vps-deploy-stack-gate: python3 or docker is missing, so the gate cannot run" >&2
+  exit 2
+fi
+if [[ ! -x "${compose[0]}" ]]; then
+  echo "vps-deploy-stack-gate: ${compose[0]} is missing, so the gate cannot run; run the host play (site-quick.yml)" >&2
   exit 2
 fi
 has_gate=0

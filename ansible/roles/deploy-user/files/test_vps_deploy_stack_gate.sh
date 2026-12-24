@@ -60,7 +60,7 @@ exit 1   # image inspect: no image is present, so only a user: in the file count
 EOF
 chmod 0755 /usr/local/bin/docker
 
-rel="$(mktemp -d)"
+mkdir -p /opt/deploy-releases; rel="$(mktemp -d /opt/deploy-releases/XXXXXX)"
 printf 'services: {}\n' >"$rel/docker-compose.yml"
 # A release's scaffold whose own checks pass: the root-owned privilege check
 # is what these cases test. A release with no scaffold gate is refused.
@@ -437,6 +437,10 @@ mv /usr/local/lib/vps-scaffold/check-compose-hardening.py /tmp/check.hold
 stack '{}'; gate; [[ $rc -eq 2 ]] || fail "warn mode did not stop on a missing checker (exit $rc)"
 mv /tmp/check.hold /usr/local/lib/vps-scaffold/check-compose-hardening.py
 ok "warn mode stops as well when the checker is missing"
+mv /usr/local/lib/vps-scaffold/compose-bin /tmp/bin.hold
+gate; [[ $rc -eq 2 && "$out" == *"run the host play"* ]] || fail "a missing launcher was not named (exit $rc): $out"
+mv /tmp/bin.hold /usr/local/lib/vps-scaffold/compose-bin
+ok "a missing launcher stops the gate, which says what to run"
 
 # The Compose settings, still in warn mode: only known ones pass.
 setting_refused() {  # setting_refused SETTING 'extra JSON' ['top-level JSON']
@@ -529,10 +533,10 @@ mkdir -p "$rel/apps/one/sub" "$rel/apps/two" /srv/other
 printf 'services: {}\n' | tee "$rel/apps/one/extra.yml" "$rel/apps/one/sub/more.yml" "$rel/apps/two/docker-compose.yml" /srv/other/x.yml >/dev/null
 ln -s /srv/other "$rel/apps/one/link"
 printf 'include:\n  - apps/one/docker-compose.yml\n  - path: apps/two/docker-compose.yml\n' >"$rel/docker-compose.yml"
-path_case() {  # path_case NAME WANT(refused|passes) TEXT, for apps/one's Compose file
+path_case() {  # path_case NAME WANT(refused|passes) TEXT [WORDS], for apps/one's Compose file
   printf '%b\n' "$3" >"$rel/apps/one/docker-compose.yml"; gate
   if [[ "$2" == passes ]]; then [[ $rc -eq 0 ]] || fail "$1 was refused (exit $rc): $out"
-  else [[ $rc -eq 1 && "${out%%$'\n'*}" == "Compose settings"$'\t'* ]] && grep -qF 'the stack: apps/one/' <<<"$out" || fail "$1 was not refused (exit $rc): $out"; fi
+  else [[ $rc -eq 1 && "${out%%$'\n'*}" == "Compose settings"$'\t'* ]] && grep -qF "the stack: ${4:-apps/one/}" <<<"$out" || fail "$1 was not refused (exit $rc): $out"; fi
   ok "$1: $2"
 }
 path_case "files of the app's own folder" passes 'include:\n  - extra.yml\n  - { path: [./sub/more.yml, extra.yml], project_directory: ., env_file: .env }\nservices:\n  a:\n    extends: { file: extra.yml, service: b }\n    env_file: [.env, { path: sub/.env, required: false }]\n    labels: { on: 2024-13-45 }\n    environment: { A: "${B:-c}" }\n    volumes: ["data:/d", "./sub:/s:ro", "/v"]'
@@ -545,7 +549,15 @@ path_case "include on one line" refused 'include: [ "x-${X:-0}.yml" ]'
 path_case "include in JSON" refused '{"include": ["/opt/deploy/apps/one/extra.yml"]}'
 path_case "include by an alias" refused 'x-a: &a [ "/opt/deploy/apps/one/extra.yml" ]\ninclude: *a'
 path_case "include by a merge key" refused 'x-a: &a { include: [ "/opt/deploy/apps/one/extra.yml" ] }\n<<: *a'
-path_case "include with a tag" refused 'include: !override [ !!str "/opt/deploy/apps/one/extra.yml" ]'
+tag="$(printf /opt/deploy/apps/one/extra.yml | base64 -w0)"; mkdir -p "$rel/apps/one/$(dirname "$tag")"; echo 'services: {}' >"$rel/apps/one/$tag"
+path_case "a value with a tag" refused "include: [ !!binary \"$tag\" ]"
+path_case "a key with a tag" refused "!!binary \"$(printf include | base64)\": [ extra.yml ]"
+for text in 'include: !override [ extra.yml ]' 'include: !reset []' 'include: ! [ extra.yml ]' 'services: { a: { image: !!str x } }' '%YAML 1.1\n---\nservices: {}' \
+    '%TAG ! tag:example.org,2000:\n---\nservices: {}' 'services: {}\n# a\0302\0205#' 'services: {}\n# a\0342\0200\0250#' 'services: {}\n# a\0342\0200\0251#' \
+    'services: {}\n# a\0357\0273\0277#' 'services: {}\n# a\0177' 'services: {}\n# a\01' 'services: {}\n# a\r# b'; do
+  path_case "the text $text" refused "$text"
+done
+path_case "a byte order mark at the start, and Windows line ends" passes '\0357\0273\0277services: {}\r\n# a\r'
 path_case "include in a second document" refused 'services: {}\n---\ninclude: [ /opt/deploy/apps/one/extra.yml ]'
 path_case "extends" refused 'services: { a: { extends: { service: b, file: /opt/deploy/apps/one/extra.yml } } }'
 path_case "env_file" refused 'services: { a: { env_file: /opt/deploy/apps/one/.env } }'
@@ -556,7 +568,34 @@ for source in '${X:+vv}${X-/}:/host:ro' '$X:/host' '${X:-a:b}:/host' '${X}'; do
 done
 path_case "a volume in its long form" refused 'services: { a: { volumes: [ { type: bind, source: "${X}", target: /x } ] } }'
 path_case "a volume whose options hold a variable" refused 'services: {}\nvolumes: { v: { driver_opts: { device: "${X}" } } }'
+mkdir -p /opt/old; echo P=x >/opt/old/toggle.env; ln -s /opt/old/toggle.env "$rel/apps/one/sub/.env"
+path_case "a .env link beside an included file" refused 'include: [ sub/more.yml ]'
+rm -rf "$rel/apps/one/sub/.env" /opt/old
 path_case "a file that is not there" refused 'include: [ sub/none.yml ]'
+# A container may not write to what the deploy reads again.
+bound() {  # bound SOURCE [MORE]: the resolved service mounts apps/one/SOURCE
+  stack "{\"volumes\":[{\"type\":\"bind\",\"source\":\"$rel/apps/one$1\",\"target\":\"/x\"${2:-}}]}"
+}
+mkdir -p "$rel/apps/one"/{data,conf}; echo a >"$rel/apps/one/data/sites.yaml"; echo 'services: {}' >"$rel/apps/one/data/more.yml"; echo b >"$rel/apps/one/conf/b.txt"
+uses='include: [ data/more.yml ]\nservices: { a: { env_file: [ settings.txt ] } }'
+echo A=1 >"$rel/apps/one/settings.txt"; ln -s ../data "$rel/apps/one/conf/to-data"
+for source in "" /docker-compose.yml /data /data/more.yml /settings.txt /conf; do
+  bound "$source"; path_case "a writable mount of apps/one$source" refused "$uses" 'web may write to'
+  bound "$source" ',"read_only":true'; path_case "a read-only mount of apps/one$source" passes "$uses"
+done
+rm "$rel/apps/one/conf/to-data"
+bound /data/sites.yaml; path_case "a writable mount of one file beside them" passes "$uses"
+bound /conf; path_case "a writable mount of a folder without them" passes "$uses"
+for name in .env deploy.sh one.caddy docker-compose.override.yml; do
+  echo x >"$rel/apps/one/conf/$name"; path_case "a writable mount of a folder with $name" refused "$uses" 'web may write to'; rm "$rel/apps/one/conf/$name"
+done
+python3 - "$hardened" "$rel/apps/one" >/tmp/stack.json <<'PY'
+import json, sys
+svc = json.loads(sys.argv[1]) | {"volumes": [{"type": "volume", "source": "v", "target": "/x"}]}
+print(json.dumps({"services": {"web": svc}, "volumes": {"v": {"driver_opts": {"type": "none", "o": "bind", "device": sys.argv[2]}}}}))
+PY
+path_case "a volume that binds the app's folder" refused "$uses" 'web may write to'
+stack '{}'
 path_case "a file that is not YAML" refused 'services: { a: ['
 printf 'include: [ /opt/deploy/x.yml ]\n' >"$rel/apps/one/sub/more.yml"
 path_case "a file that an included file names" refused 'include: [ sub/more.yml ]'

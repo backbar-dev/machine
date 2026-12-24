@@ -66,7 +66,8 @@ class CaddyLimit(unittest.TestCase):
             self.assertEqual(name([*launch, str(stack), *config], stack), "deploy")
         self.assertEqual(name([*launch, str(link), *config], link, COMPOSE_PROJECT_NAME="own"), "deploy")
         # A checkout, the older layout, keeps the name that Compose gives it.
-        self.assertEqual(name([*launch, "--checkout-overrides", str(self.project), *config], self.project), name(config, self.project))
+        for args in ([], ["--checkout-overrides"]):
+            self.assertEqual(name([*launch, *args, str(self.project), *config], self.project), name(config, self.project))
 
     @staticmethod
     def memory(config):
@@ -116,8 +117,6 @@ class CaddyLimit(unittest.TestCase):
         self.assertEqual(self.config(956), self.config(legacy=True))
 
     def test_checkout_keeps_auto_override_and_custom_file_set(self):
-        # deploy.j2 names no project, so Compose names it after the folder.
-        self.env.pop("COMPOSE_PROJECT_NAME")
         override = self.project / "docker-compose.override.yml"
         override.write_text("services: {caddy: {hostname: from-checkout, mem_limit: 512m}}\n")
         for custom in (False, True):

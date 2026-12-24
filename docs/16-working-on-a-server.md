@@ -149,9 +149,9 @@ has them, resolves the stack with Docker Compose 5.0.0 or later (no Docker is ne
 for that) using throwaway
 `.env` files and `DOMAIN=example.org`, refuses an empty result, and runs the
 deploy's stack gate on it: the Compose settings, outbound access, volume owners, and the privilege
-check with the inventory's `deploy_stack_exceptions`, which refuses only when
-the inventory sets `deploy_stack_gate: enforce` and otherwise shows a
-warning, as the deploy does. The Docker version is not checked here, because
+check with the inventory's `deploy_stack_exceptions`. As the deploy does, it
+refuses every finding except a service that runs as root, which is a warning
+unless the inventory sets `deploy_stack_gate: enforce`. The Docker version is not checked here, because
 only the server's own version matters, and its gate checks that at each deploy.
 It also runs the app declaration check; an
 image's declaration that cannot be read from its registry from your computer

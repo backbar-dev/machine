@@ -247,7 +247,8 @@ deploy_stack_exceptions: {}
 # exact entry that would excuse it. enforce refuses the deploy. The gate
 # refuses everything else in either mode: a Compose setting that it does not
 # know (docs/04-server-repo.md, "The Compose settings a deploy accepts"), a path
-# that leaves the app's folder, and each of the other privileges below. For a
+# that leaves the app's folder, a writable mount of a file that the deploy
+# reads, and each of the other privileges below. For a
 # rollback that a person runs, the first two are a warning, and warn applies
 # to every privilege.
 deploy_stack_gate: warn
@@ -259,15 +260,3 @@ deploy_stack_exception_controls:
   - confined
   - no_devices
   - network_none
-  - binds_in_release
-  - cgroup_parent_tier
-  - networks_own_names
-  - no_group_add
-  - no_host_namespaces
-  - no_host_network
-  - no_new_privileges
-  - no_sensitive_mounts
-  - no_volumes_from
-  - oom_score_bounded
-  - sysctls_minimal
-  - volumes_owned

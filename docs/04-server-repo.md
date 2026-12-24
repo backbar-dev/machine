@@ -378,10 +378,10 @@ an alert instead, because that release has already run. The refusal names the se
 | Settings of a service | How the gate judges them |
 |---|---|
 | `command`, `cpus`, `entrypoint`, `environment`, `expose`, `extra_hosts`, `hostname`, `image`, `init`, `labels`, `mem_limit`, `mem_reservation`, `pids_limit`, `profiles`, `read_only`, `restart`, `shm_size`, `stop_grace_period`, `stop_signal`, `tmpfs`, `working_dir` | Every value is accepted. `env_file` is accepted too, because Compose turns it into `environment`. |
-| `cap_add`, `cap_drop`, `cgroup_parent`, `network_mode`, `oom_score_adj`, `security_opt`, `sysctls` | Refused when the value gives the container more privilege than it may have, unless the inventory has an exception (docs/08). |
+| `cap_add`, `cap_drop`, `cgroup_parent`, `network_mode`, `oom_score_adj`, `security_opt`, `sysctls` | Refused when the value gives the container more privilege than it may have. For some, the inventory can have an exception (docs/08). |
 | `user` | The root user is refused in enforce mode. In warn mode the server sends an alert (docs/08). |
 | `depends_on`, `deploy`, `healthcheck`, `logging`, `networks`, `ports`, `pull_policy`, `volumes` | Only the parts below are accepted. |
-| `cgroup`, `device_cgroup_rules`, `devices`, `group_add`, `ipc`, `oom_kill_disable`, `pid`, `privileged`, `userns_mode`, `uts`, `volumes_from` | Refused when the value reaches the host or another container, unless the inventory has an exception (docs/08). |
+| `cgroup`, `device_cgroup_rules`, `devices`, `group_add`, `ipc`, `oom_kill_disable`, `pid`, `privileged`, `userns_mode`, `uts`, `volumes_from` | Refused when the value reaches the host or another container. For `privileged`, `devices` and `device_cgroup_rules`, the inventory can have an exception (docs/08). |
 
 - `deploy` holds `resources` with limits and reservations of memory, CPUs and
   processes, and nothing else.
@@ -402,6 +402,14 @@ name must be in the app's own folder, `apps/<app>/`, and so must the
 `env_file` and `project_directory` of an `include`. The source of a volume and
 its `driver_opts` hold no variable either. The root `docker-compose.yml` may
 include any file of the release. The inventory cannot except a path.
+
+A Compose file holds no YAML tag such as `!!binary` or `!override`, no YAML
+directive and no control character.
+
+The deploy reads its files again after the check, so no container may write to
+them. A writable mount is refused when it is, or contains, a Compose file, a
+`.env` file, a `.caddy` file or `deploy.sh`. Add `:ro` to the mount, or mount
+a folder of the app that holds none of them.
 
 When a setting is refused, remove it from the app's `docker-compose.yml`. For
 `build`, publish the image and name it in `image`. For `configs` and `secrets`,

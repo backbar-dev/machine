@@ -294,7 +294,20 @@ for engine in shell deployd; do
   refused "a volume with a variable for its source" "a volume whose source is a variable" "Compose settings"
   compose_file 'privileged: true\n    container_name: deploy-notes-zz-1' "$(job 'profiles: [never]' | sed 1d | sed 's/notes-job/notes-zz/')"
   refused "a service with its container's name set" "notes: privileged" "Compose settings"
-  rm apps/notes/{extra,x-*}.yml; cp /tmp/notes.yml apps/notes/docker-compose.yml
+  # A tagged path names one file to a reader that ignores the tag, and another
+  # to Compose. The harmless file is in the release that runs.
+  tagged="$(printf /opt/deploy/apps/notes/extra.yml | base64 | tr -d '\n')"; mkdir -p "apps/notes/$(dirname "$tagged")"
+  echo 'services: {}' >"apps/notes/$tagged"
+  job >apps/notes/extra.yml; compose_file '' ''; deploy; [[ $rc -eq 0 ]] || fail "$engine: a harmless file beside the app's was refused (exit $rc)"
+  job 'privileged: true' >apps/notes/extra.yml
+  compose_file '' "include: [ !!binary \"$tagged\" ]"
+  refused "a path with a tag" "holds a YAML tag" "Compose settings"
+  compose_file '' "!!binary \"$(printf include | base64)\": [ /opt/deploy/apps/notes/extra.yml ]"
+  refused "a key with a tag" "holds a YAML tag" "Compose settings"
+  rm -r apps/notes/{extra.yml,x-*.yml,"${tagged%%/*}"}
+  compose_file 'volumes: ["./:/x"]' ''
+  refused "a service that may write to its own folder" "notes may write to apps/notes/" "Compose settings"
+  cp /tmp/notes.yml apps/notes/docker-compose.yml
 
   # A deploy after a stopped one recreates everything that changed since the
   # last completed deploy (docs/15). notes gets a mounted file, a rendered

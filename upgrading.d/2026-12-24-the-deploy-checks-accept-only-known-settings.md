@@ -10,9 +10,14 @@ corrected. A check that cannot run also stops the deploy.
 
 This applies to a server whose stack gate only warns, too. Such a server now
 also refuses each privilege that it used to warn about, such as `cap_add` or
-`network_mode: host`, unless `deploy_stack_exceptions` names the service. A
-service that runs as root is still a warning there. A path in a Compose file
-must be written without a variable and stay in the app's own folder.
+`network_mode: host`. A service that runs as root is still a warning there. A
+path in a Compose file must be written without a variable and stay in the app's
+own folder. The file holds no YAML tag, and no container may write to a file
+that the deploy reads, such as `docker-compose.yml` or `.env`.
+
+`docs/08-security-model.md` names the privileges that `deploy_stack_exceptions`
+can excuse. Apply such an exception on the server with the host play before you
+push the change that needs it.
 
 To see before an update whether an app is affected, run
 `python3 scripts/server-push check` with this version of Machine. If a setting

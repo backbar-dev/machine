@@ -435,7 +435,7 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
             write_new(exc_path, json.dumps(exceptions))
             common += ["--exceptions", exc_path]
         # The settings of every profile's services, refused in warn mode too.
-        code, every, e = run(["docker", "compose", "-p", "deploy", "--profile", "*", "config", "--format", "json"],
+        code, every, e = run([*compose, "-p", "deploy", "--profile", "*", "config", "--format", "json"],
                              cwd=tmp, env=env)
         if code == 0:
             every_path = os.path.join(aux, "config-every-profile.json")

@@ -109,8 +109,10 @@ PRIVILEGE_KEYS = {
 
 # The controls that deploy_stack_exceptions may name, which are those of
 # deploy_stack_exception_controls in the deploy-user role's defaults. The rest
-# hold what Machine itself writes to its own shape.
-EXCEPTABLE = PRIVILEGE_KEYS - {"copy_compose_allowed", "granted_no_binds", "init_extras", "init_shape"}
+# have no exception.
+EXCEPTABLE = frozenset({
+    "privileged", "cap_drop_all", "cap_add_minimal", "non_root", "confined", "no_devices", "network_none",
+})
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
 # root) or of a top-level system directory turns cap_drop/read-only into
@@ -1878,9 +1880,16 @@ def inspected_from_compose(cfg, project):
     return out
 
 
+# Characters that YAML readers may treat differently: control characters, the
+# line breaks of Unicode, a byte order mark that is not the first character, and
+# a carriage return on its own.
+ODD_CHARACTER = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufffe\uffff]|(?<!^)\ufeff|\r(?!\n)")
+
+
 def read_compose_file(path):
     """The documents of a Compose file, with every value as it is written.
-    Raises ValueError for a file that cannot be read as YAML."""
+    Raises ValueError for a file that cannot be read as YAML, and for one with
+    a tag, a directive or a character that Compose may read in another way."""
     import yaml  # python3-yaml, on every server (the host-apply role)
 
     class Loader(yaml.SafeLoader):
@@ -1892,13 +1901,23 @@ def read_compose_file(path):
         if isinstance(node, yaml.SequenceNode):
             return loader.construct_sequence(node, deep=True)
         return loader.construct_scalar(node)
-    # Whatever its tag is: a date or !override is of no interest here.
+    # Whatever its type is: a date is of no interest here.
     Loader.yaml_constructors = {None: plain}
     try:
-        with open(path, encoding="utf-8") as fh:
-            return [d for d in yaml.load_all(fh, Loader=Loader) if isinstance(d, dict)]  # noqa: S506 - only plain values
+        with open(path, encoding="utf-8", newline="") as fh:
+            text = fh.read()
+        odd = ODD_CHARACTER.search(text)
+        if odd:
+            raise ValueError(f"line {text.count(chr(10), 0, odd.start()) + 1} holds the character "
+                             f"U+{ord(odd.group()):04X}, which is not accepted")
+        for event in yaml.parse(text, Loader=Loader):
+            what = getattr(event, "tag", None) or getattr(event, "tags", None) or getattr(event, "version", None)
+            if what:
+                raise ValueError(f"line {event.start_mark.line + 1} holds a YAML tag or directive, "
+                                 "which is not accepted; write the value without it")
+        return [d for d in yaml.load_all(text, Loader=Loader) if isinstance(d, dict)]  # noqa: S506 - only plain values
     except (yaml.YAMLError, UnicodeDecodeError) as e:
-        raise ValueError(str(e)) from None
+        raise ValueError(f"it cannot be read as YAML ({' '.join(str(e).split())[:200]})") from None
 
 
 def _list(value):
@@ -1920,17 +1939,24 @@ def _volume_source(mount):
     return text.split(":", 1)[0]
 
 
-def path_refusals(release):
+# What a deploy reads by its name, wherever it is.
+READ_BY_NAME = re.compile(r"(docker-)?compose[^/]*\.ya?ml|\.env|deploy\.sh|[^/]*\.caddy")
+
+
+def path_refusals(release, inspected=()):
     """The paths by which the release's Compose files name other files. Each
     is written out and stays in the folder of the app that names it, or in the
     release for the files that belong to no app; so the files that are judged
-    are the release's own."""
+    are the release's own. No container of inspected may write to them, because
+    Compose reads them again after this check."""
     root, out, seen = os.path.realpath(release), [], set()
+    reads = {os.path.join(root, ".env")}
 
     def visit(path, workdir):
         if (path, workdir) in seen:
             return
         seen.add((path, workdir))
+        reads.add(os.path.realpath(path))
         rel = os.path.relpath(path, root)
         if not os.path.isfile(path):
             out.append(f"{rel}: a Compose file names it, and it is not there")
@@ -1941,7 +1967,7 @@ def path_refusals(release):
         try:
             documents = read_compose_file(path)
         except ValueError as e:
-            out.append(f"{rel}: it cannot be read as YAML ({' '.join(str(e).split())[:200]})")
+            out.append(f"{rel}: {e}")
             return
 
         def judged(what, value):
@@ -1950,6 +1976,7 @@ def path_refusals(release):
             full = os.path.normpath(os.path.join(workdir, value))
             if "$" not in value and not os.path.isabs(value) and not value.startswith("~") \
                     and all((p + os.sep).startswith(own + os.sep) for p in (full, os.path.realpath(os.path.join(workdir, value)))):
+                reads.add(os.path.realpath(full))
                 return full
             where = "the release" if folder == "." else folder
             out.append(f"{rel}: the {what} path {value[:120]}, which must be written out and stay in {where}")
@@ -1964,6 +1991,8 @@ def path_refusals(release):
                 base = os.path.dirname(files[0]) if files and files[0] else None
                 if entry.get("project_directory"):
                     base = judged("include project_directory", entry["project_directory"])
+                if base:
+                    judged(".env", os.path.relpath(os.path.join(base, ".env"), workdir))
                 for f in files:
                     if f and base:
                         visit(f, base)
@@ -1987,6 +2016,28 @@ def path_refusals(release):
     if main_file is None:
         return ["the release has no Compose file"]
     visit(os.path.join(root, main_file), root)
+
+    def read_there(path):
+        """What the deploy reads at path or below it, or by a link there."""
+        entries = [path]
+        for folder, folders, files in os.walk(path):
+            entries += [os.path.join(folder, n) for n in folders + files]
+        for entry in entries:
+            if READ_BY_NAME.fullmatch(os.path.basename(entry)):
+                return os.path.relpath(entry, root)
+            real = os.path.realpath(entry) + os.sep
+            for r in sorted(reads):
+                if (r + os.sep).startswith(real):
+                    return os.path.relpath(r, root)
+        return None
+
+    for c in dict(inspected).values():
+        for m in c["Mounts"]:
+            if m["Type"] == "bind" and m["RW"]:
+                found = read_there(os.path.realpath(m["Source"]))
+                if found:
+                    out.append(f"{compose_service(c)} may write to {found}, which the deploy reads; add read_only to the "
+                               "mount, or mount a folder that holds no such file")
     return list(dict.fromkeys(out))
 
 
@@ -2001,7 +2052,7 @@ def report_settings(inspected, stack_refused, exceptions, exception_key):
     lines, need = [f"[REFUSE] the stack: {s}" for s in stack_refused], {}
     for name, c in sorted(inspected.items()):
         ekey = f"{name}@{image_repository(c)}" if exception_key == "image" else name
-        results, excepted = evaluate(c), set(exceptions.get(ekey, []))
+        results, excepted = evaluate(c), EXCEPTABLE & set(exceptions.get(ekey, []))
         refused = settings_refusals(c, results, excepted)
         named = {control for _, control in refused}
         # The user is not judged here: when the file names none, only the
@@ -2049,7 +2100,7 @@ def main():
         help="privilege: judge only the controls that stand between a compose file and root on the host "
         "(privileged, capabilities, devices, root user, unconfined profiles, cap_drop ALL). "
         "settings: refuse every Compose setting that this check does not know, every privilege but the root user, and, "
-        "with --release, a path by which its Compose files leave their own folder. "
+        "with --release, a path by which its Compose files leave their own folder and a writable mount of a file that the deploy reads. "
         "The stack gate runs the audit both ways before a deploy.",
     )
     ap.add_argument(
@@ -2122,7 +2173,7 @@ def main():
         ap.error("--only settings needs --compose-config")
     top_refused = top_level_refusals(cfg) if args.compose_config and args.only != "privilege" else []
     if args.only == "settings":
-        paths = path_refusals(args.release) if args.release else []
+        paths = path_refusals(args.release, inspected) if args.release else []
         return report_settings(inspected, paths + top_refused, exceptions, args.exception_key)
     report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
     failed = bool(top_refused)

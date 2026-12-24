@@ -391,6 +391,7 @@ its mode. docs/04-server-repo.md, "The Compose settings a deploy accepts", lists
 the settings and says how a path must be written. The privileges above are
 refused in either mode too, apart from the root user, unless an exception below
 names their control.
+A container that may write to a file that the deploy reads is refused as well.
 
 For a service that runs as root, the gate starts in warn mode
 (`deploy_stack_gate: warn`, the default). In warn mode the deploy goes ahead,
@@ -418,12 +419,10 @@ that is renamed or given another image does not inherit the exception:
       "deploy-jw_redis-1@redis": [non_root]   # the official image starts as root and drops to uid 999 itself
 
 The controls that can be excepted are `privileged`, `cap_drop_all`,
-`cap_add_minimal`, `non_root`, `confined`, `no_devices`, `network_none`,
-`no_new_privileges`, `no_group_add`, `no_volumes_from`, `no_host_network`,
-`no_host_namespaces`, `no_sensitive_mounts`, `binds_in_release`,
-`networks_own_names`, `volumes_owned`, `sysctls_minimal`, `cgroup_parent_tier`
-and `oom_score_bounded`. A setting that the gate does not know cannot be
-excepted.
+`cap_add_minimal`, `non_root`, `confined`, `no_devices` and `network_none`.
+The gate's other refusals have no exception. An exception takes effect when the
+host play has applied it on the server, so apply it before you push the change
+that needs it.
 A change to the inventory that adds an exception makes `vps-host-apply` wait
 for a person, so adding an exception is always a person's act. Record the same exception in the
 server's `audit_compose_exceptions`, so CI and the audit agree.

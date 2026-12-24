@@ -17,6 +17,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PYTHONDONTWRITEBYTECODE=1
 export PATH=/usr/local/lib/vps-scaffold/bin:$PATH
 compose_project=/usr/local/lib/vps-scaffold/vps-compose-project
+[[ -x "$compose_project" ]] || { echo "vps-deploy: $compose_project is missing; run the host play (site-quick.yml)" >&2; exit 1; }
 project_compose() { "$compose_project" "$PWD" docker compose "$@"; }
 umask 022
 
