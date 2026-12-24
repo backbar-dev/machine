@@ -27,5 +27,19 @@ if [ -z "${body:-}" ]; then
   [ -z "$body" ] && body="$(journalctl -u "$unit" -n 15 --no-pager 2>/dev/null)"
 fi
 
+# The backup's own closing lines go first, because vps-notify cuts a long message
+# at its end. Both units run backup.sh, and the first line of the file is the ID
+# of the run that wrote it, which must be the one that failed.
+closing=/run/vps-backup.closing
+case "$unit" in
+  backup.service|backup-verify.service)
+    id="${MONITOR_INVOCATION_ID:-$(systemctl show -p InvocationID --value "$unit" 2>/dev/null)}"
+    if [ -n "$id" ] && [ "$(head -n 1 "$closing" 2>/dev/null)" = "$id" ]; then
+      body="$(tail -n +2 "$closing" | tail -c 2500)"$'\n\n'"$body"
+      rm -f "$closing"
+    fi
+    ;;
+esac
+
 /usr/local/bin/vps-notify "$title" "$body" high "rotating_light"
 exit 0

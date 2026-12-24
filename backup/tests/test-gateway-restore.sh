@@ -862,6 +862,7 @@ vol_case() {
 vol_case "$VOL/./deploy_auth_data" "$DATA" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
 vol_case "${VOL%/volumes}//volumes" "$VOL" "BACKUP_PATHS with // (…/docker//volumes)"
 vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes)"
+vol_case "$VOL/caf"$'\xc3' "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
 # The configuration changed since the backup: BACKUP_PATHS now names another
 # volume, but the snapshot holds the gateway's; the snapshot's paths decide.
 vol_case "$VOL/deploy_notes/_data" "$DATA" "BACKUP_PATHS changed since the backup (the snapshot holds the gateway's volume)"

@@ -316,7 +316,7 @@ path_holds() { [[ -n "$1" && ( "$1" == / || "$2" == "$1" || "$2" == "$1"/* ) ]];
 # one per line: normalised ("./", "//" and ".." resolved, as restic records
 # a path) and with every link that exists resolved. A form that differs
 # from the other is printed too, so a path is compared as written and as it
-# lands on disk.
+# lands on disk. The paths are written, and read, as bytes.
 canon_paths() {
   python3 -c '
 import os, sys
@@ -328,7 +328,7 @@ for p in sys.argv[1].split(":"):
               os.path.realpath(p)):
         if c not in seen:
             seen.add(c)
-            print(c)
+            sys.stdout.buffer.write(os.fsencode(c) + b"\n")
 ' "$1"
 }
 
@@ -383,8 +383,8 @@ if s:
 gateways_for_paths() {
   local list line p svc gvol vol v
   local -a fields paths vdirs
-  while IFS= read -r p; do if [[ -n "$p" ]]; then paths+=("$p"); fi; done < <(canon_paths "$1")
-  while IFS= read -r v; do if [[ -n "$v" ]]; then vdirs+=("$v"); fi; done < <(canon_paths "$VOLUMES_DIR")
+  while IFS= LC_ALL=C read -r p; do if [[ -n "$p" ]]; then paths+=("$p"); fi; done < <(canon_paths "$1")
+  while IFS= LC_ALL=C read -r v; do if [[ -n "$v" ]]; then vdirs+=("$v"); fi; done < <(canon_paths "$VOLUMES_DIR")
   [[ ${#paths[@]} -gt 0 ]] || return 0
   if ! list="$(gateways)"; then
     for p in "${paths[@]}"; do
@@ -535,7 +535,7 @@ backup_lineage() (
   trap 'rm -rf -- "$work"' EXIT
   restic ls --json "$@" > "$work/ls" 2>/dev/null || { echo "the backup cannot be read"; exit 1; }
   n=0
-  while IFS= read -r path; do
+  while IFS= LC_ALL=C read -r path; do
     n=$((n + 1))
     restic dump "$@" "$path" > "$work/$n.db" 2>/dev/null || { echo "the backup cannot be read"; exit 1; }
     # A write-ahead log is in a snapshot taken without the staged copies.
@@ -785,7 +785,7 @@ database_ready() {
     # A dump target must not itself be a client of a missing SQLite copy.
     if [[ -n "$SQLITE_REQUIRED" ]]; then
       mounts="$(docker inspect --type container -f '{{range .Mounts}}{{println .Source}}{{end}}' -- "$container")" || return 1
-      while IFS= read -r source; do
+      while IFS= LC_ALL=C read -r source; do
         [[ -z "$source" || ":$SQLITE_REQUIRED:" != *":$source:"* ]] || return 1
       done <<< "$mounts"
     fi

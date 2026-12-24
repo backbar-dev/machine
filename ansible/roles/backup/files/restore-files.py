@@ -291,7 +291,7 @@ class Restore:
             if size and size + SPARE > free:
                 self.failed.append(f"the disk of {asks[on].path} has {mb(free)} MB free, and the restore needs {mb(size + SPARE)} MB, so {mb(size + SPARE - free)} MB is missing")
         if not self.failed:
-            print("\n".join(real.values()))
+            sys.stdout.buffer.write(b"\n".join(map(os.fsencode, real.values())) + b"\n")
 
     def in_the_way(self, path, kind, database):
         """Find what would stop the move of one entry of the snapshot."""
