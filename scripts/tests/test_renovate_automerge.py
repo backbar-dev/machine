@@ -773,6 +773,29 @@ def staged_listing(workflow):
     return 0 if ok else 1
 
 
+def must_be_required(ci, required):
+    """The names of the CI jobs that have to be required checks.
+
+    A job that runs only on the schedule never reports on a pull request, so it
+    cannot be one (the scheduled-failure alert). Another job is left out only
+    when a required job always runs after it and does one thing: it fails unless
+    that job's result is success. The whole of that required job is compared, so
+    any addition to it puts the job it covers back on the list.
+    """
+    covered = set()
+    for job in ci["jobs"].values():
+        needed = job.get("needs")
+        if job.get("name") in required and isinstance(needed, str) and job == {
+                "name": job["name"], "needs": needed, "if": "always()", "runs-on": "ubuntu-24.04",
+                "steps": [{"name": "Every backup test passed",
+                           "env": {"RESULT": "${{ needs.%s.result }}" % needed},
+                           "run": 'echo "The backup tests ended with: $RESULT"\n[ "$RESULT" = success ]\n'}]} \
+                and "continue-on-error" not in ci["jobs"][needed]:
+            covered.add(needed)
+    return [job.get("name", key) for key, job in ci["jobs"].items()
+            if "github.event_name == 'schedule'" not in str(job.get("if", "")) and key not in covered]
+
+
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
@@ -821,13 +844,33 @@ def main():
     failures += 0 if same else 1
     listed = [l.split("|")[0].strip() for l in scaffold_step["env"]["REQUIRED_CHECKS"].splitlines() if l.strip()]
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    # A job that runs only on the schedule never reports on a pull request,
-    # so it cannot be required (the scheduled-failure alert).
-    names = [j.get("name", k) for k, j in ci["jobs"].items()
-             if "github.event_name == 'schedule'" not in str(j.get("if", ""))]
+    names = must_be_required(ci, listed)
     full = sorted(listed) == sorted(names)
     print(f"{'ok  ' if full else 'FAIL'} the scaffold requires every job of its CI ({', '.join(names)})")
     failures += 0 if full else 1
+    # Each change below lets a failed backup test through, so each must be found.
+    tests, last = "backup-tests", "backup-integration"
+    for what, change in {
+        "names no other job in needs": lambda jobs, checks: jobs[last].pop("needs"),
+        "needs another job instead": lambda jobs, checks: jobs[last].update(needs="lint"),
+        "does not always run": lambda jobs, checks: jobs[last].pop("if"),
+        "fails only for a failure": lambda jobs, checks: jobs[last]["steps"][0].update(
+            run=jobs[last]["steps"][0]["run"].replace("= success", "!= failure")),
+        "goes on after the comparison": lambda jobs, checks: jobs[last]["steps"][0].update(
+            run=jobs[last]["steps"][0]["run"] + "true\n"),
+        "reads another job's result": lambda jobs, checks: jobs[last]["steps"][0].update(
+            env={"RESULT": "${{ needs.lint.result }}"}),
+        "may skip the comparison": lambda jobs, checks: jobs[last]["steps"][0].update({"if": "success()"}),
+        "ignores a failed step": lambda jobs, checks: jobs[last]["steps"][0].update({"continue-on-error": True}),
+        "ignores its own failure": lambda jobs, checks: jobs[last].update({"continue-on-error": True}),
+        "is not required": lambda jobs, checks: checks.remove("Backup Integration"),
+        "covers tests that ignore a failure": lambda jobs, checks: jobs[tests].update({"continue-on-error": True}),
+    }.items():
+        changed, checks = copy.deepcopy(ci), list(listed)
+        change(changed["jobs"], checks)
+        found = changed["jobs"][tests]["name"] in must_be_required(changed, checks)
+        print(f"{'ok  ' if found else 'FAIL'} the backup tests must be required when the job after them {what}")
+        failures += 0 if found else 1
 
     text = WORKFLOW.read_text()
     gone = "Container Security" not in text and 'workflows: ["CI"]' in text
