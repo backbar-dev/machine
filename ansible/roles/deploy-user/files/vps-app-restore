@@ -34,11 +34,15 @@ say() { echo "vps-app-restore: $*" >&2; }
 # In the unit. The backup is read before the restore asks for a lock.
 if [[ "${1:-}" == --in-unit && $# -eq 4 ]]; then
   # systemd takes an end by one of these signals for a clean one, and would not
-  # start vps-deploy-resume.service.
-  trap 'exit 143' TERM INT HUP
+  # start vps-deploy-resume.service. The engine goes on when only this process gets
+  # the signal, so its own result counts.
+  stopped=""
+  trap 'stopped=1' TERM INT HUP
   rc=0
   "$SBIN/vps-deployd" restore-stage "$2" "$3" || rc=$?
-  if [[ "$rc" == 0 ]]; then
+  if [[ "$rc" == 0 && -n "$stopped" ]]; then
+    rc=143
+  elif [[ "$rc" == 0 ]]; then
     "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-deployd" restore "$2" "$3" || rc=$?
   fi
   # The folder is gone when the person's terminal is.

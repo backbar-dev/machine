@@ -4,6 +4,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ "$(id -u)" -eq 0 ]] || { echo "run as root" >&2; exit 1; }
+command -v perl > /dev/null || { echo "perl is not installed" >&2; exit 1; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/sbin" "$tmp/run" "$tmp/journals"
 for p in vps-deployd vps-restore-gate vps-intervention; do
@@ -75,20 +76,29 @@ check "killed after a change" "$(grep -c 'stopped without finishing. The server 
 run $'notes\n' notes abc; rm "$tmp/killed"
 check "an earlier restore's record is not this one's" "$(grep -c 'stopped before it had changed anything' <<< "$out")" 1
 
-# The signals that systemd would take for a clean end.
-for sig in TERM INT HUP; do
-  rm -f "$tmp/begun"
-  printf '#!/bin/bash\n[[ "$1" != restore ]] || { touch "%s/begun"; sleep 1; }\n' "$tmp" > "$tmp/sbin/slow"
-  cp "$tmp/sbin/vps-deployd" "$tmp/deployd.saved"; cp "$tmp/sbin/slow" "$tmp/sbin/vps-deployd"
+# A signal that systemd would take for a clean end. The engine goes on when only
+# the unit's main process gets it, and its result counts. Before the engine has
+# begun, the restore ends there, and not as a clean end.
+cp "$tmp/sbin/vps-deployd" "$tmp/deployd.saved"
+signal() {  # signal SIGNAL STEP: send it while the engine is at STEP
+  local pid
+  rm -f "$tmp/begun" "$tmp/run/result"; : > "$tmp/calls"
+  printf '#!/bin/bash\necho "$1" >> "%s/calls"\n[[ "$1" != %s ]] || { touch "%s/begun"; sleep 1; }\n' "$tmp" "$2" "$tmp" > "$tmp/sbin/vps-deployd"
   # A program in the background of a script ignores SIGINT, and Bash cannot trap it.
   VPS_APP_RESTORE_SBIN="$tmp/sbin" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$tmp/vps-app-restore" --in-unit notes abc "$tmp/run" > /dev/null 2>&1 &
   pid=$!
-  until [[ -e "$tmp/begun" ]]; do sleep 0.1; done
-  kill -s "$sig" "$pid"; rc=0; wait "$pid" 2> /dev/null || rc=$?
-  check "the unit's process gets $sig: exit" "$rc" 143
-  check "the unit's process gets $sig: no result" "$(ls "$tmp/run")" ""
-  cp "$tmp/deployd.saved" "$tmp/sbin/vps-deployd"
+  for _ in {1..100}; do [[ ! -e "$tmp/begun" ]] || break; sleep 0.1; done
+  check "$1 at $2: the step has begun" "$(ls "$tmp/begun" 2> /dev/null)" "$tmp/begun"
+  kill -s "$1" "$pid"; rc=0; wait "$pid" 2> /dev/null || rc=$?
+}
+for sig in TERM INT HUP; do
+  signal "$sig" restore
+  check "$sig to the main process alone: exit and result" "$rc $(cat "$tmp/run/result")" "0 0"
+  signal "$sig" restore-stage
+  check "$sig while the backup is read: exit and result" "$rc $(cat "$tmp/run/result")" "143 143"
+  check "$sig while the backup is read: nothing is restored" "$(cat "$tmp/calls")" "restore-stage"
 done
+rm "$tmp/run/result"; cp "$tmp/deployd.saved" "$tmp/sbin/vps-deployd"
 
 # An app chooses the names of its files, and a terminal acts on some characters.
 printf 'a\tb\033]0;T\007\033[31mc\xc2\x9b1md\xc2\xc2\x9b\x9b2me \xc3\xa9\rf\n' > "$tmp/says"

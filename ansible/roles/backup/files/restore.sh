@@ -1753,6 +1753,7 @@ for service, update in sorted(safe.items()):
     elif mode == "settle":
         if replaced(update):
             update["phase"] = "restored"
+            update["replaced"] = True
             new = f"{journal}/.{name}.restore"
             with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 json.dump(record, f, indent=2)

@@ -627,7 +627,7 @@ half_updated() {  # half_updated PHASE: the update has changed both volumes
     "$1" "$own" "$DATA" "$OTHER" > "$WORK/journal/20261224T000000Z-0123abcd.json"
   echo half > "$DATA/note.txt"; echo half > "$OTHER/other.txt"
 }
-in_journal() { python3 -c 'import json, sys; n = json.load(open(sys.argv[1]))["safe"]["notes"]; print(n["phase"], n["container"], n["snapshot"])' "$WORK/journal/20261224T000000Z-0123abcd.json"; }
+in_journal() { python3 -c 'import json, sys; n = json.load(open(sys.argv[1]))["safe"]["notes"]; print(n["phase"], n["container"], n["snapshot"], *["replaced"] * (n.get("replaced") is True))' "$WORK/journal/20261224T000000Z-0123abcd.json"; }
 engines_own() { (cd "$SNAPSHOTS/$own" 2> /dev/null && cat meta.json volumes/v/note.txt volumes/w/other.txt | paste -sd ' ' -); }
 kept_data() { (cd "$SNAPSHOTS"/*--notes.before-restore && echo * "$(cat present/v/note.txt present/w/other.txt | paste -sd ' ' -)"); }
 both() { cat "$DATA/note.txt" "$OTHER/other.txt" | paste -sd ' ' -; }
@@ -657,7 +657,7 @@ restore photos "${ways[@]}"
 check "the restore then goes on, and leaves the other volume" same "$rc $(both)" "0 older half"
 check "the present data is kept, with the engine's own snapshot" same "$(kept_data) $(find "$SNAPSHOTS" -mindepth 1 -maxdepth 1 | wc -l) $(cat "$SNAPSHOTS"/*/update/volumes/w/other.txt)" "present update half half 1 before"
 check "only root can read it" same "$(stat -c %a "$SNAPSHOTS"/*--notes.before-restore)" 700
-check "the journal says that the data is back, and nothing else has changed in it" same "$(in_journal)" "restored c $own"
+check "the journal says that the data is back and is not the engine's, and nothing else has changed in it" same "$(in_journal)" "restored c $own replaced"
 check "the end says how to start the app" said "To start 'notes' again, run: sudo vps-deploy"
 check "the engine's own check of the new version stays stopped, and the apps run" bash -c "! docker inspect -f '{{.State.Running}}' bbrs-private | grep -q true"
 check "the other apps run again" all_running "${KEPT[@]}"
@@ -693,7 +693,7 @@ for sig in KILL TERM; do
       if [[ -z "$next" ]]; then
         # TERM before the first move leaves no record, so the options are needed.
         if [[ -e "$WORK/unfinished/photos" ]]; then restore photos; else restore photos "${ways[@]}"; fi
-        check "$what: the repeat finishes" same "$rc $(both) $(in_journal)" "0 older half restored c $own"
+        check "$what: the repeat finishes" same "$rc $(both) $(in_journal)" "0 older half restored c $own replaced"
         check "$what: the data from before the restore is kept" bash -c "grep -qx half '$SNAPSHOTS'/*--notes.before-restore/present/v/note.txt && ! grep -rqx older '$SNAPSHOTS'"
         check "$what: and so is the engine's snapshot" same "$(cat "$SNAPSHOTS"/*/update/volumes/w/other.txt)" before
         continue
@@ -705,7 +705,7 @@ for sig in KILL TERM; do
         ! said "has been given up" || check "$what, given up: the report says what the deploy does" said "The update of 'notes' is still unfinished. The next deploy tries to put its data back as it was before the update."
         check "$what, given up: it does not promise a deploy" no said "The server deploys again"
       else
-        check "$what, given up: the files of the restore are in place" same "$(both) $(in_journal)" "older half restored c $own"
+        check "$what, given up: the files of the restore are in place" same "$(both) $(in_journal)" "older half restored c $own replaced"
       fi
     done
   done
