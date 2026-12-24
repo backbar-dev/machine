@@ -2101,8 +2101,12 @@ func (e *Engine) openFailed(x *journal.Safe, cause error) error {
 	if led, lerr := e.Ledgers.Load(x.Service); lerr == nil && led.Snapshot != "" {
 		kept = led.Snapshot
 	}
-	lead := fmt.Sprintf("The new version of %s passed its checks and then did not come up: %s.%s The data has not been put back, because the new version may have saved something since it started. The data from when %s last served people is in the snapshot %s, which the server keeps until %s serves again.",
-		x.Service, err, e.staysClosed(x.Service), x.Service, kept, x.Service)
+	tried := "passed its checks and then did not come up"
+	if x.Vendor && x.NotRehearsed != "" { // nothing ran it before this start
+		tried = "was not tried on a copy of its data first, and it did not come up"
+	}
+	lead := fmt.Sprintf("The new version of %s %s: %s.%s The data has not been put back, because the new version may have saved something since it started. The data from when %s last served people is in the snapshot %s, which the server keeps until %s serves again.",
+		x.Service, tried, err, e.staysClosed(x.Service), x.Service, kept, x.Service)
 	return &upFailed{msg: fmt.Sprintf("%s did not come up after its data was updated: %s", x.Service, err), lead: lead, closed: x.Service}
 }
 

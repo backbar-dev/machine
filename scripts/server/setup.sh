@@ -254,7 +254,13 @@ do_ntfy_password() {
 # deploy-trigger to ntfy with that topic alone (NTFY_AUTH_USERS,
 # NTFY_AUTH_ACCESS) and one token (NTFY_AUTH_TOKENS), and gives the site play
 # the same topic and token. A topic and token that the site play already has are
-# kept. Nobody signs in with the user's password, so it is not stored.
+# kept, and any other token or topic declared for the user is removed. Nobody
+# signs in with the user's password, so it is not stored.
+
+# others_than_trigger LIST - ntfy's comma-separated list without the entries of
+# deploy-trigger.
+others_than_trigger() { tr ',' '\n' <<< "$1" | sed '/^ *deploy-trigger:/d' | paste -sd, -; }
+
 do_deploy_trigger() {
   local f=secrets/apps/ntfy/.env.sops h=secrets/host/vars.env.sops app="" host="" users="" tokens="" access="" url="" tok="" topic="" hash="" domain=""
   [[ -d apps/ntfy ]] || die "deploy-trigger: there is no apps/ntfy/ folder in this repo."
@@ -262,7 +268,7 @@ do_deploy_trigger() {
   command -v sops >/dev/null || die "deploy-trigger: sops is not installed (macOS: brew install sops age)."
   [[ -f "$f" && -f "$h" ]] || die "deploy-trigger: run bash scripts/setup.sh ntfy-password first."
   { app="$(sops_dotenv "$f")" && host="$(sops_dotenv "$h")"; } \
-    || die "$f and $h could not both be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+    || die "$f and $h could not both be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   users="$(sed -n "s/^NTFY_AUTH_USERS='\(..*\)'\$/\1/p" <<< "$app")"
   tokens="$(sed -n 's/^NTFY_AUTH_TOKENS=//p' <<< "$app")"
   access="$(sed -n 's/^NTFY_AUTH_ACCESS=//p' <<< "$app")"
@@ -279,8 +285,12 @@ do_deploy_trigger() {
       || die "deploy-trigger: the user's password could not be hashed. Install htpasswd (apache2-utils) or Python's bcrypt module."
     users+=",deploy-trigger:$hash:user"
   fi
-  [[ ",$tokens," == *",deploy-trigger:$tok,"* ]] || tokens+=",deploy-trigger:$tok"
-  [[ ",$access," == *",deploy-trigger:$topic:rw,"* ]] || access="${access:+$access,}deploy-trigger:$topic:rw"
+  # Only the present token and topic stay declared: ntfy drops a declared token
+  # or topic once it is no longer declared.
+  tokens="$(others_than_trigger "$tokens")"
+  access="$(others_than_trigger "$access")"
+  tokens="${tokens:+$tokens,}deploy-trigger:$tok"
+  access="${access:+$access,}deploy-trigger:$topic:rw"
   # The users go first: ntfy does not start with a token for an unknown user.
   { printf "'%s'" "$users" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_USERS \
       && printf '%s' "$access" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_ACCESS \

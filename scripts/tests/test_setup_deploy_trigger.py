@@ -87,6 +87,20 @@ class DeployTrigger(unittest.TestCase):
         self.assertEqual(self.read(APP)["NTFY_AUTH_ACCESS"], "deploy-trigger:mine:rw")
         self.assertIn("deploy-trigger:tk_mine", self.read(APP)["NTFY_AUTH_TOKENS"])
 
+    def test_a_changed_token_or_topic_replaces_the_earlier_one(self):
+        self.run_it()
+        app = open(self.d + "/repo/" + APP).read()
+        app = app.replace("NTFY_AUTH_ACCESS=", "NTFY_AUTH_ACCESS=reader:news:ro,").replace("tk_host,", "tk_host,reader:tk_reader,")
+        self.write("repo/" + APP, app)
+        for url, token in (("http://127.0.0.1:8080/mine", "tk_first"), ("http://127.0.0.1:8080/mine", "tk_second"),
+                           ("http://127.0.0.1:8080/other", "tk_second")):
+            self.write("repo/" + HOST, f"deploy_push_trigger_url={url}\ndeploy_push_trigger_token={token}\n")
+            self.run_it()
+            app = self.read(APP)
+            self.assertEqual(app["NTFY_AUTH_TOKENS"], "admin:tk_host,reader:tk_reader,deploy-trigger:" + token)
+            self.assertEqual(app["NTFY_AUTH_ACCESS"], f"reader:news:ro,deploy-trigger:{url.rsplit('/', 1)[1]}:rw")
+            self.assertEqual(app["NTFY_AUTH_USERS"].count("deploy-trigger:"), 1)
+
     def test_it_asks_for_the_admin_user_first(self):
         self.write("repo/" + APP, "NTFY_ALERT_TOPIC=alerts\n")
         self.assertTrue(re.search("run bash scripts/setup.sh ntfy-password first", self.run_it(1)))

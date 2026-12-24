@@ -639,6 +639,14 @@ path with four differences.
   the new version. A program that sends something to the app in that time has to
   try again itself, as `vps-notify` does.
 
+After the new version has started on the live data, the engine asks the same
+health check once more. That check runs inside the app's container, so it also
+passes for a version that listens only on the container's own loopback address,
+which nothing outside the container can reach. The engine does not ask a port
+that the app publishes on the server, because such a port need not speak HTTP:
+PostgreSQL's does not. `vps-scaffold.deploy.answers` finds the fault where Caddy
+shares a network with the app, because Caddy's container asks the path then.
+
 Two harmless updates still wait for a person, because the engine cannot tell
 them from a loss. The first is of an app that empties a table as it starts. The
 second is of an app that takes longer to get ready than to begin its first

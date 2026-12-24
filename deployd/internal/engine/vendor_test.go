@@ -174,11 +174,27 @@ func TestAVendorUpdateThatDoesNotOpenGoesForwardOnly(t *testing.T) {
 		t.Fatalf("closed %v data %s hold %s", r.h.S.Closed, r.version(), r.h.S.Hold)
 	}
 	nothingLost(t, r.h, r.out.String())
+	r.alerted("passed its checks and then did not come up")
 	r.h.S.Apps[notesV2].Fails = ""
 	if code := r.run("deploy"); code != engine.ExitOK {
 		t.Fatalf("second run: exit %d\n%s", code, r.out)
 	}
 	r.served(notesV2, "2")
+}
+
+// The alert does not say that a version passed checks when nothing ran it
+// before its start on the live data.
+func TestAnUntriedVendorUpdateThatDoesNotOpenSaysSo(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, Fails: "live-start"})
+	r.h.S.MemAvailable = 1 << 20
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.alerted("was not tried on a copy of its data first, and it did not come up")
+	if strings.Contains(strings.Join(r.h.S.Bodies, "\n"), "passed its checks") {
+		t.Fatalf("%q", r.h.S.Bodies)
+	}
 }
 
 // The server's strategy can ask for more care than the evidence allows, and
