@@ -947,10 +947,9 @@ stays where it is.
   - The drill run of 7 December 2026 measured it: 5 failures in 79,900
     HTTP/1.1 POSTs over ten deploys (20 reloads), and none in 78,728 over
     HTTP/2. GETs were unaffected, because clients retry them.
-  - Browsers use HTTP/2 over TLS, where Caddy announces the close and the
-    browser resends what was not taken, so people using a site are not
-    affected. The same race exists at any Caddy reload, not only during a
-    deploy.
+  - Browsers use HTTP/2 over TLS, which the drill's result above covers for
+    connections that are already open. The same race exists at any Caddy
+    reload, not only during a deploy.
   - An app author whose app receives POSTs from a non-browser sender over
     HTTP/1.1 (a webhook, a script, another server) should have that sender
     retry safely: with an idempotency key, or with a request the app can
@@ -964,6 +963,23 @@ stays where it is.
     reload would remove the race; it is recorded in CRM-008 as a later
     project, to be built only if an app comes to depend on non-browser
     POSTs during deploys.
+- Caddy 2.11.9 can end a new connection without an answer at the moment it
+  loads a configuration
+  ([caddy#8233](https://github.com/caddyserver/caddy/issues/8233)). An
+  update of an app's data loads a configuration twice, when the app is closed
+  and when it is opened.
+  - On a site that receives one new browser connection a second, we estimate
+    that fewer than one such update in a hundred meets a visitor whose
+    connection fails, and who has to try again. Such a request never reaches
+    the app.
+  - The estimate comes from a test on 24 December 2026 with curl over HTTPS
+    and HTTP/2: 21 of 13,613 new connections failed over 150 loads in 92
+    seconds. HTTP/1.1 connections fail more often. In a further test, none
+    of 341 failed requests over both versions had reached the app.
+  - `deployd/e2e/data/drill.py` excuses one such connection in a run, for
+    Caddy 2.11.9 only, and prints it. When a Caddy release has the fix and
+    is pinned here, remove that exception and this entry. The fault is
+    recorded in CRM-008.
 - A deploy that stops after compose has replaced a blue/green service's
   container, with the new container not ready, leaves the candidate
   serving and exits 5. Each later run tries to bring the service up again

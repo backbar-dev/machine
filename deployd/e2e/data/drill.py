@@ -3,7 +3,7 @@ vps-deployd, Docker, Compose and Caddy, and an app that keeps SQLite data.
 Runs inside the machine test-data-updates.sh starts. While each update runs, a
 person saves something through Caddy as often as the app answers. After it,
 every save that was acknowledged must be in the live data."""
-import base64, glob, hashlib, html, json, os, re, secrets, shutil, signal, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, datetime, glob, hashlib, html, http.client, json, os, re, secrets, shutil, signal, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 STATE, RELEASES, VOLUME = "/var/lib/vps-deploy", "/opt/deploy-releases", "/var/lib/docker/volumes/deploy_notes/_data"
 SNAPSHOTS = "/var/lib/docker/backbar-snapshots"
@@ -179,6 +179,7 @@ class Person(threading.Thread):
             what = f"save-{id(self)}-{n}"
             try:
                 with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1/", what.encode(), method="POST"), timeout=10) as r:
+                    r.read()  # an answer that is cut short raises
                     if r.status == 200:
                         self.acked.append(what)
                         if self.since:
@@ -188,16 +189,67 @@ class Person(threading.Thread):
                 if e.code == 503:
                     self.closed += 1
                     self.since = self.since or time.monotonic()
-                    self.page = (dict(e.headers), e.read().decode())
+                    try:
+                        self.page = (dict(e.headers), e.read().decode())
+                    except (OSError, http.client.HTTPException) as cut:
+                        self.other.append({"at": time.time(), "save": what, "error": repr(cut)})
                 else:
-                    self.other.append(e.code)
-            except OSError as e:
-                self.other.append(str(e))
+                    self.other.append({"at": time.time(), "save": what, "error": e.code})
+            except (OSError, http.client.HTTPException) as e:
+                # RemoteDisconnected: the connection, a new one for each save,
+                # ended before the first byte of an answer.
+                self.other.append({"at": time.time(), "save": what, "error": repr(e), "silent": isinstance(e, http.client.RemoteDisconnected)})
             time.sleep(0.03)
 
     def end(self):
         self.stopped.set()
         self.join()
+
+
+# ---- Caddy's fault at a reload ----------------------------------------------
+
+# This Caddy can close a new connection without an answer while it loads a
+# configuration (https://github.com/caddyserver/caddy/issues/8233; "Known
+# limits" in docs/deploy-engine.md). The exception below is for it alone.
+FAULTY_CADDY = "caddy:2.11.9-"
+
+
+def loads(steps):
+    """When Caddy had just loaded a configuration, by the engine's journal: it
+    writes stopping straight after the page is closed, and opened straight
+    after the app is open."""
+    return [(datetime.datetime.fromisoformat(s["at"]).timestamp(), s["note"]) for s in steps
+            if s["name"] == "data-update" and s["note"] in ("notes stopping", "notes opened")]
+
+
+def excuse(errors, steps, saved, image):
+    """Splits the errors a person met into those that count and the one, at
+    most, that is Caddy's fault: no byte of an answer, within a second of a
+    load, and a save that never reached the app."""
+    count, excused = [], []
+    for e in errors:
+        near = [note for at, note in loads(steps) if abs(e["at"] - at) <= 1]
+        if image.startswith(FAULTY_CADDY) and e.get("silent") and near and e["save"] not in saved and not excused:
+            excused.append({**e, "phase": near[0]})
+        else:
+            count.append(e)
+    return count, excused
+
+
+def exception_holds():
+    """The exception takes the exact case and nothing else."""
+    at = 1000000.0
+    step = lambda t, note: {"at": datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat().replace("+00:00", "123Z"), "name": "data-update", "note": note}
+    steps = [step(at - 0.9 + 0.000001, "notes closing"), step(at + 0.000001, "notes stopping"), step(at + 9.000001, "notes opened")]
+    one = {"at": at + 0.5, "save": "a", "error": "ended", "silent": True}
+    image = FAULTY_CADDY + "alpine"
+    n = lambda errors, saved=(), image=image, steps=steps: tuple(map(len, excuse(errors, steps, saved, image)))
+    check(n([one]) == (0, 1) and n([{**one, "at": at + 9.5}]) == (0, 1), "exception: one silent end at a load is Caddy's fault")
+    check(n([one, {**one, "save": "b"}]) == (1, 1), "exception: a second one counts")
+    check(n([{**one, "at": at + 3}]) == (1, 0) and n([one], steps=[]) == (1, 0), "exception: one away from a load counts")
+    check(n([{**one, "silent": False}]) == (1, 0) and n([{"at": at, "save": "a", "error": 502}]) == (1, 0), "exception: any other error counts")
+    check(n([one], saved={"a"}) == (1, 0), "exception: a save that reached the app counts")
+    check(n([one], image="caddy:2.11.10-alpine") == (1, 0), "exception: with another Caddy it counts")
 
 
 # ---- one scenario ----------------------------------------------------------
@@ -511,6 +563,7 @@ def main():
     want = sys.argv[1:]
     run = lambda n: not want or n in want
 
+    exception_holds()
     if run("good"):
         before, person, c, rc, log = scenario(img, "good", "good")
         check(rc == 0 and notes_image() == img["good"] + " true unless-stopped", "good: the new version serves", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
@@ -520,7 +573,15 @@ def main():
         check(person.closed > 0 and head.get("Retry-After") == "60" and "Please try again in a few minutes" in page, f"good: people saw the closed page ({person.closed} answers)", str(person.page))
         style = base64.b64encode(hashlib.sha256(page.split("<style>")[1].split("</style>")[0].encode()).digest()).decode() if "<style>" in page else "none"
         check(f"style-src 'sha256-{style}'" in head.get("Content-Security-Policy", "") and "'self'" not in str(head) and "Backbar-Closed" not in head, "good: the site's own policy does not block the page's style", str(head))
-        check(not person.other, "good: nobody met any other error", str(person.other))
+        steps = [s for f in glob.glob(STATE + "/journal/*.json") for s in json.load(open(f)).get("history") or []]
+        errors, excused = excuse(person.other, steps, set(rows("SELECT what FROM saves")), CADDY)
+        again = "" if CADDY.startswith(FAULTY_CADDY) else f"Look again at the exception for caddyserver/caddy#8233 in drill.py: it is for {FAULTY_CADDY}*, and the pinned Caddy is {CADDY.split('@')[0]}."
+        if again:
+            print("[LOOK] " + again, flush=True)
+        for e in excused:
+            print(f"[KNOWN] good: Caddy 2.11.9 ended a new connection without an answer (caddyserver/caddy#8233) at {datetime.datetime.fromtimestamp(e['at'], datetime.timezone.utc):%H:%M:%S.%f} UTC, near '{e['phase']}': {e}", flush=True)
+        check(len(loads(steps)) == 2, "good: the journal shows both loads of Caddy's configuration", str(steps))
+        check(not errors, "good: nobody met any other error", f"{errors}\n{again}\n{steps}")
         s = glob.glob(SNAPSHOTS + "/*")
         check(len(s) == 1 and oct(os.stat(SNAPSHOTS).st_mode)[-3:] == "700" and oct(os.stat(s[0]).st_mode)[-3:] == "700", "good: one snapshot is kept, for root alone", str(s))
         old = glob.glob(SNAPSHOTS + "/*/volumes/deploy_notes/notes.db")
