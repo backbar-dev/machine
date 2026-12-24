@@ -361,8 +361,8 @@ the watch and the limits"). The engine relies on its own five layers at the
 end of the deploy instead, as docs/15 records as intended. A fault that
 appears only minutes after a deploy, such as a container that starts to
 crash-loop, is therefore not rolled back by the engine. `vps-container-watch`
-still alerts on a container that stays unhealthy or restarting, and an
-administrator who decides the deploy caused it rolls back by hand with
+still alerts on a container that stays unhealthy or restarting, or that Docker
+has restarted three times in about 15 minutes, and an administrator who decides the deploy caused it rolls back by hand with
 `sudo vps-deploy --rollback`.
 
 | Layer | What is checked | When it is skipped |
