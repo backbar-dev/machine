@@ -470,7 +470,7 @@ rm -f /etc/vps-scaffold/stack-exceptions.json
 stack '{}'
 printf '{"services":{"job":{"image":"x","profiles":["jobs"],"a_later_setting":true}}}' >/tmp/every.json
 gate; rm -f /tmp/every.json
-[[ $rc -eq 1 ]] && grep -qF 'job: a_later_setting' <<<"$out" || fail "a service of an inactive profile was not judged (exit $rc): $out"
+if [[ $rc -ne 1 ]] || ! grep -qF 'job: a_later_setting' <<<"$out"; then fail "a service of an inactive profile was not judged (exit $rc): $out"; fi
 ok "a service of an inactive profile is judged"
 echo enforce >/etc/vps-scaffold/stack-gate-mode
 stack '{"privileged":true}'; gate; [[ $rc -eq 1 ]] || fail "enforce mode did not refuse (exit $rc)"
