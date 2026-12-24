@@ -1,14 +1,15 @@
 # 19 — The deploy engine
 
-Status (2026-12-06): built behind `deploy_engine: deployd` (default
-`shell`). A server on the release tree can opt in; the shell wrapper stays
-the default until the engine has run on the staging server and the owner
-has decided the switchover.
+Status (2026-12-24): a new server deploys with this engine. The owner decided
+on 14 December 2026 that it replaces the shell wrapper, so the example
+inventory sets `deploy_engine: deployd`. An existing server keeps the engine
+it has, because no update changes this setting. Existing servers move one at
+a time, each with the owner's yes (§9).
 
 `vps-deployd` is a Go program that runs one deploy and exits. It is not a
 daemon, and it listens on nothing. `vps-deploy` stays the entry point, so
 the units, the sudo rules, `~/deploy` and the documents that name it do not
-change. On a server that has opted in, `vps-deploy` takes the
+change. With `deploy_engine: deployd`, `vps-deploy` takes the
 heavy-operation lock as before (docs/12), waits for apt as before, and then
 hands the run to `vps-deployd` with the same arguments.
 
@@ -396,6 +397,30 @@ root-owned executable that no one else can write, in a directory no one
 else can write, and the engine refuses anything else rather than run it as
 root.
 
+### While a new server waits for its DNS records
+
+A new server may deploy before its DNS records have arrived or before Caddy has
+its first certificates. Until then the external layer cannot pass, so the
+engine leaves it out and records why. `vps-dns-arrival` checks both every five
+minutes and reports the result (docs/03). The other layers run as usual. Once the
+server has its records and certificates, the external layer runs again, also
+while `vps-dns-arrival` reports a fault in a site.
+
+### After the deploy
+
+The engine's checks end with the deploy. The shell wrapper also checks again at
+2, 5 and 10 minutes and rolls a failed release back. The engine does not,
+because by then people may have saved something that a rollback would lose.
+If an app fails later, a person decides what to do.
+
+The server's health watch (`vps-container-watch`) reports such an app. It runs
+every five minutes and alerts when a container has been unhealthy, restarting or
+stopped after an error for ten minutes, so the alert arrives about 10 to 15 minutes
+after the failure and names the container. It also reports memory-limit kills and containers that
+never started. Otherwise it looks only at the state at that
+moment. It does not report an app that crashes and is running again each time it
+looks, or an app without a health check that runs but does not answer.
+
 ## 7. Admission and the per-app gates
 
 Before the pull, and again before the new containers start (when an app
@@ -774,17 +799,17 @@ has no cgo, no paths, no VCS stamp and no build ID.
 `bash deployd/build.sh` rebuilds both architectures and compares them with
 the committed `deployd/SHA256SUMS`, which CI does on every pull request, so
 a reviewer can check on any machine that the checksum belongs to the
-source. On a merge to `main` the release workflow publishes the two
-binaries as the `deployd-v<version>` release. The deploy-user role
+source. When CI has passed on `main`, the Release workflow publishes the two
+binaries as the `deployd-v<version>` release. It does this before the upgrade
+test and before it makes a Machine release, so a server can always download the
+engine that its Machine release names. A later run for the same version checks
+the published files and replaces none of them. The deploy-user role
 downloads the binary for the server's architecture and installs it only if
 it matches the checksum in the scaffold commit the play runs from; the
 release host is untrusted transport.
 
-During the repository move, `deploy_engine_release_urls` tries new Machine's
-release source first and old Machine's once if that fails. Both attempts
-must match the same committed checksum; neither installs a partial or
-unchecked download. This temporary fallback is removed after the crossings.
-To avoid the download, set `deploy_engine_binary_src` to a copy on the
+The role downloads from the address in `deploy_engine_release_urls` and tries again when the
+connection fails. To avoid the download, set `deploy_engine_binary_src` to a copy on the
 controller, which is checked against the same checksum.
 
 A Renovate bump of the Go image changes the bytes, so the bump also needs a
@@ -818,12 +843,17 @@ administrator has checked that Caddy routes to no candidate and created
 
 ## 9. Migration
 
-1. Merge the engine; the role installs nothing until a server opts in.
-2. Opt the staging server in (`deploy_engine: deployd`), run the site
-   play, and deploy.
-3. Opt one app into blue/green with the strategy label in its compose
-   file, and watch the relay on the staging server.
-4. Then production, one server at a time, once the owner decides.
+A new server has `deploy_engine: deployd` in its inventory from the start. The
+role's own default stays `shell`, so a server whose inventory does not name an
+engine keeps the shell wrapper through every update.
+
+An existing server moves when its owner says so, one server at a time:
+
+1. Set `deploy_engine: deployd` in its inventory, run the site play, and
+   deploy.
+2. Check with `sudo vps-deployd status` that the deploy is committed.
+3. An app changes to blue/green only when its compose file has the strategy
+   label (§5).
 
 `deploy_engine: deployd` requires `deploy_release_tree: true`; the
 checkout layout keeps the shell. Setting `deploy_engine: shell` again
@@ -955,7 +985,7 @@ stays where it is.
 
 ## 13. Open decisions
 
-- When to switch production servers over, and in which order.
+- When each existing server moves to the engine, and in which order.
 - Whether a failed candidate should hold its commit (it does now, as after
   a rollback), or let the next push try again without `vps-release
   unhold`.

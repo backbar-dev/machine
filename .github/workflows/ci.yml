@@ -944,7 +944,7 @@ jobs:
       # A server installs the binary named by deployd/VERSION from the
       # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
       # a published version would fail every host play, so a change to
-      # SHA256SUMS needs a new VERSION.
+      # SHA256SUMS needs a higher VERSION than the base's.
       - name: New bytes come with a new version
         if: github.event_name == 'pull_request'
         env:
@@ -958,11 +958,13 @@ jobs:
           if git diff --quiet FETCH_HEAD -- deployd/SHA256SUMS; then
             echo "SHA256SUMS is unchanged."; exit 0
           fi
-          if git diff --quiet FETCH_HEAD -- deployd/VERSION; then
-            echo "::error::deployd/SHA256SUMS changed but deployd/VERSION did not. Bump the version, so servers download the new bytes under a new release."
+          base="$(git show FETCH_HEAD:deployd/VERSION | tr -d '[:space:]')"
+          here="$(tr -d '[:space:]' < deployd/VERSION)"
+          if [[ "$here" == "$base" || "$(printf '%s\n' "$base" "$here" | sort -V | tail -1)" != "$here" ]]; then
+            echo "::error::deployd/SHA256SUMS changed, so deployd/VERSION ($here) must be higher than the base's ($base). Servers download the new bytes under the new release."
             exit 1
           fi
-          echo "SHA256SUMS and VERSION both changed."
+          echo "SHA256SUMS changed, and VERSION went from $base to $here."
 
   molecule-default:
     name: Molecule Default
@@ -1086,6 +1088,59 @@ jobs:
       - name: Run Molecule ssh-socket scenario
         if: steps.scope.outputs.run == 'true'
         run: molecule test -s ssh-socket
+
+  # A new server installs vps-deployd from a release through the host play, and
+  # makes its first deploy with it.
+  molecule-engine:
+    name: Molecule Deploy Engine
+    runs-on: ubuntu-latest
+    env:
+      ANSIBLE_HOME: /tmp/ansible
+      XDG_CACHE_HOME: /tmp/.cache
+      ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
+      ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-engine
+
+      - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core==2.21.7
+          python -m pip install -r requirements.txt
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
+
+      # The scenario serves these files as the release that the play downloads
+      # from.
+      - name: Build the deploy engine
+        if: steps.scope.outputs.run == 'true'
+        run: bash deployd/build.sh
+
+      - name: Run Molecule engine scenario
+        if: steps.scope.outputs.run == 'true'
+        env:
+          # The server repository's scaffold is this commit. A fork's commit is
+          # not in Machine, so its run takes the head of main.
+          ENGINE_SCAFFOLD_COMMIT: ${{ !github.event.pull_request.head.repo.fork && (github.event.pull_request.head.sha || github.sha) || '' }}
+        run: molecule test -s engine
 
   # The first dry run on a server that has never been provisioned. The on-box
   # apply (vps-host-apply) runs site-quick.yml with --check before every real
@@ -1243,7 +1298,7 @@ jobs:
   # is sent to ntfy, as the secret scan's is.
   scheduled-failure-alert:
     name: Alert on a failed scheduled run
-    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, molecule-check-fresh, backup-integration]
+    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, molecule-engine, molecule-check-fresh, backup-integration]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:

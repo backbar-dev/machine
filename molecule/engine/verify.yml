@@ -1,0 +1,26 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Copy the first deploy's script
+      ansible.builtin.copy:
+        src: files/first-deploy.sh
+        dest: /root/first-deploy.sh
+        mode: "0700"
+
+    - name: Run the first deploy
+      ansible.builtin.command:
+        argv:
+          - /root/first-deploy.sh
+          - "{{ lookup('file', playbook_dir ~ '/../../deployd/VERSION') | trim }}"
+          - "{{ lookup('env', 'ENGINE_SCAFFOLD_COMMIT') }}"
+      register: first_deploy
+      changed_when: false
+      failed_when: false
+
+    - name: The first deploy went through the engine and every check passed
+      ansible.builtin.assert:
+        that: first_deploy.rc == 0
+        fail_msg: "{{ first_deploy.stdout }}\n{{ first_deploy.stderr }}"

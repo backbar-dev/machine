@@ -1462,7 +1462,8 @@ render_wrapper true deployd
 : >/tmp/engine.log; : >/tmp/docker.log
 run --auto >/tmp/out.log 2>&1 || fail "the hand-over failed: $(cat /tmp/out.log)"
 [[ "$(grep -v ' version$' /tmp/engine.log)" == "vps-deployd deploy --auto" ]] || fail "the engine was not given the arguments: $(cat /tmp/engine.log)"
-[[ ! -s /tmp/docker.log ]] || fail "the shell path ran after the hand-over: $(cat /tmp/docker.log)"
+# systemd-run writes to this log too, so the engine's deploy starts no watch.
+[[ ! -s /tmp/docker.log ]] || fail "the shell path or its watch ran after the hand-over: $(cat /tmp/docker.log)"
 echo 5 >/tmp/engine-rc
 rc=0; run --rollback >/tmp/out.log 2>&1 || rc=$?
 [[ "$rc" -eq 5 ]] || fail "the engine's exit status was not the wrapper's (got $rc)"

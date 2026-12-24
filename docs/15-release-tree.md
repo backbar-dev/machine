@@ -381,7 +381,8 @@ A server with `deploy_engine: deployd` runs the same steps through
 blue/green relays and layered verification
 ([deploy-engine.md](deploy-engine.md)). The automatic-rollback rule above
 is the same in both for the probes and the health wait, with the same
-alerts and exit codes; the engine starts no post-deploy watch.
+alerts and exit codes; the engine starts no post-deploy watch
+([After the deploy](deploy-engine.md#after-the-deploy)).
 
 ## 5. What changes for people
 
