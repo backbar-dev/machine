@@ -55,8 +55,10 @@ type DataState struct {
 	// Acked are the saves the app has told somebody it has kept.
 	Acked []string `json:"acked,omitempty"`
 	// OpenedOn names each image that has started on the live data for people.
-	OpenedOn   []string `json:"opened_on,omitempty"`
-	BackupLock bool     `json:"-"`
+	OpenedOn []string `json:"opened_on,omitempty"`
+	// Backup is a folder with the backup of the volume deploy_notes.
+	Backup     string `json:"backup,omitempty"`
+	BackupLock bool   `json:"-"`
 }
 
 // VolumePath is a volume's folder.
@@ -339,6 +341,43 @@ func (d *data) BackupLock(time.Duration) (func(), error) {
 	d.S.BackupLock = true
 	return func() { d.S.BackupLock = false }, nil
 }
+
+type backups Host
+
+// List has one backup, whose files are in the folder that Backup names.
+func (b *backups) List([]string) (string, []engine.Backup, string, error) {
+	if b.S.Fail["backup-list"] {
+		return "", nil, "", fmt.Errorf("the repository did not answer")
+	}
+	if b.S.Backup == "" {
+		return "", nil, "this server makes no backup of its volumes", nil
+	}
+	return "notes", []engine.Backup{{ID: strings.Repeat("c", 64), Taken: (*host)(b).Now().Add(-72 * time.Hour), Image: "notes@sha256:01", Data: Value("1")}}, "", nil
+}
+
+func (b *backups) Place(name, id string) error {
+	h := (*Host)(b)
+	if !b.S.BackupLock {
+		h.violate("a backup was put in place without the backup lock")
+	}
+	for _, c := range b.S.Containers {
+		if c.Running && c.Volumes["/data"] == "deploy_notes" {
+			h.violate("a backup was put in place under %s", c.Name)
+		}
+	}
+	h.logf("place %s %s", name, id[:8])
+	live := h.VolumePath("deploy_notes")
+	if err := os.RemoveAll(filepath.Join(live, "app.db-wal")); err != nil {
+		return err
+	}
+	if b.S.Fail["place"] { // part of the files only
+		os.Remove(filepath.Join(live, "uploads/plan.txt"))
+		return fmt.Errorf("restore.sh failed")
+	}
+	return exec.Command("/bin/cp", "-a", b.S.Backup+"/.", live).Run()
+}
+
+func (b *backups) Forget() error { (*Host)(b).logf("forget"); return nil }
 
 func (r *router) Close(service string) error {
 	if r.S.Fail["close"] {

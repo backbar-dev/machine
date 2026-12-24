@@ -755,6 +755,50 @@ Machine release that this server deployed before. Machine tests its Caddy images
 against each other (`docker/tests/test-image-updates.sh`). Any other change of
 Caddy's image waits for a person.
 
+### Restoring an app's data
+
+`sudo vps-app-restore` puts an older copy of one app's data back, with the
+version of the app that is live now. The command alone lists the apps. With an
+app's name it lists the copies of its data, which are the backups and the
+snapshots above. With an app and a copy it says how old the copy is and what
+will be lost, and asks the person to type the app's name.
+
+The engine then does the following, under the locks of a deploy:
+
+1. It copies the chosen snapshot, while people still use the app. A backup is
+   read from the repository in step 4 instead.
+2. It closes the app's page, stops the app and takes a snapshot of the present
+   data.
+3. It checks that no other container uses the volumes.
+4. It puts the older data in place. For a backup it runs
+   `/opt/backup/restore.sh`, so a file that the backup does not hold stays
+   where it is.
+5. It starts the live version's own check on that data, privately, and then
+   opens the app. An image without a fingerprint has no such check.
+
+If anything fails before the app starts to open, or the server stops, the engine
+puts the present data back and opens the app with it. Once the app has started
+to open, nothing goes back by itself, because a person may have saved something.
+The output gives the command that restores the data from before the restore. The
+chosen snapshot is copied and not moved, so it can be restored again.
+
+The engine restores only an app whose data is all in volumes that it can copy.
+It refuses the sign-in gateway, Caddy, an app that writes to a folder of the
+server, one that works with another service which keeps its own data, and one
+with a deploy hook. A backup can be restored only if it holds exactly the
+volumes that the app writes to, and its plan names a folder with a required
+SQLite database. For everything else,
+[09-recovery.md](09-recovery.md#restoring-one-apps-data) gives the steps.
+
+It also refuses a copy that the present version may not be able to read. A copy
+is accepted if the same image had saved it, if it carries the same fingerprint,
+or if its fingerprint opened on this server before the present one did. An image
+without a fingerprint is given only copies that the same image had saved.
+
+An interrupted restore is a record in the journal with the state `placing` in
+its `safe` entry, and the next run puts the present data back. An engine older
+than 0.1.22 does not know that state, and stops with exit 5.
+
 ### Where the engine is stricter than the shell
 
 The engine keeps every refusal of the shell and adds these, so a release

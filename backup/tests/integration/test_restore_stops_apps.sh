@@ -454,7 +454,7 @@ update() {  # update PHASE VOLUME-PATH
   printf '{"state": "activate", "safe": {"notes": {"phase": "%s", "volumes": [{"name": "v", "path": "%s"}]}}}\n' "$1" "$2" \
     > "$WORK/journal/20261224T000000Z-0123abcd.json"
 }
-for phase in checking checked restoring; do
+for phase in placing checking checked restoring; do
   update "$phase" "$DATA"
   restore photos
   check "$phase: the restore is refused" refused photos

@@ -912,6 +912,14 @@
         systemd_unit_state: started
         systemd_unit_daemon_reload: true
 
+    - name: Install the restore of one app's data
+      ansible.builtin.copy:
+        src: vps-app-restore
+        dest: /usr/local/sbin/vps-app-restore
+        owner: root
+        group: root
+        mode: "0755"
+
     # The smoke layer of the engine's verification (docs/deploy-engine.md): a smoke session
     # from the gateway, refused by every guard, and two requests through
     # Caddy. A server with no gateway, or one built before the smoke session,
@@ -951,6 +959,11 @@
 - name: Retire the boot-time finish when the shell deploys
   when: deploy_engine != 'deployd'
   block:
+    - name: Remove the restore of one app's data, which the engine does
+      ansible.builtin.file:
+        path: /usr/local/sbin/vps-app-restore
+        state: absent
+
     - name: Disable the boot-time finish
       ansible.builtin.systemd:
         name: vps-deploy-resume.service

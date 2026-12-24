@@ -45,6 +45,11 @@ func TestCrashHelper(t *testing.T) {
 		}
 	}}
 	withData(e, h, dir)
+	if id := os.Getenv("DEPLOYD_RESTORE"); id != "" {
+		e.Snapshots.Now = e.W.Host.Now
+		e.Restore("notes", id)
+		os.Exit(0)
+	}
 	e.Run(engine.Options{Action: "deploy"})
 	os.Exit(0)
 }

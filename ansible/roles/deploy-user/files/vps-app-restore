@@ -1,0 +1,62 @@
+#!/bin/bash
+# vps-app-restore: put an older copy of one app's data back.
+#
+# Installed as /usr/local/sbin/vps-app-restore (root, 0755) by the deploy-user
+# role, on a server whose deploys go through vps-deployd. The engine does the
+# work and holds the deploy lock (docs/deploy-engine.md, "Restoring an app's
+# data"). This script asks the person first, and takes the heavy-operation lock.
+#
+#   vps-app-restore               list the apps
+#   vps-app-restore APP           list the copies of the app's data
+#   vps-app-restore APP COPY      restore one of them, once the person has typed
+#                                 the app's name
+#
+# Exit codes: 0 done, 2 usage, 75 nothing changed and it can be run again later,
+# and otherwise those of vps-deployd.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+SBIN="${VPS_APP_RESTORE_SBIN:-/usr/local/sbin}"
+OFF="${VPS_APP_RESTORE_OFF:-/etc/vps-scaffold/deploy-engine-off}"
+WAIT="${VPS_APP_RESTORE_WAIT:-2700}"
+
+say() { echo "vps-app-restore: $*" >&2; }
+
+if [[ $# -gt 2 || "${1:-}" == -* || "${2:-}" == -* ]]; then
+  echo "usage: vps-app-restore [APP [COPY]]" >&2
+  exit 2
+fi
+if [[ "$(id -u)" -ne 0 ]]; then
+  say "run it with sudo."
+  exit 2
+fi
+if [[ -e "$OFF" ]]; then
+  say "$OFF exists, so the deploy engine is switched off and cannot restore an app. Nothing has changed."
+  exit 1
+fi
+
+if [[ $# -lt 2 ]]; then
+  exec "$SBIN/vps-deployd" restore-points "$@"
+fi
+app="$1" copy="$2"
+
+# An unfinished restore.sh has left files that are only partly restored.
+gate_rc=0
+"$SBIN/vps-restore-gate" || gate_rc=$?
+[[ "$gate_rc" == 0 ]] || exit "$gate_rc"
+
+"$SBIN/vps-deployd" restore-check "$app" "$copy" || exit $?
+echo
+printf 'To go on, type the name of the app: '
+typed=""
+read -r typed || true
+if [[ "$typed" != "$app" ]]; then
+  echo
+  say "that is not the name of the app. Nothing has changed."
+  exit 1
+fi
+
+"$SBIN/vps-intervention" record restore-by-hand "vps-app-restore $app $copy" > /dev/null 2>&1 || true
+# The engine checks everything again once it holds the locks.
+exec "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-deployd" restore "$app" "$copy"

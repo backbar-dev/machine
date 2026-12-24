@@ -203,6 +203,19 @@ func (e *Engine) Reconcile() int {
 		e.logf("cannot close the unfinished record: %v", err)
 		return ExitAttention
 	}
+	if rec.Action == "restore" {
+		e.logf("reconciled %s: %s.", rec.ID, summary)
+		apps := strings.Join(rec.SafeNames(), ", ")
+		if apps == "" {
+			e.rec = nil
+			return ExitOK // it had not touched an app
+		}
+		e.W.Host.Notify("Restore interrupted: "+apps,
+			fmt.Sprintf("The restore of %s stopped without finishing. The server then found that %s. To see the copies that can be restored, run: sudo vps-app-restore %s", apps, summary, apps),
+			"default", "warning")
+		e.rec = nil
+		return ExitOK
+	}
 	e.logf("reconciled %s: %s. The deploy that follows brings the containers to the release %s points at.", rec.ID, summary, e.C.Link)
 	next := "It then deploys as usual."
 	if held, _ := e.W.Releases.Held(); held != "" {

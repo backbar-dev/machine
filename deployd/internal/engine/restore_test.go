@@ -1,0 +1,388 @@
+package engine_test
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/backbar-dev/machine/deployd/internal/appdata"
+	"github.com/backbar-dev/machine/deployd/internal/engine"
+	"github.com/backbar-dev/machine/deployd/internal/fake"
+	"github.com/backbar-dev/machine/deployd/internal/journal"
+	"github.com/backbar-dev/machine/deployd/internal/snapshot"
+)
+
+// restoreRig is a server whose app notes was updated from data 1 to data 2, and
+// has kept something since. before is the snapshot from before that update.
+func restoreRig(t *testing.T) (r *rig, before string) {
+	t.Helper()
+	r = notesRig(t, fake.App{Migrate: addColumn + records("0002_add.sql", "2"), Upload: "+uploads/new.txt"})
+	backup := filepath.Join(r.dir, "backup")
+	if out, err := exec.Command("/bin/cp", "-a", r.h.VolumePath("deploy_notes"), backup).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	r.h.S.Backup = backup
+	if code := r.restorer().Run(engine.Options{Action: "auto"}); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.served(notesV2, "2")
+	r.h.S.Notifications, r.h.S.Bodies = nil, nil
+	r.h.S.BackupLock = false // as when that run's process ends
+	before = r.snapshots()[0]
+	r.h.Save()
+	r.out.Reset()
+	return r, before
+}
+
+func (r *rig) restorer() *engine.Engine {
+	e := r.engine()
+	e.Snapshots.Now = e.W.Host.Now
+	return e
+}
+
+func (r *rig) saves() []string { return r.h.Rows("deploy_notes", "SELECT what FROM saves ORDER BY id") }
+
+// open checks that notes serves its present version with its restart policy.
+func (r *rig) open() {
+	r.t.Helper()
+	c := r.h.S.Containers["deploy-notes-1"]
+	if c == nil || c.Image != notesV2 || !c.Running || c.Restart != "unless-stopped" || r.h.S.Closed["notes"] || r.version() != "2" {
+		r.t.Fatalf("container %+v closed %v data %s\nlog %v\n%s", c, r.h.S.Closed, r.version(), r.h.S.Log, r.out)
+	}
+	r.noViolations()
+	if r.h.S.BackupLock {
+		r.t.Fatalf("the backup lock is still held\n%s", r.out)
+	}
+	for _, n := range r.snapshots() {
+		if strings.HasPrefix(n, "work-") || strings.HasSuffix(n, ".partial") {
+			r.t.Fatalf("%s was left\n%s", n, r.out)
+		}
+	}
+}
+
+func (r *rig) newest() string {
+	s := r.snapshots()
+	slices.Sort(s)
+	return s[len(s)-1]
+}
+
+func TestRestoreASnapshotAndGoBack(t *testing.T) {
+	r, before := restoreRig(t)
+	present := r.saves()
+	if code := r.restorer().Restore("notes", before); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.open()
+	if now := r.saves(); slices.Contains(now, present[len(present)-1]) {
+		t.Fatalf("the older data has the saves %v, and the present data had %v", now, present)
+	}
+	if n := r.h.Rows("deploy_notes", "SELECT count(*) FROM notes WHERE archived=0"); n[0] != "415" {
+		t.Fatalf("the present version has not brought the older data into its form: %s", n)
+	}
+	undo := r.newest()
+	r.says("sudo vps-app-restore notes " + undo)
+	e := r.restorer()
+	for _, id := range []string{before, undo} {
+		if n, err := e.Snapshots.Unrestored(id); err != nil || n != 1 {
+			t.Fatalf("the snapshot %s holds %d volumes, %v", id, n, err)
+		}
+		if ents, _ := os.ReadDir(filepath.Join(e.Snapshots.Root, id, "replaced")); len(ents) > 0 {
+			t.Fatalf("%s still has a second copy: %v", id, ents)
+		}
+	}
+	if m, err := e.Snapshots.Load(undo); err != nil || m.Reason != "before-restore" || m.Image != notesV2 {
+		t.Fatalf("%+v %v", m, err)
+	}
+	if rec := r.last(); rec.Action != "restore" || rec.State != journal.Committed || rec.Schema != journal.SchemaRestore {
+		t.Fatalf("%+v", rec)
+	}
+	if code := e.Restore("notes", undo); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.open()
+	if now := r.saves(); !slices.Equal(now[:len(present)], present) {
+		t.Fatalf("after going back the data has %v, want %v", now, present)
+	}
+	if len(r.h.S.Notifications) > 0 {
+		t.Fatalf("alerts: %q", r.h.S.Notifications)
+	}
+	// The next deploy finds nothing to do for the app's data.
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.open()
+}
+
+func TestRestoreABackup(t *testing.T) {
+	r, _ := restoreRig(t)
+	present := r.saves()
+	if code := r.restorer().Restore("notes", "cccccccc"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.open()
+	if log := strings.Join(r.h.S.Log, "\n"); !strings.Contains(log, "place notes cccccccc") {
+		t.Fatal(log)
+	}
+	if now := r.saves(); slices.Contains(now, present[len(present)-1]) {
+		t.Fatalf("the older data has the saves %v, and the present data had %v", now, present)
+	}
+}
+
+func TestAFailedRestorePutsThePresentDataBack(t *testing.T) {
+	for _, c := range []struct {
+		name, copy, says string
+		fail             func(h *fake.Host)
+	}{
+		{"the page does not close", "", "could not close notes for the restore", func(h *fake.Host) { h.S.Fail["close"] = true }},
+		{"a backup is running", "", "a backup is running", func(h *fake.Host) { h.S.Fail["backup-lock"] = true }},
+		{"the app does not stop", "", "could not be stopped", func(h *fake.Host) { h.S.Fail["halt"] = true }},
+		{"the backup is placed in part", "cccccccc", "could not be put in place", func(h *fake.Host) { h.S.Fail["place"] = true }},
+		{"the check fails on a snapshot", "", "did not pass its check on the older data", func(h *fake.Host) { h.S.Apps[notesV2].Fails = "live-check" }},
+		{"the check fails on a backup", "cccccccc", "did not pass its check on the older data", func(h *fake.Host) { h.S.Apps[notesV2].Fails = "check-exits" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, id := restoreRig(t)
+			present := r.saves()
+			c.fail(r.h)
+			r.h.Save()
+			if c.copy != "" {
+				id = c.copy
+			}
+			if code := r.restorer().Restore("notes", id); code != engine.ExitFailed {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			r.open()
+			r.says(c.says)
+			r.says("Its data is as it was before the restore")
+			if now := r.saves(); len(now) < len(present) || !slices.Equal(now[:len(present)], present) {
+				t.Fatalf("%v, want %v", now, present)
+			}
+			nothingLost(t, r.h, r.out.String())
+			if c.copy == "cccccccc" && !slices.Contains(r.h.S.Log, "forget") {
+				t.Fatalf("what restore.sh had begun is left: %v", r.h.S.Log)
+			}
+		})
+	}
+}
+
+func TestARestoreThatDoesNotOpenNamesTheWayBack(t *testing.T) {
+	r, before := restoreRig(t)
+	present := r.saves()
+	r.h.S.Apps[notesV2].Fails = "live-start"
+	r.h.Save()
+	if code := r.restorer().Restore("notes", before); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if !r.h.S.Closed["notes"] {
+		t.Fatal("the page is open")
+	}
+	undo := r.newest()
+	r.alerted("Restore needs you: notes did not open")
+	r.alerted("run: sudo vps-app-restore notes " + undo)
+	r.neverSays("new version")
+	r.h.S.Apps[notesV2].Fails = ""
+	r.h.Save()
+	if code := r.restorer().Restore("notes", undo); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.open()
+	if now := r.saves(); !slices.Equal(now[:len(present)], present) {
+		t.Fatalf("%v, want %v", now, present)
+	}
+}
+
+func TestWhatARestoreRefuses(t *testing.T) {
+	for _, c := range []struct {
+		name, app, copy, says string
+		change                func(r *rig, id string)
+	}{
+		{"an app that is not there", "nothing", "", "has no app named nothing", nil},
+		{"a copy that is not there", "", "dddddddd", "no copy named dddddddd", nil},
+		{"the sign-in gateway", "", "", "other apps depend on this service", func(r *rig, _ string) {
+			r.h.S.Apps[notesV2].Labels["org.backbar.gateway.build"] = "fixture"
+		}},
+		{"a folder of the server", "", "", "writes to a folder of the server", func(r *rig, _ string) {
+			r.h.S.Containers["deploy-notes-1"].Binds = map[string]string{"/files": "/srv/files"}
+		}},
+		{"a version that is not live", "", "", "Run sudo vps-deploy first", func(r *rig, _ string) {
+			r.h.S.Containers["deploy-notes-1"].Image = notesV1
+		}},
+		{"data of a newer version", "", "", "a newer version had saved it", func(r *rig, id string) {
+			r.openedHere(appdata.Opening{Data: fake.Value("2")}, appdata.Opening{Data: fake.Value("1")})
+		}},
+		{"data that went forward and back", "", "", "a newer version had saved it", func(r *rig, id string) {
+			r.openedHere(appdata.Opening{Data: fake.Value("2")}, appdata.Opening{Data: fake.Value("1")}, appdata.Opening{Data: fake.Value("2")})
+		}},
+		{"data of an unknown age", "", "", "no record of which of the two versions is newer", func(r *rig, id string) {
+			r.openedHere(appdata.Opening{Data: fake.Value("2")})
+		}},
+		{"a version without a fingerprint", "", "", "nothing says in which form", func(r *rig, id string) {
+			r.h.S.Apps[notesV2].Labels = nil
+		}},
+		{"no room", "", "", "no room to keep the present data", func(r *rig, _ string) { r.h.S.DiskFree = 1<<30 + 1000 }},
+		{"a snapshot of other volumes", "", "", "does not hold all the volumes", func(r *rig, id string) {
+			r.meta(id, func(m *snapshot.Meta) { m.Volumes[0].Name = "deploy_other" })
+		}},
+		{"a snapshot without some of the data", "", "", "only part of the data. These could not be copied: the volume deploy_more", func(r *rig, id string) {
+			r.meta(id, func(m *snapshot.Meta) { m.Without = []string{"the volume deploy_more"} })
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, id := restoreRig(t)
+			present := r.saves()
+			if c.change != nil {
+				c.change(r, id)
+				r.h.Save()
+			}
+			app := "notes"
+			if c.app != "" {
+				app = c.app
+			}
+			if c.copy != "" {
+				id = c.copy
+			}
+			log := len(r.h.S.Log)
+			if code := r.restorer().Restore(app, id); code != engine.ExitFailed {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			r.says(c.says)
+			r.says("Nothing has changed.")
+			if now := r.saves(); !slices.Equal(now, present) || len(r.snapshots()) != 1 {
+				t.Fatalf("%v, want %v; snapshots %v", now, present, r.snapshots())
+			}
+			for _, l := range r.h.S.Log[log:] {
+				if strings.HasPrefix(l, "halt") || strings.HasPrefix(l, "place") || strings.HasPrefix(l, "close") {
+					t.Fatalf("it did %s", l)
+				}
+			}
+		})
+	}
+}
+
+// meta changes what a kept snapshot records of itself.
+func (r *rig) meta(id string, change func(m *snapshot.Meta)) {
+	r.t.Helper()
+	st := r.engine().Snapshots
+	m, err := st.Load(id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	change(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.Root, id, "meta.json"), b, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) openedHere(opened ...appdata.Opening) {
+	r.t.Helper()
+	if err := r.engine().Ledgers.Save(&appdata.Ledger{Schema: 1, Service: "notes", Opened: opened}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestWhatAPersonReadsBeforeARestore(t *testing.T) {
+	r, before := restoreRig(t)
+	if code := r.restorer().RestoreApps(); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("of these apps:\n  notes\n")
+	r.out.Reset()
+	if code := r.restorer().RestorePoints("notes"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("  " + before + "\n    snapshot from ")
+	r.says("  cccccccc\n    backup from ")
+	r.says("3 days old, saved by another version, notes@sha256:01")
+	r.out.Reset()
+	if code := r.restorer().RestoreCheck("notes", "cccccccc"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("That copy is the backup cccccccc, and it is 3 days old.")
+	r.says("Everything that people have saved in notes since then will be missing from notes.")
+	r.says("The newest copy that the server has is the snapshot from ")
+	r.says("Files that the backup does not hold stay where they are.")
+	t.Log("\n" + r.out.String())
+	r.h.S.Fail["backup-list"] = true
+	r.h.Save()
+	r.out.Reset()
+	if code := r.restorer().RestorePoints("notes"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says(before)
+	r.says("No backups are listed, because they could not be listed.")
+	r.out.Reset()
+	if code := r.restorer().RestorePoints("auth"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("docs/09-recovery.md")
+	if cur, err := r.j.Current(); cur != nil || err != nil || r.last().Action == "restore" {
+		t.Fatalf("a question left a record: %+v %v", cur, err)
+	}
+	r.open()
+}
+
+// A restore that is killed at any step leaves either the present data, or the
+// older data once the app has begun to open with it, and the next run opens the
+// page.
+func TestARestoreKilledAtEveryStep(t *testing.T) {
+	for _, kind := range []string{"snapshot", "backup"} {
+		r, id := restoreRig(t)
+		if kind == "backup" {
+			id = "cccccccc"
+		}
+		var points []string
+		e := r.restorer()
+		e.CrashPoint = func(p string) { points = append(points, p) }
+		if code := e.Restore("notes", id); code != engine.ExitOK {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		for _, want := range []string{"safe:notes:placing", "safe:notes:checking", "safe:notes:opening", "safe:notes:opened"} {
+			if !slices.Contains(points, want) {
+				t.Fatalf("no point %s in %v", want, points)
+			}
+		}
+		for _, point := range slices.Compact(points) {
+			t.Run(kind+"/"+point, func(t *testing.T) {
+				r, id := restoreRig(t)
+				if kind == "backup" {
+					id = "cccccccc"
+				}
+				present := r.saves()
+				cmd := exec.Command(os.Args[0], "-test.run", "^TestCrashHelper$")
+				cmd.Env = append(os.Environ(), "DEPLOYD_CRASH_HELPER=1", "DEPLOYD_DIR="+r.dir, "DEPLOYD_CRASH_AT="+point, "DEPLOYD_RESTORE="+id)
+				out, err := cmd.CombinedOutput()
+				var ee *exec.ExitError
+				if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+					t.Fatalf("the helper was not killed: %v\n%s", err, out)
+				}
+				if r.h, err = fake.Load(filepath.Join(r.dir, "host.json")); err != nil {
+					t.Fatal(err)
+				}
+				if code := r.run("auto"); code != engine.ExitOK {
+					t.Fatalf("exit %d\n%s", code, r.out)
+				}
+				r.open()
+				now := r.saves()
+				back := len(now) >= len(present) && slices.Equal(now[:len(present)], present)
+				opening := slices.Index(points, point) >= slices.Index(points, "safe:notes:opening")
+				if back == opening {
+					t.Fatalf("the data has %v, and had %v", now, present)
+				}
+				if cur, _ := r.j.Current(); cur != nil {
+					t.Fatalf("a record is still current: %+v", cur)
+				}
+				r.neverSays("before its update")
+			})
+		}
+	}
+}

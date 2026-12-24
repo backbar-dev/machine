@@ -281,6 +281,26 @@ drill check the site with `curl -k --resolve <host>:443:<new-ip>
 https://<host>/`. A real rebuild replaces this container at cutover.
 Check public TLS without `-k` after that deploy.
 
+### Restoring one app's data
+
+On a server with `deploy_engine: deployd`, `sudo vps-app-restore` lists the apps
+whose data it can restore, `sudo vps-app-restore APP` lists the copies of one
+app's data, and `sudo vps-app-restore APP COPY` restores one of them. The server
+keeps the present data in a snapshot first, and the output gives the command
+that goes back to it ([deploy-engine.md](deploy-engine.md#restoring-an-apps-data)).
+
+For an app that `vps-app-restore` cannot restore, and on a server without the
+engine, use the backup's own script:
+
+1. Run `sudo /opt/backup/restore.sh --service NAME --list` to see the backups.
+2. Run `sudo /opt/backup/restore.sh --service NAME`. It restores the latest
+   backup, stops the apps that use the files and starts them again. For an app
+   with its own PostgreSQL, stop the app first and leave its database running.
+   To choose an older backup, add `--snapshot ID`, and for a declared app also
+   `--component`. The top of the script describes these options.
+
+The script replaces the live files and keeps no copy of them.
+
 ### A restore that did not finish
 
 `/opt/backup/restore.sh` keeps a record while it restores a service, in

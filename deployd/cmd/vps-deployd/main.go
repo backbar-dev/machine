@@ -10,6 +10,9 @@
 //	vps-deployd status      print the current or last journal record
 //	vps-deployd status --summary   print a summary of the last journal record
 //	vps-deployd expire-snapshots   delete the data snapshots kept for their time
+//	vps-deployd restore-points [APP]        list the apps, or the copies of one app's data
+//	vps-deployd restore-check APP COPY      say what a restore of that copy will do
+//	vps-deployd restore APP COPY            restore it; vps-app-restore asks a person first
 //	vps-deployd version
 //
 // Exit codes, as the shell wrapper's (docs/deploy-engine.md, "How a deploy
@@ -49,8 +52,14 @@ const (
 	releaseEnv = "/etc/vps-scaffold/release.env"
 	ledgerDir  = "/var/lib/vps-deploy/appdata"
 	outputDir  = "/var/lib/vps-deploy/private-check"
+	restoreDir = "/var/lib/vps-deploy/app-restore"
 	backupEnv  = "/etc/restic/config.env"
 )
+
+// restoreArgs is how many names each part of a restore may take.
+var restoreArgs = map[string][2]int{"restore-points": {0, 1}, "restore-check": {2, 2}, "restore": {2, 2}}
+
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,191}$`)
 
 // vps-dns-arrival keeps dnsWaiting while a new server waits for its DNS records,
 // and then dnsReleased until every site can be reached.
@@ -86,7 +95,7 @@ func without(word string) (commit string, services []string) {
 }
 
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] [--no-snapshot=COMMIT:SERVICE[,SERVICE]...] | plan | reconcile | status [--summary] | expire-snapshots | version")
+	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] [--no-snapshot=COMMIT:SERVICE[,SERVICE]...] | plan | reconcile | status [--summary] | expire-snapshots | restore-points [APP] | restore-check APP COPY | restore APP COPY | version")
 	return engine.ExitUsage
 }
 
@@ -114,6 +123,17 @@ func run(args []string) int {
 	summary := cmd == "status" && len(args) == 1 && args[0] == "--summary"
 	if summary {
 		args = nil
+	}
+	var names []string
+	if n, ok := restoreArgs[cmd]; ok {
+		if names, args = args, nil; len(names) < n[0] || len(names) > n[1] {
+			return usage()
+		}
+		for _, name := range names {
+			if !nameRe.MatchString(name) {
+				return usage()
+			}
+		}
 	}
 	o := engine.Options{Action: "deploy"}
 	for _, a := range args {
@@ -169,15 +189,19 @@ func run(args []string) int {
 		return status(j)
 	}
 	switch cmd {
-	case "deploy", "plan", "reconcile", "expire-snapshots":
+	case "deploy", "plan", "reconcile", "expire-snapshots", "restore-points", "restore-check", "restore":
 	default:
 		return usage()
 	}
 	// One deploy at a time: the same lock file as the shell wrapper, so the
 	// two can never run together during the migration.
-	lf, code := takeLock(lockFile, 30*time.Minute)
-	if lf == nil {
-		return code
+	// The questions before a restore change nothing, and a person waits for
+	// their answers.
+	lf, code := (*os.File)(nil), engine.ExitOK
+	if cmd != "restore-points" && cmd != "restore-check" {
+		if lf, code = takeLock(lockFile, 30*time.Minute); lf == nil {
+			return code
+		}
 	}
 	// Keep the file referenced until the run ends. Without this, nothing
 	// uses lf after flock, so Go's finaliser could close it during a garbage
@@ -212,7 +236,17 @@ func run(args []string) int {
 		return engine.ExitFailed
 	}
 	e.W.Data = &system.Data{Stack: stack, Lock: "/run/vps-backup.lock", Outputs: outputDir}
+	e.W.Backups = &system.Backups{R: r, Restore: "/opt/backup/restore.sh", Services: "/etc/restic/services", Own: restoreDir}
 	switch cmd {
+	case "restore-points":
+		if len(names) == 0 {
+			return e.RestoreApps()
+		}
+		return e.RestorePoints(names[0])
+	case "restore-check":
+		return e.RestoreCheck(names[0], names[1])
+	case "restore":
+		return e.Restore(names[0], names[1])
 	case "expire-snapshots":
 		e.ExpireSnapshots()
 		return 0

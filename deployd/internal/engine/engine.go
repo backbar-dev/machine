@@ -262,6 +262,11 @@ func (e *Engine) Run(o Options) int {
 	if !o.PlanOnly {
 		e.openServing()
 	}
+	return e.ended(err)
+}
+
+// ended closes the record of a run, and turns its result into an exit code.
+func (e *Engine) ended(err error) int {
 	if err == nil {
 		return ExitOK
 	}

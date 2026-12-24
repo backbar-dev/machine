@@ -442,6 +442,83 @@ func (s *Store) Restore(id string, byPerson bool) error {
 	return nil
 }
 
+// Incoming copies a kept snapshot's volumes, so that putting them in place later
+// is a rename and the snapshot itself stays whole.
+func (s *Store) Incoming(from, deploy, service string) (*Work, error) {
+	m, err := s.Load(from)
+	if err != nil {
+		return nil, err
+	}
+	src, _ := s.dir(from)
+	w := &Work{s: s, Dir: filepath.Join(s.Root, "work-"+ID(deploy, service))}
+	if err := os.RemoveAll(w.Dir); err != nil {
+		return nil, err
+	}
+	for _, v := range m.Volumes {
+		kept := Volume{Name: v.Name, Path: filepath.Join(src, "volumes", v.Name)}
+		if err := eachVolume([]Volume{kept}, filepath.Join(w.Dir, "volumes"), s.copyStopped); err != nil {
+			return w, plain(err)
+		}
+		to := filepath.Join(w.Dir, "volumes", v.Name)
+		if _, _, err := sameTree(kept.Path, to); err != nil {
+			return w, fmt.Errorf("the copy of the volume %s is not complete: %w", v.Name, plain(err))
+		}
+		w.Volumes = append(w.Volumes, Volume{Name: v.Name, Path: to})
+	}
+	return w, plain(syncTree(w.Dir))
+}
+
+// PutInPlace moves the live folders of the volumes aside, into the snapshot id
+// that was just taken of them, and the prepared copies into their place. Cut
+// short at any point, it is undone by Restore of id.
+func (s *Store) PutInPlace(id string, w *Work) error {
+	m, err := s.Load(id)
+	if err != nil {
+		return err
+	}
+	dir, _ := s.dir(id)
+	aside := filepath.Join(dir, "replaced")
+	for _, in := range w.Volumes {
+		i := slices.IndexFunc(m.Volumes, func(v Volume) bool { return v.Name == in.Name })
+		if i < 0 {
+			return fmt.Errorf("snapshot: %s does not hold the volume %s", id, in.Name)
+		}
+		live, old := m.Volumes[i].Path, filepath.Join(aside, in.Name)
+		if err := os.RemoveAll(old); err != nil {
+			return err
+		}
+		if err := os.Rename(live, old); err != nil {
+			return fmt.Errorf("the present data of the volume %s could not be moved aside: %w", in.Name, err)
+		}
+		s.step("aside " + in.Name)
+		if err := os.Rename(in.Path, live); err != nil {
+			return fmt.Errorf("the volume %s could not be put in place: %w", in.Name, err)
+		}
+		s.step("in place " + in.Name)
+		for _, d := range []string{filepath.Dir(live), filepath.Dir(in.Path), aside} {
+			if err := syncDir(d); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ForgetReplaced deletes what PutInPlace moved aside. The snapshot itself holds
+// the same data.
+func (s *Store) ForgetReplaced(id string) error {
+	dir, err := s.dir(id)
+	if err != nil {
+		return err
+	}
+	aside := filepath.Join(dir, "replaced")
+	ents, err := os.ReadDir(aside)
+	for _, e := range ents {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(aside, e.Name())))
+	}
+	return err
+}
+
 // Discard deletes a snapshot, finished or partial. The name goes first, so a
 // deletion cut short never leaves half a snapshot under a finished name.
 func (s *Store) Discard(id string) error {

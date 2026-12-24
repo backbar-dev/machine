@@ -202,6 +202,16 @@ fi
 cat "$W/list"
 if grep -q ' 2026-12-22T22:30:00Z ' "$W/list"; then pass "a snapshot with no time tag is listed in UTC"; else fail "a snapshot with no time tag is not listed in UTC"; fi
 
+# The same list for vps-app-restore: restic's own JSON, and nothing else.
+if "$FILES/restore.sh" --service plansame --list --json 2> /dev/null | python3 -c '
+import json, sys
+all = json.load(sys.stdin)
+sys.exit(not (all and all[0]["id"] and any("backbar.image=" in t for s in all for t in s["tags"])))'; then
+  pass "restore.sh --list --json prints restic's own list"
+else
+  fail "restore.sh --list --json does not print restic's own list"
+fi
+
 # A Docker that never answers: every service is still backed up, soon.
 rm -f "$W"/etc/services/*.env "$STUB/calls"
 containers "$STUB/containers.json" "deploy-h1-1 h1 1 deploy $NOW a"

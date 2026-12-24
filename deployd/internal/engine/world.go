@@ -221,6 +221,8 @@ type World struct {
 	// Data is what an update that changes an app's data needs beyond the
 	// rest. Without it the engine reads no fingerprint.
 	Data Data
+	// Backups is what a restore needs. Nothing else uses it.
+	Backups Backups
 }
 
 // Running is a service's own container, as Docker reports it.
@@ -267,6 +269,26 @@ type PrivateRun struct {
 // An app that clears out its expired rows a minute after it starts has then
 // said that it is ready, and is stopped, before it does.
 const HealthEvery = 2 * time.Second
+
+// Backup is one backup of an app's folders.
+type Backup struct {
+	ID    string // restic's full ID
+	Taken time.Time
+	Image string // the app's image when the backup was made, as a reference or a local ID
+	Data  string // that image's run.backbar.data value, or something else when it had none
+}
+
+// Backups is the server's backups, through /opt/backup/restore.sh.
+type Backups interface {
+	// List finds the service in the backup's settings whose folders are exactly
+	// these, and its backups. why says that the app has none to restore from.
+	List(folders []string) (name string, found []Backup, why string, err error)
+	// Place puts one backup's files in their folders. The app is stopped, and the
+	// caller holds the deploy lock and the backup lock.
+	Place(name, id string) error
+	// Forget removes what a Place that was cut short has left.
+	Forget() error
+}
 
 // Data is the part of the host an update that changes an app's data uses.
 type Data interface {

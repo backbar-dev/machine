@@ -15,6 +15,8 @@
 #                    Only valid when restoring a single service.
 #   --list           List available snapshots for a service and exit.
 #                    Requires exactly one --service.
+#   --json           With --list: print restic's own list of the snapshots of
+#                    the service's folders, for vps-app-restore.
 #   --dry-run        Print commands without executing.
 #   --component NAME Select a PostgreSQL dump by its Compose service name
 #                    (such as db), or @files for the plan's folders.
@@ -132,6 +134,7 @@ SERVICE_NAMES=()
 SNAPSHOT="latest"
 TARGET_DB_ARG=""
 LIST_ONLY=false
+LIST_JSON=false
 DRY_RUN=false
 NO_FILES=false
 GATEWAY_LEDGER_DIR=""
@@ -156,6 +159,7 @@ while [[ $# -gt 0 ]]; do
     --host)     [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$ ]] || { echo "--host requires a host name" >&2; exit 1; }
                 RESTORE_HOST="$2"; shift 2 ;;
     --list)     LIST_ONLY=true;    shift ;;
+    --json)     LIST_JSON=true;    shift ;;
     --dry-run)  DRY_RUN=true;      shift ;;
     --no-files) NO_FILES=true;     shift ;;
     --component) [[ "${2:-}" =~ ^([a-z](-?[a-z0-9]){0,31}|@files)$ ]] || { echo "--component requires a part's name: a service, or @files" >&2; exit 1; }
@@ -168,7 +172,7 @@ while [[ $# -gt 0 ]]; do
     --replace-unfinished-update) REPLACE_UPDATE=true; shift ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up] [--replace-unfinished-update]" >&2
+      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list [--json]] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up] [--replace-unfinished-update]" >&2
       exit 1
       ;;
   esac
@@ -1550,7 +1554,7 @@ except (OSError, ValueError):
     sys.exit()
 restored = set().union(*(forms(p) for p in paths.split(":") if p))
 def replaced(update):
-    return update.get("phase") in ("checking", "checked", "restoring") and any(
+    return update.get("phase") in ("placing", "checking", "checked", "restoring") and any(
         a == b or (a + "/").startswith(b.rstrip("/") + "/") or b.startswith(a + "/")
         for volume in update.get("volumes") or [] for a in forms(volume["path"]) for b in restored)
 for service, update in sorted(safe.items()):
@@ -2594,6 +2598,10 @@ main() {
     # shellcheck source=/dev/null
     source "${service_files[0]}"
     export RESTIC_REPOSITORY RESTIC_PASSWORD
+    if "$LIST_JSON"; then
+      restic snapshots --tag "${SERVICE_NAME}-files" --json || die "The snapshots of $SERVICE_NAME's folders could not be listed."
+      exit 0
+    fi
     if [[ -n "${BACKUP_DUMPS:-}" ]]; then
       # A declared copy: each dump's family, then the files (#34 review, L2).
       local entry part
