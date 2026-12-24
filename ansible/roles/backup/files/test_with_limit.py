@@ -54,10 +54,18 @@ class WithLimit(unittest.TestCase):
             began = time.monotonic()
             r = self.run_it(2, 2, sys.executable, "-I", "-c", body)
             took = time.monotonic() - began
-            self.assertEqual((r.returncode, r.stdout), (137 if r.returncode > 0 else -9, b"term"))
+            self.assertEqual(r.returncode, 137 if r.returncode > 0 else -9)
+            # timeout sends TERM to the command and then to its group, which it is in.
+            self.assertIn(r.stdout, (b"term", b"termterm"))
             self.assertTrue(4 <= took < 12, took)
-            with open(file) as f, self.assertRaises(ProcessLookupError):
-                os.kill(int(f.read()), 0)
+            with open(file) as f:
+                pid = int(f.read())
+            # The killed process is there until its new parent has reaped it.
+            end = time.monotonic() + 5
+            with self.assertRaises(ProcessLookupError):
+                while time.monotonic() < end:
+                    os.kill(pid, 0)
+                    time.sleep(0.05)
 
     def test_nothing_runs_unless_every_argument_arrives(self):
         with tempfile.TemporaryDirectory() as tmp:
