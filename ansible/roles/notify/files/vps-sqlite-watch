@@ -29,9 +29,9 @@ mkdir -p "$STATE_DIR"
 # Prints the milliseconds that opening the database took, then what was found.
 # Exit 0 = ok, 1 = corrupt, 3 = could not check, 4 = not SQLite. The backup's own
 # program opens the database, as its owner.
-# timeout ends it with 124, or 137, when the volume's time is up.
+# vps-with-limit ends it with 124, or 137, when the volume's time is up.
 check() {
-  timeout -k 5 "$2" env -i PATH="$PATH" python3 -I "${SQLITE_SNAPSHOT_HELPER:-/usr/local/sbin/vps-sqlite-snapshot}" --check "$VOLUMES_DIR" "$1"
+  "${WITH_LIMIT:-/usr/local/sbin/vps-with-limit}" 5 "$2" env -i PATH="$PATH" python3 -I "${SQLITE_SNAPSHOT_HELPER:-/usr/local/sbin/vps-sqlite-snapshot}" --check "$VOLUMES_DIR" "$1"
 }
 
 # Opening the databases of one volume may take this long in all. After that the

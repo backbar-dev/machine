@@ -3,12 +3,14 @@
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "vps-sqlite-watch")
 HELPER = os.path.join(HERE, "../../backup/files/sqlite-snapshot.py")
+WITH_LIMIT = os.path.join(HERE, "../../backup/files/with-limit")
 
 
 class Names(unittest.TestCase):
@@ -35,9 +37,9 @@ class Names(unittest.TestCase):
         return path
 
     def watch(self, helper=HELPER, status=0, limit="600"):
-        r = subprocess.run(["bash", SCRIPT], capture_output=True, text=True, env={
+        r = subprocess.run(["bash", SCRIPT], capture_output=True, text=True, errors="replace", env={
             **os.environ, "PATH": f"{self.tmp}/bin:{os.environ['PATH']}",
-            "SQLITE_SNAPSHOT_HELPER": helper, "SECRET": "x", "SQLITE_WATCH_VOLUME_LIMIT": limit,
+            "SQLITE_SNAPSHOT_HELPER": helper, "WITH_LIMIT": WITH_LIMIT, "SECRET": "x", "SQLITE_WATCH_VOLUME_LIMIT": limit,
             "SQLITE_WATCH_VOLUMES_DIR": f"{self.tmp}/volumes", "VPS_NOTIFY_STATE_DIR": f"{self.tmp}/state"})
         self.assertEqual(r.returncode, status, r.stderr)
         return r.stdout + r.stderr
@@ -127,6 +129,20 @@ class Names(unittest.TestCase):
         with open(self.alerts) as f:
             self.assertEqual(len(f.read().splitlines()), 5)
         self.assertEqual(sorted(os.listdir(self.data)), sorted(names))
+
+    @unittest.skipIf(sys.platform == "darwin", "macOS refuses such a name")
+    def test_a_name_that_is_not_valid_utf_8_is_checked(self):
+        paths = [os.fsencode(self.database(os.fsdecode(n))) for n in (b"a\xff*.db", b"b\xc3.db", b"c.db")]
+        self.assertIn("checked 3 SQLite files: 0 corrupt, 0 could not be checked", self.watch())
+        with open(paths[0], "r+b") as f:
+            f.seek(4096)
+            f.write(b"\xff" * 4096)
+        self.assertIn("checked 3 SQLite files: 1 corrupt", self.watch())
+        self.assertEqual(len(self.alert_lines()), 1)
+
+    def alert_lines(self):
+        with open(self.alerts, "rb") as f:
+            return f.read().splitlines()
 
 
 if __name__ == "__main__":

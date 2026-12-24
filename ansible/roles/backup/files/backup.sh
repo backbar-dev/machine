@@ -1423,7 +1423,7 @@ backup_service() {
       local _helper_err="$RUN_STATE_DIR/sqlite.err" _odd="$RUN_STATE_DIR/sqlite.odd" _gone="$RUN_STATE_DIR/sqlite.gone" _space="$RUN_STATE_DIR/sqlite.space"
       _rc=0
       rm -f -- "$_odd" "$_gone" "$_space"
-      timeout -k 30 "$BACKUP_FILES_LIMIT" env -i PATH="$PATH" SQLITE_SNAPSHOT_ODD_LIST="$_odd" SQLITE_SNAPSHOT_GONE_LIST="$_gone" SQLITE_SNAPSHOT_SPACE_FILE="$_space" SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" \
+      "$(dirname "$0")/with-limit" 30 "$BACKUP_FILES_LIMIT" env -i PATH="$PATH" SQLITE_SNAPSHOT_ODD_LIST="$_odd" SQLITE_SNAPSHOT_GONE_LIST="$_gone" SQLITE_SNAPSHOT_SPACE_FILE="$_space" SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" \
         python3 -I "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}" > "$_list" 2> "$_helper_err" || _rc=$?
       # The helper's messages stay in the log, and a database it backs up as
       # it stands (an unusual name) is also sent as an alert, once a day.
@@ -1448,7 +1448,8 @@ backup_service() {
         rm -rf -- "$_stage"
         return 1
       fi
-      while IFS= read -r -d '' _db; do
+      # read has LC_ALL=C, for itself alone, so that it takes each name as bytes.
+      while IFS= LC_ALL=C read -r -d '' _db; do
         _dbs+=("$_db")
         # One that has gone is listed, to be left out, but has no copy.
         [[ -f "$_stage$_db" ]] && _copied+=("$_db")
@@ -1483,7 +1484,7 @@ backup_service() {
     _rc=0
     # ${arr[@]+...} keeps the empty-excludes expansion legal under set -u on
     # bash 3.2 (macOS), where a bare "${arr[@]}" on an empty array is fatal.
-    timeout -k 30 "$_left" restic backup \
+    "$(dirname "$0")/with-limit" 30 "$_left" restic backup \
       "${_paths[@]}" \
       ${_excludes[@]+"${_excludes[@]}"} \
       --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \

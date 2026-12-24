@@ -1673,7 +1673,7 @@ EOF
       grep -qxF "$files_dir/$f" <<< "$listing" || ok=false
     done
     if [[ "$exit_code" -ne 0 ]]; then
-      fail "crafted_names $label: backup exited $exit_code: $(tail -3 <<< "$out" | tr '\n' ' ')"
+      fail "crafted_names $label: backup exited $exit_code:"$'\n'"$out"
     elif ! "$ok"; then
       fail "crafted_names $label: a plain file is missing from the snapshot"
     elif [[ "$label" == G1 || "$label" == G2 || "$label" == G4 ]] && { grep -qxF "$files_dir/uploads/$name" <<< "$listing" \
@@ -1692,6 +1692,51 @@ EOF
     rm -rf "$files_dir" "$stage"
   done
   rm -rf "${notifier%/notify}"
+}
+
+# Each database under BACKUP_PATHS is left out of the upload by four exclusions,
+# whatever its name. When an argument does not reach restic, there is no upload.
+test_every_exclusion_reaches_restic() {
+  header "test_every_exclusion_reaches_restic"
+  local files_dir tmp out exit_code=0 got want=0 name
+  files_dir="$(real_tmpdir exclusions)"; tmp="$(real_tmpdir exclusions-tmp)"
+  mkdir "$tmp/bin"
+  for name in 'plain.db' 'a b.db' '*' $'x\xff*' $'y\xc3'; do
+    python3 -c 'import os,sqlite3,sys; c=sqlite3.connect(os.fsencode(sys.argv[1])); c.execute("create table t(x)"); c.commit()' \
+      "$files_dir/$name" 2>/dev/null || continue  # macOS refuses a name that is not valid UTF-8
+    want=$((want + 4))
+  done
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\n[[ "$1" != backup ]] || printf "%%s\\0" "$@" > %q\nexec %q "$@"\n' "$tmp/args" "$(command -v restic)" > "$tmp/bin/restic"
+  # Used by with-limit alone: its last argument is lost.
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf 'case "$0" in */with-limit) printf() { local f="$1"; shift; builtin printf "$f" "${@:1:$#-1}"; } ;; esac\n' > "$tmp/lose"
+  chmod +x "$tmp/bin/restic"
+  cat > "$CONFIG_DIR/services/exclusions.env" <<EOF
+SERVICE_NAME=exclusions
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/exclusions
+RESTIC_PASSWORD=exclusions-password
+BACKUP_PATHS=${files_dir}
+EOF
+  out="$(LC_ALL=C.UTF-8 PATH="$tmp/bin:$PATH" SQLITE_STAGING_DIR="$tmp/stage" run_backup --service exclusions 2>&1)" || exit_code=$?
+  got="$(python3 -c 'import sys
+a = open(sys.argv[1], "rb").read().split(b"\0")
+print(sum(x == b"--exclude" and y.startswith(sys.argv[2].encode()) for x, y in zip(a, a[1:])))' "$tmp/args" "$files_dir/" 2>/dev/null)" || got=none
+  if [[ "$exit_code" -eq 0 && "$got" == "$want" ]]; then
+    pass "exclusions: all $want exclusions of the databases reach restic"
+  else
+    fail "exclusions: $got of $want reached restic (exit $exit_code): $out"
+  fi
+  rm -f "$tmp/args"; exit_code=0
+  out="$(BASH_ENV="$tmp/lose" PATH="$tmp/bin:$PATH" SQLITE_SNAPSHOT=false run_backup --service exclusions 2>&1)" || exit_code=$?
+  if [[ "$exit_code" -ne 0 && ! -e "$tmp/args" ]] && grep -q 'arguments arrived, so the command was not run' <<< "$out" \
+     && grep -q 'File backup failed' <<< "$out"; then
+    pass "exclusions: when an argument is lost, there is no upload and the service fails"
+  else
+    fail "exclusions: an argument was lost, but the upload ran or the service did not fail (exit $exit_code): $out"
+  fi
+  rm -f "$CONFIG_DIR/services/exclusions.env"
+  rm -rf "$files_dir" "$tmp"
 }
 
 # One service's file backup, copies and upload together, has a time limit, and a
@@ -2082,6 +2127,7 @@ test_restore_stays_inside_target
 test_optional_service_backs_up_present_paths
 test_sqlite_named_database_path
 test_sqlite_crafted_names
+test_every_exclusion_reaches_restic
 test_sqlite_odd_name_alert_once_a_day
 test_files_limit_and_missing_database
 test_services_take_turns
