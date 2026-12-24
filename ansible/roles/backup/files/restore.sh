@@ -292,7 +292,7 @@ compose() {
 
 # need_launcher: refuse before anything is stopped when it is not installed.
 need_launcher() {
-  [[ -x "$RESTORE_LAUNCHER" ]] || die "[$SERVICE_NAME] $RESTORE_LAUNCHER is not installed, so restore.sh cannot start or stop the apps of the deployed release. Nothing$(more) has been restored. Run the deploy-user play, and then restore again."
+  [[ -x "$RESTORE_LAUNCHER" ]] || die "[$SERVICE_NAME] $RESTORE_LAUNCHER is not installed, so restore.sh cannot start or stop the apps of the deployed release. Nothing$(more) has been restored. Run \`sudo vps-host-apply --notes-done\`, and then restore again."
 }
 
 # gateways: one line per compose service that sets RESTORE_GUARD_DIR,
@@ -2831,7 +2831,11 @@ main() {
   if ! "$DRY_RUN"; then
     take_run_locks
     report_unfinished
-    if [[ "${RESTORE_START_DATABASES:-}" == true ]]; then : > "$RESTORE_FOLDER_NOTES"; fi
+    if [[ "${RESTORE_START_DATABASES:-}" == true ]]; then
+      # A new server has not backed anything up, so nothing has made the folder.
+      (umask 077; mkdir -p "$(dirname "$RESTORE_FOLDER_NOTES")")
+      : > "$RESTORE_FOLDER_NOTES"
+    fi
   fi
 
   # Every gateway is checked before the first service is restored, so that a

@@ -466,8 +466,12 @@ restore photos <<< photos
 export RESTORE_NO_CONFIRM=true
 check "the restore goes on once a person has confirmed it" same "$rc $(cat "$DATA/note.txt" "$OTHER/other.txt" | paste -sd ' ' -)" "0 older live"
 now
-RESTORE_START_DATABASES=true restore photos
+RESTORE_START_DATABASES=true RESTORE_FOLDER_NOTES="$WORK/new/state/notes" restore photos
 check "a rebuild does not ask" same "$rc $(cat "$DATA/note.txt")" "0 older"
+check "it makes the folder for its notes on a new server" same "$(stat -c %a "$WORK/new/state") $(grep -cF "$missing" "$WORK/new/state/notes")" "700 1"
+chmod 755 "$WORK/new/state"
+RESTORE_START_DATABASES=true RESTORE_FOLDER_NOTES="$WORK/new/state/notes" restore photos
+check "and leaves one that is there as it is" same "$rc $(stat -c %a "$WORK/new/state")" "0 755"
 now
 service moved "$OUT/nowhere"
 RESTORE_START_DATABASES=true restore moved --service photos

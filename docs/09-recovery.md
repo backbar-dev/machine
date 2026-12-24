@@ -343,9 +343,9 @@ databases alone.
 
 If one of an app's volumes was renamed after the backup, a rebuild restores the
 others, starts the app with the renamed volume empty, and names it at its end
-as a folder that the snapshot does not hold. Before anyone uses the app, stop it and move the data by hand, as in "A
-snapshot of other folders" below. The old data can replace whatever is saved in
-the app before that.
+as a folder that the snapshot does not hold. Before anyone uses the app, stop it
+and move the data by hand, as in "A snapshot of other folders" below. The old
+data can replace whatever is saved in the app before that.
 
 If an update of the app's data did not finish, the next deploy can put the
 data back as it was before the update (docs/deploy-engine.md, section 7,
