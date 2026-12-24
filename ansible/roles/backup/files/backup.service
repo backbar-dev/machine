@@ -23,9 +23,9 @@ EnvironmentFile=/etc/restic/config.env
 ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the hourly backup" --wait 1500 --max-seconds 1800 --on-timeout skip'
 ExecStart=/opt/backup/backup.sh
 
-# Kill a hung pg_dump before the next run: the 25-min wait above plus the
-# 30 min a backup may take. Restic uploads are resumable; no partial state is
-# left in the repository.
+# Kill a hung pg_dump before the next run. systemd counts this time from the
+# start of backup.sh, not of the wait above. What restic had uploaded by then is
+# used by the next run as far as an index lists it (backup.sh, BACKUP_FILES_LIMIT).
 TimeoutStartSec=55min
 
 # Resource guardrails (cgroup v2): under contention, yield CPU and disk to the

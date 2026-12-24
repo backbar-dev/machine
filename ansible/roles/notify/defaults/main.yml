@@ -91,6 +91,9 @@ notify_disk_reclaim_enabled: true
 # clear of the 17:00 reboot window.
 notify_sqlite_watch_enabled: true
 notify_sqlite_watch_schedule: "*-*-* 18:37:00"
+# The seconds that checking the databases of one volume may take. Raise it for a
+# volume whose databases take longer to read; the rest of it is not checked.
+notify_sqlite_watch_volume_limit: 600
 
 # First-party image age: alerts when a newer build of one of our own app
 # images (by registry namespace) has waited more than notify_image_age_hours
@@ -232,6 +235,7 @@ notify_onfailure_units:
   - log-export.service
   - vps-trim-report.service
   - vps-ownership-watch.service
+  - vps-sqlite-watch.service
   # Fail-open safety units: if either fails at boot the box runs with Docker's
   # default (unconstrained) container egress, or without swap. Neither has a
   # user-visible symptom, so the failure itself must page.
