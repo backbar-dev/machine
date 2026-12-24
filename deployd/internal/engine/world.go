@@ -276,6 +276,8 @@ type Backup struct {
 	Taken time.Time
 	Image string // the app's image when the backup was made, as a reference or a local ID
 	Data  string // that image's run.backbar.data value, or something else when it had none
+	// Other says that it does not hold exactly the folders that the app has now.
+	Other bool
 }
 
 // Backups is the server's backups, through /opt/backup/restore.sh.
@@ -283,11 +285,23 @@ type Backups interface {
 	// List finds the service in the backup's settings whose folders are exactly
 	// these, and its backups. why says that the app has none to restore from.
 	List(folders []string) (name string, found []Backup, why string, err error)
-	// Place puts one backup's files in their folders. The app is stopped, and the
-	// caller holds the deploy lock and the backup lock.
+	// Stage reads one backup from the repository into a folder of the engine's
+	// own. The app goes on, and no lock is needed.
+	Stage(name, id string) error
+	// Staged reports whether Stage has read this backup in full.
+	Staged(name, id string) bool
+	// Place moves what Stage has read into the app's folders, without the
+	// repository. The app is stopped, and the caller holds the deploy lock and
+	// the backup lock.
 	Place(name, id string) error
-	// Forget removes what a Place that was cut short has left.
-	Forget() error
+	// Quiet waits until no Stage and no Place is at work, also one that outlived
+	// its engine, and removes what they have left. None can begin until release.
+	Quiet(wait time.Duration) (release func(), err error)
+	// Expire removes what a Stage has left for longer than maxAge.
+	Expire(maxAge time.Duration) error
+	// Unfinished gives the restore gate's message when restore.sh has left the
+	// files of a service only partly restored, or "".
+	Unfinished() (string, error)
 }
 
 // Data is the part of the host an update that changes an app's data uses.

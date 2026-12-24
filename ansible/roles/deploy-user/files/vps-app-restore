@@ -11,6 +11,11 @@
 #   vps-app-restore APP COPY      restore one of them, once the person has typed
 #                                 the app's name
 #
+# The restore runs in the transient unit vps-app-restore.service, and this script
+# only shows its output. So a restore goes on when the person's connection drops,
+# and everything in it ends when the engine does. A unit that was killed starts
+# vps-deploy-resume.service, which puts the app back in order.
+#
 # Exit codes: 0 done, 2 usage, 75 nothing changed and it can be run again later,
 # and otherwise those of vps-deployd.
 set -euo pipefail
@@ -20,8 +25,21 @@ umask 022
 SBIN="${VPS_APP_RESTORE_SBIN:-/usr/local/sbin}"
 OFF="${VPS_APP_RESTORE_OFF:-/etc/vps-scaffold/deploy-engine-off}"
 WAIT="${VPS_APP_RESTORE_WAIT:-2700}"
+RESULT="${VPS_APP_RESTORE_RESULT:-/run/vps-app-restore.result}"
+UNIT=vps-app-restore.service
 
 say() { echo "vps-app-restore: $*" >&2; }
+
+# In the unit. The backup is read before the restore asks for a lock.
+if [[ "${1:-}" == --in-unit && $# -eq 3 ]]; then
+  rc=0
+  "$SBIN/vps-deployd" restore-stage "$2" "$3" || rc=$?
+  if [[ "$rc" == 0 ]]; then
+    "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-deployd" restore "$2" "$3" || rc=$?
+  fi
+  echo "$rc" > "$RESULT"
+  exit "$rc"
+fi
 
 if [[ $# -gt 2 || "${1:-}" == -* || "${2:-}" == -* ]]; then
   echo "usage: vps-app-restore [APP [COPY]]" >&2
@@ -58,5 +76,40 @@ if [[ "$typed" != "$app" ]]; then
 fi
 
 "$SBIN/vps-intervention" record restore-by-hand "vps-app-restore $app $copy" > /dev/null 2>&1 || true
-# The engine checks everything again once it holds the locks.
-exec "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-deployd" restore "$app" "$copy"
+
+running() {
+  case "$(systemctl show --property=ActiveState --value "$UNIT" 2>/dev/null)" in
+    active | activating | deactivating | reloading) return 0 ;;
+  esac
+  return 1
+}
+if running; then
+  say "another restore is running. Nothing has changed. To see how it stands, run: sudo journalctl -u vps-app-restore"
+  exit 75
+fi
+seen="$(mktemp)"
+trap 'rm -f "$seen"' EXIT
+# output prints what the unit has written since the last time.
+output() { journalctl --quiet --unit="$UNIT" --output=cat --no-pager --cursor-file="$seen" _TRANSPORT=stdout 2>/dev/null || true; }
+journalctl --quiet --lines=1 --no-pager --cursor-file="$seen" > /dev/null 2>&1 || true
+rm -f "$RESULT"
+# The engine has told a person of each of these results itself. After any other,
+# such as a kill, vps-deploy-resume.service runs, if there is something to finish.
+systemd-run --quiet --collect --unit="$UNIT" --service-type=exec --description="Restore the data of $app" \
+  --property=KillMode=control-group --property=OnFailure=vps-deploy-resume.service \
+  --property="SuccessExitStatus=1 5 8 75" \
+  -- "$SBIN/vps-app-restore" --in-unit "$app" "$copy" \
+  || { say "the restore could not be started. Nothing has changed."; exit 1; }
+trap 'echo; say "the restore goes on without this terminal. To see how it stands, run: sudo journalctl -u vps-app-restore"; exit 130' INT
+trap 'exit 129' HUP
+while running; do
+  output
+  sleep 1
+done
+journalctl --sync > /dev/null 2>&1 || true
+output
+if ! rc="$(cat "$RESULT" 2>/dev/null)" || [[ ! "$rc" =~ ^[0-9]+$ || "$rc" -gt 128 ]]; then
+  say "the restore stopped without finishing. The server puts $app in order within a few minutes. To see how it stands, run: sudo journalctl -u vps-deploy-resume"
+  exit 1
+fi
+exit "$rc"

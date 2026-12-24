@@ -17,6 +17,10 @@
 #                    Requires exactly one --service.
 #   --json           With --list: print restic's own list of the snapshots of
 #                    the service's folders, for vps-app-restore.
+#   --stage          For vps-app-restore, with --component @files and a full
+#                    snapshot ID: read the snapshot into the private folder,
+#                    check it, and stop there. The apps go on.
+#   --staged         Restore what --stage has read, without the repository.
 #   --dry-run        Print commands without executing.
 #   --component NAME Select a PostgreSQL dump by its Compose service name
 #                    (such as db), or @files for the plan's folders.
@@ -135,6 +139,8 @@ SNAPSHOT="latest"
 TARGET_DB_ARG=""
 LIST_ONLY=false
 LIST_JSON=false
+STAGE=false
+STAGED=false
 DRY_RUN=false
 NO_FILES=false
 GATEWAY_LEDGER_DIR=""
@@ -160,6 +166,8 @@ while [[ $# -gt 0 ]]; do
                 RESTORE_HOST="$2"; shift 2 ;;
     --list)     LIST_ONLY=true;    shift ;;
     --json)     LIST_JSON=true;    shift ;;
+    --stage)    STAGE=true;        shift ;;
+    --staged)   STAGED=true;       shift ;;
     --dry-run)  DRY_RUN=true;      shift ;;
     --no-files) NO_FILES=true;     shift ;;
     --component) [[ "${2:-}" =~ ^([a-z](-?[a-z0-9]){0,31}|@files)$ ]] || { echo "--component requires a part's name: a service, or @files" >&2; exit 1; }
@@ -172,7 +180,7 @@ while [[ $# -gt 0 ]]; do
     --replace-unfinished-update) REPLACE_UPDATE=true; shift ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list [--json]] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up] [--replace-unfinished-update]" >&2
+      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list [--json]] [--stage | --staged] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up] [--replace-unfinished-update]" >&2
       exit 1
       ;;
   esac
@@ -503,6 +511,7 @@ BACKUP_LOCK="${BACKUP_LOCK:-/run/vps-backup.lock}"
 # The deploy engine's journal: "current" names the run that has not finished.
 RESTORE_ENGINE_JOURNAL="${RESTORE_ENGINE_JOURNAL:-/var/lib/vps-deploy/journal}"
 RUN_LOCKS_HELD=false
+STAGE_KEPT=false
 take_run_locks() {
   if ! command -v flock > /dev/null 2>&1; then
     warn "The command flock is not installed, so the restore holds neither the deploy lock nor the backup lock."
@@ -992,12 +1001,47 @@ remove_record() {
   forget_record
 }
 
-clear_staging() { rm -rf -- "${RESTORE_STAGING_DIR:?}"; }
+clear_staging() { rm -rf -- "${RESTORE_STAGING_DIR:?}" "${RESTORE_STAGING_DIR:?}".{read,new}; }
+
+# keep_staged ID and load_staged ID: what --stage found out about the snapshot
+# that it read, for --staged. A folder without it was not read in full.
+keep_staged() {
+  local v
+  for v in "$FILES_SNAP" "$FILES_PATHS" "$FILES_SQLITE" "$FILES_LIVE"; do
+    if [[ -z "$v" || "$v" == *$'\n'* ]]; then
+      warn "[$SERVICE_NAME] The snapshot has a folder whose name holds a line break, so it cannot be restored in this way."
+      return 1
+    fi
+  done
+  (umask 077; printf '%s\n' "$FILES_SNAP" "$FILES_PATHS" "$FILES_SQLITE" "$FILES_LIVE" > "$RESTORE_STAGING_DIR.new") \
+    && sync && mv -f "$RESTORE_STAGING_DIR.new" "$RESTORE_STAGING_DIR.read" && sync
+}
+load_staged() {
+  local -a had=()
+  mapfile -t had 2> /dev/null < "$RESTORE_STAGING_DIR.read" || true
+  if [[ ${#had[@]} -ne 4 || "${had[0]}" != "$1" || ! -d "$RESTORE_STAGING_DIR" ]]; then
+    warn "[$SERVICE_NAME] The snapshot $1 has not been read into $RESTORE_STAGING_DIR, so nothing has been stopped or restored."
+    return 1
+  fi
+  FILES_SNAP="${had[0]}" FILES_PATHS="${had[1]}" FILES_SQLITE="${had[2]}" FILES_LIVE="${had[3]}"
+  no_update_unfinished || return 1
+  FILES_GWS="$(gateways_for_paths "$BACKUP_PATHS:$FILES_PATHS")" || return 1
+  if [[ -n "$FILES_GWS" ]]; then
+    warn "[$SERVICE_NAME] The snapshot holds the data of a sign-in gateway, so nothing has been stopped or restored."
+    return 1
+  fi
+  if ! FILES_VOLUMES="$(docker_places)"; then
+    warn "[$SERVICE_NAME] Docker did not list its volumes, so nothing has been stopped or restored."
+    return 1
+  fi
+}
 
 app_names() { printf '%s\n' ${APPS_STOPPED[@]+"${APPS_STOPPED[@]}"} | cut -f2 | paste -sd ' ' -; }
 
 report_unfinished() {  # report_unfinished [SERVICE]: of every service, or of all but SERVICE
   local f
+  # The engine puts the data back itself, and nobody has to finish anything.
+  ! "$STAGED" || return 0
   for f in "$RESTORE_UNFINISHED_DIR"/*; do
     [[ -f "$f" && "${f##*/}" != "${1:-}" ]] || continue
     warn "The last restore of '${f##*/}' did not finish. Until it does, '${f##*/}' is not backed up and the server deploys nothing."
@@ -1390,7 +1434,7 @@ start_apps() {
 # if it has changed nothing. Otherwise it says which of them stay stopped.
 _files_on_exit() {
   local svc stopped
-  "$DRY_RUN" || clear_staging || true
+  "$DRY_RUN" || "$STAGE_KEPT" || clear_staging || true
   "$FILES_BEGUN" || return 0
   if [[ "$RECORD_STATE" == prepared ]]; then
     start_apps || true
@@ -1404,7 +1448,7 @@ _files_on_exit() {
     return 0
   fi
   stopped="$(app_names)${GATEWAY_STOPPED:+ $GATEWAY_STOPPED}"
-  [[ "$RECORD_STATE" == placed || -z "$stopped" ]] || warn "[$SERVICE_NAME] These containers stay stopped: ${stopped# }."
+  "$STAGED" || [[ "$RECORD_STATE" == placed || -z "$stopped" ]] || warn "[$SERVICE_NAME] These containers stay stopped: ${stopped# }."
   report_unfinished
 }
 
@@ -1628,6 +1672,10 @@ keep_unfinished_update() {
 prepare_files() {
   local line why rc=0
   local -a excludes=()
+  if "$STAGED"; then
+    load_staged "${2:-}" || return 1
+    return 0
+  fi
   choose_snapshot "${2:-}" || return 1
   FILES_SQLITE="$(sqlite_staging)" || return 1
   if "${1:-false}"; then info "  Snapshot paths: $FILES_PATHS"; fi
@@ -1679,6 +1727,10 @@ prepare_files() {
     return 1
   fi
   sync
+  if "$STAGE"; then
+    keep_staged || return 1
+    STAGE_KEPT=true
+  fi
 }
 
 # stop_files_apps: write the record, then stop every container that uses the
@@ -2296,7 +2348,9 @@ restore_plan_service() {
       files=true
     fi
   fi
-  if "$files" && [[ "$SNAPSHOT" != latest ]] && ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
+  if "$STAGED"; then
+    file_id="$SNAPSHOT"
+  elif "$files" && [[ "$SNAPSHOT" != latest ]] && ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
     warn "[$SERVICE_NAME] ${file_id##*$'\n'} Nothing$(more) has been restored."
     return 1
   fi
@@ -2312,6 +2366,7 @@ restore_plan_service() {
   if "$files" && ! "$DRY_RUN"; then
     while IFS=: read -r _ n _; do [[ -z "$n" ]] || DATABASES+=("$n"); done <<< "${BACKUP_DUMPS//,/$'\n'}"
     prepare_files true "$file_id" || return 1
+    ! "$STAGE" || return 0
     stop_files_apps || return 1
   fi
   for entry in ${BACKUP_DUMPS//,/ }; do
@@ -2584,6 +2639,12 @@ main() {
     [[ ${#service_files[@]} -gt 0 ]] || die "No service configs found in $SERVICES_DIR/"
   fi
 
+  if "$STAGE" || "$STAGED"; then
+    if "$STAGE" && "$STAGED" || "$DRY_RUN" || "$NO_FILES" || [[ ${#SERVICE_NAMES[@]} -ne 1 || "$COMPONENT" != @files || ! "$SNAPSHOT" =~ ^[0-9a-f]{64}$ ]]; then
+      die "The options --stage and --staged each need one --service, --component @files and a full snapshot ID."
+    fi
+  fi
+
   # Options that only make sense for a single service.
   if [[ ${#service_files[@]} -gt 1 ]]; then
     [[ -z "$TARGET_DB_ARG" ]] || \
@@ -2633,7 +2694,7 @@ main() {
   # refusal always finds everything as it was.
   local refused=0 f
   for f in "${service_files[@]}"; do
-    (check_service_gateways "$f") || refused=1
+    "$STAGED" || (check_service_gateways "$f") || refused=1
   done
   [[ $refused -eq 0 ]] || exit 1
 

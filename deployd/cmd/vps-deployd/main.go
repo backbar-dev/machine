@@ -12,6 +12,7 @@
 //	vps-deployd expire-snapshots   delete the data snapshots kept for their time
 //	vps-deployd restore-points [APP]        list the apps, or the copies of one app's data
 //	vps-deployd restore-check APP COPY      say what a restore of that copy will do
+//	vps-deployd restore-stage APP COPY      read a backup from the repository, while the app goes on
 //	vps-deployd restore APP COPY            restore it; vps-app-restore asks a person first
 //	vps-deployd version
 //
@@ -57,7 +58,7 @@ const (
 )
 
 // restoreArgs is how many names each part of a restore may take.
-var restoreArgs = map[string][2]int{"restore-points": {0, 1}, "restore-check": {2, 2}, "restore": {2, 2}}
+var restoreArgs = map[string][2]int{"restore-points": {0, 1}, "restore-check": {2, 2}, "restore-stage": {2, 2}, "restore": {2, 2}}
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,191}$`)
 
@@ -95,7 +96,7 @@ func without(word string) (commit string, services []string) {
 }
 
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] [--no-snapshot=COMMIT:SERVICE[,SERVICE]...] | plan | reconcile | status [--summary] | expire-snapshots | restore-points [APP] | restore-check APP COPY | restore APP COPY | version")
+	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] [--no-snapshot=COMMIT:SERVICE[,SERVICE]...] | plan | reconcile | status [--summary] | expire-snapshots | restore-points [APP] | restore-check APP COPY | restore-stage APP COPY | restore APP COPY | version")
 	return engine.ExitUsage
 }
 
@@ -189,7 +190,7 @@ func run(args []string) int {
 		return status(j)
 	}
 	switch cmd {
-	case "deploy", "plan", "reconcile", "expire-snapshots", "restore-points", "restore-check", "restore":
+	case "deploy", "plan", "reconcile", "expire-snapshots", "restore-points", "restore-check", "restore-stage", "restore":
 	default:
 		return usage()
 	}
@@ -198,7 +199,7 @@ func run(args []string) int {
 	// The questions before a restore change nothing, and a person waits for
 	// their answers.
 	lf, code := (*os.File)(nil), engine.ExitOK
-	if cmd != "restore-points" && cmd != "restore-check" {
+	if cmd != "restore-points" && cmd != "restore-check" && cmd != "restore-stage" {
 		if lf, code = takeLock(lockFile, 30*time.Minute); lf == nil {
 			return code
 		}
@@ -236,7 +237,7 @@ func run(args []string) int {
 		return engine.ExitFailed
 	}
 	e.W.Data = &system.Data{Stack: stack, Lock: "/run/vps-backup.lock", Outputs: outputDir}
-	e.W.Backups = &system.Backups{R: r, Restore: "/opt/backup/restore.sh", Services: "/etc/restic/services", Own: restoreDir}
+	e.W.Backups = &system.Backups{R: r, Restore: "/opt/backup/restore.sh", Services: "/etc/restic/services", Own: restoreDir, Copies: "/var/lib/vps-backup/sqlite", Gate: "/usr/local/sbin/vps-restore-gate"}
 	switch cmd {
 	case "restore-points":
 		if len(names) == 0 {
@@ -245,6 +246,8 @@ func run(args []string) int {
 		return e.RestorePoints(names[0])
 	case "restore-check":
 		return e.RestoreCheck(names[0], names[1])
+	case "restore-stage":
+		return e.RestoreStage(names[0], names[1])
 	case "restore":
 		return e.Restore(names[0], names[1])
 	case "expire-snapshots":

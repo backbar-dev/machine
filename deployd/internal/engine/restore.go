@@ -34,6 +34,7 @@ type point struct {
 	taken                time.Time
 	image, imageID, data string
 	bytes                int64
+	before               bool   // it holds the data that a restore replaced
 	present              bool   // the version that is live now had saved it
 	refused              string // why it cannot be restored
 }
@@ -48,7 +49,16 @@ func (p *point) kind() string {
 // name is what a person types: the start of a backup's long ID, as restic
 // shortens it.
 func (p *point) name() string {
-	if p.backup != "" && len(p.id) > 8 {
+	if p.backup != "" {
+		return p.short()
+	}
+	return p.id
+}
+
+// short shortens a backup's ID alone. A snapshot's name has a sign that no
+// backup's has.
+func (p *point) short() string {
+	if len(p.id) > 8 && !strings.Contains(p.id, "-") {
 		return p.id[:8]
 	}
 	return p.id
@@ -111,18 +121,20 @@ func (e *Engine) restorable(app string) (*journal.Safe, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the container of %s could not be read: %w", app, err)
 	}
+	ids, err := e.W.Stack.ImageIDs([]string{s.Image})
+	if err != nil {
+		return nil, fmt.Errorf("the image of %s could not be read: %w", app, err)
+	}
 	if !found {
-		return nil, cannotf("it has no container on this server")
+		if run, err = e.absent(app, s, ids[s.Image], labels); err != nil {
+			return nil, err
+		}
 	}
 	if n := e.worksWith(app, s); n != "" {
 		return nil, cannotf("it works with %s, which keeps data of its own", n)
 	}
 	if !writable(run.Mounts) && !writesTo(s) {
 		return nil, cannotf("it keeps no data")
-	}
-	ids, err := e.W.Stack.ImageIDs([]string{s.Image})
-	if err != nil {
-		return nil, fmt.Errorf("the image of %s could not be read: %w", app, err)
 	}
 	if run.ImageID != ids[s.Image] {
 		return nil, cannotf("the version that runs is not the one in the live release. Run sudo vps-deploy first")
@@ -143,9 +155,35 @@ func (e *Engine) restorable(app string) (*journal.Safe, error) {
 	return x, nil
 }
 
+// absent stands in for the container of an app that has none, because it did not
+// come up after its data had changed. Only then can its data be restored
+// without one: the server knows which version the data belongs to.
+func (e *Engine) absent(app string, s *plan.Service, id string, labels map[string]string) (Running, error) {
+	led, err := e.Ledgers.Load(app)
+	if err != nil {
+		return Running{}, err
+	}
+	if led.Pending == nil || led.Pending.ImageID != id {
+		return Running{}, cannotf("it has no container on this server")
+	}
+	run := Running{Image: s.Image, ImageID: id, Labels: labels}
+	for _, m := range s.Mounts {
+		v := Mounted{Type: m.Type, Source: m.Source}
+		if m.Type == "volume" {
+			if v, _, err = e.W.Data.Place("volume", e.newProj.Volumes[m.Source]); err != nil {
+				return Running{}, fmt.Errorf("the volume %s could not be read: %w", m.Source, err)
+			}
+		}
+		v.Target, v.ReadOnly = m.Target, m.ReadOnly
+		run.Mounts = append(run.Mounts, v)
+	}
+	return run, nil
+}
+
 // points lists the copies of an app's data, newest first, and why the backups
 // among them are missing.
 func (e *Engine) points(x *journal.Safe) (all []*point, noBackups string, err error) {
+	e.unread = false
 	led, err := e.Ledgers.Load(x.Service)
 	if err != nil {
 		return nil, "", err
@@ -169,7 +207,7 @@ func (e *Engine) points(x *journal.Safe) (all []*point, noBackups string, err er
 		if m.Service != x.Service {
 			continue
 		}
-		p := &point{id: m.ID, taken: m.Taken, image: m.Image, imageID: m.ImageID, data: m.Data, bytes: m.Bytes}
+		p := &point{id: m.ID, taken: m.Taken, image: m.Image, imageID: m.ImageID, data: m.Data, bytes: m.Bytes, before: m.Reason == snapshot.BeforeRestore}
 		add(p)
 		left, err := e.Snapshots.Unrestored(m.ID)
 		switch {
@@ -186,10 +224,13 @@ func (e *Engine) points(x *journal.Safe) (all []*point, noBackups string, err er
 		// The snapshots are on this server, so a backup store that does not
 		// answer does not keep a person from them.
 		e.logf("the backups of %s could not be listed: %s", x.Service, calm(err.Error()))
-		noBackups = "they could not be listed"
+		noBackups, e.unread = "they could not be listed", true
 	}
 	for _, b := range backups {
-		add(&point{id: b.ID, backup: name, taken: b.Taken, image: b.Image, imageID: b.Image, data: b.Data})
+		p := &point{id: b.ID, backup: name, taken: b.Taken, image: b.Image, imageID: b.Image, data: b.Data}
+		if add(p); b.Other {
+			p.refused = "it does not hold exactly the volumes that " + x.Service + " uses now"
+		}
 	}
 	slices.SortStableFunc(all, func(a, b *point) int { return b.taken.Compare(a.taken) })
 	return all, noBackups, nil
@@ -262,13 +303,17 @@ func (e *Engine) find(x *journal.Safe, id string) (chosen, newest *point, err er
 			chosen = p
 		}
 	}
+	if chosen == nil && e.unread {
+		return nil, nil, cannotf("the server has no snapshot named %s, and it could not list the backups of %s", id, x.Service)
+	}
 	if chosen == nil {
 		return nil, nil, cannotf("the server has no copy named %s of the data of %s", id, x.Service)
 	}
 	if chosen.refused != "" {
 		return nil, nil, cannotf("%s", chosen.refused)
 	}
-	return chosen, all[0], nil
+	newest = all[slices.IndexFunc(all, func(p *point) bool { return p.refused == "" })]
+	return chosen, newest, nil
 }
 
 // ---- what a person reads -------------------------------------------------
@@ -370,6 +415,9 @@ func (e *Engine) RestorePoints(app string) int {
 			if !p.present {
 				saved = "saved by another version, " + versionOf(p)
 			}
+			if p.before {
+				saved += ", kept before a restore"
+			}
 			e.printf("  %s\n    %s from %s, %s old, %s", p.name(), p.kind(), e.at(p.taken), e.ago(p.taken), saved)
 			if p.refused != "" {
 				e.printf("    This copy cannot be restored: %s.", p.refused)
@@ -418,7 +466,7 @@ func (e *Engine) RestoreCheck(app, id string) int {
 		e.printf("%s will go back to its data from %s. That copy is the %s %s, and it is %s old.", app, e.at(p.taken), p.kind(), p.name(), e.ago(p.taken))
 		e.printf("Everything that people have saved in %s since then will be missing from %s.", app, app)
 		if newest.taken.After(p.taken) {
-			e.printf("The newest copy that the server has is the %s from %s, %s old. Nothing that people have saved in %s since then is in any copy yet.", newest.kind(), e.at(newest.taken), e.ago(newest.taken), app)
+			e.printf("The newest copy that can be restored is the %s from %s, %s old. Nothing that people have saved in %s since then is in a copy that can be restored.", newest.kind(), e.at(newest.taken), e.ago(newest.taken), app)
 		}
 		if p.backup != "" {
 			e.printf("Files that the backup does not hold stay where they are.")
@@ -433,11 +481,40 @@ func (e *Engine) RestoreCheck(app, id string) int {
 
 // ---- the restore ---------------------------------------------------------
 
+// RestoreStage reads a backup from the repository before Restore takes a lock or
+// closes a page. A snapshot is on this server already.
+func (e *Engine) RestoreStage(app, id string) int {
+	return e.look(func() error {
+		x, err := e.restorable(app)
+		if err != nil {
+			return e.byHand(app, err)
+		}
+		p, _, err := e.find(x, id)
+		if err != nil || p.backup == "" {
+			return err
+		}
+		e.logf("the server reads the backup %s from the repository. People can still use %s.", p.name(), app)
+		if err := e.W.Backups.Stage(p.backup, p.id); err != nil {
+			return cannotf("%s has not been restored: %v", app, err)
+		}
+		return nil
+	})
+}
+
 // Restore puts one copy of an app's data in place. A person has confirmed it.
 func (e *Engine) Restore(app, id string) int {
 	if present, held := e.W.Host.HeavyLockHeld(); present && !held {
 		e.logf("the heavy-operation lock is not held. Run sudo vps-app-restore, which takes it, rather than vps-deployd directly.")
 		return ExitFailed
+	}
+	// Asked again under the deploy lock: restore.sh may have begun and died while
+	// this restore waited. Its files are nothing to put a snapshot over.
+	if says, err := e.W.Backups.Unfinished(); err != nil || says != "" {
+		if err != nil {
+			says = "whether an earlier restore has finished could not be read: " + calm(err.Error())
+		}
+		e.logf("%s\nNothing has changed.", says)
+		return ExitLockTimeout
 	}
 	if code := e.Reconcile(); code != ExitOK {
 		return code
@@ -476,6 +553,19 @@ func (e *Engine) restore(app, id string) error {
 		return refuse(err)
 	}
 	x.Point = p.id
+	if p.backup != "" {
+		if !e.W.Backups.Staged(p.backup, p.id) {
+			return refuse(fmt.Errorf("the backup %s has not been read from the repository, or its files have been removed since. Run sudo vps-app-restore %s %s again", p.name(), app, p.name()))
+		}
+		defer func() {
+			release, err := e.W.Backups.Quiet(time.Minute)
+			if err != nil {
+				e.logf("%s: the files from the backup could not be removed: %v", app, err)
+				return
+			}
+			release()
+		}()
+	}
 	if err := e.to(journal.Prepare, ""); err != nil {
 		return err
 	}
@@ -529,8 +619,8 @@ func (e *Engine) restore(app, id string) error {
 
 // roomToRestore needs the space for the snapshot of the present data, for the
 // older copy beside it, and for what the present version writes when it changes
-// the older data into its own form. A backup says nothing of its size here, and
-// restore.sh looks at the space itself.
+// the older data into its own form. A backup is taken to be as large as the
+// present data. restore.sh has looked at the space for its files.
 func (e *Engine) roomToRestore(x *journal.Safe, p *point) error {
 	size, _, err := snapshot.Size(volumes(x))
 	if err != nil {
@@ -540,11 +630,11 @@ func (e *Engine) roomToRestore(x *journal.Safe, p *point) error {
 	if err != nil {
 		return fmt.Errorf("the free space could not be read: %w", err)
 	}
-	then := p.bytes
-	if p.backup != "" {
-		then = size
+	need := uint64(size + 2*p.bytes + dataReserve)
+	if p.backup != "" { // its files are on the disk already
+		need = uint64(2*size + dataReserve)
 	}
-	if need := uint64(size + 2*then + dataReserve); free < need {
+	if free < need {
 		return fmt.Errorf("the server has no room to keep the present data. The restore needs %d MB free, and the server has %d MB", need>>20, free>>20)
 	}
 	return nil

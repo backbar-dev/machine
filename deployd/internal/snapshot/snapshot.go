@@ -49,6 +49,10 @@ type Volume struct {
 	Path string `json:"path"`
 }
 
+// BeforeRestore is the reason of a snapshot that a restore took of the data it
+// replaced.
+const BeforeRestore = "before-restore"
+
 // Meta describes a snapshot. It holds names and counts, and nothing from
 // inside the data.
 type Meta struct {
@@ -56,7 +60,7 @@ type Meta struct {
 	ID      string    `json:"id"`
 	Service string    `json:"service"`
 	Deploy  string    `json:"deploy"`
-	Reason  string    `json:"reason"` // before-update or before-restore
+	Reason  string    `json:"reason"` // before-update or BeforeRestore
 	Taken   time.Time `json:"taken"`
 	Image   string    `json:"image"`    // the version that made the data
 	ImageID string    `json:"image_id"` // that image's local ID
@@ -591,7 +595,8 @@ func (s *Store) List() (metas []*Meta, unreadable []string, err error) {
 // of each service, and never the one named in spare. The count does not delete
 // a service's newest snapshot that lacks nothing. It goes by the time in
 // the snapshot's name when its description cannot be read, so that damage
-// never keeps personal data for longer.
+// never keeps personal data for longer. The count leaves out the snapshots from
+// before a restore, because each of them is a person's way back.
 func (s *Store) Expire(maxAge time.Duration, keep int, spare map[string]bool) (deleted []string, err error) {
 	metas, unreadable, err := s.List()
 	if err != nil {
@@ -612,12 +617,15 @@ func (s *Store) Expire(maxAge time.Duration, keep int, spare map[string]bool) (d
 		if spare[m.ID] {
 			continue
 		}
-		seen[m.Service]++
-		newestWhole := len(m.Without) == 0 && !whole[m.Service]
-		whole[m.Service] = whole[m.Service] || newestWhole
+		counted, newestWhole := m.Reason != BeforeRestore, false
+		if counted {
+			seen[m.Service]++
+			newestWhole = len(m.Without) == 0 && !whole[m.Service]
+			whole[m.Service] = whole[m.Service] || newestWhole
+		}
 		// A clock that has jumped back makes a snapshot look newer than now;
 		// the count still limits it.
-		if now.Sub(m.Taken) < maxAge && (seen[m.Service] <= keep || newestWhole) {
+		if now.Sub(m.Taken) < maxAge && (!counted || seen[m.Service] <= keep || newestWhole) {
 			continue
 		}
 		if derr := s.Discard(m.ID); derr != nil {

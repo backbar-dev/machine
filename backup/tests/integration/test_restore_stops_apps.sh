@@ -495,6 +495,38 @@ check "the other apps run again" all_running "${KEPT[@]}"
 docker rm -f bbrs-private > /dev/null
 rm -r "$WORK/journal" "$kept"
 
+echo "--- The snapshot is read first, and put in place later"
+steps="$(volume steps)"
+run steps -v bbrs_steps:/data "${SLEEP[@]}"
+sql() { python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(*[r[0] for r in c.execute(sys.argv[2])]); c.commit()' "$steps/app.db" "$1"; }
+sql "create table s(w)" > /dev/null; sql "insert into s values('saved')" > /dev/null
+mkdir -p "$SQLITE_STAGING_DIR/steps$steps"; cp "$steps/app.db" "$SQLITE_STAGING_DIR/steps$steps/"
+restic -q -r "$REPO" backup --tag steps-files --exclude "$steps/app.db" "$steps" "$SQLITE_STAGING_DIR/steps"
+service steps "$steps"; echo "SQLITE_REQUIRED=$steps" >> "$WORK/etc/services/steps.env"
+sql "insert into s values('later')" > /dev/null
+part=(--component @files --snapshot "$(latest steps)")
+since="$(started steps)"
+restore steps "${part[@]}" --staged
+check "nothing is restored that has not been read" same "$rc $(sql 'select w from s') $(started steps)" "1 saved later $since"
+touch "$WORK/no-repository"
+restore steps "${part[@]}" --stage
+check "a repository that does not answer: nothing is left" same "$rc $(ls -d "$WORK"/staging* 2> /dev/null)" "1 "
+rm "$WORK/no-repository"
+restore steps "${part[@]}" --stage
+check "reading changes nothing, and the app goes on" same "$rc $(sql 'select w from s') $(started steps)" "0 saved later $since"
+touch "$WORK/no-repository"
+restore steps "${part[@]}" --staged
+check "putting it in place needs no repository" same "$rc $(sql 'select w from s')" "0 saved"
+check "the app runs again, and nothing is left" same "$(running steps && ls -d "$WORK"/staging* 2> /dev/null)" ""
+rm "$WORK/no-repository"
+restore steps "${part[@]}" --stage
+echo TERM 0 > "$WORK/kill"
+restore steps "${part[@]}" --staged
+rm "$WORK/kill"
+check "a step that is cut short gives no advice to repeat it" no said "To finish the restore, run"
+restore steps --give-up
+docker rm -f bbrs-steps > /dev/null
+
 echo "--- Docker does not answer"
 mv "$WORK/bin/docker" "$WORK/docker.saved"
 printf '#!/bin/bash\nexit 1\n' > "$WORK/bin/docker"; chmod +x "$WORK/bin/docker"

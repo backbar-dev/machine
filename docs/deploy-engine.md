@@ -780,15 +780,24 @@ app's name it lists the copies of its data, which are the backups and the
 snapshots above. With an app and a copy it says how old the copy is and what
 will be lost, and asks the person to type the app's name.
 
-The engine then does the following, under the locks of a deploy:
+The restore runs in the transient unit `vps-app-restore.service`, and the command
+shows its output. The restore goes on when the person's connection drops, and
+`sudo journalctl -u vps-app-restore` shows how it stands. When the unit is killed,
+systemd ends everything in it and starts `vps-deploy-resume.service`, which puts
+the present data back.
 
-1. It copies the chosen snapshot, while people still use the app. A backup is
-   read from the repository in step 4 instead.
+A backup is read first, into `/var/lib/vps-deploy/app-restore/staging`, before the
+restore asks for a lock and while people still use the app. If the repository
+does not answer, nothing has changed. The engine then does the following, under
+the locks of a deploy:
+
+1. It asks `vps-restore-gate` whether an earlier `restore.sh` has finished. It
+   copies the chosen snapshot, while people still use the app.
 2. It closes the app's page, stops the app and takes a snapshot of the present
    data.
 3. It checks that no other container uses the volumes.
 4. It puts the older data in place. For a backup it runs
-   `/opt/backup/restore.sh`, so a file that the backup does not hold stays
+   `/opt/backup/restore.sh --staged`, which needs no repository, so a file that the backup does not hold stays
    where it is.
 5. It starts the live version's own check on that data, privately, and then
    opens the app. An image without a fingerprint has no such check.
@@ -797,13 +806,21 @@ If anything fails before the app starts to open, or the server stops, the engine
 puts the present data back and opens the app with it. Once the app has started
 to open, nothing goes back by itself, because a person may have saved something.
 The output gives the command that restores the data from before the restore. The
-chosen snapshot is copied and not moved, so it can be restored again.
+chosen snapshot is copied and not moved, so it can be restored again. The
+count of two does not include the snapshots from before a restore: each of them
+is kept for the full time.
+The way back also works when the app has no container because it did not come up.
+
+Each `restore.sh` that the engine starts holds
+`/var/lib/vps-deploy/app-restore/deploy.lock`. The engine takes that lock before it
+puts the present data back, so it waits for a `restore.sh` that is still at work.
+If it waits for five minutes, the app stays closed and a person is told.
 
 The engine restores only an app whose data is all in volumes that it can copy.
 It refuses the sign-in gateway, Caddy, an app that writes to a folder of the
 server, one that works with another service which keeps its own data, and one
-with a deploy hook. A backup can be restored only if it holds exactly the
-volumes that the app writes to, and its plan names a folder with a required
+with a deploy hook. A backup can be restored only if the backup and today's plan both hold exactly the
+volumes that the app writes to, and the plan names a folder with a required
 SQLite database. For everything else,
 [09-recovery.md](09-recovery.md#restoring-one-apps-data) gives the steps.
 

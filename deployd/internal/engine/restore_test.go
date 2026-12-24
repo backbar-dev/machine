@@ -46,6 +46,15 @@ func (r *rig) restorer() *engine.Engine {
 	return e
 }
 
+// restore stages and restores a copy, as vps-app-restore does.
+func (r *rig) restore(id string) int {
+	r.t.Helper()
+	if code := r.restorer().RestoreStage("notes", id); code != engine.ExitOK {
+		return code
+	}
+	return r.restorer().Restore("notes", id)
+}
+
 func (r *rig) saves() []string { return r.h.Rows("deploy_notes", "SELECT what FROM saves ORDER BY id") }
 
 // open checks that notes serves its present version with its restart policy.
@@ -75,7 +84,7 @@ func (r *rig) newest() string {
 func TestRestoreASnapshotAndGoBack(t *testing.T) {
 	r, before := restoreRig(t)
 	present := r.saves()
-	if code := r.restorer().Restore("notes", before); code != engine.ExitOK {
+	if code := r.restore(before); code != engine.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	r.open()
@@ -102,7 +111,7 @@ func TestRestoreASnapshotAndGoBack(t *testing.T) {
 	if rec := r.last(); rec.Action != "restore" || rec.State != journal.Committed || rec.Schema != journal.SchemaRestore {
 		t.Fatalf("%+v", rec)
 	}
-	if code := e.Restore("notes", undo); code != engine.ExitOK {
+	if code := r.restore(undo); code != engine.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	r.open()
@@ -122,7 +131,7 @@ func TestRestoreASnapshotAndGoBack(t *testing.T) {
 func TestRestoreABackup(t *testing.T) {
 	r, _ := restoreRig(t)
 	present := r.saves()
-	if code := r.restorer().Restore("notes", "cccccccc"); code != engine.ExitOK {
+	if code := r.restore("cccccccc"); code != engine.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	r.open()
@@ -154,7 +163,7 @@ func TestAFailedRestorePutsThePresentDataBack(t *testing.T) {
 			if c.copy != "" {
 				id = c.copy
 			}
-			if code := r.restorer().Restore("notes", id); code != engine.ExitFailed {
+			if code := r.restore(id); code != engine.ExitFailed {
 				t.Fatalf("exit %d\n%s", code, r.out)
 			}
 			r.open()
@@ -164,7 +173,7 @@ func TestAFailedRestorePutsThePresentDataBack(t *testing.T) {
 				t.Fatalf("%v, want %v", now, present)
 			}
 			nothingLost(t, r.h, r.out.String())
-			if c.copy == "cccccccc" && !slices.Contains(r.h.S.Log, "forget") {
+			if c.copy == "cccccccc" && !slices.Contains(r.h.S.Log, "quiet") {
 				t.Fatalf("what restore.sh had begun is left: %v", r.h.S.Log)
 			}
 		})
@@ -176,7 +185,7 @@ func TestARestoreThatDoesNotOpenNamesTheWayBack(t *testing.T) {
 	present := r.saves()
 	r.h.S.Apps[notesV2].Fails = "live-start"
 	r.h.Save()
-	if code := r.restorer().Restore("notes", before); code != engine.ExitLiveNotRolledBack {
+	if code := r.restore(before); code != engine.ExitLiveNotRolledBack {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	if !r.h.S.Closed["notes"] {
@@ -188,7 +197,7 @@ func TestARestoreThatDoesNotOpenNamesTheWayBack(t *testing.T) {
 	r.neverSays("new version")
 	r.h.S.Apps[notesV2].Fails = ""
 	r.h.Save()
-	if code := r.restorer().Restore("notes", undo); code != engine.ExitOK {
+	if code := r.restore(undo); code != engine.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	r.open()
@@ -309,7 +318,7 @@ func TestWhatAPersonReadsBeforeARestore(t *testing.T) {
 	}
 	r.says("That copy is the backup cccccccc, and it is 3 days old.")
 	r.says("Everything that people have saved in notes since then will be missing from notes.")
-	r.says("The newest copy that the server has is the snapshot from ")
+	r.says("The newest copy that can be restored is the snapshot from ")
 	r.says("Files that the backup does not hold stay where they are.")
 	t.Log("\n" + r.out.String())
 	r.h.S.Fail["backup-list"] = true
@@ -343,6 +352,9 @@ func TestARestoreKilledAtEveryStep(t *testing.T) {
 		var points []string
 		e := r.restorer()
 		e.CrashPoint = func(p string) { points = append(points, p) }
+		if code := r.restorer().RestoreStage("notes", id); code != engine.ExitOK {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
 		if code := e.Restore("notes", id); code != engine.ExitOK {
 			t.Fatalf("exit %d\n%s", code, r.out)
 		}
@@ -358,6 +370,9 @@ func TestARestoreKilledAtEveryStep(t *testing.T) {
 					id = "cccccccc"
 				}
 				present := r.saves()
+				if code := r.restorer().RestoreStage("notes", id); code != engine.ExitOK {
+					t.Fatalf("exit %d\n%s", code, r.out)
+				}
 				cmd := exec.Command(os.Args[0], "-test.run", "^TestCrashHelper$")
 				cmd.Env = append(os.Environ(), "DEPLOYD_CRASH_HELPER=1", "DEPLOYD_DIR="+r.dir, "DEPLOYD_CRASH_AT="+point, "DEPLOYD_RESTORE="+id)
 				out, err := cmd.CombinedOutput()
@@ -381,8 +396,148 @@ func TestARestoreKilledAtEveryStep(t *testing.T) {
 				if cur, _ := r.j.Current(); cur != nil {
 					t.Fatalf("a record is still current: %+v", cur)
 				}
+				// A run that touched the app is told of, with the data that is live.
+				if i := slices.IndexFunc(r.h.S.Notifications, func(n string) bool { return n == "Restore interrupted: notes" }); i >= 0 {
+					want := "notes has its data from before the restore."
+					if opening {
+						want = "sudo vps-app-restore notes " + r.newest()
+					}
+					if !strings.Contains(r.h.S.Bodies[i], want) {
+						t.Fatalf("the alert does not say %q: %s", want, r.h.S.Bodies[i])
+					}
+				} else if opening && point != "committed" {
+					t.Fatalf("no alert: %q", r.h.S.Notifications)
+				}
+				r.neverSays("previous version")
 				r.neverSays("before its update")
 			})
 		}
 	}
+}
+
+// A backup is read before anything is stopped or closed, and only what was read
+// is put in place.
+func TestABackupIsReadFirst(t *testing.T) {
+	r, _ := restoreRig(t)
+	r.h.S.Fail["stage"] = true
+	r.h.Save()
+	if code := r.restore("cccccccc"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("the repository did not answer. Nothing has changed.")
+	if code := r.restorer().Restore("notes", "cccccccc"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("has not been read from the repository")
+	r.open()
+	for _, l := range r.h.S.Log {
+		if strings.HasPrefix(l, "place") {
+			t.Fatal(l)
+		}
+	}
+	r.h.S.Fail = map[string]bool{"backup-list": true}
+	r.h.Save()
+	r.out.Reset()
+	if code := r.restore("cccccccc"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("it could not list the backups of notes")
+	r.h.S.Fail = map[string]bool{"other-folders": true}
+	r.h.Save()
+	r.out.Reset()
+	if code := r.restore("cccccccc"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("it does not hold exactly the volumes that notes uses now")
+	r.out.Reset()
+	r.h.S.Fail = map[string]bool{"unfinished": true}
+	r.h.Save()
+	if code := r.restore("cccccccc"); code != engine.ExitLockTimeout {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("The last restore of 'other' did not finish.")
+	r.open()
+}
+
+// While a restore.sh is still at work nothing is put back behind it.
+func TestNothingGoesBackWhileARestoreIsAtWork(t *testing.T) {
+	r, _ := restoreRig(t)
+	present := r.saves()
+	r.h.S.Fail["place"], r.h.S.Fail["quiet"] = true, true
+	r.h.Save()
+	if code := r.restore("cccccccc"); code != engine.ExitAttention {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if !r.h.S.Closed["notes"] || r.h.S.Containers["deploy-notes-1"].Running {
+		t.Fatal("the app is open")
+	}
+	r.h.S.Fail = map[string]bool{}
+	r.h.S.BackupLock = false
+	r.h.Save()
+	if code := r.run("auto"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.open()
+	if now := r.saves(); len(now) < len(present) || !slices.Equal(now[:len(present)], present) {
+		t.Fatalf("%v, want %v", now, present)
+	}
+}
+
+// The way back works without a container, if the server knows why there is none.
+func TestTheWayBackNeedsNoContainer(t *testing.T) {
+	r, before := restoreRig(t)
+	present := r.saves()
+	r.h.S.Apps[notesV2].Fails = "live-start"
+	r.h.Save()
+	if code := r.restore(before); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	undo := r.newest()
+	delete(r.h.S.Containers, "deploy-notes-1")
+	r.h.S.Apps[notesV2].Fails = "live-check"
+	r.h.Save()
+	r.out.Reset()
+	if code := r.restore(undo); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("The app was not running, and it stays closed.")
+	r.h.S.Apps[notesV2].Fails = ""
+	r.h.Save()
+	if code := r.restore(undo); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.open()
+	if now := r.saves(); !slices.Equal(now[:len(present)], present) {
+		t.Fatalf("%v, want %v", now, present)
+	}
+	delete(r.h.S.Containers, "deploy-notes-1")
+	r.h.Save()
+	if code := r.restore(before); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.says("it has no container on this server")
+}
+
+// More restores do not take the way back of an earlier one.
+func TestEveryWayBackIsKept(t *testing.T) {
+	r, before := restoreRig(t)
+	var undo []string
+	for range 4 {
+		if code := r.restore(before); code != engine.ExitOK {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		undo = append(undo, r.newest())
+		r.h.S.ClockSec += 120
+		r.h.Save()
+	}
+	e := r.restorer()
+	e.ExpireSnapshots()
+	for _, id := range append(undo, before) {
+		if !slices.Contains(r.snapshots(), id) {
+			t.Fatalf("%s is gone: %v", id, r.snapshots())
+		}
+	}
+	r.out.Reset()
+	e.RestorePoints("notes")
+	r.says("saved by the present version, kept before a restore")
 }

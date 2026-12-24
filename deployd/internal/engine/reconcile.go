@@ -210,8 +210,12 @@ func (e *Engine) Reconcile() int {
 			e.rec = nil
 			return ExitOK // it had not touched an app
 		}
-		e.W.Host.Notify("Restore interrupted: "+apps,
-			fmt.Sprintf("The restore of %s stopped without finishing. The server then found that %s. To see the copies that can be restored, run: sudo vps-app-restore %s", apps, summary, apps),
+		x := rec.Safe[rec.SafeNames()[0]] // a restore has one app
+		now := fmt.Sprintf("%s has its data from before the restore. To see the copies that can be restored, run: sudo vps-app-restore %s", apps, apps)
+		if x.Phase == journal.Opening || x.Phase == journal.Opened {
+			now = fmt.Sprintf("%s has the older data, from the copy %s, and may have saved something since. To go back to the data from before the restore, run: sudo vps-app-restore %s %s", apps, (&point{id: x.Point}).short(), apps, x.Snapshot)
+		}
+		e.W.Host.Notify("Restore interrupted: "+apps, fmt.Sprintf("The restore of %s stopped without finishing. %s", apps, now),
 			"default", "warning")
 		e.rec = nil
 		return ExitOK

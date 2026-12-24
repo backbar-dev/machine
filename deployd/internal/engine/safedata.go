@@ -1752,7 +1752,7 @@ func (e *Engine) takeSnapshot(x *journal.Safe) error {
 		return err
 	}
 	from, _ := e.oldRelease(x)
-	m, err := e.Snapshots.Take(snapshot.Meta{Service: x.Service, Deploy: e.rec.ID, Reason: "before-" + e.change(),
+	m, err := e.Snapshots.Take(snapshot.Meta{Service: x.Service, Deploy: e.rec.ID, Reason: e.reason(),
 		Image: x.OldImage, ImageID: x.OldImageID, Data: x.OldData, Commit: from, Volumes: volumes(x), Without: x.Without})
 	if err != nil {
 		return &notCopied{fmt.Errorf("the data of %s could not be copied before the %s: %w", x.Service, e.change(), err), err.Error()}
@@ -1795,6 +1795,13 @@ func (e *Engine) prepareOne(x *journal.Safe) error {
 	return e.phase(x, journal.Checked)
 }
 
+func (e *Engine) reason() string {
+	if e.change() == "restore" {
+		return snapshot.BeforeRestore
+	}
+	return "before-update"
+}
+
 // closeAndCopy closes a service's page, stops it and takes the snapshot.
 func (e *Engine) closeAndCopy(x *journal.Safe) error {
 	if err := e.lockBackups(x.Service); err != nil {
@@ -1808,6 +1815,9 @@ func (e *Engine) closeAndCopy(x *journal.Safe) error {
 	}
 	if err := e.phase(x, journal.Stopping); err != nil {
 		return err
+	}
+	if x.Container == "" {
+		return e.takeSnapshot(x) // see absent
 	}
 	if err := e.W.Data.Halt(x.Container, e.C.StopTimeout); err != nil {
 		return fmt.Errorf("the running version of %s could not be stopped: %w", x.Service, err)
@@ -1877,6 +1887,15 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 	}
 	switch x.Phase {
 	case journal.Placing, journal.Checking, journal.Checked, journal.Restoring:
+		if x.Point != "" && e.W.Backups != nil {
+			// A restore.sh that outlived its engine must not move files into
+			// place behind the data that goes back here.
+			release, err := e.W.Backups.Quiet(5 * time.Minute)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		note(journal.Restoring)
 		if err := e.W.Stack.Remove(privateName(x.Service), e.C.StopTimeout); err != nil {
 			return fmt.Errorf("the private check's container could not be removed: %w", err)
@@ -1894,11 +1913,6 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 			}
 		}
 		note(journal.Restored)
-		if x.Point != "" && e.W.Backups != nil {
-			if err := e.W.Backups.Forget(); err != nil {
-				e.logf("%s: what the restore had begun could not be removed: %v", x.Service, err)
-			}
-		}
 	}
 	if x.StartOld {
 		why := ""
@@ -1915,12 +1929,15 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 		}
 		if !x.Serving {
 			if err := e.W.Router.Open(x.Service); err != nil {
-				return fmt.Errorf("its previous version is running, and Caddy could not open it to people again: %w", err)
+				return fmt.Errorf("%s is running, and Caddy could not open it to people again: %w", e.formerly(x, "its previous version", "it"), err)
 			}
 		}
-		e.logf("%s: the previous version is serving again, with its data as it was.", x.Service)
+		e.logf("%s: %s is serving again, with its data as it was.", x.Service, e.formerly(x, "the previous version", "it"))
 	} else if x.Serving {
 		e.logf("%s: it was not running, and its data has not changed.", x.Service)
+	} else if x.Point != "" {
+		e.shut = append(e.shut, x.Service)
+		e.logf("%s: its data is as it was before the restore. The app was not running, and it stays closed.", x.Service)
 	} else {
 		e.shut = append(e.shut, x.Service)
 		e.logf("%s: its data is as it was. The service stays closed, because no version that can read the data was serving.", x.Service)
@@ -1939,7 +1956,7 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 // leaveDown notes a service whose data is in place and whose previous version
 // is not up. The files of its update stay until their time is up.
 func (e *Engine) leaveDown(x *journal.Safe, why string) {
-	s := fmt.Sprintf("The previous version of %s %s. Its data is in place, as it was before the %s.", x.Service, strings.TrimSuffix(calm(why), "."), e.change())
+	s := fmt.Sprintf("%s %s. Its data is in place, as it was before the %s.", e.formerly(x, "The previous version of "+x.Service, x.Service), strings.TrimSuffix(calm(why), "."), e.change())
 	id := snapshot.ID(e.rec.ID, x.Service)
 	if n, err := e.Snapshots.Unrestored(id); err == nil && n > 0 {
 		s += fmt.Sprintf(" A copy of that data is kept in the snapshot %s.", id)
@@ -1963,6 +1980,15 @@ func (e *Engine) leaveDown(x *journal.Safe, why string) {
 	e.crash("down:noted")
 }
 
+// formerly picks the words for the version that ran before: an update has a
+// previous version, and a restore changes no version.
+func (e *Engine) formerly(x *journal.Safe, update, restore string) string {
+	if x.Point != "" {
+		return restore
+	}
+	return update
+}
+
 // downed is a service that leaveDown noted, and what a person is told of it.
 type downed struct {
 	x    *journal.Safe
@@ -1981,8 +2007,11 @@ func (e *Engine) tellDown(rest string) {
 	for _, d := range e.down {
 		says = append(says, d.says)
 	}
-	e.tell("Deploy needs you: an app is not running", strings.Join(says, "\n\n")+
-		"\n\nDeploys go on as usual. Publish a corrected version of the app, or fix the cause on the server and run sudo vps-deploy.\n\n"+rest)
+	title, next := "Deploy needs you: an app is not running", "Publish a corrected version of the app, or fix the cause on the server and run sudo vps-deploy."
+	if e.change() == "restore" {
+		title, next = "Restore needs you: an app is not running", "Once the cause is fixed on the server, run sudo vps-deploy."
+	}
+	e.tell(title, strings.Join(says, "\n\n")+"\n\nDeploys go on as usual. "+next+"\n\n"+rest)
 	e.crash("down:told")
 	for _, d := range e.down {
 		if err := e.phase(d.x, journal.Returned); err != nil {
@@ -2518,7 +2547,7 @@ func (e *Engine) reconcileSafe(rec *journal.Record, found *[]string) error {
 				if err := e.returnOne(x); err != nil {
 					errs = append(errs, fmt.Errorf("%s could not be put back as it was before the %s: %w", svc, e.change(), err))
 				} else if slices.Contains(e.notUp, svc) {
-					*found = append(*found, fmt.Sprintf("the data of %s is as it was before its %s, and its previous version did not come up", svc, e.change()))
+					*found = append(*found, fmt.Sprintf("the data of %s is as it was before its %s, and %s did not come up", svc, e.change(), e.formerly(x, "its previous version", "it")))
 				} else {
 					*found = append(*found, fmt.Sprintf("%s was put back as it was before its %s", svc, e.change()))
 				}
@@ -2639,6 +2668,11 @@ func (e *Engine) ExpireSnapshots() {
 	if err != nil {
 		e.logf("no snapshot was removed, because the records of the apps' data cannot be read: %v", err)
 		return
+	}
+	if e.W.Backups != nil {
+		if err := e.W.Backups.Expire(24 * time.Hour); err != nil {
+			e.logf("the files that a restore had read from a backup could not be removed: %v", err)
+		}
 	}
 	gone, err := e.Snapshots.Expire(e.C.SnapshotAge, e.C.SnapshotKeep, spare)
 	if err != nil {
