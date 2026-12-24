@@ -27,6 +27,7 @@ ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 
 install -m 0755 "$HERE/vps-site-lock" /usr/local/sbin/vps-site-lock
+install -m 0755 "$HERE/vps-heavy-lock" /usr/local/sbin/vps-heavy-lock
 install -m 0755 "$HERE/vps-host-apply" /usr/local/sbin/vps-host-apply
 # The half hour of asking GitHub again takes 12 seconds here.
 sed -i -e 's/^RELEASE_ASK_FOR=1800 .*/RELEASE_ASK_FOR=12/' -e 's/^RELEASE_ASK_EVERY=600$/RELEASE_ASK_EVERY=5/' /usr/local/sbin/vps-host-apply
@@ -566,6 +567,48 @@ tok="$(/usr/local/sbin/vps-site-lock acquire --owner "a laptop play")"
 run
 [[ ! -s "$PLAYLOG" ]] && ok || bad "the apply did not yield to a held lock"
 /usr/local/sbin/vps-site-lock release --token "${tok#acquired }" >/dev/null
+
+# 9b. The wait for a heavy job runs out: nothing is applied, the command ends
+#     with 75 and still counts, for this release only.
+sed -i 's/max=14400; release=""; wait=1800$/max=14400; release=""; wait=3/' /usr/local/sbin/vps-site-lock
+grep -q 'wait=3$' /usr/local/sbin/vps-site-lock || { echo "test_vps_host_apply: the wait for the lock was not replaced" >&2; exit 1; }
+heavy() { # another job holds the lock until free
+  touch /etc/vps/stub-heavy
+  /usr/local/sbin/vps-heavy-lock run --owner "the AIDE re-baseline" --wait 5 -- \
+    bash -c 'while [[ -e /etc/vps/stub-heavy ]]; do sleep 0.1; done' & heavy_pid=$!
+  for _ in $(seq 50); do [[ "$(/usr/local/sbin/vps-heavy-lock status)" == "held by the AIDE"* ]] && break; sleep 0.1; done
+}
+free() { rm -f /etc/vps/stub-heavy; wait "$heavy_pid"; }
+says() { [[ "$(grep -c -- "$1" <<<"$seen")" -eq 1 ]] && ok || bad "expected one line with '$1', got: $seen"; }
+command_() { rc=0; seen="$("$HA" "$@" 2>&1)" || rc=$?; }
+reset; release_for "$c3" "$r2"; applied "$c1" "$r2"; heavy
+[[ "$($HA --plan)" == person ]] && ok || bad "plan before the command: $($HA --plan)"
+command_ --notes-done
+[[ $rc -eq 75 ]] && ok || bad "a wait that ran out ended with $rc: $seen"
+says "The play first waits, for up to 30 minutes, because the server's lock for heavy jobs has been held by the AIDE re-baseline since "
+says "To follow it, run this command in another terminal: sudo journalctl -f -u vps-host-apply "
+says "nothing was applied, because the server's lock for heavy jobs has been held by the AIDE re-baseline since .* Your command still counts for the deployed release: run it again, or the server applies the change in the test window\."
+[[ ! -s "$PLAYLOG" && ! -s "$GUARDLOG" && "$(cat /var/lib/vps-site-applied)" == "$c1" ]] && ok || bad "a wait that ran out applied something"
+[[ "$($HA --plan)" == auto && "$($HA --status)" == *"apply the host layer itself in the test window"* && "$($HA --plan)" == auto ]] && ok || bad "the command does not count any more: $($HA --status)"
+# The unattended window: the same wait is no failure of the unit, sends nothing
+# and does not use the command up either.
+: > "$NOTES"; rc=0; systemctl start vps-host-apply.service || rc=$?
+[[ $rc -eq 0 && "$(systemctl is-failed vps-host-apply.service)" != failed && ! -s "$NOTES" && ! -s "$PLAYLOG" && "$($HA --plan)" == auto ]] && ok || bad "the window after a wait that ran out, exit $rc: $(cat "$NOTES")"
+# It counts for this release and no other.
+rel="$(readlink -f /opt/deploy)"; release_for "$c4" "$r2"
+[[ "$($HA --plan)" == person ]] && ok || bad "a command counted for another release: $($HA --status)"
+ln -sfn "$rel" /opt/deploy
+free; systemctl start vps-host-apply.service
+[[ "$(cat /var/lib/vps-site-applied)" == "$c3" && ! -e /var/lib/vps-host-apply/next-run-flags ]] && ok || bad "the next window did not apply what the command approved"
+grep -q '^protect' "$GUARDLOG" && ok || bad "the next window applied it without the access guard"
+# Without a command there is nothing to keep, and a free lock names no holder.
+reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; heavy
+command_
+[[ $rc -eq 75 && ! -e /var/lib/vps-host-apply/next-run-flags ]] && ok || bad "a plain run whose wait ran out, exit $rc"
+says "nothing was applied, because .* The server tries again in the test window\."
+free; command_
+[[ $rc -eq 0 && "$(cat /var/lib/vps-site-applied)" == "$c3" && "$seen" != *"first waits"* ]] && ok || bad "a run after the lock was free, exit $rc: $seen"
+install -m 0755 "$HERE/vps-site-lock" /usr/local/sbin/vps-site-lock
 
 # 10. Something that answered before the play and not after: an urgent alert.
 reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; touch /etc/vps/stub-break

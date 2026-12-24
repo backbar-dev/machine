@@ -134,28 +134,11 @@
     - oshardening_harden_tmp_mount | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
-# Activate the /tmp mount NOW, at a controlled point. devsec defers it to a
-# play-end handler, but any service (re)start with PrivateTmp sandboxing —
-# timesyncd/auditd/rsyslog postinsts during later apt runs — makes systemd
-# pull the generated tmp.mount in as a dependency, remounting /tmp MID-TASK
-# and vaporising whatever lives there, including the Ansible module payload
-# of the very task that triggered it. Must be a raw command with TMPDIR
-# steered away from /tmp: a module mounting /tmp would clobber its own
-# payload. "already mounted" tolerance keeps unexpected states non-fatal.
-- name: Activate hardened /tmp mount
-  ansible.builtin.command:
-    cmd: mount /tmp
-  environment:
-    TMPDIR: /root
-  register: oshardening_tmp_mount
-  changed_when: oshardening_tmp_mount.rc == 0
-  failed_when:
-    - oshardening_tmp_mount.rc != 0
-    - "'already mounted' not in (oshardening_tmp_mount.stderr | default(''))"
+- name: Mount the hardened /tmp once
+  ansible.builtin.include_tasks: tmp-mount.yml
   when:
     - oshardening_harden_tmp_mount | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
-    - "'/tmp' not in (ansible_facts.mounts | map(attribute='mount') | list)"
 
 # Must run BEFORE the sysctl reload below, not just in the firewall role.
 # veth* and docker's br-* come and go with container lifecycle, and a stale
