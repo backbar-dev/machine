@@ -103,11 +103,45 @@ out="$(keys --new-gateway)" || bad "--new-gateway exits 0: $out"
   && ok "--new-gateway adds DATA_ENCRYPTION_KEY and keeps SESSION_SECRET" \
   || bad "--new-gateway adds DATA_ENCRYPTION_KEY and keeps SESSION_SECRET"
 
+# Interlock takes the first administrator's code once. One that is there, or a
+# gateway that may already have an administrator, is left alone.
+[[ "$(value TOTP_SETUP_CODE)" =~ ^[0-9a-f]{64}$ ]] && ok "a gateway that has never run gets a setup code" || bad "no setup code"
+code="$(value TOTP_SETUP_CODE)"
+out="$(keys --new-gateway)"
+[[ "$(value TOTP_SETUP_CODE)" == "$code" && "$out" != *"$code"* ]] && ok "a re-run keeps the setup code, and never shows it" || bad "the setup code changed or was shown"
+
+# A stop at any call to sops leaves every value or none, and the same command
+# then finishes. Before: a stop after the keys left no setup code for good.
+cat > "$work/stop-sops" <<EOF
+#!/usr/bin/env bash
+case "\$1" in set|--encrypt)
+  n=\$((\$(cat "$work/n") - 1)); echo \$n > "$work/n"
+  if ((n == 0)); then kill -9 \$PPID; sleep 1; exit 1; fi ;;
+esac
+exec "$real_sops" "\$@"
+EOF
+chmod +x "$work/stop-sops"; mkdir "$work/stop"; ln -s ../stop-sops "$work/stop/sops"
+for start in none other; do
+  for at in 1 2 3 4 5; do
+    rm -f "$repo/$f" "$repo/$f.new"
+    [[ $start == none ]] || printf 'smtp' | bash "$here/scripts/server/set-app-secret.sh" auth EMAIL_BACKEND >/dev/null
+    echo "$at" > "$work/n"
+    (cd "$repo" && PATH="$work/stop:$PATH" bash "$here/scripts/server/setup.sh" gateway-keys --new-gateway) >/dev/null 2>&1 || true
+    held="$(plain "$f" 2>/dev/null | grep -cE '^(SESSION_SECRET|DATA_ENCRYPTION_KEY|TOTP_SETUP_CODE)=' || true)"
+    [[ "$held" == 0 || "$held" == 3 ]] || bad "a stop at call $at ($start) left $held of the three values"
+    keys --new-gateway >/dev/null || bad "the run after a stop at call $at ($start)"
+    [[ "$(plain "$f" | grep -cE '^(SESSION_SECRET|DATA_ENCRYPTION_KEY|TOTP_SETUP_CODE)=[0-9a-f]{64}$')" == 3 ]] \
+      || bad "after a stop at call $at ($start), the next run does not finish the three values"
+    [[ $start == none || "$(value EMAIL_BACKEND)" == smtp ]] || bad "another setting was lost"
+  done
+done
+ok "a stop while the keys are written leaves all three values or none, and the next run finishes"
+
 # A second gateway's folder is accepted; an app that is not a gateway is not.
 mkdir -p "$repo/apps/auth-staff"
 keys auth-staff >/dev/null || bad "a second gateway's keys are generated"
-[[ "$(plain secrets/apps/auth-staff/.env.sops | grep -c '^[A-Z_]*=[0-9a-f]\{64\}$')" == 2 ]] \
-  && ok "a second gateway gets both keys" || bad "a second gateway gets both keys"
+[[ "$(plain secrets/apps/auth-staff/.env.sops | grep -c '^[A-Z_]*=[0-9a-f]\{64\}$')" == 3 ]] \
+  && ok "a second gateway gets both keys and a setup code" || bad "a second gateway gets both keys and a setup code"
 keys notes >/dev/null && bad "an app that is not a gateway is refused" || ok "an app that is not a gateway is refused"
 [[ ! -e "$repo/secrets/apps/notes" ]] && ok "a refused app gets no file" || bad "a refused app gets no file"
 keys auth-missing >/dev/null && bad "a gateway with no folder is refused" || ok "a gateway with no folder is refused"

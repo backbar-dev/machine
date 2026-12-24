@@ -42,12 +42,14 @@ case "$cmd" in
   "sudo -n true")
     n="$(head -n 1 "$BOX/logins")"; tail -n +2 "$BOX/logins" > "$BOX/rest"; mv "$BOX/rest" "$BOX/logins"
     exit "${n:-255}" ;;
+  *-temporary*) cat "$BOX/ip6" 2>/dev/null; exit 0 ;;
+  *vps-access-guard*) cat "$BOX/removed" 2>/dev/null; exit "$(cat "$BOX/removed-rc")" ;;
   *--follow*) cat "$BOX/said"; exit "$(cat "$BOX/follow-rc")" ;;
 esac
 EOS
 chmod +x "$work/bin/ssh"
 export PATH="$work/bin:$PATH"
-lib() { ( HOST_ALIAS=clinic DRY_RUN=0 FIRST_RUN_WAIT=0 FIRST_RUN_RECONNECTS=3 KEY_LOGIN_WAIT=0 TIMINGS_ON=0; source "$here/scripts/server/lib/orchestrate.sh"; "$@" ) 2>&1; }
+lib() { ( HOST_ALIAS=clinic BOX_IP=192.0.2.10 DRY_RUN=0 FIRST_RUN_WAIT=0 FIRST_RUN_RECONNECTS=3 KEY_LOGIN_WAIT=0 TIMINGS_ON=0; source "$here/scripts/server/lib/orchestrate.sh"; "$@" ) 2>&1; }
 box() { : > "$BOX/log"; printf '%s\n' "$1" > "$BOX/follow-rc"; printf '%s\n' "$2" > "$BOX/said"; shift 2; printf '%s\n' "$@" > "$BOX/states"; }
 
 # --- the server's word -------------------------------------------------------
@@ -103,6 +105,85 @@ for play in 0 1; do
   prepare "$play" 0 255 255 255
   [[ $rc -eq 1 && "$out" == *"provider's console"* ]] && ok_ "a lost login after the preparation (exit $play) names the console" || bad "a lost login (rc $rc): $out"
 done
+# The provider's account goes only after the preparation, and admin's sign-in is
+# proved once more afterwards. A failure stops the run before the first play.
+echo 0 > "$BOX/removed-rc"
+export PROVIDER_ACCOUNT=ubuntu
+prepare 0 0 0 0
+[[ $rc -eq 0 && "$(tail -n 2 "$BOX/log" | head -n 1)" == *vps-access-guard*ubuntu && "$(tail -n 1 "$BOX/log")" == "sudo -n true" ]] \
+  && ok_ "the provider's account is removed between two proofs of admin's sign-in" || bad "the provider's account (rc $rc): $out"
+echo 1 > "$BOX/removed-rc"; echo "the sign-in check did not pass, so nothing was removed" > "$BOX/removed"
+prepare 0 0 0 0
+[[ $rc -eq 1 && "$out" == *"was not removed: the sign-in check did not pass"* ]] && ok_ "an account that cannot be removed stops the run" || bad "a refused removal (rc $rc): $out"
+prepare 1 0 0
+grep -q 'userdel' "$BOX/log" && bad "the account was removed after a failed preparation" || ok_ "a failed preparation keeps the provider's account"
+# The removal itself, with stand-ins for the system's tools, and a stop at each
+# one. A second run finishes what a stopped one began.
+sys="$work/sys"; mkdir -p "$sys/bin" "$sys/sudoers"
+cat > "$sys/bin/tool" <<'EOS'
+#!/bin/bash
+t=${0##*/}; echo "$t $*" >> "$SYS/log"
+[[ "$t" != "$STOP_AT" ]] || kill -9 "$PPID" "$(cat "$SYS/pid")"
+case $t in
+  getent) [[ -e $SYS/account ]] || exit 2; echo "ubuntu:x:${ACCOUNT_UID:-1000}:1000::/home/ubuntu:/bin/bash" ;;
+  id) cat "$SYS/groups" ;;
+  gpasswd) echo ubuntu > "$SYS/groups" ;;
+  pgrep) [[ -e $SYS/used ]] && echo "4321 backup-agent" ;;
+  sleep) ;;
+  visudo) [[ ! -e $SYS/bad-rule ]] || { echo "/etc/sudoers: parsed OK"; echo "/etc/sudoers.d/extra:3:9: syntax error"; exit 1; } ;;
+  userdel) [[ ! -e $SYS/used ]] || { echo "userdel: user ubuntu is currently used by process 4321" >&2; exit 8; }; rm "$SYS/account" ;;
+  vps-access-guard) [[ ! -e $SYS/guard-fails ]] ;;
+esac
+EOS
+chmod +x "$sys/bin/tool"
+for t in getent id gpasswd pgrep sleep userdel loginctl visudo vps-access-guard; do ln -s tool "$sys/bin/$t"; done
+removal="$(HOST_ALIAS=x; source "$here/scripts/server/lib/orchestrate.sh" >/dev/null 2>&1; printf '%s' "$_REMOVE_ACCOUNT")"
+removal="${removal//\/etc\/sudoers.d/$sys/sudoers}"; removal="${removal//\/usr\/local\/sbin\//}"
+removal="${removal//\/etc\/sudoers/$sys/main-sudoers}"; removal="${removal//\/etc\/cloud\//$sys/cloud/}"
+echo "root ALL=(ALL:ALL) ALL" > "$sys/main-sudoers"
+# BSD sed takes the suffix of -i as its own argument.
+sed --version >/dev/null 2>&1 || removal="${removal//sed -i /sed -i \'\' }"
+remove() { : > "$sys/log"; rc=0; out="$(SYS="$sys" STOP_AT="${1:-}" ACCOUNT_UID="${2:-1000}" PATH="$sys/bin:$PATH" bash -c 'echo $$ > "$SYS/pid"; '"$removal" _ ubuntu 2>&1)" || rc=$?; }
+fresh() { touch "$sys/account"; echo "ubuntu adm sudo" > "$sys/groups"; echo "ubuntu ALL=(ALL) NOPASSWD:ALL" > "$sys/sudoers/cloud"; }
+fresh; touch "$sys/guard-fails"; remove; rm "$sys/guard-fails"
+[[ $rc -ne 0 && -e $sys/account ]] && ! grep -q 'gpasswd\|userdel' "$sys/log" && ok_ "nothing is removed before the sign-in is proved" || bad "the removal without a proof (rc $rc): $out"
+fresh; remove "" 107
+[[ $rc -ne 0 && -e $sys/account ]] && ok_ "a system account is never removed" || bad "a system account (rc $rc): $out"
+# Each stop that a person has to deal with names its cause.
+fresh; touch "$sys/bad-rule"; remove; rm "$sys/bad-rule"
+[[ $rc -ne 0 && "$out" == *"visudo -c reports an error: /etc/sudoers.d/extra:3:9: syntax error" ]] && ok_ "a sudo rule that visudo refuses is named" || bad "visudo's own line (rc $rc): $out"
+fresh; touch "$sys/used"; remove; rm "$sys/used"
+[[ $rc -ne 0 && -e $sys/account && "$out" == *"these processes still use it: 4321 backup-agent"* ]] && ok_ "a process that keeps the account in use is named" || bad "an account in use (rc $rc): $out"
+fresh; echo "ubuntu ALL=(ALL) NOPASSWD:ALL" >> "$sys/main-sudoers"; remove; sed '$d' "$sys/main-sudoers" > "$sys/m"; mv "$sys/m" "$sys/main-sudoers"
+[[ $rc -ne 0 && -e $sys/account && -s "$sys/sudoers/cloud" && "$out" == *"holds a rule for ubuntu"*"sudo visudo"* ]] && ok_ "a rule in the main sudoers file is left for a person" || bad "the main sudoers file (rc $rc): $out"
+for at in gpasswd visudo loginctl userdel; do
+  fresh; remove "$at"
+  stopped=$rc
+  [[ "$at" != userdel ]] || { ! grep -qw sudo "$sys/groups" && [[ ! -s "$sys/sudoers/cloud" ]]; } || bad "the account kept its rights until userdel"
+  remove
+  [[ $stopped -ne 0 && $rc -eq 0 && ! -e "$sys/account" && ! -s "$sys/sudoers/cloud" ]] && ok_ "a removal stopped at $at is finished by the next run" || bad "stopped at $at ($stopped, then $rc): $out"
+done
+unset PROVIDER_ACCOUNT
+# Stage 1: new-server passes --no-ask-pass unless a person has compared the
+# server's fingerprint, and a refused key then stops the run before the plays.
+stage1="$(sed -n '/^stage "1\/11/,/^# --- 2\/11/p' "$here/scripts/server/provision.sh")"
+first_stage() { # first_stage PF_ROOT_KEY NO_ASK_PASS
+  rc=0
+  out="$(
+    # shellcheck disable=SC2034  # the stage reads these
+    PF_ROOT_KEY=$1 NO_ASK_PASS=$2 FORCE_ASK_PASS=0 DRY_RUN=0 IMAGE_REVIEWED=false SSH_IDENTITY="" BOX_IP=192.0.2.10
+    die() { echo "ERROR: $*"; exit 1; }
+    for f in stage info refuse_second_bootstrap deploy_reachable_reset bootstrap_record ssh; do eval "$f() { return 0; }"; done
+    [[ "$1" != "" ]] || ssh() { return 255; }
+    deploy_reachable() { return 1; }
+    ans_as_root() { echo "plays $*"; }
+    eval "$stage1")" || rc=$?
+}
+for key in no ""; do
+  first_stage "$key" 1; [[ $rc -eq 1 && "$out" == *"refused the key"* && "$out" != *plays* ]] && ok_ "a refused key asks for no password with --no-ask-pass" || bad "--no-ask-pass (rc $rc): $out"
+  first_stage "$key" 0; [[ $rc -eq 0 && "$out" == *"plays "*--ask-pass* ]] && ok_ "a refused key asks for the password otherwise" || bad "the fallback (rc $rc): $out"
+done
+first_stage yes 1; [[ $rc -eq 0 && "$out" == *"plays "* && "$out" != *--ask-pass* ]] && ok_ "a key that works needs no password" || bad "a working key (rc $rc): $out"
 # Every run reaches the preparation through that proof, a resumed one too, and
 # a run without admin's login stops at stage 1 once bootstrap is recorded.
 p="$here/scripts/server/provision.sh"
@@ -150,10 +231,14 @@ stage6_stubbed() {
 }
 ran() { sed -n 's/^RAN //p' <<<"$out" | paste -sd, -; }
 start="sudo -n /usr/local/sbin/vps-host-apply --first-run"
-stage6 none 0; [[ $rc -eq 0 && "$(ran)" == "prepare,$start,follow" ]] && ok_ "a new server is prepared, started and followed" || bad "none (rc $rc): $out"
+hold="sudo -n /usr/local/sbin/vps-dns-arrival hold 192.0.2.10"
+printf '2: eth0    inet6 fd00::7/64 scope global\n2: eth0    inet6 2001:db8::10/64 scope global\n' > "$BOX/ip6"
+stage6 none 0; [[ "$(ran)" == "prepare,$hold 2001:db8::10,"* ]] && ok_ "the hold names the server's public IPv6 address" || bad "the hold with IPv6: $out"
+rm "$BOX/ip6"
+stage6 none 0; [[ $rc -eq 0 && "$(ran)" == "prepare,$hold,$start,follow" ]] && ok_ "a new server is prepared, holds its names, and is started and followed" || bad "none (rc $rc): $out"
 for s in failed interrupted; do
   stage6 "$s" 0; [[ $rc -eq 1 && -z "$(ran)" && "$out" == *--retry-first-run* ]] && ok_ "a play that $s is not started again unasked" || bad "$s (rc $rc): $out"
-  stage6 "$s" 1; [[ $rc -eq 0 && "$(ran)" == "prepare,$start --retry,follow" ]] && ok_ "--retry-first-run starts a play that $s again" || bad "$s, retried (rc $rc): $out"
+  stage6 "$s" 1; [[ $rc -eq 0 && "$(ran)" == "prepare,$hold,$start --retry,follow" ]] && ok_ "--retry-first-run starts a play that $s again" || bad "$s, retried (rc $rc): $out"
 done
 stage6 running 1; [[ $rc -eq 0 && "$(ran)" == follow ]] && ok_ "a running play is only followed" || bad "running (rc $rc): $out"
 for s in unknown 255; do stage6 "$s" 1; [[ $rc -eq 1 && -z "$(ran)" ]] && ok_ "nothing starts from the state $s" || bad "$s (rc $rc): $out"; done

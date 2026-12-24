@@ -61,7 +61,9 @@ deploy.
    - On a SOPS server, `bash scripts/setup.sh gateway-keys` writes
      `SESSION_SECRET` and `DATA_ENCRYPTION_KEY` into
      `secrets/apps/auth/.env.sops` without showing them, and leaves a key
-     that is already set unchanged. Write the other settings with
+     that is already set unchanged. For a gateway that has never run, it also
+     writes `TOTP_SETUP_CODE`. It writes them all in one step. `scripts/new-server run` does all of this, and
+     writes the address, the administrator and the email settings too. Write the other settings with
      `set-app-secret.sh`, or edit the file with `sops` on your laptop, then
      commit signed and push. The deploy renders it to
      `apps/auth/.env` on the box, and an edit made on the box is overwritten
@@ -84,6 +86,23 @@ deploy.
 4. Point a DNS record for `auth.<your-domain>` at the server (so Caddy can issue
    its certificate), then deploy (`~/deploy` on the server, or
    `docker compose up -d` locally).
+
+The first administrator opens `https://auth.<your-domain>/admin/`, signs in by
+email, and gives `TOTP_SETUP_CODE` once to set up an authenticator. The
+administration page then opens. An administrator holds no role in an app until
+someone gives them one, so the first administrator chooses "Give access" there
+before opening an app. This command shows the code on
+your computer, and nothing else prints it:
+
+```bash
+sops --decrypt --input-type dotenv --extract '["TOTP_SETUP_CODE"]' secrets/apps/auth/.env.sops
+```
+
+The code has no expiry date. It stops working as soon as any address in
+`ADMIN_EMAILS` has an authenticator, and the gateway records it as used in the
+same step that saves that authenticator. It does not work again, even if every
+authenticator is later removed. The gateway then logs a warning at each start
+until the setting is removed from the file.
 
 `apps/auth/.env` is gitignored and reset to mode 600 by the deploy helper.
 

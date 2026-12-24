@@ -365,6 +365,21 @@ def wanted_records(domain, names, ipv4, ipv6, caa=True):
     return want
 
 
+def extra_records(path, domain, existing):
+    """The email records in the file aws-ses-setup.py --report-json writes. A
+    DMARC policy that the domain already has is the owner's, so it is kept."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rows = json.load(f)["records"]
+        want = [(str(r["name"]).lower(), str(r["type"]), [str(r["value"])]) for r in rows]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refused(f"The records in {path} could not be read ({type(exc).__name__}).") from None
+    for name, rtype, _ in want:
+        if rtype not in ("CNAME", "MX", "TXT") or not in_domain(name, domain) or name == domain:
+            raise Refused(f"{path} holds a record that is not an email record under {domain}.")
+    return [w for w in want if not (w[0] == f"_dmarc.{domain}" and existing.get(w[0]))]
+
+
 def fresh_zone(existing, domain):
     """True when the zone holds nothing but its own NS and SOA records."""
     for name, types in existing.items():
@@ -377,7 +392,7 @@ def fresh_zone(existing, domain):
 def plan_changes(existing, want, replace):
     """The change list and the conflicts; a conflict --replace cannot settle is returned as hard."""
     changes, conflicts, hard = [], [], []
-    for name in sorted({n for n, _, _ in want}):
+    for name in sorted({n for n, rtype, _ in want if rtype != "CNAME"}):
         cname = existing.get(name, {}).get("CNAME")
         if cname:
             hard.append(f"{name} is a CNAME to {', '.join(rr_values(cname))}")
@@ -421,6 +436,8 @@ def cmd_records(ctx, a):
                 f"{domain} comes from Let's Encrypt, run the command again with --caa to add "
                 f"CAA {CAA_VALUE} at the apex.")
     want = wanted_records(domain, names, ipv4, ipv6, caa)
+    if a.email_records:
+        want += extra_records(a.email_records, domain, existing)
     changes, conflicts, hard = plan_changes(existing, want, a.replace)
     if not ipv6:
         for n in names:
@@ -430,7 +447,7 @@ def cmd_records(ctx, a):
     if hard:
         for c in hard:
             ctx.say("Refused: " + c + ".")
-        raise Refused("Nothing was changed, because a record at a wanted name cannot be replaced without a "
+        raise Refused("Nothing was changed, because a record at a hostname that the server needs cannot be replaced without a "
                       "DELETE. Remove it in the Route 53 console, then run the command again.",
                       state="blocked-on-human", missing=hard)
     if conflicts and not a.replace:
@@ -630,7 +647,7 @@ def cmd_register(ctx, a):
 
 # Public resolution --------------------------------------------------------------
 
-QTYPES = {"A": 1, "NS": 2, "AAAA": 28}
+QTYPES = {"A": 1, "NS": 2, "CNAME": 5, "MX": 15, "TXT": 16, "AAAA": 28}
 
 
 def resolvers():
@@ -725,7 +742,7 @@ def _parse(msg, qid, qtype, expected=None):
                 if pos != end or not target:
                     raise ValueError("invalid target name")
             if i < an:
-                if rtype == 5:
+                if rtype == 5 and qtype != 5:
                     if owner in aliases:
                         raise ValueError("invalid CNAME")
                     aliases[owner] = target
@@ -736,8 +753,16 @@ def _parse(msg, qid, qtype, expected=None):
         if i < an and rtype == qtype:
             if rtype in (1, 28):
                 out.append(str(ipaddress.ip_address(msg[off:end])))
-            elif rtype == 2:
+            elif rtype in (2, 5):
                 out.append(_read_name(msg, off)[0])
+            elif rtype == 15:
+                out.append(f"{struct.unpack('!H', msg[off:off + 2])[0]} {_read_name(msg, off + 2)[0]}")
+            elif rtype == 16:  # strings of up to 255 bytes, which belong together
+                text, pos = b"", off
+                while pos < end:
+                    text += msg[pos + 1:pos + 1 + msg[pos]]
+                    pos += 1 + msg[pos]
+                out.append(text.decode("ascii", "replace"))
         off = end
     if strict:
         seen = set()
@@ -866,8 +891,11 @@ def check_cutover(domain, ip4, ip6, hosts):
     def verify(server, lookup):
         for name in sites:
             a = lookup(server, name, "A")
-            if a != [ipv4] or lookup(server, name, "AAAA") not in ([], [ipv6]):
-                raise Refused(f"{name} has not moved to the replacement through {server}.")
+            aaaa = lookup(server, name, "AAAA") if a == [ipv4] else []
+            if a != [ipv4] or aaaa not in ([], [ipv6]):
+                found = ", ".join([f"A {v}" for v in a] + [f"AAAA {v}" for v in aaaa]) or "no A record"
+                raise Refused(f"{name} does not resolve only to {' and '.join(filter(None, (ipv4, ipv6)))}: "
+                              f"{server} returned {found}.")
 
     for server in PUBLIC_RESOLVERS:
         try:
@@ -938,6 +966,8 @@ def parser():
                            help="add a CAA record for Let's Encrypt even though the zone holds other records")
             p.add_argument("--dry-run", action="store_true")
             p.add_argument("--no-wait", action="store_true")
+            p.add_argument("--email-records", metavar="FILE",
+                           help="also keep the email records in this file (aws-ses-setup.py --report-json)")
 
     r = sub.add_parser("register", parents=[common], help="buy the domain through Route 53 Domains")
     r.add_argument("--domain", required=True)

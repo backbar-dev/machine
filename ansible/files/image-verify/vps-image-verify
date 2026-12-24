@@ -227,6 +227,7 @@ check_accounts() {
   while IFS=: read -r u pw _; do
     [[ -n $pw && $pw != \!* && $pw != \** ]] || continue
     if [[ $u == root ]]; then note "root has a password (expected when the provider sent one; the scaffold allows no password sign-in over SSH)"
+    elif [[ " $EXPECTED " == *" $u "* ]]; then note "expected account $u has a password set"
     else flag "$u has a password set"; fi
   done </etc/shadow
   local f

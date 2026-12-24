@@ -46,9 +46,11 @@ def checkout_files(project):
 
 
 def project_environment(project, unrestricted):
-    # Only the host can ask for disposable certificates during a rebuild.
+    # Only the host can ask for disposable certificates: during a rebuild, and
+    # while a new server waits for its DNS records (vps-dns-arrival).
     # Override even a value in the project's dotenv, on hosts of any size.
-    isolated = not unrestricted and Path("/etc/vps-scaffold/restore-isolated").is_file()
+    isolated = not unrestricted and any(
+        Path("/etc/vps-scaffold", name).is_file() for name in ("restore-isolated", "dns-waiting"))
     os.environ["VPS_RESTORE_LOCAL_TLS"] = "1" if isolated else "0"
     # Presence opts in a release. The contents of the release's fragment are
     # never loaded. Rollback uses the capability of the release it will run.
