@@ -174,3 +174,41 @@ func TestAnInitThatMountsAFileOfTheRelease(t *testing.T) {
 		})
 	}
 }
+
+// The files of the live release count too, when a later deploy has made it live
+// and has not completed. Here git shows no difference, because the file is a
+// rendered secret.
+func TestAOneShotServiceIsComparedByWhatItMountsInEveryRelease(t *testing.T) {
+	for holds, want := range map[string]int{"KEY=1": engine.ExitOK, "KEY=2": engine.ExitHeld} {
+		r := notesRig(t, fake.App{Version: 1})
+		s := fake.Svc{Image: "tool@sha256:01", Mounts: []string{"apps/notes/.env"}, Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+		besideNotes(r, "notes-migrate", s, s)
+		a, b := r.h.S.Releases[fake.Dir(A)], r.h.S.Releases[fake.Dir(B)]
+		a.Files, b.Files = maps.Clone(a.Files), maps.Clone(a.Files)
+		a.Files["apps/notes/.env"], b.Files["apps/notes/.env"] = "KEY=1", holds
+		c := *a
+		c.Commit = C
+		r.h.S.Releases[fake.Dir(C)] = &c
+		r.h.S.Link, r.h.S.LastDeployed, r.h.S.Tip = fake.Dir(B), A, C
+		r.h.S.Ancestors[C] = []string{A, B}
+		r.h.Save()
+		if code := r.run("auto"); code != want {
+			t.Fatalf("%s: exit %d\n%s", holds, code, r.out)
+		}
+	}
+}
+
+// A folder of the server is data, and the engine cannot copy it.
+func TestAFolderOfTheServerIsNotGivenUpUnsaid(t *testing.T) {
+	r := notesRig(t, fake.App{Version: 1})
+	a := fake.Svc{Image: "tool@sha256:01", Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+	b := a
+	b.Command = []string{"other"}
+	besideNotes(r, "notes-migrate", a, b)
+	r.h.S.Containers["deploy-notes-migrate-1"].Binds = map[string]string{"/srv": "/srv/notes"}
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitHeld || r.h.S.Link != fake.Dir(A) {
+		t.Fatalf("exit %d, live %s\n%s", code, r.h.S.Link, r.out)
+	}
+	r.alerted("no snapshot of all the data of notes-migrate can be taken first: it writes to /srv")
+}

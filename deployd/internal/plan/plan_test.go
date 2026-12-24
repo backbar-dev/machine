@@ -226,3 +226,24 @@ func TestHealthTiming(t *testing.T) {
 		t.Fatal("the health check is not off")
 	}
 }
+
+// A service that mounts the whole release has every file of it.
+func TestAMountOfTheWholeReleaseHoldsEveryFile(t *testing.T) {
+	in := func(commit string) *Project {
+		p, err := Parse([]byte(`{"services":{"web":{"image":"web@sha256:01","volumes":[{"type":"bind","source":"/opt/deploy-releases/`+commit+`","target":"/repo"}]}}}`), "/opt/deploy-releases/"+commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b := in(strings.Repeat("a", 40)), in(strings.Repeat("b", 40))
+	for changed, want := range map[string]string{"README.md": "files", "": Unchanged} {
+		var paths []string
+		if changed != "" {
+			paths = []string{changed}
+		}
+		if c := Build(a, b, Inputs{From: "a", To: "b", ChangedPaths: paths}).Service("web"); c.Change != want || len(c.MountsAdded)+len(c.MountsRemoved) != 0 {
+			t.Fatalf("%q: %+v", changed, c)
+		}
+	}
+}
