@@ -579,7 +579,9 @@ jobs:
       # in an argument list or the output. After the secrets checks, which
       # install the sops and age it needs.
       - name: new-server tests
-        run: bash scripts/tests/test-new-server.sh
+        run: |
+          python3 -c 'import boto3, bcrypt' 2>/dev/null || sudo apt-get install -y -qq python3-boto3 python3-bcrypt >/dev/null
+          bash scripts/tests/test-new-server.sh
 
       # setup.sh --json: one object an assistant reads, each step's state,
       # what is missing, the remediation, and whether a person must act.
