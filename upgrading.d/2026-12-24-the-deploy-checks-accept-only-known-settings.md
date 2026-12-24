@@ -2,11 +2,17 @@
 
 Auto-apply: yes
 
-The deploy checks accept only the Compose settings that they know. A deploy with
-another setting is refused, also on a server whose stack gate only warns, and
-the version that is running stays. The alert names the service and the setting.
-On such a server, `privileged`, `devices` and other settings that reach the host
-are now refused too, unless `deploy_stack_exceptions` names the service.
+The deploy checks accept only the Compose settings that they know. If an app
+uses another setting, the server refuses the deploy, the version that is
+running stays, and the alert names the service and the setting. The server then
+refuses every later deploy as well, until the app's `docker-compose.yml` is
+corrected. A check that cannot run also stops the deploy.
+
+This applies to a server whose stack gate only warns, too. Such a server now
+also refuses each privilege that it used to warn about, such as `cap_add` or
+`network_mode: host`, unless `deploy_stack_exceptions` names the service. A
+service that runs as root is still a warning there. A path in a Compose file
+must be written without a variable and stay in the app's own folder.
 
 To see before an update whether an app is affected, run
 `python3 scripts/server-push check` with this version of Machine. If a setting

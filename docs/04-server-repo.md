@@ -371,13 +371,15 @@ container that skips them shows up as a finding. The rules:
 
 The stack gate reads the stack as Docker Compose resolves it, with the
 services of every profile, and refuses a setting that it does not know. It
-does so in warn mode as well. The refusal names the service and the setting.
+does so in warn mode as well. For a rollback that a person runs, the gate sends
+an alert instead, because that release has already run. The refusal names the service and the setting.
 `python3 scripts/server-push check` makes the same check before you push.
 
 | Settings of a service | How the gate judges them |
 |---|---|
 | `command`, `cpus`, `entrypoint`, `environment`, `expose`, `extra_hosts`, `hostname`, `image`, `init`, `labels`, `mem_limit`, `mem_reservation`, `pids_limit`, `profiles`, `read_only`, `restart`, `shm_size`, `stop_grace_period`, `stop_signal`, `tmpfs`, `working_dir` | Every value is accepted. `env_file` is accepted too, because Compose turns it into `environment`. |
-| `cap_add`, `cap_drop`, `cgroup_parent`, `network_mode`, `oom_score_adj`, `security_opt`, `sysctls`, `user` | The privilege check judges the value (docs/08). |
+| `cap_add`, `cap_drop`, `cgroup_parent`, `network_mode`, `oom_score_adj`, `security_opt`, `sysctls` | Refused when the value gives the container more privilege than it may have, unless the inventory has an exception (docs/08). |
+| `user` | The root user is refused in enforce mode. In warn mode the server sends an alert (docs/08). |
 | `depends_on`, `deploy`, `healthcheck`, `logging`, `networks`, `ports`, `pull_policy`, `volumes` | Only the parts below are accepted. |
 | `cgroup`, `device_cgroup_rules`, `devices`, `group_add`, `ipc`, `oom_kill_disable`, `pid`, `privileged`, `userns_mode`, `uts`, `volumes_from` | Refused when the value reaches the host or another container, unless the inventory has an exception (docs/08). |
 
@@ -391,16 +393,24 @@ does so in warn mode as well. The refusal names the service and the setting.
   socket and Monitor's own folder are refused.
 - Outside the services, the stack may hold `networks` and `volumes`. A network
   uses the `bridge` driver, and the one driver option it may set is
-  `com.docker.network.bridge.enable_icc`. A volume uses the `local` driver,
+  `com.docker.network.bridge.enable_icc`. It has no IPv6. A volume uses the `local` driver,
   and its `driver_opts` may only bind a folder of the app.
 
-An `include` or `extends` names a file of the release, not an address on the
-network.
+Write every path in a Compose file out in full, with no variable, and relative
+to the file. The files that `include`, `extends`, `env_file` and `label_file`
+name must be in the app's own folder, `apps/<app>/`, and so must the
+`env_file` and `project_directory` of an `include`. The source of a volume and
+its `driver_opts` hold no variable either. The root `docker-compose.yml` may
+include any file of the release. The inventory cannot except a path.
 
 When a setting is refused, remove it from the app's `docker-compose.yml`. For
 `build`, publish the image and name it in `image`. For `configs` and `secrets`,
 put the file in the app's folder and mount it read-only, or put the value in the
-app's encrypted settings ("Where Secrets Live" below). If the app cannot run
+app's encrypted settings ("Where Secrets Live" below). Without
+`container_name`, Compose names the container `deploy-<service>-1`, and other
+containers reach it by the name of its service. An app rarely needs `ulimits`,
+`dns` or `tty`, because Docker's defaults apply without them. Instead of
+`platform`, publish the image for the server's processor. If the app cannot run
 without the setting, open an issue in Machine's repository that names the
 setting and the app.
 

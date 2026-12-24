@@ -392,8 +392,10 @@ def stack_gate_settings(repo, ref):
 
 
 def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
-    # As in the stack gate: every file comes from the release.
-    env = {**env, "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false", "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false"}
+    # As the server's launcher does (vps-compose-project). PATH, HOME and what
+    # names the local Docker are this computer's own.
+    env = {**env, "LANG": "C.UTF-8", "COMPOSE_PROJECT_NAME": "deploy", "VPS_RESTORE_LOCAL_TLS": "0",
+           "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false", "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false"}
     code, out, er = run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=tmp, env=env)
     if code != 0:
         return step("docker compose resolves the stack", False, trim(er))
@@ -436,7 +438,7 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
             every_path = os.path.join(aux, "config-every-profile.json")
             write_new(every_path, every)
             code, o, e = run(["python3", "-I", "-B", checker, "--only", "settings", "--compose-config", every_path,
-                              *common], cwd=tmp, env=env)
+                              "--release", tmp, *common], cwd=tmp, env=env)
             e = "\n".join(ln for ln in (o + e).splitlines() if not ln.startswith("[INFO]"))
         ok = step("stack gate: Compose settings", code == 0, trim(e))
         args = ["python3", "-I", "-B", checker, "--only", "privilege", "--compose-config", cfg_path, *common]

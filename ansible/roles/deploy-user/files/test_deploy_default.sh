@@ -30,6 +30,7 @@ apt_install git python3 python3-jinja2
 
 install -D -m 0755 /t/files/vps-compose-project /usr/local/lib/vps-scaffold/vps-compose-project
 sed -i 's@/proc/meminfo@/tmp/caddy-meminfo@; s@/usr/bin/docker@/usr/local/bin/docker@' /usr/local/lib/vps-scaffold/vps-compose-project
+mkdir -p /usr/local/lib/vps-scaffold/compose-bin && ln -s ../vps-compose-project /usr/local/lib/vps-scaffold/compose-bin/docker
 printf 'MemTotal: 978944 kB\n' >/tmp/caddy-meminfo
 mkdir -p /usr/local/sbin /usr/local/bin /tmp/labels
 # docker: compose config prints compose.json from the stack, or fails when it
@@ -37,6 +38,8 @@ mkdir -p /usr/local/sbin /usr/local/bin /tmp/labels
 # /tmp/labels/<image name>, or null.
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
+# The launcher names the project's folder and files: this answers from the folder.
+if [ "$1 $2" = "compose --project-directory" ] && [ "$5" != - ]; then cd "$3" || exit 1; shift 3; while [ "$1" = -f ]; do shift 2; done; set -- compose "$@"; fi
 echo "docker $*" >>/tmp/docker.log
 if [ "$1 $2" = "compose --profile" ]; then echo caddy; exit 0; fi
 case "$1 $2" in

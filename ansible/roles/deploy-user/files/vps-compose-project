@@ -1,12 +1,27 @@
 #!/usr/bin/python3 -I
-"""Run a deploy's Compose operation or check with the host's Caddy budget."""
+"""Run a deploy's Compose operation or check with the host's Caddy budget.
+
+    vps-compose-project [--checkout-overrides] PROJECT COMMAND...
+
+docker compose always runs from / with the same few variables, whoever calls
+it, and is given the project's directory and files as arguments. The stack
+gate therefore reads the release as the deploy starts it. Any other command
+keeps the caller's environment, and the docker it finds first on PATH is this
+script again (compose-bin/docker), so the Compose calls it makes are the same.
+"""
 import json
 import os
 from pathlib import Path
+import pwd
 import subprocess
 import sys
 
 DOCKER = "/usr/bin/docker"
+COMPOSE_BIN = "/usr/local/lib/vps-scaffold/compose-bin"
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# The options before Compose's own command that take a value.
+WITH_VALUE = {"-f", "--file", "-p", "--project-name", "--project-directory", "--profile", "--env-file", "--ansi",
+              "--progress", "--parallel"}
 HOST_OVERRIDE = "/usr/local/lib/vps-scaffold/caddy.host.yml"
 
 
@@ -24,7 +39,18 @@ def caddy_budget(meminfo):
     return None
 
 
-def checkout_files(project):
+def environment(isolated, unrestricted):
+    env = {"PATH": SYSTEM_PATH, "HOME": pwd.getpwuid(os.geteuid()).pw_dir, "LANG": "C.UTF-8",
+           # Compose takes every file from the release, none from the network.
+           "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false", "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false",
+           # Override even a value in the project's dotenv, on hosts of any size.
+           "VPS_RESTORE_LOCAL_TLS": "1" if isolated else "0"}
+    if not unrestricted:
+        env["COMPOSE_PROJECT_NAME"] = "deploy"
+    return env
+
+
+def checkout_files(project, env):
     # Only the unrestricted checkout accepts a custom file set. Let Compose
     # resolve its dotenv quoting, interpolation and separator. The small model
     # returns just those two non-secret settings.
@@ -37,58 +63,104 @@ def checkout_files(project):
 """
     result = subprocess.run(
         [DOCKER, "compose", "--project-directory", str(project), "-f", "-", "config", "--format", "json"],
-        cwd=project, input=probe, stdout=subprocess.PIPE, text=True, check=True,
+        cwd="/", env=env, input=probe, stdout=subprocess.PIPE, text=True, check=True,
     )
     settings = json.loads(result.stdout)["services"]["files"]["environment"]
     if settings["FILES"]:
-        return settings["FILES"].split(settings["SEPARATOR"])
+        return [str(project / name) for name in settings["FILES"].split(settings["SEPARATOR"])]
     return []
 
 
-def project_environment(project, unrestricted):
-    # Only the host can ask for disposable certificates: during a rebuild, and
-    # while a new server waits for its DNS records (vps-dns-arrival).
-    # Override even a value in the project's dotenv, on hosts of any size.
-    isolated = not unrestricted and any(
-        Path("/etc/vps-scaffold", name).is_file() for name in ("restore-isolated", "dns-waiting"))
-    os.environ["VPS_RESTORE_LOCAL_TLS"] = "1" if isolated else "0"
-    # Presence opts in a release. The contents of the release's fragment are
-    # never loaded. Rollback uses the capability of the release it will run.
-    if not (project / "scaffold/docker/caddy.host.yml").is_file():
-        return
-    budget = caddy_budget(Path("/proc/meminfo"))
-    if budget is None:
-        return
-    # A server may disable Caddy. An override alone would create an incomplete
-    # service in that project. Use Compose's view, including all its includes.
-    services = subprocess.check_output([DOCKER, "compose", "--profile", "*", "config", "--services"],
-                                       cwd=project, text=True)
-    if "caddy" not in services.splitlines():
-        return
-    files = checkout_files(project) if unrestricted else []
+def project_files(project, unrestricted, env):
+    files = checkout_files(project, env) if unrestricted else []
     if not files:
         # Compose's default file and override precedence. Only the unrestricted
         # checkout accepts a local override. The other layouts refuse one.
-        base = next(name for name in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
-                    if (project / name).is_file())
-        files = [str(project / base)]
+        for name in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"):
+            if (project / name).is_file():
+                files = [str(project / name)]
+                break
+        else:
+            sys.exit(f"vps-compose-project: {project} has no Compose file")
         if unrestricted:
             for name in ("compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"):
                 if (project / name).is_file():
                     files.append(str(project / name))
                     break
-    files.append(HOST_OVERRIDE)
-    sep = ":"
-    while any(sep in name for name in files):
-        sep += ":"
-    os.environ.update(COMPOSE_FILE=sep.join(files), COMPOSE_PATH_SEPARATOR=sep,
-                      VPS_CADDY_MEM_LIMIT=f"{budget}m")
+    return files
+
+
+def of_project(project, files):
+    return [DOCKER, "compose", "--project-directory", str(project), *(x for f in files for x in ("-f", f))]
+
+
+def caddy_limit(project, files, env):
+    """The budget for Caddy as Compose reads it, or an empty string."""
+    # Presence opts in a release. The contents of the release's fragment are
+    # never loaded. Rollback uses the capability of the release it will run.
+    if not (project / "scaffold/docker/caddy.host.yml").is_file():
+        return ""
+    budget = caddy_budget(Path("/proc/meminfo"))
+    if budget is None:
+        return ""
+    # A server may disable Caddy. An override alone would create an incomplete
+    # service in that project. Use Compose's view, including all its includes.
+    services = subprocess.check_output([*of_project(project, files), "--profile", "*", "config", "--services"],
+                                       cwd="/", env=env, text=True)
+    return f"{budget}m" if "caddy" in services.splitlines() else ""
+
+
+def names_its_files(args):
+    """Whether a Compose call has options of its own that choose the files."""
+    while args and args[0].startswith("-"):
+        if args[0] in ("-f", "--file", "--project-directory") or args[0].startswith(("--file=", "--project-directory=")):
+            return True
+        args = args[2 if args[0] in WITH_VALUE else 1:]
+    return False
+
+
+def run(project, unrestricted, args, limit=None):
+    """limit is what the launcher already found, when this is a call from a
+    command that it runs."""
+    # Only the host can ask for disposable certificates: during a rebuild, and
+    # while a new server waits for its DNS records (vps-dns-arrival).
+    isolated = not unrestricted and any(
+        Path("/etc/vps-scaffold", name).is_file() for name in ("restore-isolated", "dns-waiting"))
+    env = environment(isolated, unrestricted)
+    compose = Path(args[0]).name == "docker" and args[1:2] == ["compose"]
+    if compose and names_its_files(args[2:]):
+        os.execve(DOCKER, [DOCKER, *args[1:]], env)
+    files = project_files(project, unrestricted, env)
+    if limit is None:
+        limit = caddy_limit(project, files, env)
+    if not compose:
+        os.environ.update(VPS_COMPOSE_PROJECT=str(project), VPS_COMPOSE_CHECKOUT="1" if unrestricted else "",
+                          VPS_COMPOSE_LIMIT=limit, PATH=f"{COMPOSE_BIN}:{os.environ.get('PATH', SYSTEM_PATH)}")
+        os.execvp(args[0], args)
+    if limit:
+        files.append(HOST_OVERRIDE)
+        env["VPS_CADDY_MEM_LIMIT"] = limit
+    os.chdir("/")
+    os.execve(DOCKER, [*of_project(project, files), *args[2:]], env)
+
+
+def as_docker(args):
+    """The docker that a command run by this launcher finds."""
+    if args[:1] != ["compose"]:
+        os.execv(DOCKER, [DOCKER, *args])
+    project, limit = Path(os.environ.get("VPS_COMPOSE_PROJECT", "")), os.environ.get("VPS_COMPOSE_LIMIT")
+    if not project.is_absolute() or not os.path.samefile(project, "."):
+        project, limit = Path.cwd(), None
+    run(project, os.environ.get("VPS_COMPOSE_CHECKOUT") == "1", ["docker", *args], limit)
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if Path(sys.argv[0]).name == "docker":
+        as_docker(args)
     unrestricted = args[0] == "--checkout-overrides"
     if unrestricted:
         args = args[1:]
-    project_environment(Path(args[0]), unrestricted)
-    os.execvp(args[1], args[1:])
+    # Compose names bind mounts after the project's directory as it is given,
+    # so /opt/deploy stays /opt/deploy rather than the release it points at.
+    run(Path(os.path.abspath(args[0])), unrestricted, args[1:])

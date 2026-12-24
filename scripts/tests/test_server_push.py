@@ -656,7 +656,8 @@ def add_a_setting(fx, setting):
 
 
 def make_privileged(fx):
-    add_a_setting(fx, "cap_add: [SYS_ADMIN]")
+    app = fx.srv / "apps" / "ntfy" / "docker-compose.yml"
+    app.write_text(app.read_text().replace('user: "10011:10011"', 'user: "0:0"', 1))
 
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
@@ -838,7 +839,8 @@ exec sh -c "$*"
         self.assertIn("enforce", r.stderr)
 
     def test_a_setting_the_checks_do_not_know_is_refused_in_warn_mode(self):
-        for setting in ("a_later_setting: true", "annotations: {a: b}", "privileged: true"):
+        for setting in ("a_later_setting: true", "annotations: {a: b}", "privileged: true",
+                        "cap_add: [SYS_ADMIN]", "env_file: /opt/deploy/apps/ntfy/.env"):
             with self.subTest(setting=setting):
                 fx = Fixture(self, scaffold_copy=(HARDEN,))
                 add_a_setting(fx, setting)

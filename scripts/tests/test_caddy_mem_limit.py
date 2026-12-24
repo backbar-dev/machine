@@ -94,6 +94,8 @@ class CaddyLimit(unittest.TestCase):
         self.assertEqual(self.config(956), self.config(legacy=True))
 
     def test_checkout_keeps_auto_override_and_custom_file_set(self):
+        # deploy.j2 names no project, so Compose names it after the folder.
+        self.env.pop("COMPOSE_PROJECT_NAME")
         override = self.project / "docker-compose.override.yml"
         override.write_text("services: {caddy: {hostname: from-checkout, mem_limit: 512m}}\n")
         for custom in (False, True):

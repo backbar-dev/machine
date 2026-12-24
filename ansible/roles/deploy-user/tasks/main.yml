@@ -610,6 +610,22 @@
     group: root
     mode: "0755"
 
+- name: Create the directory of the docker that the launcher's commands find
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold/compose-bin
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Point that docker at the launcher
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold/compose-bin/docker
+    src: ../vps-compose-project
+    state: link
+    owner: root
+    group: root
+
 - name: Install the host's Caddy resource override
   ansible.builtin.copy:
     src: "{{ role_path }}/../../../docker/caddy.host.yml"

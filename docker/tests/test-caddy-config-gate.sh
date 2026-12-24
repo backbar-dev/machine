@@ -54,10 +54,11 @@ cd /
 # --- The host layer, as the deploy-user role installs it ----------------------
 files=/r/ansible/roles/deploy-user/files
 lib=/usr/local/lib/vps-scaffold
-mkdir -p /usr/local/sbin $lib/bin /etc/vps-scaffold /var/lib/vps-deploy /opt/deploy-releases
+mkdir -p /usr/local/sbin $lib/bin $lib/compose-bin /etc/vps-scaffold /var/lib/vps-deploy /opt/deploy-releases
 ln -sf /usr/local/bin/docker /usr/bin/docker
 install -m 0750 $files/vps-deploy-stack-gate $files/vps-deploy-stale-mounts $files/auto-deploy /in/vps-deployd /usr/local/sbin/
 install -m 0755 $files/vps-compose-project $lib/
+ln -s ../vps-compose-project $lib/compose-bin/docker
 # Each comparison of the mounted files is recorded for a failure's output: what
 # every container has mounted, the same file in the release, and the answer.
 mv /usr/local/sbin/vps-deploy-stale-mounts /usr/local/sbin/compare-mounts
@@ -190,13 +191,13 @@ state() {
 }
 served() { curl -fsSk -m 5 --resolve notes.clinic-fictional.example:443:127.0.0.1 https://notes.clinic-fictional.example/; }
 deploy() { : >/tmp/notify.log; rc=0; /usr/local/sbin/vps-deploy "$@" >/tmp/out.log 2>&1 || rc=$?; }
-# refused NAME WORDS: the deploy of the current tip is refused in WORDS.
+# refused NAME WORDS [TITLE]: the deploy of the current tip is refused in WORDS.
 refused() {
-  local before; before="$(state)"
+  local before title="${3:-Caddy configuration}"; before="$(state)"
   deploy --auto
   [[ $rc -eq 1 ]] || fail "$engine: $1 exited $rc, not 1"
   [[ "$(state)" == "$before" ]] || fail "$engine: $1 changed the server: $(diff <(echo "$before") <(state))"
-  [[ "$(grep -c '^ALERT Deploy' /tmp/notify.log)" == 1 ]] && grep -qx 'ALERT Deploy refused: Caddy configuration' /tmp/notify.log \
+  [[ "$(grep -c '^ALERT Deploy' /tmp/notify.log)" == 1 ]] && grep -qx "ALERT Deploy refused: $title" /tmp/notify.log \
     || fail "$engine: $1 did not send the one alert"
   grep -qF "$2" /tmp/notify.log || fail "$engine: the alert for $1 does not say: $2"
   if grep -qi 'clinic-fictional' /tmp/notify.log /tmp/out.log; then fail "$engine: $1 printed a setting's value"; fi
@@ -223,11 +224,14 @@ for engine in shell deployd; do
   ok "$engine: a valid bundle deploys, with no Caddy running before it"
 
   # The renderer takes this site only from an app declared in backbar.yaml.
+  # Its container then has the settings that Machine writes for such an app.
   cp $copy/backbar.yaml $copy/backbar-decisions.yaml apps/notes/
+  cp apps/notes/docker-compose.yml /tmp/notes.yml
+  sed -i 's|tmpfs: .*|tmpfs: ["/tmp:size=16m"]\n    restart: unless-stopped\n    cgroup_parent: vps-noswap.slice|' apps/notes/docker-compose.yml
   site "$duplicate"
   refused "the site an older renderer wrote" "the matcher '@backbar_no_upgrade' is defined more than once"
   [[ "$(served)" == "release $engine one" ]] || fail "$engine: the site stopped answering after a refusal"
-  rm apps/notes/backbar*.yaml
+  rm apps/notes/backbar*.yaml; cp /tmp/notes.yml apps/notes/docker-compose.yml
   site "$bad_syntax"
   refused "an unknown directive" "unrecognized directive: reverse_prxy"
   site "$bad_import"
@@ -258,6 +262,39 @@ for engine in shell deployd; do
   grep -qx 'ALERT Stack gate: Caddy may refuse this rollback' /tmp/notify.log || fail "$engine: the rollback sent no warning"
   cp /tmp/held $lib/check-caddy-adapt.sh
   ok "$engine: a refusal is a warning for a rollback that a person runs"
+
+  # What the gate reads is what the deploy starts. Compose is given the same
+  # variables at each call, and the release's own files alone.
+  cp apps/notes/docker-compose.yml /tmp/notes.yml
+  job() {  # job [SETTING]: a file with one more service
+    printf 'services:\n  notes-job:\n    image: %s\n    command: ["sleep", "300"]\n    user: "10001:10001"\n    cap_drop: [ALL]\n    security_opt: [no-new-privileges:true]\n    read_only: true\n    mem_limit: 64m\n    pids_limit: 32\n%s' "$image" "${1:+    $1$'\n'}"
+  }
+  compose_file() {  # compose_file SETTING TOP: the app's file with both added
+    { cat /tmp/notes.yml; printf '%b' "${1:+    $1\n}${2:+$2\n}"; } >apps/notes/docker-compose.yml
+    site "$good$engine calls\"
+}"
+  }
+  job >apps/notes/extra.yml
+  compose_file 'privileged: "${COMPOSE_EXPERIMENTAL_GIT_REMOTE:-true}"' ''
+  real="$(readlink -f /usr/local/bin/docker)"; mv "$real" "$real.real"; : >/tmp/calls
+  printf '#!/bin/sh\n[ "$1" != compose ] || { tr "\\0" "\\n" </proc/$$/environ | grep -v "^VPS_CADDY_MEM_LIMIT=" | sort | tr "\\n" " "; echo "| $*"; } >>/tmp/calls\nexec %s "$@"\n' "$real.real" >"$real"; chmod 0755 "$real"
+  deploy; mv "$real.real" "$real"
+  [[ $rc -eq 0 && "$(docker inspect -f '{{.HostConfig.Privileged}}' deploy-notes-1)" == false ]] || fail "$engine: a deploy started something else than the gate read (exit $rc)"
+  for call in pull 'config --format json' 'up -d'; do grep -q " $call" /tmp/calls || fail "$engine: no call of Compose with $call: $(cat /tmp/calls)"; done
+  [[ "$(cut -d'|' -f1 /tmp/calls | sort -u | wc -l)" == 1 ]] || fail "$engine: Compose was called with different variables: $(sort -u /tmp/calls)"
+  ok "$engine: every call of Compose has the same variables"
+
+  job 'privileged: true' >apps/notes/extra.yml
+  for n in 0 1 2 3; do cp apps/notes/extra.yml "apps/notes/x-$n.yml"; done
+  compose_file '' 'include:\n  - /opt/deploy/apps/notes/extra.yml'
+  refused "an absolute include" "include path /opt/deploy/apps/notes/extra.yml" "Compose settings"
+  compose_file '' 'include: [ "x-${SHLVL:-0}.yml" ]'
+  refused "an include with a variable" 'include path x-${SHLVL:-0}.yml' "Compose settings"
+  compose_file 'volumes: ["${SHLVL:+vv}${SHLVL-/}:/host:ro"]' 'volumes: {vv0: {}, vv1: {}, vv2: {}, vv3: {}}'
+  refused "a volume with a variable for its source" "a volume whose source is a variable" "Compose settings"
+  compose_file 'privileged: true\n    container_name: deploy-notes-zz-1' "$(job 'profiles: [never]' | sed 1d | sed 's/notes-job/notes-zz/')"
+  refused "a service with its container's name set" "notes: privileged" "Compose settings"
+  rm apps/notes/{extra,x-?}.yml; cp /tmp/notes.yml apps/notes/docker-compose.yml
 
   # A deploy after a stopped one recreates everything that changed since the
   # last completed deploy (docs/15). notes gets a mounted file, a rendered

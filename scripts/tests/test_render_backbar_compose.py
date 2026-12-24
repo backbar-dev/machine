@@ -231,6 +231,8 @@ class Render(unittest.TestCase):
         names = ("container-settings", "complete", "services")
         for name in names:
             self.add(name)
+        (self.root / "docker-compose.yml").write_text(
+            "include:\n" + "".join(f"  - apps/{name}/docker-compose.yml\n" for name in names))
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
         for name in names:
@@ -238,9 +240,11 @@ class Render(unittest.TestCase):
                 folder = self.root / "apps" / name
                 (folder / ".env").touch()
                 doc = self.compose(name)
+                # The scaffold's overlay puts a web service on its proxy network.
+                doc["services"][name].setdefault("networks", [f"{name}_proxy"])
                 for extra in ("networks", "volumes"):
                     used = {n for s in doc["services"].values() for n in s.get("networks") or [] if extra == "networks"}
-                    doc[extra] = {**{n: None for n in used}, **(doc.get(extra) or {})}
+                    doc[extra] = {**{n: {"internal": True} if n.endswith(("_private", "_members")) else None for n in used}, **(doc.get(extra) or {})}
                 cfg = self.root / f"{name}.json"
                 p = subprocess.run(["docker", "compose", "-p", "deploy", "--project-directory", str(folder), "-f", "-",
                                     "config", "--format", "json"], input=json.dumps(doc), capture_output=True, text=True)

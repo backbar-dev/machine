@@ -101,6 +101,8 @@ install -m 0750 "$files/vps-deploy-stale-mounts" /usr/local/sbin/vps-deploy-stal
 # ... and the privilege check it runs from root's own copy.
 install -d -m 0755 /usr/local/lib/vps-scaffold
 install -m 0755 "$files/vps-compose-project" /usr/local/lib/vps-scaffold/vps-compose-project
+install -d -m 0755 /usr/local/lib/vps-scaffold/compose-bin
+ln -sfn ../vps-compose-project /usr/local/lib/vps-scaffold/compose-bin/docker
 install -m 0644 "$base/docker/caddy.host.yml" /usr/local/lib/vps-scaffold/caddy.host.yml
 install -m 0644 "$base/ansible/files/compose-audit/check-compose-hardening.py" /usr/local/lib/vps-scaffold/check-compose-hardening.py
 install -m 0644 "$base/scripts/server/check-caddy-adapt.sh" /usr/local/lib/vps-scaffold/check-caddy-adapt.sh

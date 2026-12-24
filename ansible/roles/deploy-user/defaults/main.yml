@@ -229,7 +229,7 @@ deploy_release_key_source: "/home/{{ deploy_user }}/.ssh/github-deploy"
 # When the wait runs out the deploy changes nothing and sends one ntfy alert.
 deploy_heavy_lock_wait_sec: 2700
 
-# What the stack gate refuses before every deploy: a service that is
+# What the stack gate judges before every deploy: a service that is
 # privileged, adds a capability outside a short allow-list, maps a device,
 # runs as root, turns off the seccomp or AppArmor profile, or lacks cap_drop
 # ALL. A service that must do one of these is named here, by its production
@@ -241,9 +241,14 @@ deploy_heavy_lock_wait_sec: 2700
 #   deploy_stack_exceptions:
 #     "deploy-sample-worker-1@ghcr.io/uppertoe/sample-worker": [non_root]   # the reason
 deploy_stack_exceptions: {}
-# What the stack gate does with a finding. warn (the default) refuses nothing:
-# the deploy goes ahead and one alert names each service and the exact entry
-# that would excuse it. enforce refuses the deploy.
+# What the stack gate does with a service that runs as root. warn (the
+# default): the deploy goes ahead and one alert names each service and the
+# exact entry that would excuse it. enforce refuses the deploy. The gate
+# refuses everything else in either mode: a Compose setting that it does not
+# know (docs/04-server-repo.md, "The Compose settings a deploy accepts"), a path
+# that leaves the app's folder, and each of the other privileges below. For a
+# rollback that a person runs, the first two are a warning, and warn applies
+# to every privilege.
 deploy_stack_gate: warn
 deploy_stack_exception_controls:
   - privileged
@@ -253,3 +258,15 @@ deploy_stack_exception_controls:
   - confined
   - no_devices
   - network_none
+  - binds_in_release
+  - cgroup_parent_tier
+  - networks_own_names
+  - no_group_add
+  - no_host_namespaces
+  - no_host_network
+  - no_new_privileges
+  - no_sensitive_mounts
+  - no_volumes_from
+  - oom_score_bounded
+  - sysctls_minimal
+  - volumes_owned

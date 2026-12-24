@@ -8,6 +8,7 @@
 # the root user, an unconfined profile, no cap_drop ALL) must be refused, and
 # one that does not must pass; an exception holds only when it comes from the
 # root-owned file, and never from the release itself.
+# shellcheck disable=SC2015,SC2016  # fail exits, and a ${X} in a case is Compose's
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 # python3-yaml, as on every server (the host-apply role): the gate reads a
@@ -34,6 +35,9 @@ CHECK="$R/ansible/files/compose-audit/check-compose-hardening.py"
 mkdir -p /usr/local/sbin /usr/local/bin /usr/local/lib/vps-scaffold/bin /etc/vps-scaffold
 install -m 0755 "$R/ansible/roles/deploy-user/files/python3-nobytecode" /usr/local/lib/vps-scaffold/bin/python3
 install -m 0755 "$GATE" /usr/local/sbin/vps-deploy-stack-gate
+install -m 0755 "$R/ansible/roles/deploy-user/files/vps-compose-project" /usr/local/lib/vps-scaffold/vps-compose-project
+mkdir -p /usr/local/lib/vps-scaffold/compose-bin && ln -s ../vps-compose-project /usr/local/lib/vps-scaffold/compose-bin/docker
+ln -s /usr/local/bin/docker /usr/bin/docker
 install -m 0644 "$CHECK" /usr/local/lib/vps-scaffold/check-compose-hardening.py
 install -m 0644 "$R/scripts/server/backbarlib.py" /usr/local/lib/vps-scaffold/backbarlib.py
 # The Caddy check, which has nothing to do for a stack with no caddy service
@@ -41,7 +45,14 @@ install -m 0644 "$R/scripts/server/backbarlib.py" /usr/local/lib/vps-scaffold/ba
 install -m 0644 "$R/scripts/server/check-caddy-adapt.sh" /usr/local/lib/vps-scaffold/check-caddy-adapt.sh
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
-[ "$1" != compose ] || [ "$COMPOSE_EXPERIMENTAL_GIT_REMOTE$COMPOSE_EXPERIMENTAL_OCI_REMOTE" = falsefalse ] || exit 1
+if [ "$1" = compose ]; then
+  names="$(env | cut -d= -f1 | sort | tr '\n' ' ')"
+  want="COMPOSE_EXPERIMENTAL_GIT_REMOTE COMPOSE_EXPERIMENTAL_OCI_REMOTE COMPOSE_PROJECT_NAME HOME LANG PATH PWD VPS_RESTORE_LOCAL_TLS "
+  [ "$names$PWD" = "$want/" ] || { echo "Compose was run from $PWD with: $names" >&2; exit 1; }
+  # The launcher names the project's folder and files.
+  [ "$2" = --project-directory ] || exit 1
+  shift 3; while [ "$1" = -f ]; do shift 2; done; set -- compose "$@"
+fi
 if [ "$1 $2 $3" = "compose --profile *" ]; then cat /tmp/every.json 2>/dev/null || cat /tmp/stack.json; exit 0; fi
 if [ "$1 $2" = "compose config" ]; then cat /tmp/stack.json; exit 0; fi
 if [ "$1" = "version" ]; then echo 29.0.0; exit 0; fi
@@ -50,6 +61,7 @@ EOF
 chmod 0755 /usr/local/bin/docker
 
 rel="$(mktemp -d)"
+printf 'services: {}\n' >"$rel/docker-compose.yml"
 # A release's scaffold whose own checks pass: the root-owned privilege check
 # is what these cases test. A release with no scaffold gate is refused.
 fake_scaffold() { mkdir -p "$rel/scaffold/docker"; printf 'import sys\nsys.exit(0)\n' >"$rel/scaffold/docker/render-egress.py"; }
@@ -149,7 +161,7 @@ copy_case() {  # copy_case NAME WANT(pass|refuse) GRANT LABEL CAPS IMAGE
   if [[ "$2" == pass ]]; then
     [[ $rc -eq 0 ]] || fail "$1 was refused (exit $rc): $out"; ok "$1 passes"
   else
-    if [[ $rc -ne 1 ]] || ! grep -q 'deploy-cat--db-1' <<<"$out"; then fail "$1 was not refused (exit $rc): $out"; fi
+    if [[ $rc -ne 1 ]] || ! grep -q 'cat--db' <<<"$out"; then fail "$1 was not refused (exit $rc): $out"; fi
     ok "$1 is refused"
   fi
 }
@@ -401,7 +413,7 @@ gate
 [[ $rc -eq 1 && "${out%%$'\n'*}" == "volume owners"$'\t'* ]] || fail "a warning hides the refusal that follows it (exit $rc): $out"
 sed -i 's/print("on board_proxy"); sys.exit(1)/sys.exit(0)/' "$rel/scaffold/docker/render-app-uids.py"
 ok "a refusal after a warning is still read as that refusal"
-stack '{"cap_add":["SYS_ADMIN"]}'; gate; [[ "$(alerts)" == 2 ]] || fail "new findings did not alert"
+stack '{"user":"0:0","image":"other"}'; gate; [[ $rc -eq 0 && "$(alerts)" == 2 ]] || fail "new findings did not alert (exit $rc)"
 ok "an alert is repeated only when the findings change"
 stack '{}'; gate; [[ $rc -eq 0 ]] || fail "a clean stack in warn mode (exit $rc): $out"
 [[ ! -e /var/lib/vps-deploy/stack-gate-warned ]] || fail "a clean stack left the warning record"
@@ -448,6 +460,7 @@ setting_refused "the stack: secrets" '{}' '{"secrets":{"s":{"file":"/x"}}}'
 setting_refused "the stack: configs" '{}' '{"configs":{"s":{"file":"/x"}}}'
 setting_refused "the stack: models" '{}' '{"models":{"m":{"model":"x"}}}'
 setting_refused "networks.n.driver: macvlan" '{}' '{"networks":{"n":{"driver":"macvlan"}}}'
+setting_refused "networks.n.enable_ipv6" '{}' '{"networks":{"n":{"enable_ipv6":true}}}'
 setting_refused "volumes.v.driver: other" '{}' '{"volumes":{"v":{"driver":"other"}}}'
 for opts in '{"type":"overlay","device":"overlay","o":"lowerdir=/a,upperdir=/b,workdir=/c"}' '{"type":"none","o":"bind","device":"/a"}' \
     '{"type":"nfs","device":":/a","o":"addr=192.0.2.1"}'; do
@@ -472,7 +485,78 @@ printf '{"services":{"job":{"image":"x","profiles":["jobs"],"a_later_setting":tr
 gate; rm -f /tmp/every.json
 if [[ $rc -ne 1 ]] || ! grep -qF 'job: a_later_setting' <<<"$out"; then fail "a service of an inactive profile was not judged (exit $rc): $out"; fi
 ok "a service of an inactive profile is judged"
+# Every privilege but the root user is refused in warn mode as well.
+for extra in '{"cap_add":["SYS_ADMIN"]}' '{"network_mode":"host"}' '{"security_opt":[]}' '{"cap_drop":[]}' \
+    '{"security_opt":["no-new-privileges:true","seccomp=unconfined"]}' '{"sysctls":{"net.ipv4.ip_forward":"1"}}' \
+    '{"cgroup_parent":"system.slice"}' '{"oom_score_adj":-1000}'; do
+  setting_refused "web: 5" "$extra"
+done
+setting_refused "networks_own_names" '{"networks":{"n":null}}' '{"networks":{"n":{"external":true,"name":"other"}}}'
+echo '{"deploy-web-1@app": ["cap_add_minimal"]}' >/etc/vps-scaffold/stack-exceptions.json
+passes "a capability the inventory excepts, in warn mode" '{"cap_add":["SYS_ADMIN"]}'
+rm -f /etc/vps-scaffold/stack-exceptions.json
+
+# Each service is judged under its own name, whatever its container is called.
+python3 - "$hardened" >/tmp/stack.json <<'PY'
+import json, sys
+a, b = json.loads(sys.argv[1]), json.loads(sys.argv[1])
+a.update(container_name="deploy-web-1", a_later_setting="x")
+print(json.dumps({"services": {"first": a, "web": b}}))
+PY
+gate
+[[ $rc -eq 1 ]] && grep -qx 'first: a_later_setting' <<<"$out" && grep -qx 'first: container_name' <<<"$out" \
+  || fail "a service with its container's name set was not judged (exit $rc): $out"
+ok "a service that names its container is judged under the service's name"
+
+# The paths in the release's own files, which the resolved stack does not show.
+stack '{}'
+mkdir -p "$rel/apps/one/sub" "$rel/apps/two" /srv/other
+printf 'services: {}\n' | tee "$rel/apps/one/extra.yml" "$rel/apps/one/sub/more.yml" "$rel/apps/two/docker-compose.yml" /srv/other/x.yml >/dev/null
+ln -s /srv/other "$rel/apps/one/link"
+printf 'include:\n  - apps/one/docker-compose.yml\n  - path: apps/two/docker-compose.yml\n' >"$rel/docker-compose.yml"
+path_case() {  # path_case NAME WANT(refused|passes) TEXT, for apps/one's Compose file
+  printf '%b\n' "$3" >"$rel/apps/one/docker-compose.yml"; gate
+  if [[ "$2" == passes ]]; then [[ $rc -eq 0 ]] || fail "$1 was refused (exit $rc): $out"
+  else [[ $rc -eq 1 && "${out%%$'\n'*}" == "Compose settings"$'\t'* ]] && grep -qF 'the stack: apps/one/' <<<"$out" || fail "$1 was not refused (exit $rc): $out"; fi
+  ok "$1: $2"
+}
+path_case "files of the app's own folder" passes 'include:\n  - extra.yml\n  - { path: [./sub/more.yml, extra.yml], project_directory: ., env_file: .env }\nservices:\n  a:\n    extends: { file: extra.yml, service: b }\n    env_file: [.env, { path: sub/.env, required: false }]\n    labels: { on: 2024-13-45 }\n    environment: { A: "${B:-c}" }\n    volumes: ["data:/d", "./sub:/s:ro", "/v"]'
+for text in '- /opt/deploy/apps/one/extra.yml' '- "${X:-extra.yml}"' '- ../two/docker-compose.yml' '- link/x.yml' '- link/../extra.yml' \
+    '- { path: /opt/deploy/apps/one/extra.yml }' '- { path: [extra.yml, "$X"] }' '- { path: extra.yml, project_directory: /opt/deploy/apps/one }' \
+    '- { path: extra.yml, project_directory: ../two }' '- { path: extra.yml, env_file: /opt/deploy/.env }' '- { path: extra.yml, env_file: [.env, "${X}"] }'; do
+  path_case "include $text" refused "include:\\n  $text"
+done
+path_case "include on one line" refused 'include: [ "x-${X:-0}.yml" ]'
+path_case "include in JSON" refused '{"include": ["/opt/deploy/apps/one/extra.yml"]}'
+path_case "include by an alias" refused 'x-a: &a [ "/opt/deploy/apps/one/extra.yml" ]\ninclude: *a'
+path_case "include by a merge key" refused 'x-a: &a { include: [ "/opt/deploy/apps/one/extra.yml" ] }\n<<: *a'
+path_case "include with a tag" refused 'include: !override [ !!str "/opt/deploy/apps/one/extra.yml" ]'
+path_case "include in a second document" refused 'services: {}\n---\ninclude: [ /opt/deploy/apps/one/extra.yml ]'
+path_case "extends" refused 'services: { a: { extends: { service: b, file: /opt/deploy/apps/one/extra.yml } } }'
+path_case "env_file" refused 'services: { a: { env_file: /opt/deploy/apps/one/.env } }'
+path_case "env_file in its long form" refused 'services: { a: { env_file: [ { path: "$X" } ] } }'
+path_case "label_file" refused 'services: { a: { label_file: ../two/labels } }'
+for source in '${X:+vv}${X-/}:/host:ro' '$X:/host' '${X:-a:b}:/host' '${X}'; do
+  path_case "a volume $source" refused "services: { a: { volumes: [ \"$source\" ] } }"
+done
+path_case "a volume in its long form" refused 'services: { a: { volumes: [ { type: bind, source: "${X}", target: /x } ] } }'
+path_case "a volume whose options hold a variable" refused 'services: {}\nvolumes: { v: { driver_opts: { device: "${X}" } } }'
+path_case "a file that is not there" refused 'include: [ sub/none.yml ]'
+path_case "a file that is not YAML" refused 'services: { a: ['
+printf 'include: [ /opt/deploy/x.yml ]\n' >"$rel/apps/one/sub/more.yml"
+path_case "a file that an included file names" refused 'include: [ sub/more.yml ]'
+rm -rf "$rel/apps" /srv/other; printf 'services: {}\n' >"$rel/docker-compose.yml"
+
+# A rollback that a person runs goes on with an alert, for these alone.
+rolled() { rc=0; : >/tmp/notify.log; out="$(VPS_DEPLOY_ACTION=rollback /usr/local/sbin/vps-deploy-stack-gate "$rel" 2>&1)" || rc=$?; }
+stack '{"a_later_setting":"x","cap_add":["SYS_ADMIN"]}'; rolled
+[[ $rc -eq 0 ]] && grep -q 'web: a_later_setting' /tmp/notify.log || fail "a rollback was refused, or sent no alert (exit $rc): $out"
 echo enforce >/etc/vps-scaffold/stack-gate-mode
+rolled; [[ $rc -eq 1 && "${out%%$'\n'*}" == "container privileges"$'\t'* ]] || fail "enforce mode did not refuse a rollback's privileges (exit $rc): $out"
+stack '{"a_later_setting":"x"}'; rolled; [[ $rc -eq 0 ]] || fail "a rollback was refused for a setting (exit $rc): $out"
+gate; [[ $rc -eq 1 ]] || fail "a deploy passed with a setting that is not known (exit $rc)"
+ok "a rollback that a person runs is warned about its settings, and its privileges are judged as the mode says"
+
 stack '{"privileged":true}'; gate; [[ $rc -eq 1 ]] || fail "enforce mode did not refuse (exit $rc)"
 ok "enforce mode refuses"
 

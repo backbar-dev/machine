@@ -9,6 +9,7 @@ import copy
 import importlib.util
 import os
 import sys
+from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location(
@@ -409,11 +410,11 @@ def main():
 
     # The exceptions register names containers as Compose does.
     named = cch.inspected_from_compose(compose_cfg(app=dict(HARDENED, container_name="my-app")), "ci")
-    if set(named) != {"ci-caddy-1", "my-app"}:
+    if set(named) != {"ci-caddy-1", "ci-app-1"}:
         fails += 1
         print(f"[FAIL] static naming: {sorted(named)}")
     else:
-        print("[OK] static naming: <project>-<service>-1, or the container_name")
+        print("[OK] static naming: <project>-<service>-1, whatever the service calls its container")
     # An enforced app's container must join internal networks alone.
     enforced = {"Config": {"Labels": {"vps-scaffold.egress": "enforced"}}, "HostConfig": {"NetworkMode": "deploy_notes_proxy"},
                 "NetworkSettings": {"Networks": {"deploy_notes_proxy": {}, "deploy_backend": {}}}}
@@ -1134,7 +1135,9 @@ def main():
         print("[OK] every container: a volume that binds /etc through driver_opts")
 
     # A running container: Docker's own runtime, and its processes' capabilities.
-    live = {"Name": "/web", "State": {"Pid": 10}, "HostConfig": {"Runtime": "runc"}, "Config": {}}
+    # The main process may have given up capabilities that the container has.
+    live = {"Name": "/web", "State": {"Pid": 12}, "Config": {},
+            "HostConfig": {"Runtime": "runc", "CapDrop": ["ALL"], "CapAdd": ["NET_BIND_SERVICE"]}}
     status = {"/proc/10/status": "CapBnd:\t0000000000000400\n", "/proc/11/status": "CapBnd:\t000001ffffffffff\n",
               "/proc/12/status": "CapBnd:\t0000000000000000\n"}
     import io
@@ -1145,6 +1148,10 @@ def main():
         live["HostConfig"]["Runtime"] = runtime
         r = cch.evaluate(live)
         results.append((r["processes_confined"], r["default_runtime"]) == want)
+    allowed = cch.allowed_capabilities
+    results.append(allowed({}) == 0xa80425fb and allowed({"CapDrop": ["CAP_CHOWN"]}) == 0xa80425fa
+                   and allowed({"CapDrop": ["ALL"], "CapAdd": ["cap_kill"]}) == 0x20
+                   and allowed({"CapAdd": ["ALL"], "CapDrop": ["CHOWN"]}) == ~1 and allowed({"Privileged": True}) == -1)
     cch.docker = old
     del cch.open
     total += 1
@@ -1153,6 +1160,17 @@ def main():
     else:
         fails += 1
         print(f"[FAIL] a running container's processes and runtime: {results}")
+
+    # The play lets the inventory name what this check can excuse, no more and no less.
+    defaults = (Path(__file__).resolve().parents[2] / "roles/deploy-user/defaults/main.yml").read_text()
+    listed = defaults.split("\ndeploy_stack_exception_controls:\n", 1)[1]
+    listed = [ln[4:] for ln in listed.split("\n\n", 1)[0].splitlines() if ln.startswith("  - ")]
+    total += 1
+    if sorted(listed) == sorted(cch.EXCEPTABLE):
+        print("[OK] the play's list of controls that can be excepted")
+    else:
+        fails += 1
+        print(f"[FAIL] the play's list of controls that can be excepted: {set(listed) ^ cch.EXCEPTABLE}")
 
     print(f"\n{total - fails}/{total} passed")
     return 1 if fails else 0
