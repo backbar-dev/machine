@@ -44,9 +44,33 @@ REPO="$WORK/repo"
 export RESTIC_PASSWORD=bbrs BACKUP_CONFIG_DIR="$WORK/etc" RESTIC_CACHE_DIR="$WORK/cache"
 export SQLITE_STAGING_DIR="$WORK/sqlite" RESTORE_UNFINISHED_DIR="$WORK/unfinished" RESTORE_DEPLOY_DIR="$WORK/deploy"
 export RESTORE_STAGING_DIR="$WORK/staging" RESTORE_FILES_HELPER="$WORK/bin/helper.py"
-export RESTORE_ENGINE_JOURNAL="$WORK/journal"
+export RESTORE_ENGINE_JOURNAL="$WORK/journal" RESTORE_FOLDER_NOTES="$WORK/folder-notes"
 export RESTORE_DEPLOY_LOCK="$WORK/deploy.lock" BACKUP_LOCK="$WORK/backup.lock" RESTORE_NO_CONFIRM=true
-mkdir -p "$WORK/etc/services" "$WORK/deploy" "$WORK/bin"
+mkdir -p "$WORK/etc/services" "$WORK/deploy" "$WORK/bin" "$WORK/py"
+# A stop just before restore.sh gives a file or folder a certain name: a signal
+# and the end of the name are in $WORK/stop-at-name.
+cat > "$WORK/py/sitecustomize.py" <<PY
+import os, signal
+at, rename = "$WORK/stop-at-name", os.rename
+def stopped(a, b, **k):
+    if os.path.exists(at):
+        sig, end = open(at).read().split()
+        if os.fspath(b).endswith(end):
+            os.unlink(at)
+            os.kill(int(open("$WORK/pid").read()), getattr(signal, "SIG" + sig))
+            if sig == "KILL":
+                os._exit(9)
+    rename(a, b, **k)
+os.rename = stopped
+PY
+cat > "$WORK/bin/mv" <<SH
+#!/bin/bash
+if [[ -e "$WORK/stop-at-placed" ]] && grep -qx \$'state\\tplaced' "\${@: -2:1}" 2> /dev/null; then
+  kill -"\$(cat "$WORK/stop-at-placed")" "\$(cat "$WORK/pid")"; rm "$WORK/stop-at-placed"; exit 1
+fi
+exec "$(command -v mv)" "\$@"
+SH
+export PYTHONPATH="$WORK/py"
 : > "$WORK/etc/config.env"
 restic init -q -r "$REPO"
 
@@ -95,6 +119,7 @@ PY
 cat > "$WORK/bin/cp" <<SH
 #!/bin/bash
 [[ ! -e "$WORK/no-copy" ]] || exit 1
+[[ ! -e "$WORK/stop-at-copy" ]] || kill -"\$(cat "$WORK/stop-at-copy")" "\$(cat "$WORK/pid")"
 exec "$(command -v cp)" "\$@"
 SH
 cat > "$WORK/bin/docker" <<SH
@@ -372,6 +397,104 @@ export RESTORE_NO_CONFIRM=true
 check "it goes on once a person has confirmed it" same "$rc $(cat "$DATA/note.txt")" "0 older"
 check "and the apps run again" all_running "${KEPT[@]}"
 
+echo "--- Folders that only the snapshot holds, or only the settings"
+OTHER="$VOLUMES/bbrs_other/_data"
+stage="$SQLITE_STAGING_DIR/moved"
+mkdir -p "$stage$OTHER" "$stage$DATA"
+echo older > "$DATA/note.txt"; echo older > "$OTHER/other.txt"
+for f in "$OTHER" "$DATA"; do python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("CREATE TABLE t (x)"); c.commit()' "$stage$f/x.db"; done
+restic -q -r "$REPO" backup --tag moved-files "$DATA" "$OTHER" "$stage"
+rm -r "$stage"
+service moved "$DATA"
+now() { echo live > "$DATA/note.txt"; echo live > "$OTHER/other.txt"; }
+now
+since="$(started bystander)"
+for args in --dry-run ""; do
+  # shellcheck disable=SC2086  # no argument, or one
+  restore moved $args
+  check "${args:-a restore}: it names the folder that is not restored" said "The snapshot also holds folders that 'moved' does not back up now. They are not restored: $OTHER."
+done
+check "the other app keeps its files, and gets no database" same "$rc $(cat "$DATA/note.txt" "$OTHER/other.txt" | paste -sd ' ' -) $(ls "$OTHER")" "0 older live other.txt"
+check "the app's own database is restored" test -f "$DATA/x.db"
+check "the other app was not interrupted" same "$(started bystander)" "$since"
+rm "$DATA/x.db"
+service moved "$OUT/nowhere"
+restore moved
+check "a snapshot that holds none of the folders is refused" refused moved
+check "the report says why" said "The snapshot holds none of the folders that 'moved' backs up now, so nothing has been restored."
+
+service photos "$DATA:$OUT/nowhere"
+now
+restore photos
+check "a folder that the server does not have either is named, and the restore goes on" same "$rc $(grep -c "they are empty on this server: $OUT/nowhere\." "$WORK/r.log")" "0 1"
+service photos "$DATA:$OTHER"
+missing="The snapshot does not hold these folders: $OTHER. They keep their present data, which may not fit the restored data."
+now
+since="$(started app)"
+restore photos --dry-run
+check "a dry run names the folder that the snapshot does not hold" same "$rc $(grep -cF "$missing" "$WORK/r.log")" "0 1"
+restore photos
+check "with nobody to confirm it, the restore is refused" refused photos
+check "the report names the folder" said "$missing"
+check "the report names the option" said "Nothing has been restored. To restore the rest, add --keep-missing-folders to this restore."
+export RESTORE_NO_CONFIRM=false
+restore photos < /dev/null
+check "so it is when nothing can be typed" refused photos
+check "the report names the option there too" said "add --keep-missing-folders"
+restore photos <<< wrong
+check "so it is when another name is typed" refused photos
+check "no app was interrupted" same "$(started app)" "$since"
+restore photos <<< photos
+export RESTORE_NO_CONFIRM=true
+check "the restore goes on once a person has confirmed it" same "$rc $(cat "$DATA/note.txt" "$OTHER/other.txt" | paste -sd ' ' -)" "0 older live"
+now
+RESTORE_START_DATABASES=true restore photos
+check "a rebuild does not ask" same "$rc $(cat "$DATA/note.txt")" "0 older"
+now
+service moved "$OUT/nowhere"
+RESTORE_START_DATABASES=true restore moved --service photos
+check "a rebuild restores the other services, and fails" same "$rc $(cat "$DATA/note.txt") $(record moved state)" "1 older "
+check "it names the service that was not restored" same "$(sed -n '/failed to restore/,$p' "$WORK/r.log" | grep -c '  - ')" 1
+check "it says so at its end" grep -qF -- "  - moved" "$WORK/r.log"
+check "its end names the folders of each service again" same \
+  "$(sed -n '/are backed up now differ:/,$p' "$WORK/r.log" | grep -oF -e "They are not restored: $DATA; $OTHER." -e "none of the folders that 'moved' backs up now" -e "$missing" | paste -sd '|' -)" \
+  "They are not restored: $DATA; $OTHER.|none of the folders that 'moved' backs up now|$missing"
+check "they are kept for the last lines of the rebuild" same "$(wc -l < "$WORK/folder-notes")" 3
+# The settings hold the old folder again, and the rebuild is repeated.
+service moved "$OTHER"
+service photos "$DATA"
+echo live > "$OTHER/other.txt"
+docker stop bbrs-bystander > /dev/null
+RESTORE_START_DATABASES=true restore moved --service photos
+check "the repeat restores every service, and each has the data of its snapshot" same \
+  "$rc $(cat "$DATA/note.txt" "$OTHER/other.txt" | paste -sd ' ' -) $(clean moved && clean photos && echo clean)" "0 older older clean"
+check "only what is still different is named" same "$(cat "$WORK/folder-notes")" "[moved] The snapshot also holds folders that 'moved' does not back up now. They are not restored: $DATA."
+docker start bbrs-bystander > /dev/null
+rm -f "$OTHER/x.db"
+service photos "$DATA:$OTHER"
+now
+echo "KILL 0" > "$WORK/kill"
+restore photos --keep-missing-folders
+rm "$WORK/kill"
+check "the option is enough, and the record holds the folders of this restore" same "$(record photos folder)" "$DATA"
+service photos "$OTHER:$DATA:$SQLITE_STAGING_DIR"
+restore photos
+check "the repeat restores the same folders, and does not ask again" same "$rc $(cat "$DATA/note.txt") $(grep -c 'does not hold these' "$WORK/r.log")" "0 older 0"
+check "and the apps run again" all_running "${KEPT[@]}"
+service photos "$DATA"
+
+# A database that the settings name itself is in the snapshot as a copy only.
+stage="$SQLITE_STAGING_DIR/single"
+mkdir -p "$stage$DATA"
+python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("CREATE TABLE t (x)"); c.commit()' "$stage$DATA/one.db"
+restic -q -r "$REPO" backup --tag single-files "$stage"
+rm -r "$stage"
+service single "$DATA/one.db"
+restore single
+check "a database that the settings name is restored" same "$rc $(test -f "$DATA/one.db" && echo there)" "0 there"
+check "the apps that use it are stopped, and not one that uses another folder" same "$(paste -sd ' ' - < "$WORK/during")" "bbrs-bystander bbrs-inside"
+rm "$DATA/one.db" "$OTHER/other.txt"
+
 echo "--- A folder in the place of a file"
 rm "$DATA/note.txt"; mkdir -p "$DATA/note.txt/full"
 since="$(started app)"
@@ -458,7 +581,8 @@ for phase in checking checked restoring; do
   update "$phase" "$DATA"
   restore photos
   check "$phase: the restore is refused" refused photos
-  check "$phase: the report says how to finish the update" said "An update of 'notes' did not finish, and the next deploy will put its data back as it was before the update, so nothing has been restored. To finish the update first, run: sudo vps-deploy"
+  check "$phase: the report says how to finish the update" said "An update of 'notes' did not finish. The next deploy tries to put its data back as it was before the update, so nothing has been restored."
+  check "$phase: and how to finish it" said "To finish the update, run: sudo vps-deploy"
 done
 restore photos --dry-run
 check "the dry run says it too" said "An update of 'notes' did not finish"
@@ -468,32 +592,106 @@ check "once the new version has begun to open, the restore goes on" same "$rc" 0
 update checking "$VOLUMES/bbrs_other/_data"
 restore photos
 check "and so it does when the update is of another app's data" same "$rc" 0
-# The way through when the deploy cannot finish the update either.
+# The way through when the deploy cannot finish the update either. The update has
+# two volumes, and the service that is restored has one of them.
 SNAPSHOTS="$(dirname "$VOLUMES")/backbar-snapshots"
 own=20261224T000000Z-0123abcd--notes
-mkdir -p "$SNAPSHOTS/$own/volumes"
-printf '{"state": "activate", "safe": {"notes": {"phase": "checking", "container": "c", "snapshot": "%s", "volumes": [{"name": "v", "path": "%s"}]}}}\n' "$own" "$DATA" \
-  > "$WORK/journal/20261224T000000Z-0123abcd.json"
+half_updated() {  # half_updated PHASE: the update has changed both volumes
+  rm -rf "$SNAPSHOTS" "$WORK/unfinished" "$WORK/staging"
+  mkdir -p "$SNAPSHOTS/$own/volumes/v" "$SNAPSHOTS/$own/volumes/w"
+  echo '{}' > "$SNAPSHOTS/$own/meta.json"
+  echo before > "$SNAPSHOTS/$own/volumes/v/note.txt"; echo before > "$SNAPSHOTS/$own/volumes/w/other.txt"
+  printf '{"state": "activate", "safe": {"notes": {"phase": "%s", "container": "c", "snapshot": "%s", "volumes": [{"name": "v", "path": "%s"}, {"name": "w", "path": "%s"}]}}}\n' \
+    "$1" "$own" "$DATA" "$OTHER" > "$WORK/journal/20261224T000000Z-0123abcd.json"
+  echo half > "$DATA/note.txt"; echo half > "$OTHER/other.txt"
+}
+in_journal() { python3 -c 'import json, sys; n = json.load(open(sys.argv[1]))["safe"]["notes"]; print(n["phase"], n["container"], n["snapshot"])' "$WORK/journal/20261224T000000Z-0123abcd.json"; }
+engines_own() { (cd "$SNAPSHOTS/$own" 2> /dev/null && cat meta.json volumes/v/note.txt volumes/w/other.txt | paste -sd ' ' -); }
+kept_data() { (cd "$SNAPSHOTS"/*--notes.before-restore && echo * "$(cat present/v/note.txt present/w/other.txt | paste -sd ' ' -)"); }
+both() { cat "$DATA/note.txt" "$OTHER/other.txt" | paste -sd ' ' -; }
+
+half_updated checking
 run private --label vps-scaffold.private-check-of=notes -v bbrs_data:/data "${SLEEP[@]}"
-echo half > "$DATA/note.txt"
 restore photos
 check "the report names the way through" said "add --replace-unfinished-update to this restore"
+echo "The last restore" > "$WORK/unfinished.txt"; mkdir -p "$WORK/unfinished"; printf 'state\tprepared\n' > "$WORK/unfinished/another"
+restore photos
+check "with another restore unfinished, the report says first what comes before the deploy" same \
+  "$(grep -oE "To give it up, run: .*--service another|To finish the update, run" "$WORK/r.log" | paste -sd '|' -)" \
+  "To give it up, run: sudo /opt/backup/restore.sh --service another|To finish the update, run"
+rm -r "$WORK/unfinished" "$WORK/unfinished.txt"
+restore photos --replace-unfinished-update
+check "with nobody to confirm the volume that is not restored, it is refused" refused photos
+check "the report names the volume" said "The restore does not replace all the data of these volumes of 'notes': w. What it does not replace stays as the unfinished update has left it."
+check "the report says where the older data will be" said "in update/volumes, in a folder of $SNAPSHOTS whose name ends in --notes.before-restore: w."
+check "nothing has changed" same "$(both) $(in_journal) $(engines_own)" "half half checking c $own {} before before"
+ways=(--replace-unfinished-update --keep-missing-folders)
 touch "$WORK/no-copy"
-restore photos --replace-unfinished-update
+restore photos "${ways[@]}"
 rm "$WORK/no-copy"
-check "nothing is replaced if the present data cannot be kept" same "$rc $(cat "$DATA/note.txt") $(ls "$SNAPSHOTS")" "1 half $own"
+check "nothing is replaced if the present data cannot be kept" same "$rc $(both) $(ls "$SNAPSHOTS") $(in_journal)" "1 half half $own checking c $own"
 docker start bbrs-private > /dev/null
-restore photos --replace-unfinished-update
-kept="$(find "$SNAPSHOTS" -maxdepth 1 -name '*--notes.before-restore')"
-check "the restore then goes on" same "$rc $(cat "$DATA/note.txt")" "0 older"
-check "the present data is kept, with the engine's own snapshot" same "$(cat "$kept/present/v/note.txt") $(cd "$kept" && echo *) $(cd "$SNAPSHOTS" && echo *)" "half present update ${kept##*/}"
-check "only root can read it" same "$(stat -c %a "$kept")" 700
-check "the journal says that the data is back, and nothing else has changed in it" same \
-  "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); n = r["safe"]["notes"]; print(r["state"], n["phase"], n["container"], n["snapshot"])' "$WORK/journal/20261224T000000Z-0123abcd.json")" "activate restored c $own"
+restore photos "${ways[@]}"
+check "the restore then goes on, and leaves the other volume" same "$rc $(both)" "0 older half"
+check "the present data is kept, with the engine's own snapshot" same "$(kept_data) $(find "$SNAPSHOTS" -mindepth 1 -maxdepth 1 | wc -l) $(cat "$SNAPSHOTS"/*/update/volumes/w/other.txt)" "present update half half 1 before"
+check "only root can read it" same "$(stat -c %a "$SNAPSHOTS"/*--notes.before-restore)" 700
+check "the journal says that the data is back, and nothing else has changed in it" same "$(in_journal)" "restored c $own"
+check "the end says how to start the app" said "To start 'notes' again, run: sudo vps-deploy"
 check "the engine's own check of the new version stays stopped, and the apps run" bash -c "! docker inspect -f '{{.State.Running}}' bbrs-private | grep -q true"
 check "the other apps run again" all_running "${KEPT[@]}"
 docker rm -f bbrs-private > /dev/null
-rm -r "$WORK/journal" "$kept"
+
+# One volume had been put back when the engine was stopped. It must not take the
+# files of a restore that is given up for that data.
+half_updated restoring
+rm -r "$SNAPSHOTS/$own/volumes/v"; echo before > "$DATA/note.txt"
+echo "KILL 1" > "$WORK/kill"
+restore photos "${ways[@]}"
+rm "$WORK/kill"
+check "the engine's snapshot holds every volume before a file is moved" same "$(engines_own)" "{} before before"
+restore photos --give-up
+
+# A stop at each step, and then a repeat or --give-up. The engine must find its
+# own snapshot whole, or the files of the restore in place.
+for sig in KILL TERM; do
+  for at in copy .before-restore 0 1 0123abcd.json /update placed; do
+    for next in "" --give-up; do
+      half_updated checked
+      case "$at" in
+        copy) echo "$sig" > "$WORK/stop-at-copy" ;;
+        [01]) echo "$sig $at" > "$WORK/kill" ;;
+        placed) echo "$sig" > "$WORK/stop-at-placed" ;;
+        *) echo "$sig $at" > "$WORK/stop-at-name" ;;
+      esac
+      restore photos "${ways[@]}"
+      stopped=$rc
+      rm -f "$WORK"/stop-at-* "$WORK/kill"
+      what="$sig at '$at'"
+      check "$what: the restore stops" test "$stopped" -ne 0
+      if [[ -z "$next" ]]; then
+        # TERM before the first move leaves no record, so the options are needed.
+        if [[ -e "$WORK/unfinished/photos" ]]; then restore photos; else restore photos "${ways[@]}"; fi
+        check "$what: the repeat finishes" same "$rc $(both) $(in_journal)" "0 older half restored c $own"
+        check "$what: the data from before the restore is kept" bash -c "grep -qx half '$SNAPSHOTS'/*--notes.before-restore/present/v/note.txt && ! grep -rqx older '$SNAPSHOTS'"
+        check "$what: and so is the engine's snapshot" same "$(cat "$SNAPSHOTS"/*/update/volumes/w/other.txt)" before
+        continue
+      fi
+      restore photos --give-up
+      if [[ "$(in_journal)" == checked* ]]; then
+        check "$what, given up: the engine's snapshot is whole" same "$(engines_own)" "{} before before"
+        [[ "$(both)" == "half half" || "$at" == [1] || "$at" == *.json ]] || check "$what, given up: only a move changes the data" false
+        ! said "has been given up" || check "$what, given up: the report says what the deploy does" said "The update of 'notes' is still unfinished. The next deploy tries to put its data back as it was before the update."
+        check "$what, given up: it does not promise a deploy" no said "The server deploys again"
+      else
+        check "$what, given up: the files of the restore are in place" same "$(both) $(in_journal)" "older half restored c $own"
+      fi
+    done
+  done
+done
+rm -rf "$WORK/journal" "$SNAPSHOTS" "$WORK/unfinished"
+unset PYTHONPATH
+echo live > "$OTHER/other.txt"; rm "$OTHER/other.txt"
+restore photos
 
 echo "--- Docker does not answer"
 mv "$WORK/bin/docker" "$WORK/docker.saved"

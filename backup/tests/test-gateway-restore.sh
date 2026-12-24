@@ -183,7 +183,7 @@ export BACKUP_DOCKER_VOLUMES_DIR="$VOL"
 export STUB_GUARD_DOCKER_LOG="$W/guard-docker.log"
 export STUB_NOTIFY_LOG="$W/notify.log"
 export RESTORE_DOCKER="$stubs/guard-docker" RESTORE_UTILITY_IMAGE=stub/caddy:test
-export RESTORE_STAGING_DIR="$W/staging" RESTORE_UNFINISHED_DIR="$W/unfinished"
+export RESTORE_STAGING_DIR="$W/staging" RESTORE_UNFINISHED_DIR="$W/unfinished" RESTORE_FOLDER_NOTES="$W/folder-notes"
 # backup.sh and restore.sh each hold the backup lock for their whole run.
 export BACKUP_LOCK="$W/backup.lock" RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 export PATH="$stubs:$PATH"
@@ -878,10 +878,14 @@ vol_case() {
 vol_case "$VOL/./deploy_auth_data" "$DATA" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
 vol_case "${VOL%/volumes}//volumes" "$VOL" "BACKUP_PATHS with // (…/docker//volumes)"
 vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes)"
-vol_case "$VOL/caf"$'\xc3' "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
+vol_case "$VOL/caf"$'\xc3'":$DATA" "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
 # The configuration changed since the backup: BACKUP_PATHS now names another
-# volume, but the snapshot holds the gateway's; the snapshot's paths decide.
-vol_case "$VOL/deploy_notes/_data" "$DATA" "BACKUP_PATHS changed since the backup (the snapshot holds the gateway's volume)"
+# volume, but the snapshot holds the gateway's, which is left alone.
+restore_fixture
+service_env vols "$VOL/deploy_notes/_data" "$W/repos/vols"
+do_restore --service vols --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 && "$rout" == *"They are not restored: $DATA."* && "$rout" == *"none of the folders that 'vols' backs up now"* ]] \
+  && ok "a gateway's volume that the service no longer backs up is left alone" || bad "a gateway's volume that is no longer in BACKUP_PATHS (exit $rrc): $rout"
 # Many links, one after the other. Python 3.12 and earlier cannot resolve them.
 restore_fixture
 LINKS="$VOL/links/_data"
@@ -893,8 +897,8 @@ for i in range(1500):
 PY
 RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" init >/dev/null
 RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" backup --tag links-files \
-  --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$DATA" >/dev/null
-service_env links "$VOL/deploy_notes/_data:$LINKS/l0:$DATA" "$W/repos/links"
+  --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$DATA" "$LINKS/l0" >/dev/null
+service_env links "$LINKS/l0:$DATA" "$W/repos/links"
 do_restore --service links --gateway-ledger-dir "$W/ledgers"
 if python3 -c 'import os, sys; os.path.realpath(sys.argv[1])' "$LINKS/l0" 2> /dev/null; then
   [[ -n "$(first_line "$STOP_RE")" ]] && ok "a path of many links: the gateway is stopped" || bad "a path of many links (exit $rrc): $(calls | tr '\n' ';')"

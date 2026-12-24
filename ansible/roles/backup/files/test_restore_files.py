@@ -63,10 +63,10 @@ class Case(unittest.TestCase):
         """A copy of a database that the snapshot holds."""
         return self.write(self.private + self.sqlite + path, text, 0o600)
 
-    def call(self, mode, paths, listing="", patch=""):
+    def call(self, mode, paths, listing="", patch="", plan=()):
         """PATCH is Python run before the script's own, to stand in for a call
         of the operating system."""
-        args = [mode, self.volumes, ":".join(paths), self.sqlite, self.private, "\n".join(map(json.dumps, self.docker)), self.aside]
+        args = [mode, self.volumes, ":".join(paths), self.sqlite, self.private, "\n".join(map(json.dumps, self.docker)), self.aside, *([":".join(plan)] if plan else [])]
         if mode == "undo":
             args = [mode, self.aside]
         code = f"import runpy, sys\n{patch}\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
@@ -426,9 +426,59 @@ os.rename = rename
     def test_a_copy_that_is_not_a_database_is_refused(self):
         for text, code in ((HEADER, 0), ("torn", 1)):
             self.copy(self.db, text)
-            r = subprocess.run([sys.executable, HELPER, "copies", self.private, self.sqlite], capture_output=True, text=True)
+            r = subprocess.run([sys.executable, HELPER, "copies", self.private, self.sqlite, self.data], capture_output=True, text=True)
             self.assertEqual(r.returncode, code)
         self.assertIn(self.db, r.stderr)
+
+    def test_a_copy_outside_the_restored_paths_is_left_alone(self):
+        self.write("/srv/other/app.db", "live")
+        self.copy("/srv/other/app.db", "torn")
+        r = subprocess.run([sys.executable, HELPER, "copies", self.private, self.sqlite, self.data], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.place()
+        self.assertEqual(self.read("/srv/other/app.db"), "live")
+
+
+class Folders(Case):
+    def folders(self, held, plan, copied=()):
+        listing = "".join(json.dumps({"path": self.sqlite + p, "type": "file"}) + "\n" for p in copied)
+        r = subprocess.run([sys.executable, HELPER, "folders", ":".join([*held, self.sqlite]), self.sqlite, ":".join(plan)],
+                           input=listing, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.splitlines()
+
+    def test_only_what_the_service_backs_up_now_is_restored(self):
+        for held, plan, copied, said in (
+                (["/a", "/b"], ["/b/", "//a"], [], ["restore\t/b", "restore\t/a"]),
+                (["/a", "/b"], ["/a", "/c"], ["/a/x.db", "/b/x.db"], ["restore\t/a", "other\t/b"]),
+                (["/a"], ["/ab"], [], ["other\t/a"]),
+                (["/a"], ["/a/x", "/a/y"], [], ["restore\t/a/x", "restore\t/a/y", "other\t/a, apart from /a/x and /a/y"]),
+                (["/a/x"], ["/a"], [], ["restore\t/a/x"]),
+                (["/"], ["/a"], [], ["restore\t/a", "other\t/, apart from /a"]),
+                ([], ["/a/x.db"], ["/a/x.db", "/a/y.db"], ["restore\t/a/x.db", "other\t/a/y.db"])):
+            with self.subTest(held=held, plan=plan):
+                self.assertEqual(self.folders(held, plan, copied), said)
+
+    def test_a_link_adds_nothing(self):
+        os.symlink("/b", f"{self.data}/up")
+        self.assertEqual(self.folders(["/b"], [f"{self.data}/up"]), ["other\t/b"])
+
+    def missing(self, *plan, paths=None, entries=()):
+        listing = [*({"path": p, "type": "dir"} for p in paths or [self.data]), *entries]
+        r = self.call("check", paths or [self.data], "\n".join(map(json.dumps, listing)), plan=plan)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [line for line in r.stdout.splitlines() if not line.startswith("/")]
+
+    def test_the_folders_that_the_snapshot_does_not_hold(self):
+        full, empty = self.data + "-full", self.data + "-empty"
+        self.write(f"{full}/a", "live")
+        os.makedirs(empty)
+        self.assertEqual(self.missing(self.data), [])
+        self.assertEqual(self.missing(self.data, full, empty, empty + "/none"),
+                         [f"missing\t{full}", f"empty\t{empty}", f"empty\t{empty}/none"])
+        self.assertEqual(self.missing(full, paths=[f"{full}/x"], entries=[{"path": full, "type": "dir"}]),
+                         [f"missing\t{full}, apart from {full}/x"])
+        self.assertEqual(self.missing(f"{full}/a", entries=[{"path": f"{self.sqlite}{full}/a", "type": "file"}]), [])
 
 
 class Checks(Case):

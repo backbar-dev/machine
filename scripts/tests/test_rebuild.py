@@ -156,6 +156,25 @@ class Rebuild(unittest.TestCase):
         self.step("start")
         self.assertEqual(self.step("status"), "restored")
 
+    def test_a_service_that_was_refused_is_restored_by_the_next_run(self):
+        for force in (0, 1):
+            with self.subTest(force=force):
+                self.setUp()
+                self.step("prepare")
+                self.step("deploy")
+                self.tool("opt/backup/restore.sh", "echo refused >> calls; exit 1")
+                self.step("restore", refuse=True)
+                self.step("start", refuse=True)
+                self.assertEqual(self.step("status"), "pending")
+                self.step("prepare", force=force)
+                self.step("deploy", force=force)
+                self.tool("opt/backup/restore.sh", "echo restore >> calls")
+                self.step("restore", force=force)
+                self.step("start")
+                self.assertEqual(self.step("status"), "restored")
+                self.assertEqual((self.root / "calls").read_text().split(),
+                                 ["prepare-restore", "refused", "prepare-restore", "restore", "deploy"])
+
     def test_force_before_replacement_keeps_the_requested_restore(self):
         src = (SERVER / "restore.sh").read_text()
         trap = src[src.index('PREVIEW_INVENTORY="" LEDGER_STAGE=""'):src.index('trap on_exit EXIT')]

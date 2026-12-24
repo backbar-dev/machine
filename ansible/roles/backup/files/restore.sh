@@ -38,6 +38,11 @@
 #   --give-up        Do not finish a restore of --service NAME that was killed or
 #                    failed. The files and databases stay as they are, and no
 #                    app is started. With --dry-run it changes nothing.
+#   --keep-missing-folders
+#                    Go on when the snapshot does not hold every folder that
+#                    the service backs up now. Those folders keep their data.
+#                    Without it a person has to confirm that. A folder that
+#                    only the snapshot holds is never restored.
 #   --no-gateway-ledger
 #                    Restore a gateway without a ledger copy on purpose: the
 #                    gateway then asks its administrators to repeat every
@@ -64,6 +69,10 @@
 #   Restic writes the snapshot into a private folder first. The apps that use
 #   the files are then stopped, and each file is moved into its place. A file
 #   that the snapshot does not hold stays as it is.
+#   Only the paths that BACKUP_PATHS holds now are restored. What else the
+#   snapshot holds can belong to another app: it is named and left alone. When
+#   the snapshot lacks a path of BACKUP_PATHS, a person confirms the restore of
+#   the others, or --keep-missing-folders does.
 #   Until the restore has finished, a record names its snapshot
 #   (RESTORE_UNFINISHED_DIR). While the record is there the service is not
 #   backed up, the server deploys nothing, and --service NAME alone repeats the
@@ -71,8 +80,9 @@
 #   options are refused. --give-up removes the record.
 #   If the deploy engine has still to put the app's data back after an update
 #   that was cut short, the restore is refused. --replace-unfinished-update
-#   goes on: the present data is kept beside the engine's own snapshots, and
-#   the engine then only starts the app again.
+#   goes on: the present data is first copied beside the engine's snapshots.
+#   Once the files are in place, the engine only starts the app again. Until
+#   then its own snapshot stays, and a deploy after --give-up puts it back.
 #   For a plan with PostgreSQL dumps or required SQLite folders,
 #   --component @files --snapshot ID selects an older file snapshot.
 #
@@ -138,6 +148,7 @@ GATEWAY_LEDGER_DIR=""
 NO_GATEWAY_LEDGER=false
 GIVE_UP=false
 REPLACE_UPDATE=false
+KEEP_MISSING=false
 COMPONENT=""
 PG_PASSWORD_INSIDE=false
 RESTORE_HOST=""
@@ -166,9 +177,10 @@ while [[ $# -gt 0 ]]; do
     --no-gateway-ledger) NO_GATEWAY_LEDGER=true; shift ;;
     --give-up)  GIVE_UP=true;      shift ;;
     --replace-unfinished-update) REPLACE_UPDATE=true; shift ;;
+    --keep-missing-folders) KEEP_MISSING=true; shift ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up] [--replace-unfinished-update]" >&2
+      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up] [--replace-unfinished-update] [--keep-missing-folders]" >&2
       exit 1
       ;;
   esac
@@ -890,13 +902,19 @@ RESTORE_UNFINISHED_DIR="${RESTORE_UNFINISHED_DIR:-/var/lib/vps-backup/restore-un
 # The snapshot that prepare_files prepared: its ID, its paths, the live folders
 # that they lead to, the gateways, Docker's volumes and folders, and where the
 # snapshot holds the SQLite copies.
-FILES_SNAP="" FILES_PATHS="" FILES_LIVE="" FILES_GWS="" FILES_VOLUMES="" FILES_SQLITE=""
+# FILES_HELD is what the snapshot holds, and FILES_PATHS what of it is restored.
+FILES_SNAP="" FILES_HELD="" FILES_PATHS="" FILES_LIVE="" FILES_GWS="" FILES_VOLUMES="" FILES_SQLITE=""
 # Whether this run has written the record, and the state it holds.
 FILES_BEGUN=false RECORD_STATE=""
 # What an earlier run's record holds.
 RECORD_SNAP="" RECORD_FOUND=false RECORD_COMPONENT="" RECORD_HOST="" RECORD_LEDGER="" RECORD_NO_LEDGER=false
+# The unfinished updates that the restore replaces, each "service TAB name of
+# the folder that keeps the present data", and their volumes that it does not.
+UPDATES=() UPDATE_NAMES=() UNCOVERED=""
 # Its gateways, each "service TAB word".
 RECORD_GATEWAYS=()
+# The paths that it restores, separated by colons.
+RECORD_PATHS=""
 # The state before the database that is being renamed into place.
 RECORD_BEFORE=""
 # The snapshot of each dump, each "tag TAB id".
@@ -926,8 +944,8 @@ record_file() { printf '%s/%s\n' "$RESTORE_UNFINISHED_DIR" "$SERVICE_NAME"; }
 aside_file() { printf '%s/.%s.aside\n' "$RESTORE_UNFINISHED_DIR" "$SERVICE_NAME"; }
 
 forget_record() {
-  RECORD_FOUND=false RECORD_SNAP="" RECORD_STATE="" RECORD_COMPONENT="" RECORD_HOST="" RECORD_LEDGER="" RECORD_NO_LEDGER=false
-  RECORD_GATEWAYS=() APPS_STOPPED=() DUMP_SNAPS=() DBS_KEPT=()
+  RECORD_FOUND=false RECORD_SNAP="" RECORD_STATE="" RECORD_COMPONENT="" RECORD_HOST="" RECORD_LEDGER="" RECORD_NO_LEDGER=false RECORD_PATHS=""
+  RECORD_GATEWAYS=() UPDATES=() APPS_STOPPED=() DUMP_SNAPS=() DBS_KEPT=()
 }
 
 read_record() {
@@ -935,12 +953,14 @@ read_record() {
   forget_record
   [[ -f "$(record_file)" ]] || return 0
   RECORD_FOUND=true
-  while IFS=$'\t' read -r word value name; do
+  while IFS=$'\t' LC_ALL=C read -r word value name; do
     case "$word" in
+      folder) RECORD_PATHS+="${RECORD_PATHS:+:}$value" ;;
       snapshot) RECORD_SNAP="$value" ;;
       state) RECORD_STATE="$value" ;;
       component) RECORD_COMPONENT="$value" ;;
       host) RECORD_HOST="$value" ;;
+      update) UPDATES+=("$value"$'\t'"$name") ;;
       dump) DUMP_SNAPS+=("$value"$'\t'"$name") ;;
       kept) DBS_KEPT+=("$value"$'\t'"$name") ;;
       gateway) RECORD_GATEWAYS+=("$value"$'\t'"$name") ;;
@@ -956,8 +976,10 @@ write_record() {  # write_record STATE
   file="$(record_file)" new="$RESTORE_UNFINISHED_DIR/.$SERVICE_NAME.new"
   if ! { install -d -m 0700 "$RESTORE_UNFINISHED_DIR" && {
            printf 'snapshot\t%s\nstate\t%s\n' "$FILES_SNAP" "$1"
+           [[ -z "$FILES_SNAP" ]] || printf 'folder\t%s\n' "${FILES_PATHS//:/$'\n'folder$'\t'}"
            [[ -z "$COMPONENT" ]] || printf 'component\t%s\n' "$COMPONENT"
            [[ -z "$RESTORE_HOST" ]] || printf 'host\t%s\n' "$RESTORE_HOST"
+           [[ ${#UPDATES[@]} -eq 0 ]] || printf 'update\t%s\n' "${UPDATES[@]}"
            [[ ${#DUMP_SNAPS[@]} -eq 0 ]] || printf 'dump\t%s\n' "${DUMP_SNAPS[@]}"
            [[ ${#DBS_KEPT[@]} -eq 0 ]] || printf 'kept\t%s\n' "${DBS_KEPT[@]}"
            if [[ -n "$FILES_GWS" ]]; then
@@ -1132,7 +1154,7 @@ service_setting() {
 
 # give_up: a person will not finish the last restore of SERVICE_NAME.
 give_up() {
-  local svc word stopped="" why line entry live seen="" others again state ledger_dir
+  local svc word stopped="" why line entry live seen="" others again state ledger_dir updates
   local -a gateways=() steps=()
   read_record
   if ! "$RECORD_FOUND"; then
@@ -1142,7 +1164,7 @@ give_up() {
   fi
   case "$RECORD_STATE" in
     prepared) info "[$SERVICE_NAME] The restore had not begun to change anything, so the folders and databases are as they were before it." ;;
-    placed) info "[$SERVICE_NAME] Every file of the snapshot $RECORD_SNAP is in place." ;;
+    placed) info "[$SERVICE_NAME] Every file to restore from the snapshot $RECORD_SNAP is in place." ;;
     *) warn "[$SERVICE_NAME] The restore stopped before it had finished. Some files and databases may be from the snapshot ${RECORD_SNAP:-${DUMP_SNAPS[0]#*$'\t'}}, and the others are from before the restore." ;;
   esac
   if "$DRY_RUN"; then
@@ -1173,18 +1195,29 @@ give_up() {
   [[ -z "$RECORD_COMPONENT" || -z "$(service_setting BACKUP_DUMPS)" ]] || again+=" --component $RECORD_COMPONENT"
   [[ -z "$RECORD_HOST" ]] || again+=" --host $RECORD_HOST"
   ! "$RECORD_NO_LEDGER" || again+=" --no-gateway-ledger"
+  # Until the files are in place, the engine still has its own snapshot.
+  FILES_PATHS="$RECORD_PATHS" updates="$(engine_updates find | sed -n 's/^update\t//p' | paste -sd ' ' -)"
+  if [[ "$state" != prepared ]]; then
+    for entry in ${UPDATES[@]+"${UPDATES[@]}"}; do
+      info "[$SERVICE_NAME] The data of '${entry%%$'\t'*}' as it was before the restore is kept in $ENGINE_SNAPSHOTS/${entry#*$'\t'}/present for up to 7 days."
+    done
+  fi
   remove_record
   others="$(report_unfinished)" why="[$SERVICE_NAME] The restore has been given up."
   if [[ -f "$SERVICES_DIR/$SERVICE_NAME.env" ]]; then
-    if [[ -z "$others" ]]; then why+=" The server deploys again, and '$SERVICE_NAME' is backed up again."
+    if [[ -z "$others$updates" ]]; then why+=" The server deploys again, and '$SERVICE_NAME' is backed up again."
     else why+=" '$SERVICE_NAME' is backed up again."; fi
-  elif [[ -z "$others" ]]; then
+  elif [[ -z "$others$updates" ]]; then
     why+=" The server deploys again."
   fi
   info "$why"
   [[ -z "$others" ]] || printf '%s\n' "$others"
+  if [[ -n "$updates" ]]; then
+    warn "[$SERVICE_NAME] The update of '$updates' is still unfinished. The next deploy tries to put its data back as it was before the update. Do not start '$updates' before that deploy."
+    [[ -n "$others" ]] || warn "  To deploy now, run: sudo vps-deploy"
+  fi
   if [[ -n "$stopped" ]]; then
-    warn "[$SERVICE_NAME] The containers that the restore stopped have not been started. To start them, run: docker start $stopped"
+    warn "[$SERVICE_NAME] The containers that the restore stopped have not been started. To start them${updates:+ after that deploy}, run: docker start $stopped"
   fi
   # The gateway comes last, because a deploy can start it within minutes.
   for entry in ${gateways[@]+"${gateways[@]}"}; do
@@ -1493,7 +1526,45 @@ print(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
   done <<< "$gws"
 }
 
-# choose_snapshot [ID]: sets FILES_SNAP and FILES_PATHS. ID is a full ID that
+# folders_to_restore ID HELD: which of the paths HELD of a snapshot are restored,
+# as "restore-files.py folders" prints them. A folder that the service does not
+# back up now can belong to another app. A repeat restores what the first run did.
+folders_to_restore() {
+  local stage listed=""
+  stage="$(sqlite_staging)" || return 1
+  if [[ ":$2:" == *":$stage:"* ]]; then
+    listed="$(restic ls --json --recursive "$1" "$stage" 2> /dev/null)" || return 1
+  fi
+  python3 -I "$FILES_HELPER" folders "$2" "$stage" "${RECORD_PATHS:-$BACKUP_PATHS}" <<< "$listed"
+}
+restored_paths() { sed -n 's/^restore\t//p' <<< "$1" | paste -sd: -; }
+
+# note_folders LINE: say that the folders of the snapshot and of the settings
+# differ. During a rebuild the line is also kept, for the summary at its end.
+RESTORE_FOLDER_NOTES="${RESTORE_FOLDER_NOTES:-/var/lib/vps-backup/rebuild-folders}"
+note_folders() {
+  warn "$1"
+  if [[ "${RESTORE_START_DATABASES:-}" == true ]] && ! "$DRY_RUN"; then printf '%s\n' "$1" >> "$RESTORE_FOLDER_NOTES"; fi
+}
+
+# confirm_missing FOLDERS: a folder that the snapshot does not hold keeps its
+# data, and so does a volume in UNCOVERED, so the app may then see data of two
+# different times. A person confirms it. A rebuild goes on, because a new server
+# has no data that could be mixed in.
+confirm_missing() {
+  local confirmation="" line
+  [[ -n "$1$UNCOVERED" ]] || return 0
+  [[ -z "$1" ]] || note_folders "[$SERVICE_NAME] The snapshot does not hold these folders: $1. They keep their present data, which may not fit the restored data."
+  while IFS= read -r line; do [[ -z "$line" ]] || warn "$line"; done <<< "$UNCOVERED"
+  if "$DRY_RUN" || "$KEEP_MISSING" || [[ "${RESTORE_START_DATABASES:-}" == true ]]; then return 0; fi
+  if [[ "${RESTORE_NO_CONFIRM:-false}" == "true" ]] || ! read -r -p "  Type the service name to confirm: " confirmation; then
+    warn "[$SERVICE_NAME] Nothing$(more) has been restored. To restore the rest, add --keep-missing-folders to this restore."
+    return 1
+  fi
+  [[ "$confirmation" == "$SERVICE_NAME" ]] || die "The name does not match, so nothing$(more) has been restored."
+}
+
+# choose_snapshot [ID]: sets FILES_SNAP and FILES_HELD. ID is a full ID that
 # the caller has found among this service's snapshots. Without one, the
 # snapshot of an unfinished restore is used, or else the latest.
 choose_snapshot() {
@@ -1510,7 +1581,7 @@ choose_snapshot() {
     warn "[$SERVICE_NAME] The folders of the snapshot could not be read from the backup repository. Nothing$(more) has been restored."
     return 1
   fi
-  FILES_SNAP="${selected%%:*}" FILES_PATHS="${selected#*:}"
+  FILES_SNAP="${selected%%:*}" FILES_HELD="${selected#*:}"
 }
 
 # sqlite_staging: where backup.sh put this service's SQLite copies, which is
@@ -1519,27 +1590,40 @@ sqlite_staging() {
   python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/$SERVICE_NAME"
 }
 
-files_helper() {  # files_helper MODE: restore-files.py with this snapshot
-  python3 -I "$FILES_HELPER" "$1" "$VOLUMES_DIR" "$FILES_PATHS" "$FILES_SQLITE" "$RESTORE_STAGING_DIR" "$FILES_VOLUMES" "$(aside_file)"
+files_helper() {  # files_helper MODE [PLAN]: restore-files.py with this snapshot
+  python3 -I "$FILES_HELPER" "$1" "$VOLUMES_DIR" "$FILES_PATHS" "$FILES_SQLITE" "$RESTORE_STAGING_DIR" "$FILES_VOLUMES" "$(aside_file)" "${@:2}"
 }
 
-# unfinished_updates [KEEP]: the services whose update was cut short before it
-# opened, and whose data the restore would replace. The next deploy puts the
-# engine's snapshot back over such data (docs/deploy-engine.md, "Updates that
-# change data"). The engine does nothing with a record that it cannot read.
-# With KEEP, a folder, the present data of each is first copied into it. The
-# engine's own snapshot is moved there too, and its record then says that the
-# data is back, so that the next deploy only starts the app again.
-unfinished_updates() {
+# engine_updates MODE [SERVICE NAME]...: the updates in the deploy engine's
+# journal that were cut short before they opened, and whose data the restore
+# would replace. The next deploy puts the engine's snapshot back over such data
+# (docs/deploy-engine.md, "Updates that change data"). The engine does nothing
+# with a record that it cannot read. NAME is a folder beside its snapshots.
+#   find    one line for each: "update TAB service", and "volume TAB service TAB
+#           volume TAB yes or no" for each of its volumes that the restore does
+#           not replace: whether there is a copy from before the update.
+#   keep    copy the present data of each SERVICE into NAME. The engine's
+#           snapshot stays, and holds every volume afterwards, so that a deploy
+#           after --give-up puts all the data back.
+#   settle  the files are in place: the journal says that the data is back, so
+#           that the next deploy only starts the app again, and then the
+#           engine's snapshot is moved into NAME.
+ENGINE_SNAPSHOTS="$(dirname "$VOLUMES_DIR")/backbar-snapshots"
+engine_updates() {
   python3 -c '
-import json, os, secrets, shutil, subprocess, sys, time
-journal, paths, keep = sys.argv[1:]
+import json, os, shutil, subprocess, sys
+journal, paths, root, mode, *names = sys.argv[1:]
+names = dict(zip(names[::2], names[1::2]))
 def forms(p):
     return {os.path.normpath("/" + p.lstrip("/")), os.path.realpath(p)}
+def beneath(a, b):
+    return (a + "/").startswith(b.rstrip("/") + "/")
 def sync(folder):
     fd = os.open(folder, os.O_RDONLY)
     os.fsync(fd)
     os.close(fd)
+def copy(a, b):
+    subprocess.run(["cp", "-a", "--", a, b], check=True)
 try:
     with open(journal + "/current") as f:
         name = f.read().strip().removesuffix(".json")
@@ -1548,75 +1632,156 @@ try:
     safe = record.get("safe") or {}
 except (OSError, ValueError):
     sys.exit()
-restored = set().union(*(forms(p) for p in paths.split(":") if p))
+paths = [p for p in paths.split(":") if p]
+restored = set().union(*map(forms, paths))
+# An app can change what a link leads to, so only the link that Docker may have
+# for its own folder counts here.
+docker = os.path.dirname(root)
+whole = {os.path.normpath(p) for p in paths}
+whole |= {os.path.realpath(docker) + p[len(docker):] for p in whole if p.startswith(docker + "/")}
 def replaced(update):
     return update.get("phase") in ("checking", "checked", "restoring") and any(
-        a == b or (a + "/").startswith(b.rstrip("/") + "/") or b.startswith(a + "/")
-        for volume in update.get("volumes") or [] for a in forms(volume["path"]) for b in restored)
+        beneath(a, b) or beneath(b, a) for v in update.get("volumes") or [] for a in forms(v["path"]) for b in restored)
 for service, update in sorted(safe.items()):
-    if not replaced(update):
+    if mode != "find" and service not in names:
         continue
-    if keep:
-        # The daily timer deletes a folder with such a name after its time.
-        kept = "%s/%s-%s--%s.before-restore" % (keep, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), secrets.token_hex(4), service)
+    own = update.get("snapshot") or ""
+    own = f"{root}/{own}" if own and "/" not in own else ""
+    there = bool(own) and os.path.exists(own + "/meta.json")
+    before = lambda v: there and os.path.lexists(own + "/volumes/" + v["name"])
+    if mode == "find" and replaced(update):
+        print("update", service, sep="\t")
+        for v in update["volumes"]:
+            back = there and update["phase"] == "restoring" and not before(v)
+            if not back and not any(beneath(os.path.normpath(v["path"]), p) for p in whole):
+                print("volume", service, v["name"], "yes" if before(v) else "no", sep="\t")
+    elif mode == "keep" and replaced(update) and not os.path.lexists(f"{root}/{names[service]}"):
+        kept = f"{root}/{names[service]}"
         os.umask(0o077)
         try:
+            if os.path.lexists(kept + ".partial"):
+                shutil.rmtree(kept + ".partial")
             os.makedirs(kept + ".partial/present")
-            for volume in update["volumes"]:
-                if os.path.lexists(volume["path"]):
-                    subprocess.run(["cp", "-a", "--", volume["path"], kept + ".partial/present/" + volume["name"]], check=True)
-        except (OSError, subprocess.CalledProcessError):
-            # cp has said why.
+            os.mkdir(kept + ".partial/back")
+            for v in update["volumes"]:
+                if not os.path.lexists(v["path"]):
+                    continue
+                copy(v["path"], kept + ".partial/present/" + v["name"])
+                if there and not before(v):
+                    # The engine has put this one back already.
+                    copy(v["path"], kept + ".partial/back/" + v["name"])
+                    os.sync()
+                    os.rename(kept + ".partial/back/" + v["name"], own + "/volumes/" + v["name"])
+                    sync(own + "/volumes")
+            os.rmdir(kept + ".partial/back")
+            os.sync()
+            os.rename(kept + ".partial", kept)
+            sync(root)
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(e, file=sys.stderr)
             shutil.rmtree(kept + ".partial", ignore_errors=True)
             sys.exit(1)
-        os.sync()
-        os.rename(kept + ".partial", kept)
-        own = update.get("snapshot") or ""
-        if own and "/" not in own and os.path.isdir(f"{keep}/{own}"):
-            os.rename(f"{keep}/{own}", kept + "/update")
-        sync(keep)
-        update["phase"] = "restored"
-        new = f"{journal}/.{name}.restore"
-        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump(record, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.rename(new, f"{journal}/{name}.json")
-        sync(journal)
-        print(service, kept, sep="\t")
-    else:
-        print(service)
-' "$RESTORE_ENGINE_JOURNAL" "$FILES_PATHS" "${1:-}"
+    elif mode == "settle":
+        if replaced(update):
+            update["phase"] = "restored"
+            new = f"{journal}/.{name}.restore"
+            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                json.dump(record, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(new, f"{journal}/{name}.json")
+            sync(journal)
+        kept = f"{root}/{names[service]}"
+        if update.get("phase") == "restored" and there and os.path.isdir(kept) and not os.path.lexists(kept + "/update"):
+            os.rename(own, kept + "/update")
+            sync(root)
+' "$RESTORE_ENGINE_JOURNAL" "$FILES_PATHS" "$ENGINE_SNAPSHOTS" "$@"
 }
 
-# no_update_unfinished: refuse a restore that the next deploy would undo.
+# update_names: the arguments of engine_updates for UPDATES.
+update_names() { UPDATE_NAMES=(); local e; for e in ${UPDATES[@]+"${UPDATES[@]}"}; do UPDATE_NAMES+=("${e%%$'\t'*}" "${e#*$'\t'}"); done; }
+
+# no_update_unfinished: refuse a restore that the next deploy would undo, unless
+# it is to replace the update. It names the volumes that keep the update's data.
 no_update_unfinished() {
-  local found
-  found="$(unfinished_updates | paste -sd ' ' -)" || return 1
+  local found word svc volume copied names="" where
+  local -A yes=() no=()
+  UNCOVERED=""
+  found="$(engine_updates find)" || return 1
   [[ -n "$found" ]] || return 0
-  if "$REPLACE_UPDATE"; then
-    info "[$SERVICE_NAME] An update of '$found' did not finish. The restore first keeps a copy of its present data, and then replaces the data."
-    return 0
+  names="$(sed -n 's/^update\t//p' <<< "$found" | paste -sd ' ' -)"
+  if ! "$REPLACE_UPDATE" && [[ ${#UPDATES[@]} -eq 0 ]]; then
+    warn "[$SERVICE_NAME] An update of '$names' did not finish. The next deploy tries to put its data back as it was before the update, so nothing$(more) has been restored."
+    say_deploys_wait
+    ledger_unplaced || warn "  To finish the update, run: sudo vps-deploy"
+    warn "  If the update is still unfinished after that deploy, add --replace-unfinished-update to this restore. The present data is then kept for up to 7 days."
+    return 1
   fi
-  warn "[$SERVICE_NAME] An update of '$found' did not finish, and the next deploy will put its data back as it was before the update, so nothing$(more) has been restored. To finish the update first, run: sudo vps-deploy"
-  warn "  If the update is still unfinished after that deploy, add --replace-unfinished-update to this restore. The present data is then kept for up to 7 days."
-  say_deploys_wait
+  info "[$SERVICE_NAME] An update of '$names' did not finish. The restore first keeps a copy of its present data, and then replaces the data."
+  # A repeat has the names, and the answer, of the first run.
+  [[ ${#UPDATES[@]} -eq 0 ]] || return 0
+  while IFS=$'\t' read -r word svc volume copied; do
+    if [[ "$word" == update ]]; then
+      # The daily timer deletes a folder with such a name after its time.
+      UPDATES+=("$svc"$'\t'"$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')--$svc.before-restore")
+    elif [[ "$copied" == yes ]]; then yes[$svc]+=" $volume"
+    else no[$svc]+=" $volume"; fi
+  done <<< "$found"
+  for svc in $names; do
+    [[ -n "${yes[$svc]:-}${no[$svc]:-}" ]] || continue
+    where="a folder of $ENGINE_SNAPSHOTS whose name ends in --$svc.before-restore"
+    UNCOVERED+="[$SERVICE_NAME] The restore does not replace all the data of these volumes of '$svc':${yes[$svc]:-}${no[$svc]:-}. What it does not replace stays as the unfinished update has left it."$'\n'
+    [[ -z "${yes[$svc]:-}" ]] || UNCOVERED+="  Once the restore has finished, the data from before the update is kept for up to 7 days in update/volumes, in $where:${yes[$svc]}."$'\n'
+    [[ -z "${no[$svc]:-}" ]] || UNCOVERED+="  The server has no copy from before the update of:${no[$svc]}."$'\n'
+  done
+}
+
+# keep_unfinished_update: with every app stopped, copy the present data. Once
+# the restore has changed something, the copy of the first run is the one.
+keep_unfinished_update() {
+  local e
+  [[ ${#UPDATES[@]} -gt 0 && "$RECORD_STATE" == prepared ]] || return 0
+  update_names
+  if ! engine_updates keep "${UPDATE_NAMES[@]}"; then
+    warn "[$SERVICE_NAME] The present data could not be copied, so nothing has been restored."
+    return 1
+  fi
+  for e in "${UPDATES[@]}"; do info "[$SERVICE_NAME] The present data of '${e%%$'\t'*}' is kept in $ENGINE_SNAPSHOTS/${e#*$'\t'} for up to 7 days."; done
+}
+
+settle_updates() {
+  [[ ${#UPDATES[@]} -gt 0 ]] || return 0
+  update_names
+  engine_updates settle "${UPDATE_NAMES[@]}" && return 0
+  warn "[$SERVICE_NAME] The files are in place, but the deploy engine's record of the unfinished update could not be changed in $RESTORE_ENGINE_JOURNAL."
   return 1
 }
 
-# keep_unfinished_update: with every app stopped, keep the present data.
-keep_unfinished_update() {
-  local found svc kept
-  "$REPLACE_UPDATE" || return 0
-  if ! found="$(unfinished_updates "$(dirname "$VOLUMES_DIR")/backbar-snapshots")"; then
-    warn "[$SERVICE_NAME] The present data could not be copied, so nothing$(more) has been restored."
+# choose_folders: sets FILES_PATHS, what of FILES_HELD is restored, and names
+# the rest.
+choose_folders() {
+  local why other
+  if ! why="$(folders_to_restore "$FILES_SNAP" "$FILES_HELD")"; then
+    repository_unread
     return 1
   fi
-  while IFS=$'\t' read -r svc kept; do
-    [[ -n "$svc" ]] || continue
-    info "[$SERVICE_NAME] The present data of '$svc' is kept in $kept for up to 7 days."
-    warn "[$SERVICE_NAME] Once the restore has finished, start '$svc' again with: sudo vps-deploy"
-  done <<< "$found"
+  FILES_PATHS="$(restored_paths "$why")"
+  other="$(sed -n 's/^other\t//p' <<< "$why" | paste -sd ';' - | sed 's/;/; /g')"
+  [[ -z "$other" ]] || note_folders "[$SERVICE_NAME] The snapshot also holds folders that '$SERVICE_NAME' does not back up now. They are not restored: $other."
+  if [[ -z "$FILES_PATHS" ]]; then
+    note_folders "[$SERVICE_NAME] The snapshot holds none of the folders that '$SERVICE_NAME' backs up now, so nothing$(more) has been restored. To move the data by hand, see docs/09-recovery.md, \"A snapshot of other folders\"."
+    return 1
+  fi
+}
+
+# confirm_folders: take the folders that the snapshot does not hold out of what
+# "restore-files.py check" printed, FILES_LIVE, and have them confirmed.
+confirm_folders() {
+  local why
+  why="$(sed -n 's/^empty\t//p' <<< "$FILES_LIVE" | paste -sd ';' - | sed 's/;/; /g')"
+  [[ -z "$why" ]] || note_folders "[$SERVICE_NAME] The snapshot does not hold these folders, and they are empty on this server: $why."
+  confirm_missing "$(sed -n 's/^missing\t//p' <<< "$FILES_LIVE" | paste -sd ';' - | sed 's/;/; /g')" || return 1
+  FILES_LIVE="$(sed '/^\(empty\|missing\)\t/d' <<< "$FILES_LIVE" | paste -sd: -)"
 }
 
 # prepare_files [SHOW_PATHS [ID]]: everything that can be done or refused
@@ -1626,11 +1791,10 @@ prepare_files() {
   local -a excludes=()
   choose_snapshot "${2:-}" || return 1
   FILES_SQLITE="$(sqlite_staging)" || return 1
-  if "${1:-false}"; then info "  Snapshot paths: $FILES_PATHS"; fi
+  if "${1:-false}"; then info "  Snapshot paths: $FILES_HELD"; fi
+  choose_folders || return 1
   no_update_unfinished || return 1
-  # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
-  # changed since the backup must not let a gateway's database past.
-  FILES_GWS="$(gateways_for_paths "$BACKUP_PATHS:$FILES_PATHS")" || return 1
+  FILES_GWS="$(gateways_for_paths "$FILES_PATHS")" || return 1
   if [[ -n "$FILES_GWS" ]]; then
     # The ledger copies are checked before anything is stopped.
     check_gateway_records "$FILES_GWS" "$FILES_SNAP" || return 1
@@ -1650,13 +1814,13 @@ prepare_files() {
     return 1
   fi
   "$DRY_RUN" || clear_staging || return 1
-  FILES_LIVE="$({ restic ls --json --recursive "$FILES_SNAP" || echo '{"unread": true}'; } | files_helper check 2>&1)" || rc=$?
+  FILES_LIVE="$({ restic ls --json --recursive "$FILES_SNAP" || echo '{"unread": true}'; } | files_helper check "${RECORD_PATHS:-$BACKUP_PATHS}" 2>&1)" || rc=$?
   if [[ $rc -ne 0 ]]; then
     warn "[$SERVICE_NAME] These files cannot be restored, so nothing has been stopped or restored:"
     while IFS= read -r line; do warn "  $line"; done <<< "$FILES_LIVE"
     return 1
   fi
-  FILES_LIVE="${FILES_LIVE//$'\n'/:}"
+  confirm_folders || return 1
   "$DRY_RUN" && return 0
 
   if ! why="$(guard_excludes)"; then
@@ -1670,7 +1834,7 @@ prepare_files() {
     warn "[$SERVICE_NAME] The snapshot could not be read in full, so nothing has been stopped or restored."
     return 1
   fi
-  if ! why="$(python3 -I "$FILES_HELPER" copies "$RESTORE_STAGING_DIR" "$FILES_SQLITE" 2>&1)"; then
+  if ! why="$(python3 -I "$FILES_HELPER" copies "$RESTORE_STAGING_DIR" "$FILES_SQLITE" "$FILES_PATHS" 2>&1)"; then
     warn "[$SERVICE_NAME] $why Nothing has been stopped or restored."
     return 1
   fi
@@ -1738,6 +1902,7 @@ restore_live_files() {
   done <<< "$FILES_GWS"
   # The record must not reach the disk before the files that it speaks of.
   sync
+  settle_updates || return 1
   write_record placed || true
   start_all
 }
@@ -1745,11 +1910,18 @@ restore_live_files() {
 # start_all: start the apps and the gateways again. The restore has finished
 # then, whether or not each of them started.
 start_all() {
-  local svc failed=0
+  local svc others failed=0
   start_apps || failed=1
   while IFS=$'\t' read -r svc _; do
     [[ -z "$svc" ]] || gateway_start "$svc" < /dev/null || failed=1
   done <<< "$FILES_GWS"
+  if [[ ${#UPDATES[@]} -gt 0 ]]; then
+    others="$(report_unfinished "$SERVICE_NAME")"
+    [[ -z "$others" ]] || printf '%s\n' "$others"
+    for svc in "${UPDATES[@]%%$'\t'*}"; do
+      warn "[$SERVICE_NAME] To start '$svc' again${others:+ once no restore is unfinished}, run: sudo vps-deploy"
+    done
+  fi
   remove_record
   return "$failed"
 }
@@ -2341,7 +2513,7 @@ restore_service() {
   # Reset per-service state. Not declared local — _rollback_db must see these.
   ROLLBACK_DB="" ROLLBACK_ARMED=false RESTORE_TMP_DB=""
   SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
-  RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
+  RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS="" UNCOVERED=""
   BACKUP_DUMPS="" PG_PASSWORD_INSIDE=false
   FILES_SNAP="" FILES_BEGUN=false DATABASES=() RECORD_BEFORE="" LEDGERS_PLACED=""
   KEPT_BEFORE=() DUMPS_CHOSEN=false SOMETHING_PLACED=false
@@ -2540,7 +2712,9 @@ check_service_gateways() {
   [[ -z "$RECORD_SNAP" ]] || selector=("$RECORD_SNAP")
   selected="$(file_snapshot "${selector[@]}")" || exit 0
   [[ -n "$selected" ]] || exit 0
-  gws="$(gateways_for_paths "$BACKUP_PATHS:${selected#*:}")" || exit 1
+  selected="${selected%%:*}:$(restored_paths "$(folders_to_restore "${selected%%:*}" "${selected#*:}")")" || exit 0
+  [[ -n "${selected#*:}" ]] || exit 0
+  gws="$(gateways_for_paths "${selected#*:}")" || exit 1
   info() { :; }
   check_gateway_records "$gws" "${selected%%:*}" || exit 1
 }
@@ -2619,6 +2793,7 @@ main() {
   if ! "$DRY_RUN"; then
     take_run_locks
     report_unfinished
+    if [[ "${RESTORE_START_DATABASES:-}" == true ]]; then : > "$RESTORE_FOLDER_NOTES"; fi
   fi
 
   # Every gateway is checked before the first service is restored, so that a
@@ -2637,7 +2812,7 @@ main() {
     # Multiple services: run each in a subshell. The ERR trap is inherited (-E)
     # so rollback fires correctly inside each subshell. Failures are accumulated.
     local failed_services=()
-    local gap=false
+    local gap=false line
     for env_file in "${service_files[@]}"; do
       # Not "if ! ( ... )": inside a condition Bash ignores errexit, in the
       # subshell too, so a failed step would not stop the service.
@@ -2650,6 +2825,10 @@ main() {
       [[ $rc -eq 0 ]] || failed_services+=("$(basename "$env_file" .env)")
     done
 
+    if [[ "${RESTORE_START_DATABASES:-}" == true && -s "$RESTORE_FOLDER_NOTES" ]] && ! "$DRY_RUN"; then
+      warn "The folders of these snapshots and the folders that are backed up now differ:"
+      while IFS= LC_ALL=C read -r line; do warn "  $line"; done < "$RESTORE_FOLDER_NOTES"
+    fi
     if [[ ${#failed_services[@]} -gt 0 ]]; then
       warn "================================================================="
       warn "The following services failed to restore:"
