@@ -140,7 +140,10 @@ moved. `auto-deploy` acts on these two files only while `deploy_engine` is
 `deployd` and `deploy-engine-off` is absent. It also runs a deploy when the
 live release differs from the last deployed commit, once for each such
 pair of commits, so a fault that recurs sends one alert rather than one an
-hour; a deploy that records its commit clears that record. The engine's
+hour; a deploy that records its commit clears that record. `vps-deploy-poll`, which
+runs every five minutes, starts the boot oneshot as well when it finds either
+file and no deploy holds the deploy lock. It does so twice at most for one
+unfinished deploy, 15 minutes apart. The engine's
 record and marker have no such limit, by design: while either remains,
 every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert. If the deploy that would finish the interruption keeps failing

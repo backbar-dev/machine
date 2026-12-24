@@ -100,7 +100,8 @@ the settings they had before the deploy. `sudo tail
 pre-deploy check").
 
 When [deployd](deploy-engine.md) runs, a successful deploy logs
-`vps-deployd: deploy <id> committed`. For a deploy resumed at boot, read
+`vps-deployd: deploy <id> committed`. For a deploy resumed at boot, or by
+`vps-deploy-poll` after it was interrupted, read
 `sudo journalctl -u vps-deploy-resume.service`. Take the ID from the
 `vps-deployd: deploy <id> started` line for that attempt.
 
