@@ -888,7 +888,8 @@ class State:
     # What is true of one server only. A run for another domain or another
     # address starts without it, so no step is skipped on the new server.
     SERVER_KEYS = ("server_ip", "first_host_key", "root_access", "root_login", "bootstrapped", "provisioned",
-                   "deploy_started", "sites_pending", "answers_id", "login_account", "ipv6", "host_key_confirmed", "dns_checked", "dmarc_kept", "mail_records")
+                   "deploy_started", "sites_pending", "answers_id", "login_account", "ipv6", "host_key_confirmed", "dns_checked", "dmarc_kept", "mail_records",
+                   "server_alert")
 
     def other_name(self, alias, domain):
         """Whether what earlier runs recorded is about another domain. Two

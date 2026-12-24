@@ -1219,9 +1219,9 @@ class NewServerSetup(unittest.TestCase):
     def test_progress_comes_back_with_its_domain(self):
         s = empty_state(self.ns, self.dir / "state")
         s.bind("a-example", "192.0.2.10", "a.example")
-        s.set(bootstrapped=True, dns_checked=True, dmarc_kept=True, email_from="codes@a.example")
+        s.set(bootstrapped=True, dns_checked=True, dmarc_kept=True, email_from="codes@a.example", server_alert=True)
         s.bind("b-example", "192.0.2.10", "b.example")
-        self.assertFalse({"bootstrapped", "dns_checked", "dmarc_kept", "email_from"} & set(s.data))
+        self.assertFalse({"bootstrapped", "dns_checked", "dmarc_kept", "email_from", "server_alert"} & set(s.data))
         s.set(root_access=True)
         s.bind("a-example", "192.0.2.10", "a.example", save=False)  # a dry run changes nothing
         self.assertTrue(json.loads(Path(s.path).read_text())["root_access"])

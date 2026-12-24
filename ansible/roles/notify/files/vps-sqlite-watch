@@ -83,8 +83,12 @@ the databases of $volume took too long"
   [ "$level" = "$prev" ] && continue
   echo "$level" > "$state_file"
 
+  # The title can go to a phone through a public service, and an upload can name
+  # the file. So the title names the volume, by a name that Docker allows.
+  where="the volume $volume"
+  [[ "$volume" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || where="a volume"
   if [ "$level" = corrupt ]; then
-    vps-notify "SQLite database corrupt: $(basename "$f")" \
+    vps-notify "SQLite database corrupt in $where" \
       "${f}
 Volume: ${volume}
 ${detail}
@@ -92,7 +96,7 @@ ${detail}
 The app keeps running, but requests that read the damaged pages will fail. If the app treats this file as a regenerable cache, stop the app, move the file and its -wal/-shm aside, and start it again. Otherwise stop the app and restore the file from its restic snapshot (docs/09-recovery.md)." \
       high rotating_light
   else
-    vps-notify "SQLite database healthy again: $(basename "$f")" \
+    vps-notify "SQLite database healthy again in $where" \
       "${f}
 Passed quick_check." \
       low white_check_mark

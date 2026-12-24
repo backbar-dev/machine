@@ -42,7 +42,7 @@ save_whole() {
   mkdir -p "$1" 2>/dev/null && [ -w "$1" ] || return 1
   f="$(mktemp "$1/.$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXXXX" 2>/dev/null)" || return 1
   name=${f##*/}
-  chmod 600 "$f" && cat > "$f" && ln "$f" "$1/${name#.}"
+  chmod 600 "$f" && cat > "$f" 2>/dev/null && ln "$f" "$1/${name#.}"
   local rc=$?
   rm -f "$f"
   return $rc
@@ -60,7 +60,12 @@ if [ "${NTFY_PHONE_TITLES:-}" = 1 ] && [ -n "${NTFY_FALLBACK_URL:-}" ]; then
   if printf 'title=%s\npriority=%s\ntags=%s\n' "$plain" "$priority" "$tags" | save_whole "$SPOOL/phone"; then
     systemctl start --no-block vps-notify-retry.service >/dev/null 2>&1 || true  # else its timer does
   else
-    logger -t vps-notify "the title of this alert could not be saved for the phone" 2>/dev/null || true
+    # The disk may be full. The title goes out once, from a unit of its own,
+    # because the caller's unit ends a program that it leaves behind.
+    logger -t vps-notify "the title of this alert could not be saved for the phone, so it is sent once" 2>/dev/null || true
+    now=("${VPS_NOTIFY_RETRY:-/usr/local/bin/vps-notify-retry}" --title "$plain" "$priority" "$tags")
+    systemd-run --quiet --collect --no-block "${now[@]}" >/dev/null 2>&1 </dev/null \
+      || "${now[@]}" >/dev/null 2>&1 </dev/null &
   fi
 fi
 

@@ -701,7 +701,7 @@ jobs:
       - name: Notify config quoting tests
         run: |
           bash ansible/roles/notify/files/test_notify_env.sh
-          bash ansible/roles/notify/files/test_vps_notify_phone.sh
+          sudo bash ansible/roles/notify/files/test_vps_notify_phone.sh
           bash ansible/roles/notify/files/test_gateway_alerts_env.sh
           python3 ansible/roles/notify/files/test_vps_gateway_alerts.py
 
