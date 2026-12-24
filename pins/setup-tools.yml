@@ -1,0 +1,7 @@
+# The Compose program that scripts/new-server setup-laptop installs on a Linux
+# computer, one line for each architecture: the release tag, then the SHA-256
+# that the release's checksums.txt gives. Renovate changes these lines, and a
+# person merges the change, because the publisher does not sign that file.
+docker-compose:
+  amd64: {version: v5.8.1, sha256: cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359}  # docker/compose
+  arm64: {version: v5.8.1, sha256: e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce}  # docker/compose

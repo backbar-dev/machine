@@ -37,9 +37,9 @@ expect "an OpenSSL that negotiates the hybrid passes" 0 "PASS tls-pq: example.or
 out="$(run "$T/classic/openssl" openssl)"; rc=$?
 expect "a server without the hybrid fails with the alert" 1 "FAIL tls-pq: example.org (example.org:443) did not negotiate X25519MLKEM768.*handshake failure" "$rc" "$out"
 out="$(run "$T/old/openssl" openssl)"; rc=$?
-expect "OpenSSL 3.0 is passed over, and nothing is checked" 2 "NOT CHECKED tls-pq: no client here" "$rc" "$out"
+expect "OpenSSL 3.0 is passed over, and nothing is checked" 2 "NOT TESTED tls-pq: whether example.org negotiates .*Install one of them" "$rc" "$out"
 out="$(run "$T/libre/openssl" openssl)"; rc=$?
-expect "LibreSSL is passed over, and nothing is checked" 2 "NOT CHECKED tls-pq" "$rc" "$out"
+expect "LibreSSL is passed over, and nothing is checked" 2 "NOT TESTED tls-pq" "$rc" "$out"
 out="$(CHECK_TLS_PQ_CLIENT=openssl PATH="$T/empty:/usr/bin:/bin" bash "$SCRIPT" 2>&1)"; rc=$?
 expect "no host is a usage error" 2 "usage:" "$rc" "$out"
 

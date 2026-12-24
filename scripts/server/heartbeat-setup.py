@@ -630,18 +630,19 @@ def setup(args):
     return evidence
 
 
-def show_qr(_args):
+def show_qr(args):
     root = server_root()
     url = read_url(root)
     if not url:
         raise Refusal(f"there is no {URL_KEY} in secrets/recovery.sops yet; run setup first")
-    print("Subscribe to this topic in the ntfy app (tap +, then scan or paste the address):")
-    if shutil.which("qrencode"):
+    code = shutil.which("qrencode")
+    if not args.address_only:  # new-server has said it in its own words
+        print("In the ntfy app, choose the plus sign and " + ("scan the QR code below, or type the topic URL under the code."
+                                                              if code else "type this topic URL:"))
+    if code:
         subprocess.run(["qrencode", "-t", "ansiutf8"], input=url, text=True, check=False)
-    else:
-        print("qrencode is not installed, so the address is shown as text only.")
     print(url)
-    print("Anyone with this address can read the topic, so keep it in the vault and nowhere else.")
+    print("Anyone with this URL can read the topic, so keep it private.")
     return None
 
 
@@ -663,7 +664,7 @@ def main(argv=None):
             p.add_argument("--retest", action="store_true",
                            help="send a test alarm even though the path was proven before and the alarm is OK")
             p.add_argument("--wait", type=float, default=float(os.environ.get("HEARTBEAT_WAIT_SECS", "300")))
-    sub.add_parser("qr")
+    sub.add_parser("qr").add_argument("--address-only", action="store_true", help="the QR code and the URL, without the instruction")
     args = ap.parse_args(argv)
     JSON_OUT = bool(getattr(args, "json", False))
     try:

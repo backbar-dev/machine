@@ -4,7 +4,8 @@ Start in the server repo with [the provisioning guide](03-provisioning-a-server.
 With Python 3 on the laptop, run `scripts/new-server setup-laptop`.
 On a Mac, `setup-laptop` installs missing tools with Homebrew and installs
 PyYAML with Homebrew or pip if needed. On Linux, `setup-laptop` lists
-missing tools and prints installation instructions.
+missing tools, prints installation instructions and installs the program
+`docker-compose` in `~/.local/bin`.
 
 ## What a person sets up outside the laptop
 
@@ -30,6 +31,14 @@ person, an account or a payment:
 `scripts/new-server run` needs Ansible and the GitHub CLI (`gh`).
 `provision.sh` installs missing Ansible collections from the archives in
 `scaffold/`, so it does not need Ansible Galaxy.
+
+Compose reads the gateway's compose file when the routes are rendered. Either
+`docker compose` or the program `docker-compose` works, from version 5.0.0, and
+Docker itself is not needed. Ubuntu's own package holds an older version. `htpasswd` or Python's bcrypt module hashes ntfy's admin password.
+`qrencode` shows the ntfy topic as a QR code, and is the only optional tool.
+`LAPTOP_TOOLS` in `scripts/server/new-server` is the whole list, and
+`scripts/tests/test_setup_tools.py` fails when a setup script calls a program
+that the list leaves out.
 
 The server's secrets are encrypted with [SOPS and age](13-secrets.md).
 New owner and recovery keys need age 1.3.0 or later and SOPS 3.12.0 or

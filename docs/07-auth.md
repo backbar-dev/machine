@@ -601,8 +601,8 @@ tier TOTP is required by default (`TOTP_ENABLED=true` in the template
 at login** — otherwise an attacker who only controls the inbox could bootstrap
 the second factor. An un-enrolled admin is refused at login and told to ask an
 administrator. Bootstrap the first admin from the box (prints the `otpauth://`
-URL and setup key once — treat as a secret). On a restricted-mode server the
-deploy account cannot run `docker compose`, so connect as the admin account:
+URL and setup key once — treat as a secret). Connect as the admin account, because
+the deploy account of a restricted-mode server cannot run Docker:
 
 ```bash
 sudo docker exec deploy-auth-1 /app -totp-enroll admin@example.org

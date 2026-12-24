@@ -455,8 +455,9 @@ marker). Whether the region survives a reboot on this hypervisor is proven at
 the second boot: the module says `found existing empty buffer` when it finds
 the header it wrote last time, and `no valid data in buffer` when the region
 came up blank. The check sends one message either way ("Crash record survives
-a reboot", or "did NOT survive"), and the second is the signal to stop relying
-on the record and reconsider a network console.
+a reboot", or "No crash record was kept over the last restart"). After a
+power-off the second is normal. After an ordinary reboot it is the signal to
+stop relying on the record and reconsider a network console.
 
 **Testing a real panic.** Not on the production box. `kernel.sysrq` is 0
 here, and even a controlled panic takes the services down for the reboot and
