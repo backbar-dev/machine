@@ -64,6 +64,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The tests in ci.yml run on Ubuntu 24.04, as the servers do. A few of the
+      # backup's tests also run on the next Ubuntu here.
+      - name: Backup tests on the next Ubuntu
+        run: |
+          python3 scripts/host-tools.py install "$RUNNER_TEMP/restic-bin" restic
+          export PATH="$RUNNER_TEMP/restic-bin:$PATH"
+          python3 ansible/roles/backup/files/test_with_limit.py
+          bash backup/tests/integration/run_tests.sh test_sqlite_crafted_names test_every_exclusion_reaches_restic
+
       # The scan must cover the image the servers run, which is the digest
       # pinned in caddy.base.yml, whatever tag sits in front of it. A grep
       # that found nothing used to fall back to a floating tag, so the report
