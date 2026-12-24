@@ -125,15 +125,16 @@ scaffold_drift_schedule: "Mon *-*-* 07:05:00"
 # (~2 min push-to-live for the compose/Caddy layer instead of <=1h). The ping
 # carries NO authority: auto-deploy still fetches, verifies the signed HEAD,
 # and skips when unchanged — a forged ping is a rate-limited no-op fetch.
-# Opt-in per host; needs the bundled apps/ntfy (or any reachable ntfy) with a
-# read token for the topic. See apps/ntfy in the server-repo template for the
-# user/token bootstrap, and add the matching publish workflow + secret there.
+# Opt-in per host; needs the bundled apps/ntfy (or any reachable ntfy). For the
+# bundled one, `bash scripts/setup.sh deploy-trigger` declares the user, topic
+# and token to ntfy, writes the two values below to secrets/host/vars.env.sops
+# and says how to give them to the server repo's Deploy Ping workflow.
 deploy_push_trigger: false
 # Full topic URL, e.g. "http://127.0.0.1:8080/<unguessable-topic>" when the
 # box's own ntfy serves the topic (subscription never leaves the host).
 deploy_push_trigger_url: ""
-# ntfy token with READ access to that topic (publish uses a separate token,
-# held only as a GitHub Actions secret).
+# ntfy token for that topic. The Deploy Ping workflow publishes with the same
+# token, so it needs both read and write access to the topic, and to no other.
 deploy_push_trigger_token: ""
 
 # --- Secrets (docs/13-secrets.md) ---

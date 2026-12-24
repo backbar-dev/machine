@@ -23,6 +23,15 @@
 # new commit on the branch is judged afresh. The daily auto-deploy timer
 # remains as it was, so nothing here is the only way a deploy starts.
 #
+# Before it asks the repository anything it looks for a deploy that the engine
+# did not finish: journal/current, or the bring-up marker journal/converge
+# (docs/deploy-engine.md, "The journal and reconcile"). When no deploy holds
+# the deploy lock, it starts vps-deploy-resume.service, the unit that finishes
+# one at boot, because an app may be closed until that has run. The unit needs
+# no answer from the repository to put an app back. It is started twice at
+# most in a day, RETRY_AFTER apart, and the daily auto-deploy tries again after
+# that. A start that only waited for a busy lock does not count.
+#
 # It never fails its own unit: a network fault, a busy lock or a slow fetch
 # ends the run quietly and the next poll tries again. Only the signature gate's
 # own refusal (exit status 1 from check-commit; status 2 means the commit is
@@ -50,6 +59,11 @@ RETRY_AFTER="${VPS_DEPLOY_POLL_RETRY_AFTER:-900}"
 RUN_STATE="${VPS_DEPLOY_POLL_RUN_STATE:-/run/vps-deploy-poll.state}"
 FAILS="${VPS_DEPLOY_POLL_FAILS:-/run/vps-deploy-poll.fails}"
 FAIL_ALERT_AFTER="${VPS_DEPLOY_POLL_FAIL_ALERT_AFTER:-6}"
+JOURNAL="${VPS_DEPLOY_POLL_JOURNAL:-/var/lib/vps-deploy/journal}"
+DEPLOY_LOCK="${VPS_DEPLOY_POLL_DEPLOY_LOCK:-/run/vps-deploy.lock}"
+ENGINE_OFF="${VPS_DEPLOY_POLL_ENGINE_OFF:-/etc/vps-scaffold/deploy-engine-off}"
+RESUME_STATE="${VPS_DEPLOY_POLL_RESUME_STATE:-/var/lib/vps-deploy/poll-resume}"
+RESUME_RUN_STATE="${VPS_DEPLOY_POLL_RESUME_RUN_STATE:-/run/vps-deploy-poll.resume}"
 export VPS_RELEASE_LOCK_WAIT="${VPS_RELEASE_LOCK_WAIT:-10}"
 SHA_RE='^[0-9a-f]{40}$'
 
@@ -71,6 +85,70 @@ flock -n 7 || exit 0
 if [[ "$(systemctl show -p ActiveState --value auto-deploy.service 2>/dev/null)" == activating ]]; then
   log "a deploy is running; the next poll will look again"
   exit 0
+fi
+
+# recall DISK RUN reads a record (key, outcome, attempts, time) from its two places.
+recall() {
+  local f f_sha f_state f_n f_at
+  p_sha=""; p_state=""; p_n=0; p_at=0
+  for f in "$1" "$2"; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    IFS=$'\t' read -r f_sha f_state f_n f_at <"$f" || continue
+    [[ "$f_at" =~ ^[0-9]+$ ]] || continue
+    # Of the two copies, the one written last is the record.
+    if (( f_at >= p_at )); then p_sha=$f_sha; p_state=$f_state; p_n=$f_n; p_at=$f_at; fi
+  done
+  [[ "$p_n" =~ ^[0-9]+$ ]] || p_n=0
+}
+# Succeeds when the record is held in at least one of the two places.
+write_record() {  # write_record DISK RUN KEY STATE ATTEMPTS
+  local kept=1 f
+  for f in "$1" "$2"; do
+    if { (umask 077; printf '%s\t%s\t%s\t%s\n' "$3" "$4" "$5" "$now" >"$f.tmp") && mv -f "$f.tmp" "$f"; } 2>/dev/null; then
+      kept=0
+    else
+      rm -f "$f.tmp" 2>/dev/null
+    fi
+  done
+  return "$kept"
+}
+record() { write_record "$STATE" "$RUN_STATE" "$@"; }  # record SHA STATE ATTEMPTS
+forget() { rm -f "$STATE" "$RUN_STATE" 2>/dev/null; }
+
+# A deploy that the engine did not finish. The same three conditions as in
+# auto-deploy: the shell path cannot finish one.
+unfinished=""
+if grep -qx 'DEPLOY_ENGINE=deployd' "$CONF" 2>/dev/null && [[ ! -e "$ENGINE_OFF" ]]; then
+  for f in "$JOURNAL/current" "$JOURNAL/converge"; do
+    [[ -e "$f" ]] || continue
+    unfinished="$(head -n 1 "$f" 2>/dev/null | tr -cd 'A-Za-z0-9-')"; unfinished="${unfinished:-unnamed}"
+    break
+  done
+fi
+if [[ -z "$unfinished" ]]; then
+  rm -f "$RESUME_STATE" "$RESUME_RUN_STATE" 2>/dev/null
+elif [[ -e "$DEPLOY_LOCK" ]] && ! (flock -n 8) 8<"$DEPLOY_LOCK"; then
+  log "a deploy holds the deploy lock; the next poll will look again"
+  exit 0
+else
+  recall "$RESUME_STATE" "$RESUME_RUN_STATE"
+  now="$(date +%s)"
+  # Another unfinished deploy is counted afresh, unless it follows within a
+  # day: a run that is killed each time leaves a new name behind each time.
+  [[ "$p_sha" == "$unfinished" ]] || (( now - p_at < 86400 )) || p_n=0
+  if (( p_n < 2 && (p_n == 0 || now - p_at >= RETRY_AFTER) )); then
+    if write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" started "$((p_n + 1))"; then
+      log "deploy $unfinished was not finished; starting vps-deploy-resume.service"
+      systemctl start vps-deploy-resume.service || log "vps-deploy-resume.service did not succeed; its own alert says so"
+      if [[ "$(systemctl show -p ExecMainStatus --value vps-deploy-resume.service 2>/dev/null)" == 75 ]]; then
+        log "vps-deploy-resume.service waited for a busy lock and changed nothing"
+        now="$(date +%s)"
+        write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" waited "$p_n" || log "the wait could not be recorded"
+      fi
+      exit 0
+    fi
+    log "the record of deploy $unfinished could not be written anywhere; not starting vps-deploy-resume.service"
+  fi
 fi
 
 ERRF="$(mktemp)"; trap 'rm -f "$ERRF"' EXIT
@@ -104,30 +182,8 @@ live="$("$RELEASE" current 2>/dev/null || true)"
 [[ "$remote" == "$("$RELEASE" held 2>/dev/null || true)" ]] && exit 0
 
 # What this poll has already done about this commit: sha, outcome, attempts, time.
-p_sha=""; p_state=""; p_n=0; p_at=0
-for f in "$STATE" "$RUN_STATE"; do
-  [[ -f "$f" && ! -L "$f" ]] || continue
-  IFS=$'\t' read -r f_sha f_state f_n f_at <"$f" || continue
-  [[ "$f_at" =~ ^[0-9]+$ ]] || continue
-  # Of the two copies, the one written last is the record.
-  if (( f_at >= p_at )); then p_sha=$f_sha; p_state=$f_state; p_n=$f_n; p_at=$f_at; fi
-done
-[[ "$p_n" =~ ^[0-9]+$ ]] || p_n=0
-[[ "$p_at" =~ ^[0-9]+$ ]] || p_at=0
+recall "$STATE" "$RUN_STATE"
 now="$(date +%s)"
-# Succeeds when the record is held in at least one of the two places.
-record() {  # record SHA STATE ATTEMPTS
-  local kept=1 f
-  for f in "$STATE" "$RUN_STATE"; do
-    if { (umask 077; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$now" >"$f.tmp") && mv -f "$f.tmp" "$f"; } 2>/dev/null; then
-      kept=0
-    else
-      rm -f "$f.tmp" 2>/dev/null
-    fi
-  done
-  return "$kept"
-}
-forget() { rm -f "$STATE" "$RUN_STATE" 2>/dev/null; }
 if [[ "$p_sha" == "$remote" ]]; then
   case "$p_state" in
     refused | failed) exit 0 ;;

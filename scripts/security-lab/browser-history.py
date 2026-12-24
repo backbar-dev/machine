@@ -118,11 +118,12 @@ def main():
     sign_out = "--no-sign-out" not in sys.argv
     profile = tempfile.mkdtemp(prefix="hb014-")
     dbg = free_port()
+    said = os.path.join(profile, "stderr")
     chrome = subprocess.Popen([
         CHROME, "--headless=new", f"--remote-debugging-port={dbg}", f"--user-data-dir={profile}",
         "--no-first-run", "--no-default-browser-check", f"--host-resolver-rules=MAP *.{DOMAIN} 127.0.0.1",
         f"--ignore-certificate-errors-spki-list={spki}", "about:blank"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=subprocess.DEVNULL, stderr=open(said, "wb"))
     failed = 0
 
     def check(ok, what):
@@ -138,15 +139,21 @@ def main():
             raise HarnessError(what)
 
     try:
-        for _ in range(50):
+        # A cold runner can need far longer than a warm one.
+        until = time.monotonic() + 60
+        while True:
             try:
-                pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{dbg}/json/list"))
+                pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{dbg}/json/list", timeout=5))
                 page = [p for p in pages if p.get("type") == "page"][0]
                 break
             except Exception:
+                ended = chrome.poll()
+                if ended is not None or time.monotonic() > until:
+                    with open(said, errors="replace") as f:
+                        last = "".join(f.readlines()[-20:]).strip()
+                    how = "it was still running after 60 seconds" if ended is None else f"it exited with {ended}"
+                    raise HarnessError(f"Chrome did not start: {how}. The end of its stderr:\n{last or '(nothing)'}")
                 time.sleep(0.2)
-        else:
-            raise RuntimeError("Chrome did not start")
         tab = Tab(page["webSocketDebuggerUrl"])
         for d in ("Page", "Network", "Runtime"):
             tab.call(d + ".enable")
