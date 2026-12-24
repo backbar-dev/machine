@@ -5,7 +5,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ "$(id -u)" -eq 0 ]] || { echo "run as root" >&2; exit 1; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/sbin"
+mkdir "$tmp/sbin" "$tmp/run" "$tmp/journals"
 for p in vps-deployd vps-restore-gate vps-intervention; do
   printf '#!/bin/bash\necho "%s $*" >> "%s/calls"\n[[ ! -e "%s/fail-%s-${1:-}" ]] || exit "$(cat "%s/fail-%s-${1:-}")"\n' \
     "$p" "$tmp" "$tmp" "$p" "$tmp" "$p" > "$tmp/sbin/$p"
@@ -21,7 +21,9 @@ echo "systemd-run" >> "$tmp/calls"; echo "\$*" > "$tmp/unit"
 [[ ! -e "$tmp/no-unit" ]] || exit 1
 while [[ "\$1" != -- ]]; do shift; done; shift
 "\$@" > "$tmp/journal" 2>&1
-[[ ! -e "$tmp/killed" ]] || rm -f "$tmp/result"
+[[ ! -e "$tmp/says" ]] || cat "$tmp/says" >> "$tmp/journal"
+[[ ! -e "$tmp/killed" ]] || rm -f "$tmp"/run/*/result
+[[ ! -e "$tmp/changed" ]] || { sleep 0.1; cp "$tmp/changed" "$tmp/journals/20261224T000000Z-0123abcd.json"; }
 exit 0
 EOF
 printf '#!/bin/bash\n[[ "$*" != *--unit=* ]] || { cat "%s/journal" 2>/dev/null; rm -f "%s/journal"; }\n' "$tmp" "$tmp" > "$tmp/sbin/journalctl"
@@ -34,7 +36,7 @@ run() {  # run TYPED ARGS...
   local typed="$1"; shift
   : > "$tmp/calls"
   rc=0
-  out="$(printf '%s' "$typed" | VPS_APP_RESTORE_SBIN="$tmp/sbin" VPS_APP_RESTORE_OFF="$tmp/off" VPS_APP_RESTORE_RESULT="$tmp/result" bash "$tmp/vps-app-restore" "$@" 2>&1)" || rc=$?
+  out="$(printf '%s' "$typed" | VPS_APP_RESTORE_SBIN="$tmp/sbin" VPS_APP_RESTORE_OFF="$tmp/off" VPS_APP_RESTORE_RUN="$tmp/run" VPS_APP_RESTORE_JOURNAL="$tmp/journals" bash "$tmp/vps-app-restore" "$@" 2>&1)" || rc=$?
   calls="$(paste -sd '|' "$tmp/calls")"
 }
 
@@ -45,7 +47,8 @@ asked="vps-restore-gate |vps-deployd restore-check notes abc"
 run $'notes\n' notes abc
 check "the name was typed: exit" "$rc" 0
 check "the name was typed" "$calls" "$asked|vps-intervention record restore-by-hand vps-app-restore notes abc|systemd-run|vps-deployd restore-stage notes abc|vps-heavy-lock run --owner a restore --wait 2700 -- $tmp/sbin/vps-deployd restore notes abc|vps-deployd restore notes abc"
-check "the unit" "$(cat "$tmp/unit")" "--quiet --collect --unit=vps-app-restore.service --service-type=exec --description=Restore the data of notes --property=KillMode=control-group --property=OnFailure=vps-deploy-resume.service --property=SuccessExitStatus=1 5 8 75 -- $tmp/sbin/vps-app-restore --in-unit notes abc"
+check "the unit" "$(sed "s|$tmp/run/vps-app-restore\.[^ ]*|OWN|" "$tmp/unit")" "--quiet --collect --unit=vps-app-restore.service --service-type=exec --description=Restore the data of notes --property=KillMode=control-group --property=OnFailure=vps-deploy-resume.service --property=SuccessExitStatus=1 5 8 75 -- $tmp/sbin/vps-app-restore --in-unit notes abc OWN"
+check "nothing is left of the run" "$(ls "$tmp/run")" ""
 for typed in "" $'\n' $'y\n' $'Notes\n'; do
   run "$typed" notes abc
   check "another answer: exit" "$rc" 1
@@ -61,9 +64,36 @@ check "the engine's exit code is passed on" "$rc" 5
 echo 1 > "$tmp/fail-vps-deployd-restore-stage"; run $'notes\n' notes abc; rm "$tmp/fail-vps-deployd-restore-stage"
 check "a backup that cannot be read: exit" "$rc" 1
 check "a backup that cannot be read asks for no lock" "$(grep -c heavy-lock <<< "$calls")" 0
-touch "$tmp/killed"; run $'notes\n' notes abc; rm "$tmp/killed"
+touch "$tmp/killed"; run $'notes\n' notes abc
 check "a restore that was killed: exit" "$rc" 1
-check "a restore that was killed is said" "$(grep -c 'stopped without finishing' <<< "$out")" 1
+check "killed before a change" "$(grep -c 'stopped before it had changed anything' <<< "$out")" 1
+printf '{\n  "action": "deploy",\n  "safe": {\n' > "$tmp/changed"; run $'notes\n' notes abc
+check "a deploy's record is not the restore's" "$(grep -c 'stopped before it had changed anything' <<< "$out")" 1
+printf '{\n  "action": "restore",\n  "safe": {\n' > "$tmp/changed"; run $'notes\n' notes abc; rm "$tmp/changed"
+check "killed after a change: exit" "$rc" 1
+check "killed after a change" "$(grep -c 'stopped without finishing. The server puts notes in order' <<< "$out")" 1
+run $'notes\n' notes abc; rm "$tmp/killed"
+check "an earlier restore's record is not this one's" "$(grep -c 'stopped before it had changed anything' <<< "$out")" 1
+
+# The signals that systemd would take for a clean end.
+for sig in TERM INT HUP; do
+  rm -f "$tmp/begun"
+  printf '#!/bin/bash\n[[ "$1" != restore ]] || { touch "%s/begun"; sleep 1; }\n' "$tmp" > "$tmp/sbin/slow"
+  cp "$tmp/sbin/vps-deployd" "$tmp/deployd.saved"; cp "$tmp/sbin/slow" "$tmp/sbin/vps-deployd"
+  # A program in the background of a script ignores SIGINT, and Bash cannot trap it.
+  VPS_APP_RESTORE_SBIN="$tmp/sbin" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$tmp/vps-app-restore" --in-unit notes abc "$tmp/run" > /dev/null 2>&1 &
+  pid=$!
+  until [[ -e "$tmp/begun" ]]; do sleep 0.1; done
+  kill -s "$sig" "$pid"; rc=0; wait "$pid" 2> /dev/null || rc=$?
+  check "the unit's process gets $sig: exit" "$rc" 143
+  check "the unit's process gets $sig: no result" "$(ls "$tmp/run")" ""
+  cp "$tmp/deployd.saved" "$tmp/sbin/vps-deployd"
+done
+
+# An app chooses the names of its files, and a terminal acts on some characters.
+printf 'a\tb\033]0;T\007\033[31mc\xc2\x9b1md\xc2\xc2\x9b\x9b2me \xc3\xa9\rf\n' > "$tmp/says"
+run $'notes\n' notes abc; rm "$tmp/says"
+check "control characters are left out" "${out##*app: }" $'a\tb]0;T[31mc1md2me \xc3\xa9f'
 touch "$tmp/no-unit"; run $'notes\n' notes abc; rm "$tmp/no-unit"
 check "no unit: exit" "$rc" 1; check "no unit is said" "$(grep -c 'could not be started. Nothing has changed' <<< "$out")" 1
 echo active > "$tmp/active"; run $'notes\n' notes abc; rm "$tmp/active"

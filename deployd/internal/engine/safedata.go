@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"regexp"
 	"slices"
@@ -1875,6 +1876,11 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 	case "", journal.Rehearsing, journal.Rehearsed, journal.Returned, journal.Opening, journal.Opened:
 		return nil
 	}
+	if x.Phase == journal.Restored {
+		// restore.sh says that the data is back, and then moves the snapshot away.
+		_, lerr := e.Snapshots.Load(x.Snapshot)
+		x.Replaced = x.Replaced || errors.Is(lerr, fs.ErrNotExist)
+	}
 	// A phase that cannot be saved, on a full disk say, does not stop the way
 	// back. The record on disk is then still one from before the opening, and
 	// going back from there again changes nothing that is already back.
@@ -1932,7 +1938,16 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 				return fmt.Errorf("%s is running, and Caddy could not open it to people again: %w", e.formerly(x, "its previous version", "it"), err)
 			}
 		}
-		e.logf("%s: %s is serving again, with its data as it was.", x.Service, e.formerly(x, "the previous version", "it"))
+		if x.Replaced {
+			e.logf("%s: %s is serving again. %s", x.Service, e.formerly(x, "the previous version", "it"), replacedData)
+		} else {
+			e.logf("%s: %s is serving again, with its data as it was.", x.Service, e.formerly(x, "the previous version", "it"))
+		}
+	} else if x.Replaced {
+		if !x.Serving {
+			e.shut = append(e.shut, x.Service)
+		}
+		e.logf("%s: it was not running, and it has not been started.%s %s", x.Service, e.staysClosed(x.Service), replacedData)
 	} else if x.Serving {
 		e.logf("%s: it was not running, and its data has not changed.", x.Service)
 	} else if x.Point != "" {
@@ -1953,10 +1968,17 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 	return nil
 }
 
+// replacedData is what a person reads of an app whose record is Replaced.
+const replacedData = "Its data is what restore.sh has put in place."
+
 // leaveDown notes a service whose data is in place and whose previous version
 // is not up. The files of its update stay until their time is up.
 func (e *Engine) leaveDown(x *journal.Safe, why string) {
-	s := fmt.Sprintf("%s %s. Its data is in place, as it was before the %s.", e.formerly(x, "The previous version of "+x.Service, x.Service), strings.TrimSuffix(calm(why), "."), e.change())
+	data := "Its data is in place, as it was before the " + e.change() + "."
+	if x.Replaced {
+		data = replacedData
+	}
+	s := fmt.Sprintf("%s %s. %s", e.formerly(x, "The previous version of "+x.Service, x.Service), strings.TrimSuffix(calm(why), "."), data)
 	id := snapshot.ID(e.rec.ID, x.Service)
 	if n, err := e.Snapshots.Unrestored(id); err == nil && n > 0 {
 		s += fmt.Sprintf(" A copy of that data is kept in the snapshot %s.", id)
@@ -2263,7 +2285,7 @@ func (e *Engine) openFailed(x *journal.Safe, cause error) error {
 		kept = led.Snapshot
 	}
 	if x.Point != "" {
-		lead := fmt.Sprintf("%s has the older data and then did not come up: %s.%s The present data has not been put back, because %s may have saved something since it started.", x.Service, err, e.staysClosed(x.Service), x.Service)
+		lead := fmt.Sprintf("%s has the data from the copy %s, and then did not come up: %s.%s The data from before the restore has not been put back, because %s may have saved something since it started.", x.Service, copyOf(x), err, e.staysClosed(x.Service), x.Service)
 		return &upFailed{msg: lead, lead: lead, closed: x.Service}
 	}
 	tried := "passed its checks and then did not come up"
@@ -2546,7 +2568,11 @@ func (e *Engine) reconcileSafe(rec *journal.Record, found *[]string) error {
 			default:
 				if err := e.returnOne(x); err != nil {
 					errs = append(errs, fmt.Errorf("%s could not be put back as it was before the %s: %w", svc, e.change(), err))
-				} else if slices.Contains(e.notUp, svc) {
+				} else if down := slices.Contains(e.notUp, svc); x.Replaced && down {
+					*found = append(*found, fmt.Sprintf("%s has the data that restore.sh has put in place, and %s did not come up", svc, e.formerly(x, "its previous version", "it")))
+				} else if x.Replaced {
+					*found = append(*found, fmt.Sprintf("%s has the data that restore.sh has put in place", svc))
+				} else if down {
 					*found = append(*found, fmt.Sprintf("the data of %s is as it was before its %s, and %s did not come up", svc, e.change(), e.formerly(x, "its previous version", "it")))
 				} else {
 					*found = append(*found, fmt.Sprintf("%s was put back as it was before its %s", svc, e.change()))

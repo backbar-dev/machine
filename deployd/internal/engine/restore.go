@@ -27,6 +27,14 @@ func (e *Engine) change() string {
 	return "update"
 }
 
+// runName is what a person calls the run.
+func (e *Engine) runName() string {
+	if e.change() == "restore" {
+		return "restore"
+	}
+	return "deploy"
+}
+
 // point is one copy that a restore can put in place.
 type point struct {
 	id                   string
@@ -38,6 +46,9 @@ type point struct {
 	present              bool   // the version that is live now had saved it
 	refused              string // why it cannot be restored
 }
+
+// copyOf names the copy that a restore of x puts in place.
+func copyOf(x *journal.Safe) string { return (&point{id: x.Point}).short() }
 
 func (p *point) kind() string {
 	if p.backup != "" {
@@ -474,7 +485,7 @@ func (e *Engine) RestoreCheck(app, id string) int {
 		if !p.present {
 			e.printf("Another version of %s had saved this copy, %s. The present version changes the data into its own form when it starts.", app, versionOf(p))
 		}
-		e.printf("\nThe server first closes the page of %s and keeps the present data in a snapshot, for at most %d days. The page opens again once the present version has started on the older data.", app, int(e.C.SnapshotAge.Hours()/24))
+		e.printf("\nThe server first closes the page of %s and keeps the present data in a snapshot, for at most %d days. The page opens again once the present version has started on the data from the copy.", app, int(e.C.SnapshotAge.Hours()/24))
 		return nil
 	})
 }
@@ -493,7 +504,11 @@ func (e *Engine) RestoreStage(app, id string) int {
 		if err != nil || p.backup == "" {
 			return err
 		}
-		e.logf("the server reads the backup %s from the repository. People can still use %s.", p.name(), app)
+		use := ""
+		if closed, err := e.W.Router.Closed(); err == nil && x.StartOld && !slices.Contains(closed, app) {
+			use = " People can still use " + app + "."
+		}
+		e.logf("the server reads the backup %s from the repository.%s", p.name(), use)
 		if err := e.W.Backups.Stage(p.backup, p.id); err != nil {
 			return cannotf("%s has not been restored: %v", app, err)
 		}
@@ -659,7 +674,7 @@ func (e *Engine) goBack(x *journal.Safe, p *point, in *snapshot.Work) error {
 		err = e.Snapshots.PutInPlace(x.Snapshot, in)
 	}
 	if err != nil {
-		return fmt.Errorf("the older data could not be put in place: %w", err)
+		return fmt.Errorf("the data from the copy %s could not be put in place: %w", p.name(), err)
 	}
 	if err := e.phase(x, journal.Checking); err != nil {
 		return err
@@ -668,7 +683,7 @@ func (e *Engine) goBack(x *journal.Safe, p *point, in *snapshot.Work) error {
 	// same version had saved is restored to it.
 	if !x.Vendor {
 		if err := e.private(x, nil, true); err != nil {
-			return fmt.Errorf("the present version of %s did not pass its check on the older data: %w", x.Service, err)
+			return fmt.Errorf("the present version of %s did not pass its check on the data from the copy %s: %w", x.Service, p.name(), err)
 		}
 	}
 	return e.phase(x, journal.Checked)

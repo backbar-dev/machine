@@ -25,19 +25,24 @@ umask 022
 SBIN="${VPS_APP_RESTORE_SBIN:-/usr/local/sbin}"
 OFF="${VPS_APP_RESTORE_OFF:-/etc/vps-scaffold/deploy-engine-off}"
 WAIT="${VPS_APP_RESTORE_WAIT:-2700}"
-RESULT="${VPS_APP_RESTORE_RESULT:-/run/vps-app-restore.result}"
+RUN="${VPS_APP_RESTORE_RUN:-/run}"
+JOURNAL="${VPS_APP_RESTORE_JOURNAL:-/var/lib/vps-deploy/journal}"
 UNIT=vps-app-restore.service
 
 say() { echo "vps-app-restore: $*" >&2; }
 
 # In the unit. The backup is read before the restore asks for a lock.
-if [[ "${1:-}" == --in-unit && $# -eq 3 ]]; then
+if [[ "${1:-}" == --in-unit && $# -eq 4 ]]; then
+  # systemd takes an end by one of these signals for a clean one, and would not
+  # start vps-deploy-resume.service.
+  trap 'exit 143' TERM INT HUP
   rc=0
   "$SBIN/vps-deployd" restore-stage "$2" "$3" || rc=$?
   if [[ "$rc" == 0 ]]; then
     "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-deployd" restore "$2" "$3" || rc=$?
   fi
-  echo "$rc" > "$RESULT"
+  # The folder is gone when the person's terminal is.
+  { echo "$rc" > "$4/result"; } 2> /dev/null || true
   exit "$rc"
 fi
 
@@ -87,18 +92,31 @@ if running; then
   say "another restore is running. Nothing has changed. To see how it stands, run: sudo journalctl -u vps-app-restore"
   exit 75
 fi
-seen="$(mktemp)"
-trap 'rm -f "$seen" || true' EXIT
-# output prints what the unit has written since the last time.
-output() { journalctl --quiet --unit="$UNIT" --output=cat --no-pager --cursor-file="$seen" _TRANSPORT=stdout 2>/dev/null || true; }
-journalctl --quiet --lines=1 --no-pager --cursor-file="$seen" > /dev/null 2>&1 || true
-rm -f "$RESULT"
+own="$(mktemp -d "$RUN/vps-app-restore.XXXXXXXX")"
+trap 'rm -rf "$own" || true' EXIT
+# output prints what the unit has written since the last time, without the control
+# characters that a terminal acts on: an app chooses the names of its files.
+output() {
+  journalctl --quiet --unit="$UNIT" --output=cat --no-pager --cursor-file="$own/seen" _TRANSPORT=stdout 2>/dev/null \
+    | LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta' || true
+}
+journalctl --quiet --lines=1 --no-pager --cursor-file="$own/seen" > /dev/null 2>&1 || true
+touch "$own/start"
+# changed: whether the engine's journal says that this restore reached an app.
+# The run that puts the app in order may have closed that record already.
+changed() {
+  local f
+  while IFS= read -r f; do
+    if grep -q '"action": "restore"' "$f" && grep -q '"safe": {' "$f"; then return 0; fi
+  done < <(find "$JOURNAL" -maxdepth 1 -name '*.json' -newer "$own/start" 2>/dev/null)
+  return 1
+}
 # The engine has told a person of each of these results itself. After any other,
 # such as a kill, vps-deploy-resume.service runs, if there is something to finish.
 systemd-run --quiet --collect --unit="$UNIT" --service-type=exec --description="Restore the data of $app" \
   --property=KillMode=control-group --property=OnFailure=vps-deploy-resume.service \
   --property="SuccessExitStatus=1 5 8 75" \
-  -- "$SBIN/vps-app-restore" --in-unit "$app" "$copy" \
+  -- "$SBIN/vps-app-restore" --in-unit "$app" "$copy" "$own" \
   || { say "the restore could not be started. Nothing has changed."; exit 1; }
 trap 'echo; say "the restore goes on without this terminal. To see how it stands, run: sudo journalctl -u vps-app-restore"; exit 130' INT
 trap 'exit 129' HUP
@@ -108,7 +126,11 @@ while running; do
 done
 journalctl --sync > /dev/null 2>&1 || true
 output
-if ! rc="$(cat "$RESULT" 2>/dev/null)" || [[ ! "$rc" =~ ^[0-9]+$ || "$rc" -gt 128 ]]; then
+if ! rc="$(cat "$own/result" 2>/dev/null)" || [[ ! "$rc" =~ ^[0-9]+$ || "$rc" -gt 128 ]]; then
+  if ! changed; then
+    say "the restore stopped before it had changed anything."
+    exit 1
+  fi
   say "the restore stopped without finishing. The server puts $app in order within a few minutes. To see how it stands, run: sudo journalctl -u vps-deploy-resume"
   exit 1
 fi

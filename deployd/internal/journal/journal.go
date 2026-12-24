@@ -193,6 +193,9 @@ type Safe struct {
 	NotRehearsed string `json:"not_rehearsed,omitempty"`
 	// Point is the snapshot or the backup that a restore puts in place.
 	Point string `json:"point,omitempty"`
+	// Replaced: restore.sh has put other data in place of what this run had to
+	// put back (--replace-unfinished-update).
+	Replaced bool `json:"replaced,omitempty"`
 }
 
 // Volume is a named volume and its folder on the host.

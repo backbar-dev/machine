@@ -159,8 +159,8 @@ func TestAFailedRestorePutsThePresentDataBack(t *testing.T) {
 		{"a backup is running", "", "a backup is running", func(h *fake.Host) { h.S.Fail["backup-lock"] = true }},
 		{"the app does not stop", "", "could not be stopped", func(h *fake.Host) { h.S.Fail["halt"] = true }},
 		{"the backup is placed in part", "cccccccc", "could not be put in place", func(h *fake.Host) { h.S.Fail["place"] = true }},
-		{"the check fails on a snapshot", "", "did not pass its check on the older data", func(h *fake.Host) { h.S.Apps[notesV2].Fails = "live-check" }},
-		{"the check fails on a backup", "cccccccc", "did not pass its check on the older data", func(h *fake.Host) { h.S.Apps[notesV2].Fails = "check-exits" }},
+		{"the check fails on a snapshot", "", "did not pass its check on the data from the copy", func(h *fake.Host) { h.S.Apps[notesV2].Fails = "live-check" }},
+		{"the check fails on a backup", "cccccccc", "did not pass its check on the data from the copy", func(h *fake.Host) { h.S.Apps[notesV2].Fails = "check-exits" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, id := restoreRig(t)
@@ -422,43 +422,125 @@ func TestARestoreKilledAtEveryStep(t *testing.T) {
 	}
 }
 
-// With --replace-unfinished-update, restore.sh puts its own data in place of an
-// unfinished restore's, and says so in the record.
-func TestTheAlertDoesNotNameDataThatWasReplaced(t *testing.T) {
-	r, id := restoreRig(t)
+// killAt ends a run with SIGKILL at one point, a deploy or the restore of a copy.
+func (r *rig) killAt(point, restore string) {
+	r.t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run", "^TestCrashHelper$")
-	cmd.Env = append(os.Environ(), "DEPLOYD_CRASH_HELPER=1", "DEPLOYD_DIR="+r.dir, "DEPLOYD_CRASH_AT=safe:notes:checking", "DEPLOYD_RESTORE="+id)
-	if out, err := cmd.CombinedOutput(); err == nil {
-		t.Fatalf("the helper was not killed\n%s", out)
+	cmd.Env = append(os.Environ(), "DEPLOYD_CRASH_HELPER=1", "DEPLOYD_DIR="+r.dir, "DEPLOYD_CRASH_AT="+point, "DEPLOYD_RESTORE="+restore)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(err.Error(), "killed") {
+		r.t.Fatalf("the helper was not killed: %v\n%s", err, out)
 	}
-	var err error
 	if r.h, err = fake.Load(filepath.Join(r.dir, "host.json")); err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
+}
+
+// replace does what restore.sh --replace-unfinished-update does to the record of
+// an unfinished run and to its snapshot.
+func (r *rig) replace() {
+	r.t.Helper()
 	rec, err := r.j.Current()
 	if err != nil || rec == nil {
-		t.Fatalf("no unfinished record: %v", err)
+		r.t.Fatalf("no unfinished record: %v", err)
 	}
 	x := rec.Safe["notes"]
 	x.Phase = journal.Restored
 	if err := r.j.Save(rec); err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	own := filepath.Join(r.restorer().Snapshots.Root, x.Snapshot)
 	if err := os.Rename(own, own+".before-restore"); err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
-	if code := r.run("auto"); code != engine.ExitOK {
+}
+
+// After restore.sh has replaced the data, nothing says that it is as before.
+func TestReplacedDataIsNotCalledTheDataFromBefore(t *testing.T) {
+	const put = "Its data is what restore.sh has put in place."
+	for _, kind := range []string{"update", "restore"} {
+		for _, how := range []string{"up", "down", "down, and killed once more", "not running before"} {
+			t.Run(kind+", "+how, func(t *testing.T) {
+				var r *rig
+				var id string
+				if kind == "restore" {
+					r, id = restoreRig(t)
+				} else {
+					r = notesRig(t, fake.App{Migrate: addColumn})
+					r.h.Save()
+				}
+				r.killAt("safe:notes:checking", id)
+				r.replace()
+				down := strings.HasPrefix(how, "down")
+				if down {
+					r.h.S.Fail["resume"] = true
+					for _, a := range r.h.S.Apps {
+						a.Fails = "live-start"
+					}
+				}
+				if how == "not running before" {
+					rec, err := r.j.Current()
+					if err != nil {
+						t.Fatal(err)
+					}
+					rec.Safe["notes"].StartOld = false
+					if err := r.j.Save(rec); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.h.Save()
+				r.out.Reset()
+				if how == "down, and killed once more" {
+					r.killAt("safe:notes:returned", "")
+				}
+				r.run("auto")
+				bodies := strings.Join(r.h.S.Bodies, "\n")
+				said := bodies + "\n" + r.out.String()
+				// The run that follows takes snapshots of its own.
+				said, _, _ = strings.Cut(said, " started (auto)")
+				for _, no := range []string{"as it was", "data from before the " + kind + ".", "has not changed"} {
+					if strings.Contains(said, no) {
+						t.Errorf("%q is untrue here:\n%s", no, said)
+					}
+				}
+				if !strings.Contains(said, put) {
+					t.Errorf("nothing says %q:\n%s", put, said)
+				}
+				if down {
+					run := map[string]string{"update": "deploy", "restore": "restore"}[kind]
+					if want := "This was found while an interrupted " + run + " was put in order."; !strings.Contains(bodies, want) {
+						t.Errorf("no alert says %q:\n%s", want, bodies)
+					}
+				}
+				if kind == "restore" {
+					i := slices.Index(r.h.S.Notifications, "Restore interrupted: notes")
+					if want := "The restore of notes stopped without finishing. To see the copies that can be restored, run: sudo vps-app-restore notes"; i < 0 || r.h.S.Bodies[i] != want {
+						t.Errorf("no such alert:\n%s", bodies)
+					}
+				}
+			})
+		}
+	}
+}
+
+// While a backup is read, only an app that is open can be used.
+func TestAClosedAppIsNotCalledUsable(t *testing.T) {
+	r, before := restoreRig(t)
+	if code := r.restorer().RestoreStage("notes", "cccccccc"); code != engine.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
-	r.open()
-	i := slices.Index(r.h.S.Notifications, "Restore interrupted: notes")
-	if i < 0 {
-		t.Fatalf("no alert: %q", r.h.S.Notifications)
+	r.says("the server reads the backup cccccccc from the repository. People can still use notes.")
+	r.h.S.Apps[notesV2].Fails = "live-start"
+	r.h.Save()
+	if code := r.restore(before); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
 	}
-	if want := "The restore of notes stopped without finishing. To see the copies that can be restored, run: sudo vps-app-restore notes"; r.h.S.Bodies[i] != want {
-		t.Fatalf("the alert says %q", r.h.S.Bodies[i])
+	r.out.Reset()
+	if code := r.restorer().RestoreStage("notes", "cccccccc"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
 	}
+	r.says("the server reads the backup cccccccc from the repository.")
+	r.neverSays("People can still use")
 }
 
 // A backup is read before anything is stopped or closed, and only what was read

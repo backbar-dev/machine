@@ -1,9 +1,7 @@
 package engine
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"strings"
 
 	"github.com/backbar-dev/machine/deployd/internal/journal"
@@ -40,7 +38,7 @@ func (e *Engine) Reconcile() int {
 	if rec != nil {
 		e.rec = rec
 		e.plan = nil
-		e.logf("deploy %s did not finish: it stopped at %s. Reconciling before anything else.", rec.ID, stoppedAt(rec))
+		e.logf("%s %s did not finish: it stopped at %s. Reconciling before anything else.", e.runName(), rec.ID, stoppedAt(rec))
 	}
 	live, _ := e.W.Releases.LiveDir()
 	if rec != nil {
@@ -53,9 +51,8 @@ func (e *Engine) Reconcile() int {
 			found = append(found, fmt.Sprintf("%s points at %s", e.C.Link, liveName(live)))
 		}
 	}
-	replaced := rec != nil && e.dataReplaced(rec)
 	err = e.reconcileSafe(rec, &found)
-	e.tellDown("This was found while an interrupted deploy was put in order.")
+	e.tellDown("This was found while an interrupted " + e.runName() + " was put in order.")
 	if err != nil {
 		return e.attention(rec, found, err.Error())
 	}
@@ -215,11 +212,11 @@ func (e *Engine) Reconcile() int {
 		}
 		x := rec.Safe[rec.SafeNames()[0]] // a restore has one app
 		now := "To see the copies that can be restored, run: sudo vps-app-restore " + apps
-		if !replaced {
+		if !x.Replaced {
 			now = apps + " has its data from before the restore. " + now
 		}
 		if x.Phase == journal.Opening || x.Phase == journal.Opened {
-			now = fmt.Sprintf("%s has the older data, from the copy %s, and may have saved something since. To go back to the data from before the restore, run: sudo vps-app-restore %s %s", apps, (&point{id: x.Point}).short(), apps, x.Snapshot)
+			now = fmt.Sprintf("%s has the data from the copy %s, and may have saved something since. To go back to the data from before the restore, run: sudo vps-app-restore %s %s", apps, copyOf(x), apps, x.Snapshot)
 		}
 		e.W.Host.Notify("Restore interrupted: "+apps, fmt.Sprintf("The restore of %s stopped without finishing. %s", apps, now),
 			"default", "warning")
@@ -241,20 +238,6 @@ func (e *Engine) Reconcile() int {
 		"default", "warning")
 	e.rec = nil
 	return ExitOK
-}
-
-// dataReplaced reports whether restore.sh has put other data in place of what
-// an unfinished run had to put back. It then says so in the record, and moves
-// the engine's snapshot away (--replace-unfinished-update).
-func (e *Engine) dataReplaced(rec *journal.Record) bool {
-	for _, x := range rec.Safe {
-		if x.Phase == journal.Restored {
-			if _, err := e.Snapshots.Load(x.Snapshot); errors.Is(err, fs.ErrNotExist) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // stoppedAt is the last step that a run reached. A run that needed a person's

@@ -782,7 +782,7 @@ will be lost, and asks the person to type the app's name.
 
 The restore runs in the transient unit `vps-app-restore.service`, and the command
 shows its output. The restore goes on when the person's connection drops, and
-`sudo journalctl -u vps-app-restore` shows how it stands. When the unit is killed,
+`sudo journalctl -u vps-app-restore` shows how it stands. When the unit is killed or stopped,
 systemd ends everything in it and starts `vps-deploy-resume.service`, which puts
 the present data back.
 
