@@ -872,6 +872,7 @@ def tilde(p):
 
 class State:
     """What earlier runs did, in this clone's git directory (never committed)."""
+    read_only = False  # true for a dry run beside another run
 
     def __init__(self):
         d = git_out("rev-parse", "--git-path", "backbar-new-server") or ".git/backbar-new-server"
@@ -883,7 +884,6 @@ class State:
         except (OSError, ValueError):
             self.data = {}
         self.saved = self.data  # what the file holds; a dry run works on a copy
-        self.read_only = False  # true for a dry run beside another run
 
     # What is true of one server only. A run for another domain or another
     # address starts without it, so no step is skipped on the new server.
