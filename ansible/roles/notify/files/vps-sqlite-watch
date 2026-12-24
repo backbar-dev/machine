@@ -29,29 +29,40 @@ mkdir -p "$STATE_DIR"
 # Prints the milliseconds that opening the database took, then what was found.
 # Exit 0 = ok, 1 = corrupt, 3 = could not check, 4 = not SQLite. The backup's own
 # program opens the database, as its owner.
+# timeout ends it with 124, or 137, when the volume's time is up.
 check() {
-  env -i PATH="$PATH" python3 -I "${SQLITE_SNAPSHOT_HELPER:-/usr/local/sbin/vps-sqlite-snapshot}" --check "$VOLUMES_DIR" "$1"
+  timeout -k 5 "$2" env -i PATH="$PATH" python3 -I "${SQLITE_SNAPSHOT_HELPER:-/usr/local/sbin/vps-sqlite-snapshot}" --check "$VOLUMES_DIR" "$1"
 }
 
 # Opening the databases of one volume may take this long in all. After that the
 # rest of the volume is not checked.
 OPENING_LIMIT_MS=180000
+# And all the checks of one volume together this many seconds
+# (notify_sqlite_watch_volume_limit).
+VOLUME_LIMIT="${SQLITE_WATCH_VOLUME_LIMIT:-600}"
 checked=0; corrupt=0; skipped=0; failed=0
-current=""; opening=0; told=0
+current=""; opening=0; told=0; began=0
 seen="$(mktemp)"
 trap 'rm -f "$seen"' EXIT
 
 while IFS= read -r -d '' f; do
   # find lists one volume after another.
   volume="${f#"$VOLUMES_DIR"/}"; volume="${volume%%/*}"
-  [ "$volume" = "$current" ] || { current="$volume"; opening=0; told=0; }
+  [ "$volume" = "$current" ] || { current="$volume"; opening=0; told=0; began=$SECONDS; }
   key="$(printf '%s' "${f#"$VOLUMES_DIR"/}" | tr '/' '_')"
-  if [ "$opening" -ge "$OPENING_LIMIT_MS" ]; then
-    [ "$told" -eq 1 ] || echo "opening the databases of $volume took more than $((OPENING_LIMIT_MS / 1000)) seconds, so the rest of them were not checked"
+  state_file="$STATE_DIR/$key.state"
+  prev="$(cat "$state_file" 2>/dev/null || echo ok)"
+  left=$((VOLUME_LIMIT - (SECONDS - began)))
+  if [ "$opening" -ge "$OPENING_LIMIT_MS" ] || [ "$left" -le 0 ]; then
+    [ "$told" -eq 1 ] || echo "the databases of $volume took too long, so the rest of them were not checked"
     told=1; failed=1; skipped=$((skipped + 1)); echo "$key" >> "$seen"
     continue
   fi
-  detail="$(check "$f")"; rc=$?
+  detail="$(check "$f" "$left")"; rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    rc=3; failed=1; detail="0
+the databases of $volume took too long"
+  fi
   took="${detail%%$'\n'*}"; detail="${detail#*$'\n'}"
   case "$took:$rc" in
     *[!0-9:]*|:*|*:[!0134]|*:??*)
@@ -59,12 +70,14 @@ while IFS= read -r -d '' f; do
       exit 1 ;;
   esac
   opening=$((opening + took))
-  [ "$rc" -eq 4 ] && continue
+  if [ "$rc" -eq 4 ]; then
+    # A database that was corrupt, and that nothing can now read, still is.
+    [ "$prev" = corrupt ] || continue
+    rc=1
+  fi
   echo "$key" >> "$seen"
   [ "$rc" -eq 3 ] && { skipped=$((skipped + 1)); echo "could not check $f: $detail"; continue; }
   checked=$((checked + 1))
-  state_file="$STATE_DIR/$key.state"
-  prev="$(cat "$state_file" 2>/dev/null || echo ok)"
   level=ok; [ "$rc" -eq 1 ] && level=corrupt
   [ "$level" = corrupt ] && { corrupt=$((corrupt + 1)); echo "CORRUPT $f: $detail"; }
   [ "$level" = "$prev" ] && continue

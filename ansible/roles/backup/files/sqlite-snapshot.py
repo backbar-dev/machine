@@ -21,7 +21,7 @@ the database's folder. The copy's quick check runs in this process. A database
 that its app replaces meanwhile is tried again. One that has gone is tried once
 more at the end, and then listed as if it were copied, with a warning, so that
 the caller never saves the live file. When opening databases has taken
-OPENING_LIMIT seconds in all, the run fails without trying the rest.
+OPENING_LIMIT seconds in all, the run exits 3 without trying the rest.
 
     sqlite-snapshot --check TOP DATABASE
 
@@ -34,6 +34,14 @@ SQLITE_SNAPSHOT_ODD_LIST, when set, names a file to which each database
 backed up as it stands is appended, each followed by a NUL, so the caller can
 alert about it.
 
+SQLITE_SNAPSHOT_GONE_LIST does the same for each database that had gone.
+SQLITE_SNAPSHOT_SPACE_FILE, when set, names a file for the number of MB that the
+disk lacks, when there was no space for a copy.
+
+A database whose copy would leave less than RESERVE bytes free on the staging
+disk is not copied, and the run fails. The size is the database's number of
+pages times its page size.
+
 SQLITE_SNAPSHOT_EXCLUDE holds the service's BACKUP_EXCLUDE (colon-separated),
 and a database it matches is not copied, as restic would leave it out: a
 pattern with a slash matches the absolute path or any parent directory, one
@@ -42,6 +50,7 @@ without matches any single path component; globs as in fnmatch.
 Exits non-zero if any copy fails or fails its quick check.
 """
 
+import errno
 import fnmatch
 import json
 import os
@@ -63,6 +72,9 @@ GRACE = 5  # how much later a child ends itself, if this process has not
 OPENING_LIMIT = 180  # the seconds that opening all databases may take together
 opening = 0.0  # what they have taken so far
 OPENED = b"opened\n"
+RESERVE = 1 << 30  # what the copies leave free on the disk
+SMALL = 64 << 20   # but copies of this size in all are always made
+in_reserve = 0     # the size of those copies so far
 # SQLite's result codes: READONLY and CANTOPEN; CORRUPT and NOTADB.
 NO_WRITE, CORRUPT = (8, 14), (11, 26)
 
@@ -72,6 +84,13 @@ class Failed(Exception):
     def __init__(self, message, code=None):
         super().__init__(message)
         self.code = code
+
+
+class NoSpace(Exception):
+    """The copy of a database, of size bytes, would leave too little space."""
+    def __init__(self, size):
+        super().__init__(f"its copy of {(size >> 20) + 1} MB would leave less than {RESERVE >> 20} MB free on the disk")
+        self.size = size
 
 
 class OutOfTime(Exception):
@@ -325,6 +344,7 @@ def read(db, top, work, prepare=lambda: None):
 
 def snapshot(src_path, dest, top):
     """Copy the database at src_path, found at or under top, to dest."""
+    global in_reserve
     os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
     tmp = dest + ".partial"
 
@@ -339,14 +359,24 @@ def snapshot(src_path, dest, top):
         dst = sqlite3.connect(os.fsencode(tmp))
         # The copy needs no file but the one that is open now.
         dst.execute("PRAGMA journal_mode=off")
-        return dst
+        disk = os.statvfs(os.path.dirname(tmp))
+        return dst, disk.f_bavail * disk.f_frsize
 
-    def copy(src, dst):
+    def copy(src, ready):
+        dst, free = ready
+        size = src.execute("PRAGMA page_count").fetchone()[0] * src.execute("PRAGMA page_size").fetchone()[0]
+        beyond = size > free - RESERVE
+        if beyond and (in_reserve + size > SMALL or size > free):
+            return "no space", size
         src.backup(dst)
         dst.close()
+        return "copied", size if beyond else 0
 
     try:
-        read(src_path, top, copy, prepare)
+        said, size = read(src_path, top, copy, prepare)
+        if said == "no space":
+            raise NoSpace(size)
+        in_reserve += size
         # immutable: the copy is one whole file, so nothing is made beside it.
         dst = sqlite3.connect("file:" + urllib.parse.quote(os.fsencode(tmp)) + "?mode=ro&immutable=1", uri=True)
         try:
@@ -395,12 +425,17 @@ def main():
         sys.exit(f"sqlite-snapshot: {raw} is not a usable staging directory")
     patterns = [p for p in os.environ.get("SQLITE_SNAPSHOT_EXCLUDE", "").split(":") if p]
     failed = 0
-    odd_list = os.environ.get("SQLITE_SNAPSHOT_ODD_LIST", "")
+    refused = 0  # the size of the databases for which there was no space
+    full = False  # whether the disk was full already
+
+    def note(db, setting):
+        """Add db to the list that the setting names, if it names one."""
+        if os.environ.get(setting):
+            with open(os.environ[setting], "ab") as f:
+                f.write(os.fsencode(db) + b"\0")
 
     def backed_up_as_it_stands(db):
-        if odd_list:
-            with open(odd_list, "ab") as f:
-                f.write(os.fsencode(db) + b"\0")
+        note(db, "SQLITE_SNAPSHOT_ODD_LIST")
 
     def listed(db):
         # NUL-separated: a path may hold any byte but NUL. Written as bytes, so
@@ -410,6 +445,7 @@ def main():
 
     def copy(db, top):
         """Copy db and list it, and return 1 if that failed."""
+        nonlocal refused, full
         dest = stage + db
         try:
             if os.path.realpath(dest) == os.path.realpath(db):
@@ -419,6 +455,10 @@ def main():
         except (Gone, OutOfTime):
             raise
         except Exception as e:  # report every database, then fail
+            if isinstance(e, NoSpace):
+                refused += e.size
+            elif getattr(e, "errno", None) == errno.ENOSPC or getattr(e, "code", None) == 13:  # SQLITE_FULL
+                full = True
             if not utf8(db):
                 print(f"sqlite-snapshot: warning: {db!r} has a name that is not valid UTF-8 and could not be "
                       f"copied ({e}), so it is backed up as it stands, not through SQLite's online backup",
@@ -453,9 +493,16 @@ def main():
             except Gone as e:
                 print(f"sqlite-snapshot: warning: {db!r} was not copied: {e}", file=sys.stderr)
                 listed(db)
+                note(db, "SQLITE_SNAPSHOT_GONE_LIST")
     except OutOfTime as e:
         print(f"sqlite-snapshot: {e}, so the rest of these databases were not copied", file=sys.stderr)
-        failed += 1
+        sys.exit(3)
+    if (refused or full) and os.environ.get("SQLITE_SNAPSHOT_SPACE_FILE"):
+        disk = os.statvfs(stage)
+        missing = refused + RESERVE - disk.f_bavail * disk.f_frsize
+        if missing > 0:  # not when the disk lacks only inodes
+            with open(os.environ["SQLITE_SNAPSHOT_SPACE_FILE"], "w") as f:
+                f.write(str((missing >> 20) + 1))
     sys.exit(1 if failed else 0)
 
 

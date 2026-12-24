@@ -79,6 +79,16 @@
 #                     A database matched by BACKUP_EXCLUDE is not copied. A file
 #                     named X-wal, X-shm or X-journal is left out only beside a
 #                     database X; any other file is backed up as it stands.
+#   BACKUP_FILES_LIMIT  The seconds that the file backup of one service may take
+#                     in all, SQLite copies and upload together (default 3180).
+#                     A service that takes longer fails, and the next one runs.
+#                     restic records what it has uploaded only after about 10
+#                     minutes, and later on a slow link, so a first upload that
+#                     needs several runs gets further only with about 15 minutes
+#                     or more in each. Set it for every service in config.env, or
+#                     for one in its own file. A run has 55 minutes for all
+#                     services (TimeoutStartSec in backup.service), so a longer
+#                     limit has no effect.
 #   SQLITE_REQUIRED   A declared copy's folders with backup: sqlite, from its
 #                     backup.plan: the run fails when one holds no SQLite
 #                     database to copy, though its files are still taken.
@@ -186,19 +196,27 @@ restic_pattern() {
   printf '%s' "$s"
 }
 
-# notify_sqlite_warnings SERVICE LIST: LIST holds the databases that
-# sqlite-snapshot.py backed up as they stand, each followed by a NUL. Each
-# name is sent to ntfy once a day for each service; the log keeps every run's
-# warning. BACKUP_ALERT_STATE_DIR/<service>.sqlite-names records, by a SHA-256
-# of each name, the names already sent today.
+# notify_sqlite_warnings SERVICE LIST KIND: LIST holds the databases that
+# sqlite-snapshot.py backed up as they stand (KIND names), or that had gone when
+# it came to copy them (KIND gone), each followed by a NUL. Each name is sent to
+# ntfy once a day for each service; the log keeps every run's warning.
+# BACKUP_ALERT_STATE_DIR/<service>.sqlite-<KIND> records, by a SHA-256 of each
+# name, the names already sent today.
 notify_sqlite_warnings() {
-  local service="$1" list="$2" names notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
+  local service="$1" list="$2" kind="$3" title text names notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
   local state_dir="${BACKUP_ALERT_STATE_DIR:-/var/lib/vps-backup/alerts}"
   [[ -s "$list" ]] || return 0
-  warn "[$service] A SQLite database with an unusual name is backed up as it stands."
+  if [[ "$kind" == gone ]]; then
+    title="A SQLite database is missing from a backup"
+    text="The ${service} backup found a SQLite database that had gone when it came to copy it, so this backup does not hold it. If this alert comes every day, find out why the app removes the file."
+  else
+    title="A SQLite database is backed up as it stands"
+    text="The ${service} backup found a SQLite database whose name cannot be copied through SQLite's online backup, so the backup holds the live file, which may be torn if the app was writing to it. Rename the file if the app allows it."
+  fi
+  warn "[$service] $title."
   "$DRY_RUN" && return 0
   { mkdir -p "$state_dir" && chmod 700 "$state_dir"; } 2> /dev/null || true
-  names="$(python3 -I - "$list" "$state_dir/$service.sqlite-names" "$(date -u +%Y-%m-%d)" <<'PY'
+  names="$(python3 -I - "$list" "$state_dir/$service.sqlite-$kind" "$(date -u +%Y-%m-%d)" <<'PY'
 import hashlib, os, sys
 list_path, state_path, today = sys.argv[1:4]
 with open(list_path, "rb") as f:
@@ -235,8 +253,8 @@ PY
 )" || names=""
   [[ -n "$names" ]] || return 0
   if [[ -x "$notifier" ]]; then
-    "$notifier" "A SQLite database is backed up as it stands" \
-"The ${service} backup found a SQLite database whose name cannot be copied through SQLite's online backup, so the backup holds the live file, which may be torn if the app was writing to it. Rename the file if the app allows it. This alert is sent once a day for each name.
+    "$notifier" "$title" \
+"${text} This alert is sent once a day for each name.
 ${names}" \
       default warning || true
   fi
@@ -764,6 +782,138 @@ cleanup_run_state() {
 
 trap cleanup_run_state EXIT
 
+# ---------------------------------------------------------------------------
+# The order of the services
+# ---------------------------------------------------------------------------
+# The services take turns. One that has had its turn goes to the end, whatever
+# came of it. When the run is stopped, the next one begins with the service that
+# was running, because those before it had used up the time. Only when it was the
+# first of the run, and so had all of the time, has it had its turn.
+#
+# TURNS_FILE holds the names of all services in the order of the next run, one on
+# a line. A name is that of the service's file in SERVICES_DIR, which only root
+# writes, and never anything that an app sets. Any other line is ignored, and a
+# service that has no line goes first, so a missing or damaged file means the
+# order of the names. It is saved before the first service starts and after each
+# turn, so it is right however the run ends.
+TURNS_FILE="${BACKUP_TURNS_FILE:-/var/lib/vps-backup/turns}"
+TURNS=()
+TURNS_UNSAVED=false
+TURNS_WARNING="The order of the services could not be saved in $TURNS_FILE."
+RUNNING=""
+RUNNING_SINCE=0
+WAITING=()
+LONGEST=""
+LONGEST_SECONDS=-1
+
+read_turns() {  # read_turns NAME...: the names of all the services
+  local line name
+  local -a saved=()
+  TURNS=()
+  if [[ -f "$TURNS_FILE" && ! -L "$TURNS_FILE" ]]; then
+    while IFS= read -r line; do
+      if in_list "$line" "$@" && ! in_list "$line" ${saved[@]+"${saved[@]}"}; then
+        saved+=("$line")
+      fi
+    done < <(head -c 65536 -- "$TURNS_FILE" 2> /dev/null)
+  fi
+  for name in "$@"; do
+    in_list "$name" ${saved[@]+"${saved[@]}"} || TURNS+=("$name")
+  done
+  TURNS+=(${saved[@]+"${saved[@]}"})
+}
+
+had_its_turn() {  # had_its_turn NAME: NAME goes to the end
+  local name
+  local -a others=()
+  for name in "${TURNS[@]}"; do
+    [[ "$name" == "$1" ]] || others+=("$name")
+  done
+  TURNS=(${others[@]+"${others[@]}"} "$1")
+  "$DRY_RUN" && return 0
+  TURNS_UNSAVED=false
+  { mkdir -p "$(dirname "$TURNS_FILE")" && [[ ! -d "$TURNS_FILE" ]] \
+      && (umask 077; printf '%s\n' "${TURNS[@]}" > "$RUN_STATE_DIR/turns") \
+      && cp -- "$RUN_STATE_DIR/turns" "$TURNS_FILE.new" && mv -f -- "$TURNS_FILE.new" "$TURNS_FILE"; } 2> /dev/null \
+    || { TURNS_UNSAVED=true; warn "$TURNS_WARNING"; }
+}
+
+turn_ended() {  # keep the longest turn of this run
+  local took=$((SECONDS - RUNNING_SINCE))
+  if [[ "$took" -gt "$LONGEST_SECONDS" ]]; then
+    LONGEST="$RUNNING"; LONGEST_SECONDS=$took
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# The closing lines
+# ---------------------------------------------------------------------------
+# The last lines of a run that was stopped or that failed. They are kept in
+# CLOSING_FILE as well, from which vps-notify-unit puts them first in the alert.
+# The file begins with the run's INVOCATION_ID, which systemd sets, so that no
+# alert quotes the lines of another run.
+CLOSING_FILE="${BACKUP_CLOSING_FILE:-/run/vps-backup.closing}"
+TOO_FULL="$RUN_STATE_DIR/too-full"   # a service and its missing MB on each line
+
+disk_too_full_line() {  # disk_too_full_line NAME MB
+  printf '%s' "The files of $1 were not backed up, because the server's disk is too full." \
+    " Free at least $2 MB on the server, or enlarge the server's disk." \
+    " The server tries again at the next backup."
+}
+
+closing() {
+  warn "$1"
+  "$DRY_RUN" || [[ -z "${INVOCATION_ID:-}" ]] || {
+    [[ "$(head -c 64 -- "$CLOSING_FILE" | head -n 1)" == "$INVOCATION_ID" ]] || printf '%s\n' "$INVOCATION_ID" > "$CLOSING_FILE"
+    printf '%s\n' "$1" >> "$CLOSING_FILE"
+  } 2> /dev/null || true
+}
+
+# What stands last, and so is never cut from the alert.
+end_closing() {
+  local name mb
+  ! "$TURNS_UNSAVED" || closing "$TURNS_WARNING"
+  [[ -f "$TOO_FULL" ]] || return 0
+  while IFS=$'\t' read -r name mb; do
+    closing "$(disk_too_full_line "$name" "$mb")"
+  done < "$TOO_FULL"
+}
+
+# staging_disk OPTIONS: what df says about the disk that holds the SQLite copies.
+staging_disk() {
+  local folder="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}"
+  while [[ ! -d "$folder" && "$folder" == */* ]]; do folder="${folder%/*}"; done
+  df "$1" -- "${folder:-/}" 2> /dev/null
+}
+
+# Whether the disk can hold more files. Freeing space does not help one that has
+# no free inodes. Some file systems have no fixed number of them, and say 0 of 0.
+has_inodes() {
+  staging_disk -Pi | awk 'NR == 2 { ok = $2 == 0 || $4 > 0 } END { exit !ok }'
+}
+
+# The MB that the disk lacks until 1 GB is free, or nothing.
+missing_space() {
+  local free
+  free="$(staging_disk -Pk | awk 'NR == 2 { print int($4 / 1024) }')"
+  [[ "$free" =~ ^[0-9]+$ && "$free" -lt 1024 ]] || return 0
+  echo $((1024 - free))
+}
+
+# systemd stops the run when its time (TimeoutStartSec) ends.
+on_term() {
+  trap '' TERM
+  [[ -z "$RUNNING" ]] || turn_ended
+  closing "The run was stopped${RUNNING:+ while it backed up $RUNNING}."
+  [[ -z "$LONGEST" ]] || closing "The service that took the longest was $LONGEST: $LONGEST_SECONDS seconds."
+  # main's own list.
+  [[ -z "${failed_services[*]-}" ]] || closing "These services had failed before: ${failed_services[*]}"
+  [[ -z "${WAITING[*]-}" ]] || closing "These services were not reached: ${WAITING[*]}"
+  end_closing
+  exit 143
+}
+trap on_term TERM
+
 record_failure() {
   local failure_id="$1"
   local display_name="$2"
@@ -973,6 +1123,7 @@ backup_service() {
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS="" BACKUP_EXCLUDE=""
   local OPTIONAL="false" BACKUP_INTERVAL_HOURS="" BACKUP_DUMPS="" SQLITE_REQUIRED=""
+  local BACKUP_FILES_LIMIT="${BACKUP_FILES_LIMIT:-3180}"
   local RESOLVED_CONTAINER_NAME=""
 
   # shellcheck source=/dev/null
@@ -1230,6 +1381,16 @@ backup_service() {
     if "$FILES_ONLY"; then
       files_snapshot_state="snapshot not saved"
     fi
+    # One limit for the copies and the upload together.
+    local _began=$SECONDS _left _late="" _short _rc
+    reached_limit() {  # reached_limit STATUS: whether timeout ended the command
+      [[ "$1" -eq 124 || ( "$1" -eq 137 && $((SECONDS - _began)) -ge "$BACKUP_FILES_LIMIT" ) ]] || return 1
+      _late=" at its limit of $BACKUP_FILES_LIMIT seconds"
+    }
+    if [[ ! "$BACKUP_FILES_LIMIT" =~ ^[1-9][0-9]{0,6}$ ]]; then
+      warn "[$SERVICE_NAME] BACKUP_FILES_LIMIT is not a number of seconds, so 3180 is used."
+      BACKUP_FILES_LIMIT=3180
+    fi
     # Consistent copies of any SQLite databases (2026-11-04 review): the live
     # files are left out and the staged copies backed up in their place.
     local _stage="" _db _list
@@ -1242,9 +1403,14 @@ backup_service() {
       # current directory (2026-12-04: a test run left one inside the repo).
       # The real path: a staging path through a symlink would be restored as
       # a directory in place of the link.
-      if ! mkdir -p "$_stage" || ! chmod 0700 "$(dirname "$_stage")" "$_stage" \
+      local _said=""
+      if ! _said="$(LC_ALL=C mkdir -p "$_stage" 2>&1)" || ! chmod 0700 "$(dirname "$_stage")" "$_stage" \
          || ! _stage="$(cd "$_stage" && pwd -P)" || [[ -z "$_stage" || "$_stage" == / ]]; then
-        warn "[$SERVICE_NAME] The SQLite staging directory could not be prepared."
+        warn "[$SERVICE_NAME] The SQLite staging directory could not be prepared.${_said:+ $_said}"
+        if [[ "$_said" == *"No space left on device"* ]]; then
+          _short="$(missing_space)"
+          [[ -z "$_short" ]] || ! has_inodes || printf '%s\t%s\n' "$SERVICE_NAME" "$_short" >> "$TOO_FULL"
+        fi
         record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
           "SQLite staging directory unavailable"
         return 1
@@ -1254,19 +1420,31 @@ backup_service() {
       # become two, the second a pattern such as * that leaves every folder
       # out of the snapshot.
       _list="$RUN_STATE_DIR/sqlite.list"
-      local _helper_err="$RUN_STATE_DIR/sqlite.err" _odd="$RUN_STATE_DIR/sqlite.odd" _rc=0
-      rm -f -- "$_odd"
-      env -i PATH="$PATH" SQLITE_SNAPSHOT_ODD_LIST="$_odd" SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" \
+      local _helper_err="$RUN_STATE_DIR/sqlite.err" _odd="$RUN_STATE_DIR/sqlite.odd" _gone="$RUN_STATE_DIR/sqlite.gone" _space="$RUN_STATE_DIR/sqlite.space"
+      _rc=0
+      rm -f -- "$_odd" "$_gone" "$_space"
+      timeout -k 30 "$BACKUP_FILES_LIMIT" env -i PATH="$PATH" SQLITE_SNAPSHOT_ODD_LIST="$_odd" SQLITE_SNAPSHOT_GONE_LIST="$_gone" SQLITE_SNAPSHOT_SPACE_FILE="$_space" SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" \
         python3 -I "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}" > "$_list" 2> "$_helper_err" || _rc=$?
       # The helper's messages stay in the log, and a database it backs up as
       # it stands (an unusual name) is also sent as an alert, once a day.
       cat -- "$_helper_err" >&2
-      notify_sqlite_warnings "$SERVICE_NAME" "$_odd"
-      rm -f -- "$_helper_err" "$_odd"
+      notify_sqlite_warnings "$SERVICE_NAME" "$_odd" names
+      notify_sqlite_warnings "$SERVICE_NAME" "$_gone" gone
+      rm -f -- "$_helper_err" "$_odd" "$_gone"
       if [[ "$_rc" -ne 0 ]]; then
-        warn "[$SERVICE_NAME] A consistent SQLite copy failed."
+        # The helper says how much space is missing in a file of its own.
+        _short="$(head -c 20 -- "$_space" 2> /dev/null || true)"
+        if reached_limit "$_rc"; then
+          :
+        elif [[ "$_rc" -eq 3 ]]; then
+          _late=": opening the databases took too long"
+        elif [[ "$_short" =~ ^[0-9]+$ ]] && has_inodes; then
+          _late=": the disk needs $_short MB more free space"
+          printf '%s\t%s\n' "$SERVICE_NAME" "$_short" >> "$TOO_FULL"
+        fi
+        warn "[$SERVICE_NAME] A consistent SQLite copy failed$_late."
         record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
-          "consistent SQLite copy failed"
+          "consistent SQLite copy failed$_late"
         rm -rf -- "$_stage"
         return 1
       fi
@@ -1300,18 +1478,23 @@ backup_service() {
         info "[$SERVICE_NAME] Consistent copies of ${#_copied[@]} SQLite database(s) staged."
       fi
     fi
+    _left=$((BACKUP_FILES_LIMIT - (SECONDS - _began)))
+    [[ "$_left" -gt 0 ]] || _left=1
+    _rc=0
     # ${arr[@]+...} keeps the empty-excludes expansion legal under set -u on
     # bash 3.2 (macOS), where a bare "${arr[@]}" on an empty array is fatal.
-    if ! restic backup \
+    timeout -k 30 "$_left" restic backup \
       "${_paths[@]}" \
       ${_excludes[@]+"${_excludes[@]}"} \
       --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
       --tag "${SERVICE_NAME}-files" \
       --tag "$TIMESTAMP" \
-      ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}; then
-      warn "[$SERVICE_NAME] File backup failed."
+      ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} || _rc=$?
+    if [[ "$_rc" -ne 0 ]]; then
+      reached_limit "$_rc" || true
+      warn "[$SERVICE_NAME] File backup failed$_late."
       record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
-        "file snapshot upload failed"
+        "file snapshot upload failed$_late"
       [[ -n "$_stage" ]] && rm -rf -- "$_stage"
       return 1
     fi
@@ -1450,6 +1633,19 @@ main() {
     [[ ${#service_files[@]} -gt 0 ]] || die "No service configs found in $SERVICES_DIR/"
   fi
 
+  # In the order of their turns.
+  local -a names=()
+  local f name
+  for f in "$SERVICES_DIR"/*.env; do
+    [[ -f "$f" ]] && names+=("$(basename "$f" .env)")
+  done
+  read_turns "${names[@]}"
+  if [[ -z "$FILTER_SERVICE" ]]; then
+    service_files=()
+    for name in "${TURNS[@]}"; do service_files+=("$SERVICES_DIR/$name.env"); done
+    info "The order of this run: ${TURNS[*]}"
+  fi
+
   info "Services to back up: ${#service_files[@]}"
 
   # Run each service in a subshell so a failure in one does not abort the
@@ -1489,11 +1685,20 @@ main() {
   }
 
   if ! "$VERIFY_ONLY"; then
+    WAITING=()
+    for env_file in "${service_files[@]}"; do WAITING+=("$(basename "$env_file" .env)"); done
     for env_file in "${service_files[@]}"; do
       failure_label="$(basename "$env_file" .env)"
       failure_id="backup:${failure_label}"
       local backed_up=true
+      WAITING=(${WAITING[@]+"${WAITING[@]:1}"})
+      RUNNING="$failure_label" RUNNING_SINCE=$SECONDS
+      # The first has the whole run, so this is its turn even if it is stopped.
+      [[ "$env_file" != "${service_files[0]}" ]] || had_its_turn "$failure_label"
       ( backup_service "$env_file" "$failure_id" ) || backed_up=false
+      had_its_turn "$failure_label"
+      turn_ended
+      RUNNING=""
       ( confirm_version "$env_file" "$failure_id" ) || true
       if ! "$backed_up"; then
         failed_services+=("$failure_label")
@@ -1583,6 +1788,8 @@ main() {
     body="$(build_failure_body "$journal_unit" "${failed_failure_ids[@]}")"
     _SUMMARY_LOGGED=true
     log_failure_summary "[BACKUP FAILED] $(hostname) — $TIMESTAMP" "$body"
+    closing "These services failed: ${failed_services[*]}"
+    end_closing
     exit 1
   fi
 

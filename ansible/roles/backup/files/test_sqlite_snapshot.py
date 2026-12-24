@@ -5,6 +5,7 @@ skipped without it.
 Run: sudo python3 ansible/roles/backup/files/test_sqlite_snapshot.py"""
 
 import contextlib
+import errno
 import importlib.util
 import io
 import os
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sqlite-snapshot.py")
 
@@ -271,7 +273,7 @@ class AsItsOwner(unittest.TestCase):
         self.mod.connect = lambda *a: time.sleep(60)
         calls = self.then(lambda: None)
         status, said, err = self.main()
-        self.assertEqual((status, said, len(calls)), (1, b"", 1))
+        self.assertEqual((status, said, len(calls)), (3, b"", 1))
         self.assertIn("so the rest of these databases were not copied", err)
 
     def test_the_files_beside_a_database_belong_to_its_owner(self):
@@ -362,6 +364,8 @@ class AsItsOwner(unittest.TestCase):
     def test_a_database_that_has_gone_is_listed_and_has_no_copy(self):
         # Listed, so that the caller leaves the live file out if it comes back.
         self.then(lambda: os.path.exists(self.db) and os.remove(self.db))
+        databases = self.mod.databases
+        self.mod.databases = lambda path: list(databases(path))  # both, whichever comes first
         other = os.path.join(self.app, "stays.db")
         self.write(other, "stays", OWNER)
         status, said, err = self.main()
@@ -369,6 +373,62 @@ class AsItsOwner(unittest.TestCase):
         self.assertIn("no longer there", err)
         self.assertEqual(sorted(said.split(b"\0")), sorted([b"", os.fsencode(self.db), os.fsencode(other)]))
         self.assertEqual(os.listdir(os.path.dirname(self.dest)), ["stays.db"])
+
+    def test_a_database_that_has_gone_is_noted(self):
+        gone = os.path.join(self.tmp, "gone")
+        self.then(lambda: os.path.exists(self.db) and os.remove(self.db))
+        with unittest.mock.patch.dict(os.environ, SQLITE_SNAPSHOT_GONE_LIST=gone):
+            self.assertEqual(self.main()[0], 0)
+        with open(gone, "rb") as f:
+            self.assertEqual(f.read(), os.fsencode(self.db) + b"\0")
+
+    def claim(self, size):
+        """Write this size into the database's header."""
+        os.truncate(self.db, size)
+        with open(self.db, "r+b") as f:
+            f.seek(28)
+            f.write((size // 4096).to_bytes(4, "big"))
+
+    def free(self):
+        disk = os.statvfs(self.stage)
+        return disk.f_bavail * disk.f_frsize
+
+    def test_a_copy_must_leave_the_reserve_free(self):
+        self.write(self.db, "x" * 100000, OWNER)
+        self.mod.RESERVE = self.free() - (50 << 20)
+        self.mod.snapshot(self.db, self.dest, self.volume)
+        self.claim(1 << 30)
+        self.assertLess(os.stat(self.db).st_blocks * 512, 1 << 20)
+        with self.assertRaises(self.mod.NoSpace):
+            self.mod.snapshot(self.db, self.dest, self.volume)
+        self.assertEqual(os.listdir(os.path.dirname(self.dest)), ["app.db"])
+        space = os.path.join(self.tmp, "space")
+        with unittest.mock.patch.dict(os.environ, SQLITE_SNAPSHOT_SPACE_FILE=space):
+            self.assertEqual(self.main()[0], 1)
+        with open(space) as f:
+            self.assertRegex(f.read(), r"\A97[0-9]\Z")
+
+    def test_a_disk_that_is_full_already_is_reported(self):
+        space = os.path.join(self.tmp, "space")
+        self.mod.RESERVE = self.free() + (50 << 20)
+        for error in (OSError(errno.ENOSPC, "No space left on device"), self.mod.Failed("disk is full", 13)):
+            with unittest.mock.patch.dict(os.environ, SQLITE_SNAPSHOT_SPACE_FILE=space), \
+                    unittest.mock.patch.object(self.mod, "snapshot", side_effect=error):
+                self.assertEqual(self.main()[0], 1)
+            with open(space) as f:
+                self.assertRegex(f.read(), r"\A[45][0-9]\Z")
+            os.remove(space)
+
+    def test_small_copies_may_use_the_reserve(self):
+        self.mod.RESERVE = self.free() + (1 << 30)
+        self.write(self.db, "x" * 100000, OWNER)
+        size = os.path.getsize(self.db)
+        for i in range(3):
+            self.write(os.path.join(self.app, f"{i}.db"), "x" * 100000, OWNER)
+        self.mod.SMALL = 3 * size
+        # Three of the four, which are of one size.
+        self.assertEqual(self.main()[0], 1)
+        self.assertEqual(len(os.listdir(os.path.dirname(self.dest))), 3)
 
     def test_a_database_that_comes_back_is_copied(self):
         away, sleeps = self.db + ".away", []

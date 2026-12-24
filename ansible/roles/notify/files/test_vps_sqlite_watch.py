@@ -34,10 +34,11 @@ class Names(unittest.TestCase):
         c.close()
         return path
 
-    def watch(self, helper=HELPER, status=0):
+    def watch(self, helper=HELPER, status=0, limit="600"):
         r = subprocess.run(["bash", SCRIPT], capture_output=True, text=True, env={
             **os.environ, "PATH": f"{self.tmp}/bin:{os.environ['PATH']}",
-            "SQLITE_SNAPSHOT_HELPER": helper, "SECRET": "x", "SQLITE_WATCH_VOLUMES_DIR": f"{self.tmp}/volumes", "VPS_NOTIFY_STATE_DIR": f"{self.tmp}/state"})
+            "SQLITE_SNAPSHOT_HELPER": helper, "SECRET": "x", "SQLITE_WATCH_VOLUME_LIMIT": limit,
+            "SQLITE_WATCH_VOLUMES_DIR": f"{self.tmp}/volumes", "VPS_NOTIFY_STATE_DIR": f"{self.tmp}/state"})
         self.assertEqual(r.returncode, status, r.stderr)
         return r.stdout + r.stderr
 
@@ -71,6 +72,35 @@ class Names(unittest.TestCase):
         self.assertFalse(os.path.exists(self.alerts))
         self.assertTrue(os.path.exists(state))
 
+    def test_a_corrupt_database_that_cannot_be_read_stays_corrupt(self):
+        path = self.database("app.db")
+        self.watch(self.helper("print('5\\nbad page'); sys.exit(1)"))
+        for _ in range(2):
+            with open(path, "wb") as f:
+                f.write(b"x" * 5000)
+            self.assertIn("checked 1 SQLite files: 1 corrupt", self.watch())
+        # Another file that is not a database is still passed over.
+        with open(self.data + "/other.db", "w") as f:
+            f.write("text")
+        self.assertIn("checked 1 SQLite files: 1 corrupt", self.watch())
+        with open(self.alerts) as f:
+            self.assertEqual(len(f.read().splitlines()), 1)
+        os.remove(path)
+        self.database("app.db")
+        self.assertIn("checked 1 SQLite files: 0 corrupt", self.watch())
+
+    def test_each_volume_has_a_limit_in_all(self):
+        for name in ("a.db", "b.db", "c.db"):
+            self.database(name)
+        first = self.data
+        self.data = os.path.join(self.tmp, "volumes", "other", "_data")
+        os.makedirs(self.data)
+        self.database("e.db")
+        slow = self.helper(f"import time\nif {first!r} in sys.argv[3]: time.sleep(30)\nprint('5\\nok')")
+        said = self.watch(slow, status=1, limit="2")
+        self.assertIn("checked 1 SQLite files: 0 corrupt, 3 could not be checked", said)
+        self.assertEqual((sum(first in c for c in self.calls()), sum(self.data in c for c in self.calls())), (1, 1))
+
     def test_each_volume_has_a_limit_on_opening(self):
         for name in ("a.db", "b.db", "c.db", "d.db"):
             self.database(name)
@@ -79,7 +109,7 @@ class Names(unittest.TestCase):
         os.makedirs(self.data)
         self.database("e.db")
         said = self.watch(self.helper("print('100000\\nlocked'); sys.exit(3)"), status=1)
-        self.assertEqual(said.count("opening the databases of app took more than 180 seconds"), 1)
+        self.assertEqual(said.count("the databases of app took too long"), 1)
         self.assertIn("checked 0 SQLite files: 0 corrupt, 5 could not be checked", said)
         self.assertEqual((sum(first in c for c in self.calls()), sum(self.data in c for c in self.calls())), (2, 1))
 

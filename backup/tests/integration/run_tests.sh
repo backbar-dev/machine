@@ -1694,6 +1694,267 @@ EOF
   rm -rf "${notifier%/notify}"
 }
 
+# One service's file backup, copies and upload together, has a time limit, and a
+# database that had gone when it came to be copied is sent as an alert.
+test_files_limit_and_missing_database() {
+  header "test_files_limit_and_missing_database"
+  local files_dir tmp out began took exit_code=0 restic_bin
+  files_dir="$(real_tmpdir fileslimit)"; tmp="$(real_tmpdir fileslimit-tmp)"
+  echo data > "$files_dir/a.txt"
+  restic_bin="$(command -v restic)"
+  mkdir "$tmp/bin"
+  printf 'import time\ntime.sleep(60)\n' > "$tmp/slow.py"
+  printf 'import os\nwith open(os.environ["SQLITE_SNAPSHOT_GONE_LIST"], "wb") as f:\n    f.write(b"/srv/app.db\\0")\n' > "$tmp/gone.py"
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\n[[ "$1" != backup ]] || exec sleep 60\nexec %q "$@"\n' "$restic_bin" > "$tmp/bin/restic"
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> %q\n' "$tmp/sent" > "$tmp/notify"
+  chmod +x "$tmp/bin/restic" "$tmp/notify"
+  limit_run() {  # limit_run HELPER LIMIT PATH-PREFIX
+    cat > "$CONFIG_DIR/services/fileslimit.env" <<EOF
+SERVICE_NAME=fileslimit
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/fileslimit
+RESTIC_PASSWORD=fileslimit-password
+BACKUP_PATHS=${files_dir}
+BACKUP_FILES_LIMIT=$2
+EOF
+    exit_code=0; began=$SECONDS
+    out="$(PATH="$3$PATH" SQLITE_SNAPSHOT_HELPER="$1" SQLITE_STAGING_DIR="$tmp/stage" BACKUP_NOTIFY="$tmp/notify" \
+      BACKUP_ALERT_STATE_DIR="$tmp/alerts" run_backup --service fileslimit 2>&1)" || exit_code=$?
+    took=$((SECONDS - began))
+  }
+  limit_run "$tmp/slow.py" 2 ""
+  if [[ "$exit_code" -ne 0 && "$took" -lt 45 ]] && grep -q 'SQLite copy failed at its limit of 2 seconds' <<< "$out"; then
+    pass "files_limit: copies that take longer than the limit are stopped, and the service fails"
+  else
+    fail "files_limit: the copies were not stopped (exit $exit_code after ${took}s): $out"
+  fi
+  limit_run "$tmp/gone.py" 2 "$tmp/bin:"
+  if [[ "$exit_code" -ne 0 && "$took" -lt 45 ]] && grep -q 'File backup failed at its limit of 2 seconds' <<< "$out"; then
+    pass "files_limit: an upload that takes longer than the limit is stopped, and the service fails"
+  else
+    fail "files_limit: the upload was not stopped (exit $exit_code after ${took}s): $out"
+  fi
+  limit_run "$tmp/gone.py" 600 ""
+  if [[ "$exit_code" -eq 0 && "$(grep -c 'missing from a backup' "$tmp/sent")" -eq 1 ]]; then
+    pass "files_limit: a database that had gone is sent as an alert once a day"
+  else
+    fail "files_limit: expected one alert (exit $exit_code): $(cat "$tmp/sent" 2>/dev/null) $out"
+  fi
+  rm -f "$CONFIG_DIR/services/fileslimit.env"
+}
+
+# The services take turns: whatever one of them costs, each of the others is
+# reached within a few runs. A run has 14 seconds here instead of 55 minutes, and
+# restic and docker are stand-ins that take as long as the case says.
+test_services_take_turns() {
+  header "test_services_take_turns"
+  local tmp name case out got status longest run_id=0 pids=""
+  tmp="$(real_tmpdir turns)"
+  mkdir -p "$tmp/bin" "$tmp/data"
+  echo data > "$tmp/data/a.txt"
+  cat > "$tmp/bin/restic" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == backup ]] || { [[ "$1" != snapshots ]] || echo '[]'; exit 0; }
+tag="$(printf '%s\n' "$@" | grep -A1 -x -e --tag | sed -n 2p)"
+if [[ " $* " == *" --stdin "* ]]; then cat > /dev/null; [[ ! -f "$CASE/dump-fails" ]] || exit 1; fi
+[[ "$tag" != "$(cat "$CASE/refused" 2>/dev/null)" ]] || exit 1
+[[ ! -f "$CASE/sleep/$tag" ]] || sleep "$(cat "$CASE/sleep/$tag")"
+echo "$tag" >> "$CASE/done"
+EOF
+  cat > "$tmp/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  ps) echo a-db ;;
+  exec) sleep "$(cat "$CASE/sleep/dump")"; [[ ! -f "$CASE/dump-fails" ]] || exit 1; echo dump ;;
+esac
+EOF
+  chmod +x "$tmp/bin/restic" "$tmp/bin/docker"
+  # run.py SECONDS LOG COMMAND...: stop every process of the command after that
+  # time, as systemd does, and then kill what is left.
+  cat > "$tmp/run.py" <<'EOF'
+import os, signal, subprocess, sys, time
+def family(top):
+    rows = [tuple(map(int, r.split())) for r in
+            subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines()]
+    found = [top]
+    for pid in found:
+        found += [p for p, parent in rows if parent == pid]
+    return found
+with open(sys.argv[2], "wb") as log:
+    p = subprocess.Popen(sys.argv[3:], stdout=log, stderr=log)
+try:
+    p.wait(float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    group = family(p.pid)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in group:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        try:
+            p.wait(5)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+sys.exit(p.returncode & 0xFF)
+EOF
+  turns_case() {  # turns_case NAME SERVICE...: a case with these services
+    local dir="$tmp/$1" service; shift
+    mkdir -p "$dir/config/services" "$dir/sleep"
+    printf 'BACKUP_FILES_LIMIT=60\nKEEP_DAILY=7\n' > "$dir/config/config.env"
+    for service in "$@"; do
+      printf 'SERVICE_NAME=%s\nRESTIC_REPOSITORY=/repo-%s\nRESTIC_PASSWORD=x\nBACKUP_PATHS=%s\n' \
+        "$service" "$service" "$tmp/data" > "$dir/config/services/$service.env"
+      echo 4 > "$dir/sleep/$service-files"
+    done
+  }
+  turns_run() {  # turns_run NAME SECONDS: one run of the case
+    local dir="$tmp/$1"
+    : > "$dir/done"
+    run_id=$((run_id + 1))
+    CASE="$dir" PATH="$tmp/bin:$PATH" BACKUP_CONFIG_DIR="$dir/config" BACKUP_TURNS_FILE="$dir/state/turns" \
+      SQLITE_STAGING_DIR="$dir/stage" BACKUP_ALERT_STATE_DIR="$dir/alerts" BACKUP_STAMP_DIR="$dir/stamps" \
+      BACKUP_LOCK="$dir/lock" BACKUP_CLOSING_FILE="$dir/closing" INVOCATION_ID="${BY_HAND-run$run_id}" python3 "$tmp/run.py" "$2" "$dir/log" "$BACKUP_SCRIPT"
+  }
+
+  # One slow dump, two services that are slow within their limit, and a slow dump
+  # that also fails. The healthy b and c do not fit into a run beside them.
+  turns_case slow-dump a b c
+  turns_case two-slow a1 a2 b c
+  turns_case failing-dump a b c
+  for case in slow-dump failing-dump; do
+    printf 'CONTAINER_NAME=a-db\nDB_NAME=x\nDB_USER=x\nSTDIN_FILENAME=x.sql\n' >> "$tmp/$case/config/services/a.env"
+    echo 11 > "$tmp/$case/sleep/dump"
+  done
+  : > "$tmp/failing-dump/dump-fails"
+  echo 6 > "$tmp/two-slow/sleep/a1-files"; echo 6 > "$tmp/two-slow/sleep/a2-files"
+  for case in slow-dump two-slow failing-dump; do
+    ( for _ in 1 2 3 4 5 6 7 8; do
+        turns_run "$case" 14 || true
+        { tr '\n' ' ' < "$tmp/$case/done"; echo; } >> "$tmp/$case/history"
+        cat "$tmp/$case/log" >> "$tmp/$case/logs"
+      done ) &
+    pids="$pids $!"
+  done
+  # shellcheck disable=SC2086  # one argument for each process
+  wait $pids
+  for case in slow-dump two-slow failing-dump; do
+    # The most runs in a row without b, or without c.
+    longest="$(awk '{ for (i = 1; i <= 2; i++) { n = i == 1 ? "b-files" : "c-files"
+      if (index($0, n)) gap[i] = 0; else if (++gap[i] > most) most = gap[i] } } END { print most + 0 }' "$tmp/$case/history")"
+    if [[ "$longest" -le 2 ]] && grep -q 'was stopped' "$tmp/$case/logs"; then
+      pass "turns ($case): the healthy services miss at most $longest runs in a row"
+    else
+      fail "turns ($case): a healthy service missed $longest runs in a row, or no run was stopped: $(cat "$tmp/$case/history")"
+    fi
+  done
+
+  # What a stopped run says. a fails, b takes long, c is running, d is not reached.
+  turns_case says a b c d
+  echo 60 > "$tmp/says/sleep/c-files"; echo a-files > "$tmp/says/refused"
+  status=0; turns_run says 14 || status=$?
+  out="$(cat "$tmp/says/log")"; got="$(tr '\n' ' ' < "$tmp/says/state/turns")"
+  if [[ "$status" -eq 143 && "$got" == "c d a b " ]] \
+     && grep -q 'stopped while it backed up c\.' <<< "$out" && grep -qE 'took the longest was c: [0-9]+ seconds' <<< "$out" \
+     && grep -q 'had failed before: a$' <<< "$out" && grep -q 'not reached: d$' <<< "$out"; then
+    pass "turns: a stopped run names the running, the longest, the failed and the unreached services"
+  else
+    fail "turns: a stopped run (exit $status, order '$got'): $out"
+  fi
+
+  # The record. Only the exact names of the service files count in it.
+  echo 0 > "$tmp/says/sleep/c-files"; echo none > "$tmp/says/refused"
+  for name in a b d; do echo 0 > "$tmp/says/sleep/$name-files"; done
+  sed -i.bak 's/^SERVICE_NAME=c/SERVICE_NAME=d/' "$tmp/says/config/services/c.env"; rm "$tmp/says/config/services/c.env.bak"
+  printf '\0\377../b\nd.env\nD\nc\nc\n\n*\na\n' > "$tmp/says/state/turns"
+  status=0; turns_run says 120 || status=$?
+  if [[ "$status" -eq 0 ]] && grep -q 'order of this run: b d c a$' "$tmp/says/log"; then
+    pass "turns: only the exact names of service files count in the record"
+  else
+    fail "turns: a damaged record was misread (exit $status): $(cat "$tmp/says/log")"
+  fi
+  rm "$tmp/says/state/turns"; mkdir "$tmp/says/state/turns"
+  status=0; turns_run says 120 || status=$?
+  if [[ "$status" -eq 0 ]] && grep -q 'order of this run: a b c d$' "$tmp/says/log" \
+     && grep -q 'order of the services could not be saved' "$tmp/says/log"; then
+    pass "turns: without a record, the order is that of the names"
+  else
+    fail "turns: an unreadable record (exit $status): $(cat "$tmp/says/log")"
+  fi
+
+  # A stopped run and a failed one both end with that warning.
+  local warning="The order of the services could not be saved in $tmp/says/state/turns."
+  echo 60 > "$tmp/says/sleep/b-files"
+  status=0; turns_run says 14 || status=$?
+  out="$(tail -n 1 "$tmp/says/log")"; got="$(tail -n 1 "$tmp/says/closing")"
+  echo 0 > "$tmp/says/sleep/b-files"; echo a-files > "$tmp/says/refused"
+  local failed=0; turns_run says 120 || failed=$?
+  echo none > "$tmp/says/refused"
+  if [[ "$status" -eq 143 && "$out" == *"$warning" && "$got" == "$warning" && "$failed" -eq 1 ]] \
+     && [[ "$(tail -n 1 "$tmp/says/log")" == *"$warning" ]] \
+     && [[ "$(cat "$tmp/says/closing")" == "run$run_id"$'\n'"These services failed: a"$'\n'"$warning" ]]; then
+    pass "closing: a stopped run and a failed one end with the order that could not be saved"
+  else
+    fail "closing: exit $status and $failed, last lines '$out', '$got', closing: $(cat "$tmp/says/closing") log: $(cat "$tmp/says/log")"
+  fi
+
+  # The missing space comes from the helper's own file, never from its messages.
+  cat > "$tmp/nospace.py" <<'EOF'
+import os, sys
+with open(os.environ["SQLITE_SNAPSHOT_SPACE_FILE"], "w") as f:
+    f.write("973")
+sys.exit("could not copy '/a the disk needs 9000 MB more free space.db'")
+EOF
+  status=0; SQLITE_SNAPSHOT_HELPER="$tmp/nospace.py" turns_run says 120 || status=$?
+  if [[ "$status" -ne 0 ]] \
+     && grep -q 'detail: consistent SQLite copy failed: the disk needs 973 MB more free space$' "$tmp/says/log" \
+     && ! grep -q 'detail:.*9000' "$tmp/says/log"; then
+    pass "space: the alert says how much space is missing"
+  else
+    fail "space: exit $status: $(cat "$tmp/says/log")"
+  fi
+  mv "$tmp/says/closing" "$tmp/closing"
+  SQLITE_SNAPSHOT_HELPER="$tmp/nospace.py" BY_HAND="" turns_run says 120 || true
+  if [[ ! -e "$tmp/says/closing" ]] && grep -q 'disk is too full' "$tmp/says/log"; then
+    pass "closing: a run that a person started leaves no lines for a later alert"
+  else
+    fail "closing: a run by hand left lines, or did not print them: $(cat "$tmp/says/log")"
+  fi
+  mv "$tmp/closing" "$tmp/says/closing"
+  # One plain line for each of the four services, after everything else.
+  local plain
+  plain="$(grep -c 'were not backed up, because the server.s disk is too full. Free at least 973 MB .* The server tries again at the next backup\.$' "$tmp/says/closing" || true)"
+  if [[ "$plain" -eq 4 && "$(tail -n 1 "$tmp/says/log")" == *"The files of "*" were not backed up, because the server's disk is too full."* ]]; then
+    pass "space: a service without space gets a plain line at the very end"
+  else
+    fail "space: $plain plain lines: $(cat "$tmp/says/closing") log: $(cat "$tmp/says/log")"
+  fi
+  # A disk so full that the staging folder cannot be made.
+  printf '#!/usr/bin/env bash\n[[ "$*" != *stage* ]] || { echo "mkdir: No space left on device" >&2; exit 1; }\nexec /bin/mkdir "$@"\n' > "$tmp/bin/mkdir"
+  printf '#!/usr/bin/env bash\nprintf "h\\nd 9 9 204800 9%%%% /\\n"\n' > "$tmp/bin/df"
+  chmod +x "$tmp/bin/mkdir" "$tmp/bin/df"
+  status=0; turns_run says 120 || status=$?
+  if [[ "$status" -eq 1 ]] && grep -q 'The files of a were not backed up.* Free at least 824 MB' <<< "$(tail -n 4 "$tmp/says/log")"; then
+    pass "space: a disk that is full already gets the same line"
+  else
+    fail "space: a full disk, exit $status: $(cat "$tmp/says/log")"
+  fi
+  # The same without free inodes: 200 MB are free, but freeing more does not help.
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\n[[ "$1" == *i* ]] && free=0 || free=204800\nprintf "h\\nd 9 9 $free 9%%%% /\\n"\n' > "$tmp/bin/df"
+  status=0; turns_run says 120 || status=$?
+  if [[ "$status" -eq 1 ]] && ! grep -q 'disk is too full' "$tmp/says/log"; then
+    pass "space: a disk without free inodes does not get that line"
+  else
+    fail "space: no inodes, exit $status: $(cat "$tmp/says/log")"
+  fi
+  rm "$tmp/bin/mkdir" "$tmp/bin/df"
+  unset -f turns_case turns_run
+  rm -rf "$tmp"
+}
+
 # A database backed up as it stands is named in an alert once a day for each
 # service and name; every run's log still carries the warning.
 test_sqlite_odd_name_alert_once_a_day() {
@@ -1822,6 +2083,8 @@ test_optional_service_backs_up_present_paths
 test_sqlite_named_database_path
 test_sqlite_crafted_names
 test_sqlite_odd_name_alert_once_a_day
+test_files_limit_and_missing_database
+test_services_take_turns
 
 header "Results"
 printf "  Passed: %d\n" "$PASS"

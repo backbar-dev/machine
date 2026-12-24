@@ -343,7 +343,6 @@
     - vps-disk-watch.timer
     - vps-disk-reclaim.service
     - vps-disk-reclaim.timer
-    - vps-sqlite-watch.service
     - vps-container-watch.service
     - vps-boot-check.service
     - vps-panic-guard.service
@@ -379,6 +378,15 @@
     - vps-image-age.timer
     - vps-ownership-watch.service
     - vps-ownership-watch.timer
+  notify: Reload systemd
+
+- name: Install vps-sqlite-watch.service
+  ansible.builtin.template:
+    src: vps-sqlite-watch.service.j2
+    dest: /etc/systemd/system/vps-sqlite-watch.service
+    owner: root
+    group: root
+    mode: "0644"
   notify: Reload systemd
 
 - name: Install vps-sqlite-watch.timer
