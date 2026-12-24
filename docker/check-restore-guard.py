@@ -180,8 +180,17 @@ def mentions(root, app, files):
     return False
 
 
-def compose_json(root, app, files):
-    cmd = ["docker", "compose", "-p", PROJECT, "--project-directory", str(root / "apps" / app)]
+def compose_command():
+    """Compose as Docker's plugin, or as the program that needs no Docker, since
+    reading a configuration contacts no daemon. None when there is neither."""
+    for cmd in (["docker", "compose"], ["docker-compose"]):
+        if shutil.which(cmd[0]) and subprocess.run([*cmd, "version"], capture_output=True, check=False).returncode == 0:
+            return cmd
+    return None
+
+
+def compose_json(root, app, files, compose):
+    cmd = [*compose, "-p", PROJECT, "--project-directory", str(root / "apps" / app)]
     for f in files:
         cmd += ["-f", str(root / f)]
     cmd += ["config", "--format", "json", "--no-interpolate"]
@@ -379,6 +388,7 @@ def check_writers(cfg, where, problems):
 def main(argv):
     root = Path(argv[0] if argv else ".").resolve()
     problems = []
+    compose = compose_command()
     resolved = []  # (app, resolved configuration), for the writer check
     for app, files in sorted(include_entries(root).items()):
         files = [f for f in files if (root / f).is_file()]
@@ -393,12 +403,12 @@ def main(argv):
         # has, say) is refused only when a file the app reads mentions the
         # variable.
         mentioned = mentions(root, app, files)
-        if not shutil.which("docker"):
+        if not compose:
             if mentioned:
                 problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), which is not installed here.")
             continue
         try:
-            cfg = compose_json(root, app, files)
+            cfg = compose_json(root, app, files, compose)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
             if mentioned:
                 problems.append(f"apps/{app} mentions {GUARD_VAR}, and Docker Compose could not read its configuration: {e}")

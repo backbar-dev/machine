@@ -562,7 +562,7 @@ tcp_open() {
 _pf_probe_cmd() {
   local hosts="" h
   for h in archive.ubuntu.com:80 github.com:443 $(registry_hosts | sed 's/$/:443/'); do hosts+=" $h"; done
-  printf '%s' ". /etc/os-release 2>/dev/null; printf 'os=%%s %%s\n' \"\${ID:-unknown}\" \"\${VERSION_ID:-unknown}\"; awk '/^MemTotal:/ { print \"mem_kb=\" \$2 }' /proc/meminfo; df -Pk / | awk 'NR == 2 { print \"disk_kb=\" \$4 }'; for hp in$hosts; do ( if timeout 6 bash -c \"exec 3<>/dev/tcp/\${hp%:*}/\${hp#*:}\" 2>/dev/null; then echo \"net=ok \${hp%:*}\"; else echo \"net=no \${hp%:*}\"; fi ) & done; wait"
+  printf '%s' ". /etc/os-release 2>/dev/null; printf 'os=%s %s\n' \"\${ID:-unknown}\" \"\${VERSION_ID:-unknown}\"; awk '/^MemTotal:/ { print \"mem_kb=\" \$2 }' /proc/meminfo; df -Pk / | awk 'NR == 2 { print \"disk_kb=\" \$4 }'; for hp in$hosts; do ( if timeout 6 bash -c \"exec 3<>/dev/tcp/\${hp%:*}/\${hp#*:}\" 2>/dev/null; then echo \"net=ok \${hp%:*}\"; else echo \"net=no \${hp%:*}\"; fi ) & done; wait"
 }
 
 # pf_server <ssh target or ''> -- the port, then the facts.
@@ -636,6 +636,38 @@ refuse_second_bootstrap() {
 # run was not asked for a root password, and no gate has failed yet (a run
 # that is going to stop anyway tries nothing). The result is kept in
 # PF_ROOT_KEY, yes or no, so a run tries at most once.
+# check_ssh_settings -- ssh reads every line of its settings for every host, so
+# one line that it does not know ends each connection of the run, and would look
+# like a refused key. An option can be known for the alias and not for the
+# address, so both are asked. Nothing else can work then, so the run stops.
+check_ssh_settings() {
+  local h said
+  for h in "$HOST_ALIAS" "$(inv_value ansible_host)"; do
+    [[ -n "$h" ]] || continue
+    said="$(ssh -G "$h" 2>&1 >/dev/null)" \
+      || die "ssh cannot read its settings on this computer. ssh reported: $(tr '\n' ' ' <<< "$said")"
+  done
+}
+
+# root_key_works -- one try at root's key, offered as the plays offer it. What
+# ssh said is kept in ROOT_KEY_SAID.
+ROOT_KEY_SAID=""
+root_key_works() {
+  ROOT_KEY_SAID="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
+    ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>&1 >/dev/null)"
+}
+
+# root_key_problem -- why that try failed, with ssh's own last line. Only
+# "Permission denied" is the server's refusal of a key.
+root_key_problem() {
+  local said; said="$(grep -v '^[[:space:]]*$' <<< "$ROOT_KEY_SAID" | tail -1)"
+  if [[ "$said" == *"Permission denied"* ]]; then
+    printf 'The server at %s refused the SSH sign-in as root with the key: %s' "$BOX_IP" "$said"
+  else
+    printf 'ssh could not connect to root@%s: %s' "$BOX_IP" "${said:-ssh gave no reason}"
+  fi
+}
+
 pf_try_root_key() {
   [[ "${DRY_RUN:-0}" == "1" || "${FORCE_ASK_PASS:-0}" == "1" ]] && return 0
   ((${#GATE_FAILS[@]} == 0)) || return 0
@@ -643,9 +675,7 @@ pf_try_root_key() {
     info "this clone bootstrapped $BOX_IP before, so root's key is not tried; if the deploy login fails, check the key and the network, and the fail2ban note in docs/03"
     return 0
   fi
-  # The inventory's key, as stage 1 and the plays offer it.
-  if ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
-      ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>/dev/null; then
+  if root_key_works; then
     PF_ROOT_KEY=yes
   else
     PF_ROOT_KEY=no

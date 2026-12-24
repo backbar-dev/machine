@@ -162,20 +162,29 @@ json_value() { python3 -I -c 'import json, sys; sys.stdout.write(json.dumps(sys.
 if [[ -f "$file" ]]; then
   before="$(cksum < "$file")"
   rc=0
+  # sops rewrites a file where it stands, so a run that is killed could leave
+  # half of the only copy. It rewrites a copy, which then takes the file's place.
+  new="$(git rev-parse --absolute-git-dir 2>/dev/null || dirname "$PWD/$file")/set-app-secret.$$"
+  trap 'rm -f "$new"' EXIT
+  cp -p "$file" "$new"
   printf '%s' "$value" | json_value \
-    | sops set --input-type dotenv --output-type dotenv --value-stdin --idempotent "$file" "[\"$key\"]" || rc=$?
+    | sops set --input-type dotenv --output-type dotenv --value-stdin --idempotent "$new" "[\"$key\"]" || rc=$?
   ((rc == 0)) || { echo "set-app-secret: sops failed ($rc); $file is unchanged" >&2; exit "$rc"; }
-  if [[ "$(cksum < "$file")" == "$before" ]]; then
+  if [[ "$(cksum < "$new")" == "$before" ]]; then
     echo "set-app-secret: $key in $file already had that value; nothing changed"
     exit 0
   fi
+  mv -f "$new" "$file"
   echo "set-app-secret: $key set in $file"
 else
   mkdir -p "$(dirname "$file")"
   enc="$(printf '%s=%s\n' "$key" "$value" \
     | sops --encrypt --input-type dotenv --output-type dotenv --filename-override "$file" /dev/stdin)" \
     || { echo "set-app-secret: sops could not encrypt $file; nothing written" >&2; exit 1; }
-  printf '%s\n' "$enc" > "$file"
+  new="$(git rev-parse --absolute-git-dir 2>/dev/null || dirname "$PWD/$file")/set-app-secret.$$"
+  trap 'rm -f "$new"' EXIT
+  printf '%s\n' "$enc" > "$new"
+  mv -f "$new" "$file"
   echo "set-app-secret: created $file with $key"
 fi
 echo "set-app-secret: commit $file and push; the next deploy applies it."

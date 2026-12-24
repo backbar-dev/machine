@@ -417,15 +417,17 @@
   "stopped_heading": "new-server has stopped."
  },
  "setup": {
+  "compose": "new-server is installing the program docker-compose in ~/.local/bin.",
   "done": "Every tool new-server needs is installed on this computer.",
   "gh_signed_out": "gh is not signed in to GitHub yet. Run gh auth login, and choose GitHub.com, then SSH, then Login with a web browser.",
   "homebrew": "Homebrew is installed in {prefix}.",
   "installing": "Homebrew is installing {formulas}. This can take several minutes.",
   "linux_commands": [
-   "sudo apt-get update && sudo apt-get install -y git openssh-client openssl python3-yaml python3-boto3 pipx",
+   "sudo apt-get update && sudo apt-get install -y git openssh-client openssl curl apache2-utils qrencode python3-yaml python3-boto3 pipx",
    "pipx install --include-deps ansible"
   ],
   "linux_intro": "On Linux, install the tools with these commands, as a user who can use sudo:",
+  "linux_path": "pipx and new-server install programs in ~/.local/bin, which must be on your PATH. The command pipx ensurepath adds the folder for new login sessions.",
   "linux_release": "Install sops 3.12 or later from https://github.com/getsops/sops/releases, age 1.3 or later from https://github.com/FiloSottile/age/releases, gh from https://cli.github.com, and the AWS CLI from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html.",
   "needs_pyyaml": "new-server needs the Python module PyYAML, which is not installed. Run scripts/new-server setup-laptop to install it.",
   "present": "{tool} is installed.",
@@ -441,18 +443,21 @@
   "answers": "The answers are complete.",
   "aws": {
    "alert_body": "Alerts from your new server will arrive here.",
+   "alert_earlier": "The app may show an earlier alert with the title {alias} has stopped sending its heartbeat. new-server sent that alert to test the CloudWatch alarm.",
    "alert_not_sent": "new-server could not send the test alert to ntfy.sh. Press Return to try again, or answer skip to go on without one.",
    "alert_question": "Did the test alert arrive on your phone? Answer yes, or press Return to send another. Answer skip to go on without one.",
    "alert_ready": "Press Return when the app shows the new topic, and new-server sends a test alert.",
    "alert_scan": "Install the ntfy app on your phone. In the app, choose the plus sign and scan the QR code below, or type the topic URL under the code.",
    "alert_seen": "The test alert arrived on your phone.",
    "alert_title": "Test alert from new-server",
+   "alert_type": "Install the ntfy app on your phone. In the app, choose the plus sign and type the topic URL below.",
    "alert_unproved": "Nobody has confirmed that an alert arrives. To subscribe your phone later, run scripts/heartbeat-setup.py qr.",
    "done": "AWS now holds an S3 bucket for backups, an S3 bucket for logs, and a CloudWatch alarm for when the server's heartbeat stops.",
    "early_alerts": "Alerts can reach your phone before the server's domain resolves. They go through ntfy.sh, a public service, which receives the server's hostname and the title of each alert.",
    "no_early_alerts": "The repository holds no notify_fallback_url, so alerts wait on the server until its first deploy has finished and its domain resolves.",
    "none": "aws_profile is empty, so new-server changes nothing in AWS. The run keeps the log export and monitoring settings that this repository holds.",
    "ready": "The AWS CLI profile {profile} works, and can use the region {region}.",
+   "start": "new-server is creating the S3 buckets, the IAM users and the CloudWatch alarm. This can take several minutes.",
    "would": "A real run uses the AWS CLI profile {profile} to create the S3 buckets for backups and logs, and the CloudWatch alarm for when the server's heartbeat stops."
   },
   "backup": {
@@ -466,6 +471,7 @@
   },
   "dns": {
    "dmarc_kept": "{domain} already has a DMARC record, and new-server leaves that record as it is.",
+   "dmarc_unknown": "new-server could not look up the DMARC record of {domain}. Add the TXT record for _dmarc.{domain} only if that hostname has no TXT record that begins with v=DMARC1.",
    "done": "Every hostname resolves only to {ip}.",
    "free": "None of the server's hostnames has a DNS record that another service uses.",
    "in_use": "These hostnames already have DNS records: {hostnames}. When the hostnames resolve to the new server instead, a website or an email service that uses those records stops working.",
@@ -474,10 +480,13 @@
    "mail": "Amazon SES cannot send sign-in codes until these records resolve, so nobody can sign in before then. Add any that are missing at your DNS host within three days.",
    "name": "Name:",
    "not_in_use": "You have confirmed that no service uses the DNS records that these hostnames have now.",
+   "not_in_use_unknown": "You have confirmed that no service uses the hostnames that could not be looked up.",
    "route53": "new-server has set the records in Route 53.",
    "route53_refused": "new-server could not set the records in Route 53: {why}",
    "spreading": "These hostnames do not resolve only to {ip} yet: {hostnames}. Route 53 holds the records, and a public resolver can keep an earlier answer until its TTL ends. The run carries on.",
    "type": "Type:",
+   "unknown": "The public resolvers 1.1.1.1 and 8.8.8.8 did not both give a valid answer for these hostnames: {hostnames}. new-server cannot tell whether the hostnames have DNS records.",
+   "unknown_question": "Have you checked at your DNS host that no website, email service or other service uses these hostnames (yes or no)?",
    "value": "Value:",
    "waiting": "These hostnames do not resolve only to {ip} yet: {hostnames}. Add the records below at your DNS host, and turn off any proxy or CDN for these hostnames. If one of these hostnames still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. The run carries on while you do this. Nobody can open the sites or sign in until every hostname resolves only to {ip}.",
    "would": "A real run shows the DNS records to add, or sets them in Route 53."
@@ -530,6 +539,7 @@
    "would": "A real run creates the recovery age key and asks you to store the private key in your password manager."
   },
   "repo": "This repository is a server repository, and its origin is {slug} on GitHub.",
+  "repo_taken_over": "The last run of new-server ended while it was writing these files: {paths}. new-server keeps what they hold and goes on from there.",
   "root_access": {
    "account": "The administrator key can sign in as root. Once the user admin can sign in, the setup deletes the user {account} and its home directory.",
    "account_password": "The next prompts come from the server, and ask for the password of the user {account}.",
@@ -571,8 +581,7 @@
    "would": "A real run creates the SSH key {path}."
   },
   "tools": {
-   "done": "Every tool new-server needs is installed.",
-   "dry_run_missing": "A real run would stop here, because these tools are not installed: {tools}."
+   "done": "Every tool new-server needs is installed."
   }
  },
  "stops": {
@@ -607,6 +616,10 @@
   "dns-names-in-use": {
    "action": "If a service still uses one of these records, choose another domain for the server, such as a new subdomain of your own domain, and correct domain in the answers. If you have checked that no service uses them, run new-server again with this command: {rerun}",
    "message": "These hostnames already have DNS records, or could not be checked: {hostnames}. A website or an email service that uses those records would stop working. No server has been created by this run."
+  },
+  "dns-names-unknown": {
+   "action": "Check that the domain's name servers answer, and run new-server again. If you have checked at your DNS host that no service uses these hostnames, use this command: {rerun}",
+   "message": "The public resolvers 1.1.1.1 and 8.8.8.8 did not both give a valid answer for these hostnames: {hostnames}. new-server cannot tell whether the hostnames have DNS records. No server has been created by this run."
   },
   "email-password": {
    "action": "Run this command at a terminal, and type the SMTP username and password at the prompts: {rerun}",
@@ -664,6 +677,10 @@
    "action": "This is a bug in new-server. If this message has appeared before, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address. Otherwise, run new-server again with this command. The steps already done are not repeated: {rerun}",
    "message": "new-server stopped on an error that it does not handle: {why}"
   },
+  "interrupted": {
+   "action": "To go on from where the run ended, use this command: {rerun}",
+   "message": "You ended the run. new-server keeps what it has written. {why}"
+  },
   "inventory-invalid": {
    "action": "Correct the listed settings. scaffold/docs/03-provisioning-a-server.md explains each one. Then run new-server again with this command: {rerun}",
    "message": "These settings in the server repository are missing or invalid: {problems}"
@@ -674,7 +691,7 @@
   },
   "mail-relay-refused": {
    "action": "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}",
-   "message": "The server's egress rules would not allow email through {host}: {why} No server has been created by this run."
+   "message": "The server's egress rules would not allow email through {host}. The check reported: {why}. No server has been created by this run."
   },
   "not-backed-up": {
    "action": "To set backups up, run this command, with your AWS CLI profile in place of NAME if NAME is shown: {command} The full log is in {log}.",
@@ -691,6 +708,10 @@
   "recovery-key-unconfirmed": {
    "action": "Copy the key with this command, and save it as a secure note in your password manager straight away, before you copy anything else: {copy} The run that creates the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this computer: {rerun}",
    "message": "new-server has created the recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way to decrypt the server's secrets if this computer is lost."
+  },
+  "render-failed": {
+   "action": "Correct what the script reported. Then run new-server again with this command: {rerun}",
+   "message": "render-caddy-routes.sh could not write the Caddy routes and the network settings. The script reported: {why} No server has been created by this run."
   },
   "repo-not-ready": {
    "action": "{fix}",
@@ -742,7 +763,7 @@
   },
   "tools-linux": {
    "action": "Install them with the commands listed above, then run scripts/new-server setup-laptop to check.",
-   "message": "These tools are not installed on this computer: {tools}. new-server installs tools by itself only on macOS."
+   "message": "These tools are not installed on this computer: {tools}. On Linux, new-server installs only docker-compose by itself."
   },
   "tools-missing": {
    "action": "Install them with this command: scripts/new-server setup-laptop",
@@ -754,14 +775,14 @@
   "admin_key_not_loaded": "ssh-add could not load the key without a terminal to ask for the passphrase.",
   "behind_main": "main on GitHub has commits that this clone does not have.",
   "commit_unverified": "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it.",
-  "dirty_paths": "These files have changes that new-server did not make, so new-server has not started: {paths}.",
+  "dirty_paths": "These files have changes that are not committed, and new-server has no record of making them: {paths}. They may hold the only copy of keys and passwords, so do not undo the changes or delete the files.",
   "dns_unknown": "{hostname} (1.1.1.1 and 8.8.8.8 did not both give a valid answer)",
   "domain_of_alias": "the domain that gave the alias {alias}",
   "fail2ban": "The server refused the SSH connection. After failed sign-ins, fail2ban bans a computer's IP address for an hour.",
   "fix_account_refused": "Check in your provider's console that the user {account} can sign in and use sudo, and that sshd allows root to sign in with a key.",
   "fix_behind_main": "Run git pull --rebase origin main. Then run new-server again with this command: {rerun}",
   "fix_commit_unverified": "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}",
-  "fix_dirty_paths": "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}",
+  "fix_dirty_paths": "Commit and push these files with this command: {command} Then run new-server again with this command: {rerun}",
   "fix_gh_missing": "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login. Then run new-server again with this command: {rerun}",
   "fix_gh_not_admin": "Sign gh in as an administrator of {slug} with gh auth login, or ask an administrator to make you one. Then run new-server again with this command: {rerun}",
   "fix_left_backup": "The backups may be the only copy of an earlier server's data, its sign-ins included. To keep them, use another domain for the new server. Deleting them loses that data for good, so delete the folder only if you are certain that nobody will ever need it.",
@@ -771,7 +792,7 @@
   "fix_origin": "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}",
   "fix_push_dry_run": "Check that this computer's SSH key can push to the repository by running git push --dry-run origin HEAD:refs/heads/{target}. If a provisioning branch remains after a squash merge, delete that branch only after checking that its tip is the reviewed commit. Then run new-server again with this command: {rerun}",
   "fix_push_refused": "Correct the cause GitHub gives. new-server pushes only the commits it made itself. Then run new-server again with this command: {rerun}",
-  "fix_root_refused": "Check that root_key_file is the private key whose public key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}",
+  "fix_root_refused": "If ssh reported Permission denied, check that root_key_file is the private key whose public key you gave the provider, or answer password for root_login. Otherwise correct what ssh reported. Then run new-server again with this command: {rerun}",
   "fix_server_repo": "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules.",
   "fix_ssh_timeout": "Check in the provider's console that the server is running and that its firewall allows TCP port 22. Then run new-server again with this command: {rerun}",
   "fix_stale_render": "Run bash scaffold/docker/render-caddy-routes.sh, commit the files that change, signed, and push them. Then run new-server again with this command: {rerun}",
@@ -793,9 +814,12 @@
   "not_server_repo": "This folder is not a server repository: new-server needs scaffold/, scripts/, apps/auth/, docker-compose.yml and .sops.yaml at its top.",
   "protection_unreadable": "new-server could not read the branch protection of main: {detail}",
   "push_refused": "GitHub refused the push of this run's commits: {detail}",
-  "root_refused": "The server at {ip} refused the SSH sign-in as root with {key}.",
+  "root_refused": "The server at {ip} refused the SSH sign-in as {user} with {key}. ssh reported: {said}",
+  "server_kept": "The server at {ip} exists and is charged for until you delete it at the provider.",
   "ses_key_unknown": "The IAM user {user} already has an access key, and this repository does not hold its secret access key. An earlier run of new-server may have created the access key just before it was interrupted. If nothing else sends email with that access key, delete it in the AWS console.",
   "site_fault": "{hostname} (HTTP status {status})",
+  "ssh_failed": "ssh could not connect to {user}@{ip} with {key}. ssh reported: {said}",
+  "ssh_silent": "no message, exit status {status}",
   "ssh_timeout": "The server at {ip} did not answer on SSH, port 22, within {minutes} minutes.",
   "stale_render": "These generated files do not match the apps in this repository: {paths}.",
   "stray_commits": "This clone has commits that new-server did not make, and new-server pushes only its own.",

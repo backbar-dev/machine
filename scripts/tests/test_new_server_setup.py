@@ -119,6 +119,38 @@ class MailServer:
                                            "owner@clinic.example")
 
 
+class DnsServer:
+    """One name server that answers every question in the way that kind names."""
+
+    def __enter__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port, self.kind = self.sock.getsockname()[1], ""
+        threading.Thread(target=self.serve, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.sock.close()
+
+    def serve(self):
+        while True:
+            try:
+                data, peer = self.sock.recvfrom(4096)
+            except OSError:
+                return
+            end = data.index(b"\0", 12) + 5
+            question = data[12:end]
+            zone = b"\x07example\x00"
+            soa = zone + b"\0\x06\0\x01\0\0\0\x3c" + (26).to_bytes(2, "big") + b"\x01a\0\x01b\0" + bytes(20)
+            address = b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04" + bytes([198, 51, 100, 9])
+            flags, answers, authority = {"nxdomain": (0x8183, b"", soa), "nodata": (0x8180, b"", soa), "wildcard": (0x8180, address, b""),
+                                         "servfail": (0x8182, b"", b""), "refused": (0x8185, b"", b""),
+                                         "lame": (0x8100, b"", soa)}.get(self.kind, (None, b"", b""))
+            if flags is not None:
+                self.sock.sendto(data[:2] + flags.to_bytes(2, "big") + b"\0\x01" + bytes([0, bool(answers), 0, bool(authority), 0, 0])
+                                 + question + answers + authority, peer)
+
+
 class NewServerSetup(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -490,8 +522,11 @@ class NewServerSetup(unittest.TestCase):
                     continue
                 with self.assertRaises(self.ns.Stop) as stop:
                     r.names_free()
-                self.assertEqual(stop.exception.code, "dns-names-in-use")
+                unknown = None in table.values()
+                self.assertEqual(stop.exception.code, "dns-names-unknown" if unknown else "dns-names-in-use")
                 self.assertIn(named, stop.exception.kw["hostnames"])
+                if unknown:
+                    self.assertNotIn("already ha", " ".join(self.ns.stop_text(stop.exception, "again")))
                 self.assertFalse(r.state.get("dns_checked"))
                 r.interactive, r.out.say = True, lambda *a: None
                 for typed in ("no", EOFError):  # no answer is never a yes
@@ -518,6 +553,158 @@ class NewServerSetup(unittest.TestCase):
         with self.answers({("clinic.example", "A"): ["198.51.100.7"]}):
             self.assertEqual(r.names_in_use()[0], [])
 
+    def test_a_dmarc_policy_that_could_not_be_read_is_looked_up_again(self):
+        name, table = "_dmarc.clinic.example", {("_dmarc.clinic.example", "TXT"): None}
+        r = run_for(self.ns, self.dir / "state")
+        r.state.set(mail_records=[{"type": "TXT", "name": name, "value": "v=DMARC1; p=none"}])
+        with self.answers(table):
+            self.events(r.names_free)
+            self.assertIsNone(r.state.get("dmarc_kept"))
+            said = self.events(r.dns)
+        self.assertIn(self.ns.S("steps.dns.dmarc_unknown", domain="clinic.example"), [e.get("message") for e in said])
+        self.assertIn(name, [x["name"] for x in r.dns_records()])  # shown, with the condition above
+        with self.answers({(name, "TXT"): ["v=DMARC1; p=reject"]}):
+            self.events(r.dns)
+        self.assertTrue(r.state.get("dmarc_kept"))
+        self.assertNotIn(name, [x["name"] for x in r.dns_records()])
+
+    def test_a_name_that_does_not_exist_is_free_and_only_silence_is_unknown(self):
+        host = "clinic.example"
+        with DnsServer() as srv, patch.dict(os.environ, {"BACKBAR_DNS_RESOLVERS": f"127.0.0.1:{srv.port}"}):
+            tool = self.ns.dns_tool()
+            for kind, want in (("nxdomain", []), ("nodata", []), ("wildcard", ["198.51.100.9"]),
+                               ("servfail", None), ("refused", None), ("lame", None), ("timeout", None)):
+                srv.kind = kind
+                try:
+                    got = self.ns.public_answers(tool, host, "A")
+                except tool["Refused"]:
+                    got = None
+                self.assertEqual(got, want, kind)
+
+    # --- a run that is ended hard ---------------------------------------------
+    def test_a_run_killed_at_any_write_knows_its_own_files(self):
+        self.server_repo()
+        self.git("remote", "add", "origin", "https://github.com/clinic/server.git")
+        (self.repo / "scripts").mkdir(exist_ok=True)
+        values = {f"KEY_{n}": f"value-{n}" for n in range(3)}
+
+        def write_all(kill_at):
+            """The writes of several steps, ended without any clean-up after one of them."""
+            r, n = run_for(self.ns, self.dir / "state"), itertools.count(1)
+            real_set, real_whole = self.ns.Run.set_secret, self.ns.write_whole
+
+            def die(fn):
+                def wrapped(*a, **kw):
+                    out = fn(*a, **kw)
+                    if next(n) == kill_at:
+                        os._exit(9)
+                    return out
+                return wrapped
+            with patch.object(self.ns.Run, "set_secret", die(real_set)), patch.object(self.ns, "write_whole", die(real_whole)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                r.repo()
+                with r.writes():
+                    r.mail_relay()
+                with r.writes():
+                    for k, v in values.items():
+                        r.set_secret(["auth"], k, v)
+            os._exit(0)
+        codes = []
+        for kill_at in range(1, 5):
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    write_all(kill_at)
+                except BaseException:
+                    import traceback
+                    traceback.print_exc()
+                finally:
+                    os._exit(5)
+            codes.append(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+            r = run_for(self.ns, self.dir / "state")
+            self.assertEqual(bool(self.ns.State().get("writing")), codes[-1] == 9)
+            before = {f: (self.repo / f).read_bytes() for f in r.dirty_files()}
+            self.assertTrue(before)
+            self.assertEqual(self.events(r.repo)[-1]["state"], "done")  # goes on
+            self.assertEqual({f: (self.repo / f).read_bytes() for f in r.dirty_files()}, before)
+            self.assertFalse(r.state.get("writing"))
+        self.assertEqual(codes, [9, 9, 9, 0])
+        # A change that a person makes after that is not new-server's.
+        (self.repo / ".sops.yaml").write_text((self.repo / ".sops.yaml").read_text() + "# mine\n")
+        r = run_for(self.ns, self.dir / "state")
+        with self.assertRaises(self.ns.Stop) as stop:
+            self.events(r.repo)
+        text = " ".join(self.ns.stop_text(stop.exception, "scripts/new-server run"))
+        self.assertIn("git add -- .sops.yaml && git commit", text)
+        self.assertIn("git push origin main", text)
+        self.assertIn("scripts/new-server run", text)
+
+    def test_every_step_that_writes_is_marked_before_it_starts(self):
+        source = (SERVER / "new-server").read_text().split("    def go(self):")[1].split("\n    def ")[0]
+        for step in ("recovery_key", "mail_account", "mail_relay", "settings", "inventory", "aws", "backups", "provision"):
+            calls = re.findall(rf"(.*)\n +self\.{step}\(\)", source)
+            self.assertTrue(calls, step)
+            for line in calls:
+                self.assertIn("with self.writes():", line, step)
+
+    def test_nothing_advises_undoing_a_change_that_may_hold_the_only_key(self):
+        for f in (SERVER / "new-server-strings.yaml", SERVER / "new-server", SERVER / "provision.sh", SERVER / "setup.sh"):
+            for ln in f.read_text().splitlines():
+                self.assertIsNone(re.search(r"git (restore|stash|checkout --|reset --hard|clean)|undo them", ln), f"{f.name}: {ln}")
+
+    # --- the computer's own SSH settings ----------------------------------------
+    def test_the_ssh_settings_never_break_another_connection(self):
+        ssh = self.dir / "ssh"
+        (ssh / "backbar").mkdir(parents=True)
+        conf, other = ssh / "backbar" / "old-server.conf", ssh / "backbar" / "mine.conf"
+        earlier = (f"{self.ns.SSH_CONF_MARK} for old.example; it rewrites this file on each run.\nHost old-server\n"
+                   "  HostName 192.0.2.7\n  AddKeysToAgent yes\n  IgnoreUnknown UseKeychain\n  UseKeychain yes\n")
+        # One ssh that refuses UseKeychain, as on Linux and from Homebrew.
+        plain_ssh = self.dir / "bin" / "ssh"
+        plain_ssh.parent.mkdir()
+        plain_ssh.write_text("#!/bin/sh\ncase \"$*\" in *UseKeychain*) exit 255 ;; esac\n")
+        plain_ssh.chmod(0o755)
+        with patch.dict(os.environ, {"NEW_SERVER_SSH_DIR": str(ssh)}):
+            for platform, path in (("linux", os.environ["PATH"]), ("darwin", f"{plain_ssh.parent}:{os.environ['PATH']}")):
+                conf.write_text(earlier)
+                other.write_text("Host mine\n  UseKeychain yes\n")
+                with patch.object(self.ns, "laptop_platform", lambda p=platform: p), patch.dict(os.environ, {"PATH": path}):
+                    self.assertFalse(self.ns.ssh_knows_keychain())
+                    self.ns.repair_ssh_conf()
+                self.assertNotIn("Keychain", conf.read_text())
+                self.assertIn("HostName 192.0.2.7", conf.read_text())
+                self.assertIn("UseKeychain", other.read_text())  # not new-server's file
+            other.unlink()
+            # The person's own settings stay as they were, behind a link too, and
+            # a run that is killed before the replacement leaves them whole.
+            own = self.dir / "dotfiles-ssh-config"
+            own.write_text("Host another.example.org\n  User me\n")
+            own.chmod(0o600)
+            (ssh / "config").symlink_to(own)
+            r = run_for(self.ns, self.dir / "state")
+            with patch.object(self.ns.Run, "key_path", lambda s, k: f"/keys/{k}"), \
+                    patch.object(self.ns.os, "replace", side_effect=[None, KeyboardInterrupt]), self.assertRaises(KeyboardInterrupt):
+                r.ssh_alias()
+            self.assertEqual(own.read_text(), "Host another.example.org\n  User me\n")
+            with patch.object(self.ns.Run, "key_path", lambda s, k: f"/keys/{k}"):
+                self.events(r.ssh_alias)
+            self.assertTrue((ssh / "config").is_symlink())
+            self.assertTrue(own.read_text().endswith("\n\nHost another.example.org\n  User me\n"))
+            self.assertEqual(own.stat().st_mode & 0o777, 0o600)
+            for host in ("clinic-example", "old-server", "another.example.org"):
+                for prog in {"/usr/bin/ssh", shutil.which("ssh")}:
+                    p = subprocess.run([prog, "-T", "-F", str(ssh / "config"), "-G", host], capture_output=True, text=True)
+                    self.assertEqual((p.returncode, p.stderr), (0, ""), (prog, host))
+
+    def test_a_failed_sign_in_says_what_ssh_said(self):
+        r = run_for(self.ns, self.dir / "state")
+        for said, refused in (("root@192.0.2.10: Permission denied (publickey).", True),
+                              ("terminating, 1 bad configuration options", False),
+                              ("ssh: connect to host 192.0.2.10 port 22: Operation timed out", False), ("", False)):
+            why = r.ssh_why(subprocess.CompletedProcess([], 255, "", f"a warning\n{said}\n" if said else ""), "root", "~/.ssh/k")
+            self.assertEqual("refused the SSH sign-in" in why, refused, why)
+            self.assertIn(said or "exit status 255", why)
+
     def test_no_text_says_to_remove_a_record_without_the_condition(self):
         text = (SERVER / "new-server-strings.yaml").read_text()
         for ln in text.splitlines():
@@ -533,6 +720,8 @@ class NewServerSetup(unittest.TestCase):
                 return keys(node.body) + keys(node.orelse)
             if isinstance(node, ast.Constant):
                 return [node.value]
+            if ast.unparse(node) == "code":  # names_free chooses between these two
+                return ["dns-names-in-use", "dns-names-unknown"]
             # A key that ends in a variable stands for every string it can name.
             first = node.left if isinstance(node, ast.BinOp) else node.values[0] if isinstance(node, ast.JoinedStr) else None
             self.assertIsInstance(first, ast.Constant, ast.unparse(node))
@@ -550,7 +739,7 @@ class NewServerSetup(unittest.TestCase):
             for key in keys(c.args[0]):
                 stop = c.func.id == "Stop"
                 # stop_text fills these in for every stop, and in a reason that a stop carries.
-                late = {"rerun"} | ({"copy"} if key == "recovery-key-unconfirmed" else set())
+                late = {"rerun", "command"} | ({"copy"} if key == "recovery-key-unconfirmed" else set())
                 wanted = set(re.findall(r"\{(\w+)\}", text(f"stops.{key}" if stop else key)))
                 self.assertEqual(wanted - late - {k.arg for k in c.keywords}, set(), f"line {c.lineno}: {key}")
 
@@ -999,6 +1188,30 @@ class NewServerSetup(unittest.TestCase):
             path.write_text("all: {children: {servers: {hosts: {%s}}}}\n" % hosts)
             keep = run_for(self.ns, self.dir / "state").inventory_source()[2]
             self.assertEqual((keep.get("custom_setting"), "ansible_host" in keep), (kept, False), hosts)
+
+    def test_a_new_server_gets_the_go_engine_and_an_existing_one_keeps_its_own(self):
+        path = self.repo / "ansible/inventory.yml"
+        path.parent.mkdir(exist_ok=True)
+
+        def engine_after(hosts, **state):
+            path.unlink(missing_ok=True)
+            if hosts is not None:
+                path.write_text("all: {children: {servers: {hosts: {%s}}}}\n" % hosts)
+            shutil.rmtree(self.dir / "state", True)
+            r = run_for(self.ns, self.dir / "state")
+            r.state.set(**state)
+            with patch.object(self.ns.Run, "inventory_vars", lambda s: {"ansible_host": "192.0.2.10"}):
+                for _ in range(2):  # the second run finds what the first one wrote
+                    r.inventory()
+            return self.ns.Run.inventory_hosts()["clinic-example"].get("deploy_engine")
+        for hosts in (None, ""):
+            self.assertEqual(engine_after(hosts), "deployd", hosts)
+        for hosts, want in (("clinic-example: {custom_setting: 7}", None), ("clinic-example: ", None),
+                            ("clinic-example: {deploy_engine: shell}", "shell"), ("clinic-example: {deploy_engine: deployd}", "deployd"),
+                            # A corrected domain moves the one entry, and what new-server wrote into it.
+                            ("wrong-example: {custom_setting: 7}", None), ("wrong-example: {deploy_engine: deployd}", "deployd")):
+            self.assertEqual(engine_after(hosts), want, hosts)
+        self.assertIsNone(engine_after(None, bootstrapped=True))
 
     def test_a_published_state_takes_its_domain_from_the_settings(self):
         # A published release recorded neither the domain nor the alias.
@@ -1507,12 +1720,17 @@ class NewServerSetup(unittest.TestCase):
         self.assertLess(source.index("self.mail_account()"), source.index("self.mail_relay()"))
         self.assertLess(source.index("self.mail_relay()"), source.index("self.server()"))
 
-    def test_a_relay_that_cannot_be_named_stops_the_run(self):
+    def test_a_render_that_fails_gives_its_own_reason(self):
         self.server_repo()
         (self.repo / "apps/auth/auth.caddy").write_text("# scaffold-egress: second.example.org:587 -- another relay\n")
         with self.assertRaises(self.ns.Stop) as stop:
             run_for(self.ns, self.dir / "state", smtp_host="mail.example.org").mail_relay()
-        self.assertEqual(stop.exception.code, "mail-relay-refused")
+        self.assertEqual(stop.exception.code, "render-failed")
+        self.assertIn("more than one mail relay on port 587: second.example.org mail.example.org", stop.exception.kw["why"])
+        self.assertNotIn("smtp_host", " ".join(self.ns.stop_text(stop.exception, "again")))
+        # The cause comes first and what it means last, and both are shown.
+        p = subprocess.CompletedProcess([], 1, "", "apps/auth needs Docker Compose\nERROR: nothing was rendered\n")
+        self.assertEqual(self.ns.error_lines(p), "apps/auth needs Docker Compose. ERROR: nothing was rendered.")
 
     def test_the_push_guard_takes_the_marker_and_nothing_else_in_that_file(self):
         self.server_repo()

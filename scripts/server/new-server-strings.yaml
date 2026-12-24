@@ -186,10 +186,12 @@ setup:
   gh_signed_out: "gh is not signed in to GitHub yet. Run gh auth login, and choose GitHub.com, then SSH, then Login with a web browser."  # approved by the owner, 24 December 2026
   done: "Every tool new-server needs is installed on this computer."  # approved by the owner, 24 December 2026
   linux_intro: "On Linux, install the tools with these commands, as a user who can use sudo:"  # approved by the owner, 15 December 2026
-  linux_commands:  # approved by the owner, 15 December 2026
-    - "sudo apt-get update && sudo apt-get install -y git openssh-client openssl python3-yaml python3-boto3 pipx"
+  linux_commands:  # awaiting the owner's approval
+    - "sudo apt-get update && sudo apt-get install -y git openssh-client openssl curl apache2-utils qrencode python3-yaml python3-boto3 pipx"
     - "pipx install --include-deps ansible"
   linux_release: "Install sops 3.12 or later from https://github.com/getsops/sops/releases, age 1.3 or later from https://github.com/FiloSottile/age/releases, gh from https://cli.github.com, and the AWS CLI from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html."  # approved by the owner, 15 December 2026
+  linux_path: "pipx and new-server install programs in ~/.local/bin, which must be on your PATH. The command pipx ensurepath adds the folder for new login sessions."  # awaiting the owner's approval
+  compose: "new-server is installing the program docker-compose in ~/.local/bin."  # awaiting the owner's approval
   needs_pyyaml: "new-server needs the Python module PyYAML, which is not installed. Run scripts/new-server setup-laptop to install it."  # approved by the owner, 24 December 2026
 
 run:
@@ -212,9 +214,9 @@ run:
 steps:
   answers: "The answers are complete."
   repo: "This repository is a server repository, and its origin is {slug} on GitHub."
+  repo_taken_over: "The last run of new-server ended while it was writing these files: {paths}. new-server keeps what they hold and goes on from there."  # awaiting the owner's approval
   tools:
     done: "Every tool new-server needs is installed."
-    dry_run_missing: "A real run would stop here, because these tools are not installed: {tools}."
   github: "gh is signed in as an administrator of {slug}."
   signing:
     done: "Commits in this repository are signed with {key}."
@@ -271,6 +273,8 @@ steps:
     none: "aws_profile is empty, so new-server changes nothing in AWS. The run keeps the log export and monitoring settings that this repository holds."  # approved by the owner, 24 December 2026
     early_alerts: "Alerts can reach your phone before the server's domain resolves. They go through ntfy.sh, a public service, which receives the server's hostname and the title of each alert."  # approved by the owner, 24 December 2026
     alert_scan: "Install the ntfy app on your phone. In the app, choose the plus sign and scan the QR code below, or type the topic URL under the code."  # approved by the owner, 24 December 2026
+    alert_type: "Install the ntfy app on your phone. In the app, choose the plus sign and type the topic URL below."  # awaiting the owner's approval
+    alert_earlier: "The app may show an earlier alert with the title {alias} has stopped sending its heartbeat. new-server sent that alert to test the CloudWatch alarm."  # awaiting the owner's approval
     alert_ready: "Press Return when the app shows the new topic, and new-server sends a test alert."  # approved by the owner, 24 December 2026
     alert_title: "Test alert from new-server"  # approved by the owner, 24 December 2026
     alert_body: "Alerts from your new server will arrive here."  # approved by the owner, 24 December 2026
@@ -280,6 +284,7 @@ steps:
     alert_unproved: "Nobody has confirmed that an alert arrives. To subscribe your phone later, run scripts/heartbeat-setup.py qr."  # approved by the owner, 24 December 2026
     no_early_alerts: "The repository holds no notify_fallback_url, so alerts wait on the server until its first deploy has finished and its domain resolves."  # approved by the owner, 24 December 2026
     ready: "The AWS CLI profile {profile} works, and can use the region {region}."  # approved by the owner, 24 December 2026
+    start: "new-server is creating the S3 buckets, the IAM users and the CloudWatch alarm. This can take several minutes."  # awaiting the owner's approval
     done: "AWS now holds an S3 bucket for backups, an S3 bucket for logs, and a CloudWatch alarm for when the server's heartbeat stops."  # approved by the owner, 24 December 2026
     would: "A real run uses the AWS CLI profile {profile} to create the S3 buckets for backups and logs, and the CloudWatch alarm for when the server's heartbeat stops."  # approved by the owner, 24 December 2026
   email:  # approved by the owner, 24 December 2026
@@ -320,6 +325,10 @@ steps:
     in_use: "These hostnames already have DNS records: {hostnames}. When the hostnames resolve to the new server instead, a website or an email service that uses those records stops working."  # approved by the owner, 24 December 2026
     in_use_question: "Have you checked that no website, email service or other service still uses these records (yes or no)?"  # approved by the owner, 24 December 2026
     in_use_dry_run: "These hostnames already have DNS records: {hostnames}. A real run asks whether any service still uses them before it creates a server."  # approved by the owner, 24 December 2026
+    unknown: "The public resolvers 1.1.1.1 and 8.8.8.8 did not both give a valid answer for these hostnames: {hostnames}. new-server cannot tell whether the hostnames have DNS records."  # awaiting the owner's approval
+    unknown_question: "Have you checked at your DNS host that no website, email service or other service uses these hostnames (yes or no)?"  # awaiting the owner's approval
+    not_in_use_unknown: "You have confirmed that no service uses the hostnames that could not be looked up."  # awaiting the owner's approval
+    dmarc_unknown: "new-server could not look up the DMARC record of {domain}. Add the TXT record for _dmarc.{domain} only if that hostname has no TXT record that begins with v=DMARC1."  # awaiting the owner's approval
     dmarc_kept: "{domain} already has a DMARC record, and new-server leaves that record as it is."  # approved by the owner, 24 December 2026
     type: "Type:"  # approved by the owner, 24 December 2026
     name: "Name:"  # approved by the owner, 24 December 2026
@@ -387,6 +396,9 @@ stops:
   dns-names-in-use:  # approved by the owner, 24 December 2026
     message: "These hostnames already have DNS records, or could not be checked: {hostnames}. A website or an email service that uses those records would stop working. No server has been created by this run."  # approved by the owner, 24 December 2026
     action: "If a service still uses one of these records, choose another domain for the server, such as a new subdomain of your own domain, and correct domain in the answers. If you have checked that no service uses them, run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  dns-names-unknown:
+    message: "The public resolvers 1.1.1.1 and 8.8.8.8 did not both give a valid answer for these hostnames: {hostnames}. new-server cannot tell whether the hostnames have DNS records. No server has been created by this run."  # awaiting the owner's approval
+    action: "Check that the domain's name servers answer, and run new-server again. If you have checked at your DNS host that no service uses these hostnames, use this command: {rerun}"  # awaiting the owner's approval
   login-account-changed:  # approved by the owner, 24 December 2026
     message: "new-server has already used the user {old} on the server at {ip}, and login_account in the answers is now {new}. This run has not deleted any user."  # approved by the owner, 24 December 2026
     action: "Put {old} back as login_account in the answers. Then run new-server again with this command: {rerun}"
@@ -417,8 +429,11 @@ stops:
   not-backed-up:  # approved by the owner, 24 December 2026
     message: "The server is running, but {what}"
     action: "To set backups up, run this command, with your AWS CLI profile in place of NAME if NAME is shown: {command} The full log is in {log}."  # approved by the owner, 24 December 2026
+  render-failed:
+    message: "render-caddy-routes.sh could not write the Caddy routes and the network settings. The script reported: {why} No server has been created by this run."  # awaiting the owner's approval
+    action: "Correct what the script reported. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   mail-relay-refused:  # approved by the owner, 24 December 2026
-    message: "The server's egress rules would not allow email through {host}: {why} No server has been created by this run."  # approved by the owner, 24 December 2026
+    message: "The server's egress rules would not allow email through {host}. The check reported: {why}. No server has been created by this run."  # awaiting the owner's approval
     action: "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}"
   sign-in-no-app:  # approved by the owner, 24 December 2026
     message: "The sign-in gateway, apps/auth, is switched on, but no app in this repository declares a role, and the gateway does not start without one. Nothing has been created."  # approved by the owner, 24 December 2026
@@ -453,8 +468,11 @@ stops:
   install-failed:
     message: "Homebrew could not install {formulas}: {why}"  # approved by the owner, 15 December 2026
     action: "Check that this computer is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."  # approved by the owner, 24 December 2026
+  interrupted:
+    message: "You ended the run. new-server keeps what it has written. {why}"  # awaiting the owner's approval
+    action: "To go on from where the run ended, use this command: {rerun}"  # awaiting the owner's approval
   tools-linux:
-    message: "These tools are not installed on this computer: {tools}. new-server installs tools by itself only on macOS."  # approved by the owner, 24 December 2026
+    message: "These tools are not installed on this computer: {tools}. On Linux, new-server installs only docker-compose by itself."  # awaiting the owner's approval
     action: "Install them with the commands listed above, then run scripts/new-server setup-laptop to check."  # approved by the owner, 15 December 2026
   admin-key-locked:
     message: "The administrator's private key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"  # approved by the owner, 24 December 2026
@@ -483,8 +501,8 @@ why:
   protection_unreadable: "new-server could not read the branch protection of main: {detail}"
   not_on_main: "This clone is not on the main branch, and new-server commits and pushes only on main."
   fix_not_on_main: "Run git switch main. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  dirty_paths: "These files have changes that new-server did not make, so new-server has not started: {paths}."
-  fix_dirty_paths: "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  dirty_paths: "These files have changes that are not committed, and new-server has no record of making them: {paths}. They may hold the only copy of keys and passwords, so do not undo the changes or delete the files."  # awaiting the owner's approval
+  fix_dirty_paths: "Commit and push these files with this command: {command} Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   commit_unverified: "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it."
   fix_commit_unverified: "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   host_key_stale: "known_hosts ({path}) holds an SSH host key for {ip} with the fingerprint {found}, and new-server expects only {expected}."  # approved by the owner, 24 December 2026
@@ -498,8 +516,11 @@ why:
   token_shape: "{path} does not hold a Hetzner Cloud API token, which is 32 to 256 letters and digits with no other characters."  # approved by the owner, 24 December 2026
   ssh_timeout: "The server at {ip} did not answer on SSH, port 22, within {minutes} minutes."  # approved by the owner, 24 December 2026
   fix_ssh_timeout: "Check in the provider's console that the server is running and that its firewall allows TCP port 22. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
-  root_refused: "The server at {ip} refused the SSH sign-in as root with {key}."  # approved by the owner, 24 December 2026
-  fix_root_refused: "Check that root_key_file is the private key whose public key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  root_refused: "The server at {ip} refused the SSH sign-in as {user} with {key}. ssh reported: {said}"  # awaiting the owner's approval
+  ssh_failed: "ssh could not connect to {user}@{ip} with {key}. ssh reported: {said}"  # awaiting the owner's approval
+  ssh_silent: "no message, exit status {status}"  # awaiting the owner's approval
+  server_kept: "The server at {ip} exists and is charged for until you delete it at the provider."  # awaiting the owner's approval
+  fix_root_refused: "If ssh reported Permission denied, check that root_key_file is the private key whose public key you gave the provider, or answer password for root_login. Otherwise correct what ssh reported. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   fail2ban: "The server refused the SSH connection. After failed sign-ins, fail2ban bans a computer's IP address for an hour."  # approved by the owner, 24 December 2026
   mail_password: "the SMTP server did not accept the username and password."  # approved by the owner, 24 December 2026
   mail_encryption: "the SMTP server did not offer STARTTLS with a trusted TLS certificate, or offered no password sign-in."  # approved by the owner, 24 December 2026
