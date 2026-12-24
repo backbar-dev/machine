@@ -84,6 +84,7 @@ done
 PASS_COUNT=0
 FAIL_COUNT=0
 WARN_COUNT=0
+NOT_TESTED_COUNT=0
 
 header() {
   echo
@@ -103,6 +104,13 @@ fail() {
 warn() {
   echo "[WARN] $*"
   WARN_COUNT=$((WARN_COUNT + 1))
+}
+
+# For a check that this computer cannot make. It never counts as passed, and it
+# does not fail --strict, because it says nothing about the server.
+not_tested() {
+  echo "[NOT TESTED] $*"
+  NOT_TESTED_COUNT=$((NOT_TESTED_COUNT + 1))
 }
 
 remote() {
@@ -672,7 +680,8 @@ elif [[ "$pq_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
   case "$pq_rc" in
     0) pass "${pq_out#PASS }" ;;
     1) fail "${pq_out#FAIL }" ;;
-    *) soft_note "${pq_out#NOT CHECKED }" ;;
+    2) not_tested "${pq_out#NOT TESTED }" ;;
+    *) fail "tls-pq: the test ended with exit status $pq_rc: $pq_out" ;;
   esac
 else
   soft_note "tls-pq: DOMAIN could not be read from /opt/deploy/.env, so the public endpoint was not probed; set PQ_DOMAIN to probe it"
@@ -682,6 +691,9 @@ header "Summary"
 echo "Pass: $PASS_COUNT"
 echo "Warn: $WARN_COUNT"
 echo "Fail: $FAIL_COUNT"
+if (( NOT_TESTED_COUNT > 0 )); then
+  echo "Not tested on this computer: $NOT_TESTED_COUNT"
+fi
 
 if (( FAIL_COUNT > 0 )); then
   exit 1

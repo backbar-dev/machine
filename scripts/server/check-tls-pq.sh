@@ -13,7 +13,8 @@
 #
 # Exit 0: the hybrid was negotiated (a "PASS" line).
 # Exit 1: it was not, or the handshake failed (a "FAIL" line saying why).
-# Exit 2: no client here can offer the hybrid, so nothing was checked.
+# Exit 2: no client here can offer the hybrid, so nothing was tested (a
+#         "NOT TESTED" line with the reason).
 # --insecure skips certificate verification, for a local test CA only.
 set -uo pipefail
 
@@ -71,9 +72,10 @@ if [[ "${CHECK_TLS_PQ_CLIENT:-}" != openssl ]] && command -v go >/dev/null 2>&1;
     echo "FAIL tls-pq: $name ($addr): $(grep -m1 '^FAIL tls-probe:' <<<"$out" | sed 's/^FAIL tls-probe: //' | cut -c1-200)"
     exit 1
   fi
-  echo "NOT CHECKED tls-pq: the Go probe did not run: $(head -c 200 <<<"$out")"
+  why="Go on this computer could not run the test: $(tr '\n' ' ' <<<"$out" | head -c 200)"
+  echo "NOT TESTED tls-pq: $why. Install OpenSSL 3.5 or later, or Go 1.25 or later, then run the test again."
   exit 2
 fi
 
-echo "NOT CHECKED tls-pq: no client here can offer X25519MLKEM768; install OpenSSL 3.5 or later (brew install openssl@3) or Go 1.25 or later"
+echo "NOT TESTED tls-pq: whether $name negotiates TLS 1.3 with X25519MLKEM768 was not tested, because this computer has neither OpenSSL 3.5 or later nor Go 1.25 or later. Install one of them, then run the test again."
 exit 2

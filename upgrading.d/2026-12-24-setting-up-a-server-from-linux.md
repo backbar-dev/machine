@@ -29,6 +29,9 @@ The other points concern the computer that sets up or changes a server:
   checked-out submodule of this repository", and needed Docker to run on the
   computer. It now needs only Compose 5.0.0 or later, and names the version that
   it finds when that is older.
+- The smoke test reports the test of the post-quantum key exchange as
+  "[NOT TESTED]", and names it in its summary, when the computer has neither
+  OpenSSL 3.5 or later nor Go 1.25 or later. It no longer fails for that reason.
 - Two runs of new-server in one clone can no longer write at the same time.
 - A hostname that does not exist counts as free. new-server says that it cannot
   tell only when a public resolver gives no valid answer.

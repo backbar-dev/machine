@@ -604,7 +604,7 @@ rc=0
 (cd "$repo" && PATH="$work/old-tools:$PATH" scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) \
   > "$work/old.jsonl" 2> "$work/old.err" || rc=$?
 [[ $rc == 3 ]] && grep -Fq '"code": "tools-missing"' "$work/old.jsonl" \
-  && grep -Fq 'sops 3.12+' "$work/old.jsonl" && grep -Fq 'age-keygen 1.3+' "$work/old.jsonl" \
+  && grep -Fq 'sops 3.12 or later' "$work/old.jsonl" && grep -Fq 'age-keygen 1.3 or later' "$work/old.jsonl" \
   && ok "run stops for old and unreadable tools" || bad "run preflight with old tools (rc $rc)"
 rc=0
 (cd "$repo" && PATH="$work/old-tools:$PATH" scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) \
