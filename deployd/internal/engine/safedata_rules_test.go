@@ -655,7 +655,7 @@ func TestDataThatMovesWaitsForAPerson(t *testing.T) {
 				t.Fatal(n)
 			}
 			if c.kept < 0 {
-				r.alerted("so sudo vps-deploy refuses this release. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ":notes. There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.")
+				r.alerted("so sudo vps-deploy refuses this release. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ":notes. The engine then copies what it can. For the rest, your last backup is the only copy from before the update, so check first that the last backup is recent.")
 				r.neverSays("apply the update with")
 			} else {
 				r.alerted("apply the update with: sudo vps-deploy")
@@ -667,7 +667,7 @@ func TestDataThatMovesWaitsForAPerson(t *testing.T) {
 					t.Fatalf("exit %d\n%s", code, r.out)
 				}
 				r.alerted("not an ordinary Docker volume")
-				r.alerted("so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ":notes. There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.")
+				r.alerted("so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ":notes. The engine then copies what it can. For the rest, your last backup is the only copy from before the update, so check first that the last backup is recent.")
 				r.neverSays("To try the same release again")
 				r.served(notesV1, "1")
 				if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes"}}); code != engine.ExitOK {

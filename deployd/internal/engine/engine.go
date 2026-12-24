@@ -140,6 +140,9 @@ type Engine struct {
 	noSnapshot  string
 	noSnapshotOf,
 	uncopied []string // what this run could not copy
+	// passed are the services whose old version did not start again after the
+	// copy, and whose update a person wants all the same.
+	passed []*journal.Safe
 	// accepted are the undeclared changes that the trial on a copy made, by
 	// service, where a person has accepted this release's changes.
 	accepted map[string][]appdata.TableChange
@@ -251,7 +254,7 @@ func (e *Engine) Run(o Options) int {
 		return ExitFailed
 	}
 	e.rec = rec
-	e.noSnapshotOf, e.uncopied = o.NoSnapshotOf, nil
+	e.noSnapshotOf, e.uncopied, e.passed = o.NoSnapshotOf, nil, nil
 	e.acceptData, e.noSnapshot, e.accepted = o.AcceptData, o.NoSnapshot, map[string][]appdata.TableChange{}
 	e.crash("begun")
 	e.logf("deploy %s started (%s).", rec.ID, o.Action)
@@ -1115,6 +1118,12 @@ func (e *Engine) doActivate() error {
 	// service that has not opened gets its data and old version back. One that
 	// cannot be put back needs a person, whatever else went wrong.
 	e.abandonRelays(bg)
+	if !r.Switched {
+		// The old version is still the live one, so it is tried once more.
+		for _, x := range e.passed {
+			x.Phase = journal.Stopping
+		}
+	}
 	e.returnSafe()
 	if err := e.safeAttention(); err != nil {
 		return err
@@ -1144,6 +1153,12 @@ func (e *Engine) goLive(p *plan.Plan, bg []string) error {
 	// backup plan of the containers it still runs.
 	if err := w.Releases.BackupSet(r.Release, r.HeldApps); err != nil {
 		return stop(ExitFailed, journal.Failed, "vps-release could not install the backup set of %s: %v. The running release is unchanged.", short(r.NewHead), err)
+	}
+	// From here on nothing may start the old version again.
+	for _, x := range e.passed {
+		if err := e.phase(x, journal.Returned); err != nil {
+			return err
+		}
 	}
 	if err := w.Releases.Switch(r.Release); err != nil {
 		return stop(ExitFailed, journal.Failed, "vps-release could not switch %s: %v. The running release is unchanged.", e.C.Link, err)

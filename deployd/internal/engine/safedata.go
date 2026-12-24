@@ -966,7 +966,7 @@ func (e *Engine) holdNote() string {
 
 // withoutSnapshot is the one way on for a release that is always refused.
 func (e *Engine) withoutSnapshot() string {
-	return fmt.Sprintf("The engine cannot take a snapshot of all that data, so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: %s. There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.", e.goWithoutCommand())
+	return fmt.Sprintf("The engine cannot take a snapshot of all that data, so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: %s. The engine then copies what it can. For the rest, your last backup is the only copy from before the update, so check first that the last backup is recent.", e.goWithoutCommand())
 }
 
 // goWithoutCommand is the command that gives up the snapshots which this run
@@ -1370,11 +1370,11 @@ func (e *Engine) lockBackups(svc string) error {
 	return nil
 }
 
-// noCopy is why a service's data cannot be copied first. A lasting reason is one
-// that another try does not change.
+// noCopy is why some of a service's data cannot be copied first. A lasting
+// reason is one that another try does not change.
 type noCopy struct {
-	svc, why string
-	lasting  bool
+	svc, data, why string
+	lasting        bool
 }
 
 func (n *noCopy) Error() string {
@@ -1403,16 +1403,25 @@ func (e *Engine) goWithout(svc string, why error) bool {
 	if e.noSnapshot != e.rec.NewHead || !slices.Contains(e.noSnapshotOf, svc) {
 		return false
 	}
-	e.logf("%s: %s. A person has chosen to update it all the same. The last backup is the way back.", svc, calm(why.Error()))
+	e.logf("%s: %s. A person has chosen to update it all the same.", svc, calm(why.Error()))
 	return true
+}
+
+// goesWithout notes data that has no copy although the update goes on.
+func (e *Engine) goesWithout(svc string, data []string) {
+	has, its := "has", "its"
+	if len(data) > 1 {
+		has, its = "have", "their"
+	}
+	e.logf("%s: %s %s no copy from before this update. The last backup is the only way back for %s data.", svc, strings.Join(data, " and "), has, its)
 }
 
 // keepers lists the snapshots to take before a person's deploy replaces what
 // keeps data and cannot be tried first: one for each service that runs on the
 // data now, which need not be the one that will. A volume that no running
 // container uses is copied as it is. Without a snapshot of all its data the
-// service is not updated, unless a person has said so for this commit. The
-// others are copied then too.
+// service is not updated, unless a person has said so for this commit. What can
+// be copied is copied then too, of that service and of the others.
 func (e *Engine) keepers(p *plan.Plan) ([]*journal.Safe, error) {
 	if len(p.Waiting()) == 0 || p.FirstSwitch {
 		return nil, nil
@@ -1423,22 +1432,29 @@ func (e *Engine) keepers(p *plan.Plan) ([]*journal.Safe, error) {
 	}
 	var out []*journal.Safe
 	var not []*noCopy
-	by, kept := map[string]*journal.Safe{}, map[string]bool{}
+	type lacking struct {
+		svc  string
+		data []string
+	}
+	var lacks []lacking
+	by, kept, looked := map[string]*journal.Safe{}, map[string]bool{}, map[string]bool{}
 	for _, c := range p.Waiting() {
 		if e.isHeld(c.Name) {
 			continue
 		}
-		vols, err := e.toKeep(c, points)
-		var n *noCopy
-		if errors.As(err, &n) {
-			if !e.goWithout(c.Name, n) {
-				not = append(not, n)
-			}
-			continue
-		}
+		vols, left, err := e.toKeep(c, points)
 		if err != nil {
 			return nil, err
 		}
+		if len(left) > 0 && !e.goWithout(c.Name, left[0]) {
+			not = append(not, left[0])
+			continue
+		}
+		var without []string
+		for _, n := range left {
+			without = append(without, n.data)
+		}
+		looked[c.Name], lacks = true, append(lacks, lacking{c.Name, without})
 		for _, v := range vols {
 			if kept[v.Name] {
 				continue
@@ -1452,10 +1468,26 @@ func (e *Engine) keepers(p *plan.Plan) ([]*journal.Safe, error) {
 				out = append(out, x)
 			}
 			x.Volumes = append(x.Volumes, v.Volume)
+			for _, w := range without {
+				if !slices.Contains(x.Without, w) {
+					x.Without = append(x.Without, w)
+				}
+			}
 		}
 	}
 	if len(not) > 0 {
 		return nil, e.refuse(not)
+	}
+	for _, l := range lacks {
+		// Another service that this deploy updates gets a snapshot of its own,
+		// and says itself what that one lacks.
+		data := slices.DeleteFunc(l.data, func(d string) bool {
+			svc, other := strings.CutPrefix(d, "the service ")
+			return other && looked[svc] && by[svc] != nil
+		})
+		if len(data) > 0 {
+			e.goesWithout(l.svc, data)
+		}
 	}
 	return out, nil
 }
@@ -1467,16 +1499,16 @@ type inUse struct {
 	now Running
 }
 
-// toKeep lists the volumes that one service's update may change. The error is a
-// noCopy if one of them, or data elsewhere, cannot be copied.
-func (e *Engine) toKeep(c *plan.ServiceChange, points []string) ([]inUse, error) {
+// toKeep lists the volumes that one service's update may change and that can be
+// copied, and why the rest of that data cannot be.
+func (e *Engine) toKeep(c *plan.ServiceChange, points []string) (out []inUse, left []*noCopy, err error) {
 	d, svc, s := e.W.Data, c.Name, e.newProj.Services[c.Name]
 	run, found, err := d.Running(svc)
 	if err != nil {
-		return nil, fmt.Errorf("the running container of %s could not be read: %w", svc, err)
+		return nil, nil, fmt.Errorf("the running container of %s could not be read: %w", svc, err)
 	}
 	if found && c.Moved == "" && run.ImageID == e.rec.Images[s.Image] && !e.oneShot(svc, s) {
-		return nil, nil // an earlier run finished the update
+		return nil, nil, nil // an earlier run finished the update
 	}
 	var ms []Mounted
 	for _, m := range run.Mounts {
@@ -1493,7 +1525,7 @@ func (e *Engine) toKeep(c *plan.ServiceChange, points []string) ([]inUse, error)
 			}
 			left, holds, err := d.Place(m.Type, e.rec.BaseDir+"/"+rel)
 			if err != nil {
-				return nil, fmt.Errorf("the data of %s could not be looked at: %w", svc, err)
+				return nil, nil, fmt.Errorf("the data of %s could not be looked at: %w", svc, err)
 			}
 			if left.Target = m.Target; holds {
 				ms = append(ms, left)
@@ -1504,42 +1536,47 @@ func (e *Engine) toKeep(c *plan.ServiceChange, points []string) ([]inUse, error)
 		for _, w := range places(e.newProj, svc) {
 			m, holds, err := d.Place(w.typ, w.source)
 			if err != nil {
-				return nil, fmt.Errorf("the data of %s could not be looked at: %w", svc, err)
+				return nil, nil, fmt.Errorf("the data of %s could not be looked at: %w", svc, err)
 			}
 			if m.Target = w.target; holds {
 				ms = append(ms, m)
 			}
 		}
 	}
+	not := func(data, why string, lasting bool) { left = append(left, &noCopy{svc, data, why, lasting}) }
 	if n := e.worksWith(svc, s); n != "" {
-		return nil, &noCopy{svc, "it works with " + n + ", which keeps data of its own", true}
+		not("the service "+n, "it works with "+n+", which keeps data of its own", true)
 	}
-	var out []inUse
 	for _, m := range ms {
 		if m.Type != "volume" || !m.Plain {
-			return nil, &noCopy{svc, "it writes to " + m.Target + ", which is not an ordinary Docker volume", true}
+			not("the folder "+m.Target, "it writes to "+m.Target+", which is not an ordinary Docker volume", true)
+			continue
 		}
+		vol := "the volume " + m.Name
 		if why := e.Snapshots.Usable(snapshot.Volume{Name: m.Name, Path: m.Source}, points); why != "" {
-			return nil, &noCopy{svc, "its volume " + m.Name + " cannot be kept: " + why, true}
+			not(vol, "its volume "+m.Name+" cannot be kept: "+why, true)
+			continue
 		}
 		users, err := d.Users(m.Name)
 		if err != nil {
-			return nil, fmt.Errorf("the containers that use the volume %s could not be listed: %w", m.Name, err)
+			return nil, nil, fmt.Errorf("the containers that use the volume %s could not be listed: %w", m.Name, err)
 		}
 		users = slices.DeleteFunc(users, func(u Container) bool { return !u.Running })
 		if len(users) > 1 {
-			return nil, &noCopy{svc, "both " + users[0].Name + " and " + users[1].Name + " are using the volume " + m.Name, false}
+			not(vol, "both "+users[0].Name+" and "+users[1].Name+" are using the volume "+m.Name, false)
+			continue
 		}
 		v := inUse{journal.Volume{Name: m.Name, Path: m.Source}, svc, run}
 		if len(users) == 1 && users[0].Name != run.Container {
 			v.on = users[0].Service
 			if v.now, _, err = d.Running(v.on); err != nil || v.now.Container != users[0].Name {
-				return nil, &noCopy{svc, users[0].Name + ", which uses the volume " + m.Name + ", is not a service of this stack", false}
+				not(vol, users[0].Name+", which uses the volume "+m.Name+", is not a service of this stack", false)
+				continue
 			}
 		}
 		out = append(out, v)
 	}
-	return out, nil
+	return out, left, nil
 }
 
 // keepFirst takes a snapshot before an update that a person has approved. The
@@ -1548,20 +1585,35 @@ func (e *Engine) toKeep(c *plan.ServiceChange, points []string) ([]inUse, error)
 // docs/deploy-engine.md tells a person how to.
 func (e *Engine) keepFirst(x *journal.Safe) error {
 	svc := x.Service
-	size, _, err := snapshot.Size(volumes(x))
-	if err != nil {
-		return fmt.Errorf("the size of %s's data could not be read: %w", svc, err)
-	}
 	free, _, err := e.W.Host.Disk(e.Snapshots.Root)
 	if err != nil {
 		return fmt.Errorf("the free space could not be read: %w", err)
 	}
-	if need := uint64(size + dataReserve); free < need {
-		n := &noCopy{svc, fmt.Sprintf("there is no room to keep a copy. The copy needs %d MB free, and the server has %d MB", need>>20, free>>20), false}
-		if e.goWithout(svc, n) {
+	// What does not fit, or turns out not to be copied, is left out if a person
+	// has given up this service's snapshot: the largest volume first.
+	for {
+		largest, size := -1, int64(0)
+		var most int64
+		for i, v := range volumes(x) {
+			n, _, err := snapshot.Size([]snapshot.Volume{v})
+			if err != nil {
+				return fmt.Errorf("the size of %s's data could not be read: %w", svc, err)
+			}
+			if size += n; largest < 0 || n > most {
+				largest, most = i, n
+			}
+		}
+		need := uint64(size + dataReserve)
+		if free >= need {
+			break
+		}
+		n := &noCopy{svc, "", fmt.Sprintf("there is no room to keep a copy. The copy needs %d MB free, and the server has %d MB", need>>20, free>>20), false}
+		if !e.goWithout(svc, n) {
+			return e.refuse([]*noCopy{n})
+		}
+		if e.leaveOut(x, x.Volumes[largest].Name); len(x.Volumes) == 0 {
 			return nil
 		}
-		return e.refuse([]*noCopy{n})
 	}
 	if err := e.lockBackups(svc); err != nil {
 		return err
@@ -1575,24 +1627,58 @@ func (e *Engine) keepFirst(x *journal.Safe) error {
 			return fmt.Errorf("the running version of %s could not be stopped: %w", svc, err)
 		}
 	}
-	if err := e.takeSnapshot(x); err != nil {
+	for len(x.Volumes) > 0 {
+		err := e.takeSnapshot(x)
+		if err == nil {
+			break
+		}
 		var not *notCopied
 		if !errors.As(err, &not) {
 			return err
 		}
-		if n := (&noCopy{svc, strings.TrimSuffix(not.why, "."), false}); !e.goWithout(svc, n) {
+		if n := (&noCopy{svc, "", strings.TrimSuffix(not.why, "."), false}); !e.goWithout(svc, n) {
 			return e.refuse([]*noCopy{n})
+		}
+		var one *snapshot.VolumeError
+		if !errors.As(err, &one) { // not the fault of one volume
+			for len(x.Volumes) > 0 {
+				e.leaveOut(x, x.Volumes[0].Name)
+			}
+			break
+		}
+		e.leaveOut(x, one.Volume)
+	}
+	if len(x.Volumes) == 0 {
+		// Nothing was copied in full, so what there is of a copy is no use.
+		if err := e.Snapshots.Discard(snapshot.ID(e.rec.ID, svc)); err != nil {
+			e.logf("%s: the unfinished copy could not be removed: %v", svc, err)
 		}
 	}
 	if x.StartOld {
+		var down error
 		if err := e.startOld(x); err != nil {
-			return fmt.Errorf("%s could not be started again after its data was copied: %w", svc, err)
+			down = fmt.Errorf("%s could not be started again after its data was copied: %w", svc, err)
+		} else if _, err := e.waitUp(svc); err != nil {
+			down = fmt.Errorf("%s was started again after its data was copied, and did not come up: %w", svc, err)
 		}
-		if _, err := e.waitUp(svc); err != nil {
-			return fmt.Errorf("%s was started again after its data was copied, and did not come up: %w", svc, err)
+		if down != nil {
+			if !e.goWithout(svc, down) {
+				return down
+			}
+			// The new version may be what gets it running again. Until the
+			// switch, a failure still tries the old one.
+			e.passed = append(e.passed, x)
+			return nil
 		}
 	}
 	return e.phase(x, journal.Returned)
+}
+
+// leaveOut takes a volume out of the snapshot that a person has given up.
+func (e *Engine) leaveOut(x *journal.Safe, volume string) {
+	x.Volumes = slices.DeleteFunc(x.Volumes, func(v journal.Volume) bool { return v.Name == volume })
+	x.Without = append(x.Without, "the volume "+volume)
+	e.goesWithout(x.Service, []string{"the volume " + volume})
 }
 
 // notCopied is a snapshot that failed, and not the journal beside it.
@@ -1613,7 +1699,7 @@ func (e *Engine) takeSnapshot(x *journal.Safe) error {
 	}
 	from, _ := e.oldRelease(x)
 	m, err := e.Snapshots.Take(snapshot.Meta{Service: x.Service, Deploy: e.rec.ID, Reason: "before-update",
-		Image: x.OldImage, ImageID: x.OldImageID, Data: x.OldData, Commit: from, Volumes: volumes(x)})
+		Image: x.OldImage, ImageID: x.OldImageID, Data: x.OldData, Commit: from, Volumes: volumes(x), Without: x.Without})
 	if err != nil {
 		return &notCopied{fmt.Errorf("the data of %s could not be copied before the update: %w", x.Service, err), err.Error()}
 	}
@@ -1681,7 +1767,7 @@ func (e *Engine) unused(x *journal.Safe) error {
 		}
 		for _, u := range users {
 			if u.Running {
-				return fmt.Errorf("%s is still running and uses the volume %s", u.Name, v.Name)
+				return &snapshot.VolumeError{Volume: v.Name, Err: fmt.Errorf("%s is still running and uses the volume %s", u.Name, v.Name)}
 			}
 		}
 	}
@@ -1794,6 +1880,9 @@ func (e *Engine) leaveDown(x *journal.Safe, why string) {
 	id := snapshot.ID(e.rec.ID, x.Service)
 	if n, err := e.Snapshots.Unrestored(id); err == nil && n > 0 {
 		s += fmt.Sprintf(" A copy of that data is kept in the snapshot %s.", id)
+		if len(x.Without) > 0 {
+			s += fmt.Sprintf(" The snapshot does not hold %s.", strings.Join(x.Without, " or "))
+		}
 	} else if err == nil {
 		s += fmt.Sprintf(" The snapshot has become the live data again, and what the update had made of the data is kept in its folder, %s.", id)
 	}

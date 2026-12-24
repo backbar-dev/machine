@@ -726,8 +726,8 @@
               ansible.builtin.fail:
                 msg: >-
                   Version {{ deploy_engine_version }} of the deploy engine could not be downloaded from
-                  {{ deploy_engine_url }}: {{ ansible_failed_result.msg | default('no reason was given') }}.
-                  Check the server's connection to that address, then run the play again.
+                  {{ deploy_engine_url }}: {{ ansible_failed_result.response | default(ansible_failed_result.msg) | default('no reason was given') }}.
+                  Check that address and the server's connection to it, then run the play again.
 
         - name: Copy the engine from the controller
           ansible.builtin.copy:
@@ -814,8 +814,8 @@
                   ansible.builtin.fail:
                     msg: >-
                       Version {{ deploy_engine_version }} of the deploy engine could not be downloaded from
-                      {{ deploy_engine_url }}: {{ ansible_failed_result.msg | default('no reason was given') }}.
-                      Check the server's connection to that address, then run the play again.
+                      {{ deploy_engine_url }}: {{ ansible_failed_result.response | default(ansible_failed_result.msg) | default('no reason was given') }}.
+                      Check that address and the server's connection to it, then run the play again.
               always:
                 - name: Remove the scratch folder
                   ansible.builtin.file:
