@@ -41,6 +41,8 @@ install -m 0644 "$R/scripts/server/backbarlib.py" /usr/local/lib/vps-scaffold/ba
 install -m 0644 "$R/scripts/server/check-caddy-adapt.sh" /usr/local/lib/vps-scaffold/check-caddy-adapt.sh
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
+[ "$1" != compose ] || [ "$COMPOSE_EXPERIMENTAL_GIT_REMOTE$COMPOSE_EXPERIMENTAL_OCI_REMOTE" = falsefalse ] || exit 1
+if [ "$1 $2 $3" = "compose --profile *" ]; then cat /tmp/every.json 2>/dev/null || cat /tmp/stack.json; exit 0; fi
 if [ "$1 $2" = "compose config" ]; then cat /tmp/stack.json; exit 0; fi
 if [ "$1" = "version" ]; then echo 29.0.0; exit 0; fi
 exit 1   # image inspect: no image is present, so only a user: in the file counts
@@ -66,8 +68,8 @@ gate() { rc=0; out="$(/usr/local/sbin/vps-deploy-stack-gate "$rel" 2>&1)" || rc=
 refused() {  # refused NAME 'extra JSON'
   stack "$2"; gate
   [[ $rc -eq 1 ]] || fail "$1 was not refused (exit $rc): $out"
-  [[ "${out%%$'\n'*}" == "container privileges"$'\t'* ]] || fail "$1: the refusal's first line is not TITLE<TAB>WHY: $out"
-  grep -q 'deploy-web-1' <<<"$out" || fail "$1: the refusal does not name the service: $out"
+  [[ "${out%%$'\n'*}" == "container privileges"$'\t'* || "${out%%$'\n'*}" == "Compose settings"$'\t'* ]] || fail "$1: the refusal's first line is not TITLE<TAB>WHY: $out"
+  grep -qE 'deploy-web-1|^web: ' <<<"$out" || fail "$1: the refusal does not name the service: $out"
   ok "$1 is refused"
 }
 passes() {
@@ -386,11 +388,11 @@ N
 chmod 0755 /usr/local/bin/vps-notify
 : >/tmp/notify.log
 alerts() { grep -c '^ALERT' /tmp/notify.log || true; }
-stack '{"privileged":true}'; gate
-[[ $rc -eq 0 ]] || fail "warn mode refused a privileged service (exit $rc): $out"
+stack '{"user":"root"}'; gate
+[[ $rc -eq 0 ]] || fail "warn mode refused a root service (exit $rc): $out"
 [[ "$(alerts)" == 1 ]] || fail "warn mode did not send one alert: $(cat /tmp/notify.log)"
 grep -q 'deploy-web-1' /tmp/notify.log || fail "the alert does not name the service: $(cat /tmp/notify.log)"
-grep -qF '"deploy-web-1@app": [privileged]' /tmp/notify.log || fail "the alert does not give the exact entry: $(cat /tmp/notify.log)"
+grep -qF '"deploy-web-1@app": [non_root]' /tmp/notify.log || fail "the alert does not give the exact entry: $(cat /tmp/notify.log)"
 ok "warn mode refuses nothing and alerts with the exact exception entry"
 gate; [[ "$(alerts)" == 1 ]] || fail "the same findings alerted twice"
 # A refusal after a warning still leads with its own title.
@@ -405,9 +407,71 @@ stack '{}'; gate; [[ $rc -eq 0 ]] || fail "a clean stack in warn mode (exit $rc)
 [[ ! -e /var/lib/vps-deploy/stack-gate-warned ]] || fail "a clean stack left the warning record"
 ok "a clean stack clears the record"
 mv /usr/local/lib/vps-scaffold/check-compose-hardening.py /tmp/check.hold
-stack '{}'; gate; [[ $rc -eq 0 ]] || fail "warn mode stopped on a missing checker (exit $rc)"
+stack '{}'; gate; [[ $rc -eq 2 ]] || fail "warn mode did not stop on a missing checker (exit $rc)"
 mv /tmp/check.hold /usr/local/lib/vps-scaffold/check-compose-hardening.py
-ok "warn mode carries on, and alerts, when the checker is missing"
+ok "warn mode stops as well when the checker is missing"
+
+# The Compose settings, still in warn mode: only known ones pass.
+setting_refused() {  # setting_refused SETTING 'extra JSON' ['top-level JSON']
+  python3 - "$hardened" "$2" "${3:-"{}"}" >/tmp/stack.json <<'PY'
+import json, sys
+svc, extra, top = map(json.loads, sys.argv[1:])
+svc.update(extra)
+print(json.dumps({**top, "services": {"web": svc}}))
+PY
+  gate
+  [[ $rc -eq 1 && "${out%%$'\n'*}" == "Compose settings"$'\t'* ]] || fail "$1 was not refused in warn mode (exit $rc): $out"
+  grep -qF "$1" <<<"$out" || fail "the refusal does not name $1: $out"
+  ok "the setting $1 is refused in warn mode"
+}
+# Each setting of a service in Compose's reference that the gate does not
+# accept, and one that does not exist yet.
+for setting in annotations attach blkio_config build configs container_name cpu_count cpu_percent cpu_period cpu_quota \
+    cpu_rt_period cpu_rt_runtime cpu_shares cpuset credential_spec develop dns dns_opt dns_search domainname env_file \
+    extends external_links gpus isolation label_file links mac_address mem_swappiness memswap_limit models platform \
+    post_start pre_stop provider runtime scale secrets stdin_open storage_opt tty ulimits use_api_socket a_later_setting; do
+  setting_refused "web: $setting" "{\"$setting\":\"x\"}"
+done
+setting_refused "web: a_later_setting" '{"a_later_setting":false}'
+setting_refused "web: privileged" '{"privileged":true}'
+setting_refused "web: devices" '{"devices":["/dev/sda"]}'
+setting_refused "web: pid" '{"pid":"host"}'
+setting_refused "web: group_add" '{"group_add":["0"]}'
+setting_refused "web: volumes" '{"volumes":[{"type":"bind","source":"/var/run/docker.sock","target":"/s"}]}'
+setting_refused "volumes.type: image" '{"volumes":[{"type":"image","source":"x","target":"/s"}]}'
+setting_refused "volumes.bind.propagation: rshared" '{"volumes":[{"type":"bind","source":"/a","target":"/s","bind":{"propagation":"rshared"}}]}'
+setting_refused "logging.driver: syslog" '{"logging":{"driver":"syslog"}}'
+setting_refused "networks.driver_opts" '{"networks":{"n":{"driver_opts":{"a":"b"}}}}'
+setting_refused "deploy.resources.reservations.devices" '{"deploy":{"resources":{"reservations":{"devices":[{"count":1}]}}}}'
+setting_refused "pull_policy: build" '{"pull_policy":"build"}'
+setting_refused "the stack: secrets" '{}' '{"secrets":{"s":{"file":"/x"}}}'
+setting_refused "the stack: configs" '{}' '{"configs":{"s":{"file":"/x"}}}'
+setting_refused "the stack: models" '{}' '{"models":{"m":{"model":"x"}}}'
+setting_refused "networks.n.driver: macvlan" '{}' '{"networks":{"n":{"driver":"macvlan"}}}'
+setting_refused "volumes.v.driver: other" '{}' '{"volumes":{"v":{"driver":"other"}}}'
+for opts in '{"type":"overlay","device":"overlay","o":"lowerdir=/a,upperdir=/b,workdir=/c"}' '{"type":"none","o":"bind","device":"/a"}' \
+    '{"type":"nfs","device":":/a","o":"addr=192.0.2.1"}'; do
+  setting_refused "volumes.v.driver_opts" '{}' "{\"volumes\":{\"v\":{\"driver_opts\":$opts}}}"
+done
+passes "every setting that servers use" '{"command":["a"],"entrypoint":null,"environment":{"A":null},"expose":["80"],"init":true,
+  "restart":"unless-stopped","labels":{"a":"b"},"logging":{"driver":"json-file","options":{"max-size":"1m"}},"mem_limit":"1","mem_reservation":"1",
+  "pids_limit":9,"profiles":["jobs"],"tmpfs":["/tmp"],"working_dir":"/w","depends_on":{"db":{"condition":"service_healthy","required":true}},
+  "healthcheck":{"test":["CMD","x"],"interval":"5s"},"networks":{"n":{"aliases":["q"],"ipv4_address":"192.0.2.4"},"m":null},
+  "ports":[{"mode":"ingress","target":80,"published":"8080","protocol":"tcp"}],"cgroup_parent":"vps-noswap.slice","oom_score_adj":-5,
+  "sysctls":{"net.ipv4.ip_forward":"0"},"extra_hosts":["a=192.0.2.2"],"stop_grace_period":"5s",
+  "volumes":[{"type":"volume","source":"v","target":"/v","volume":{"nocopy":true}},{"type":"tmpfs","target":"/q","tmpfs":{"size":"1","mode":448}}]}'
+cat >/etc/vps-scaffold/stack-exceptions.json <<'EOF'
+{"deploy-web-1@app": ["privileged"]}
+EOF
+passes "a privileged service the inventory excepts, in warn mode" '{"privileged":true}'
+setting_refused "web: a_later_setting" '{"privileged":true,"a_later_setting":"x"}'
+rm -f /etc/vps-scaffold/stack-exceptions.json
+# A service of a profile that is not active is in the second answer alone.
+stack '{}'
+printf '{"services":{"job":{"image":"x","profiles":["jobs"],"a_later_setting":true}}}' >/tmp/every.json
+gate; rm -f /tmp/every.json
+[[ $rc -eq 1 ]] && grep -qF 'job: a_later_setting' <<<"$out" || fail "a service of an inactive profile was not judged (exit $rc): $out"
+ok "a service of an inactive profile is judged"
 echo enforce >/etc/vps-scaffold/stack-gate-mode
 stack '{"privileged":true}'; gate; [[ $rc -eq 1 ]] || fail "enforce mode did not refuse (exit $rc)"
 ok "enforce mode refuses"

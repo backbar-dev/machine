@@ -386,8 +386,14 @@ no-new-privileges, and named volumes only. A service that carries the
 `vps-scaffold.audit: init-volume-owner` label but lacks any part of that
 shape is held to every control.
 
-The gate starts in warn mode (`deploy_stack_gate: warn`, the default). In
-warn mode it refuses nothing: the deploy goes ahead, and one alert names each
+The gate also refuses every Compose setting that it does not know, whatever
+its mode. docs/04-server-repo.md, "The Compose settings a deploy accepts", lists
+the settings. Those that reach the host or another container, such as
+`privileged` and `devices`, are refused in warn mode too, unless an exception
+below names their control.
+
+For the rest, the gate starts in warn mode (`deploy_stack_gate: warn`, the
+default). In warn mode the deploy goes ahead, and one alert names each
 service the gate would refuse and the exact `deploy_stack_exceptions` entry
 that would excuse it. The alert is sent again only when the findings change.
 Once a server's exceptions are committed, `deploy_stack_gate: enforce` makes
@@ -407,7 +413,10 @@ that is renamed or given another image does not inherit the exception:
       "deploy-jw_redis-1@redis": [non_root]   # the official image starts as root and drops to uid 999 itself
 
 The controls that can be excepted are `privileged`, `cap_drop_all`,
-`cap_add_minimal`, `non_root`, `confined`, `no_devices` and `network_none`.
+`cap_add_minimal`, `non_root`, `confined`, `no_devices`, `network_none`,
+`no_group_add`, `no_volumes_from`, `no_host_namespaces`, `oom_score_bounded`
+and `no_sensitive_mounts`. A setting that the gate does not know cannot be
+excepted.
 A change to the inventory that adds an exception makes `vps-host-apply` wait
 for a person, so adding an exception is always a person's act. Record the same exception in the
 server's `audit_compose_exceptions`, so CI and the audit agree.

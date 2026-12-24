@@ -367,6 +367,43 @@ container that skips them shows up as a finding. The rules:
 | `healthcheck` | the deploy waits for health; surfaces crash-loops |
 | never set `privileged: true`, never mount `/var/run/docker.sock` | both hand the host to the container |
 
+#### The Compose settings a deploy accepts
+
+The stack gate reads the stack as Docker Compose resolves it, with the
+services of every profile, and refuses a setting that it does not know. It
+does so in warn mode as well. The refusal names the service and the setting.
+`python3 scripts/server-push check` makes the same check before you push.
+
+| Settings of a service | How the gate judges them |
+|---|---|
+| `command`, `cpus`, `entrypoint`, `environment`, `expose`, `extra_hosts`, `hostname`, `image`, `init`, `labels`, `mem_limit`, `mem_reservation`, `pids_limit`, `profiles`, `read_only`, `restart`, `shm_size`, `stop_grace_period`, `stop_signal`, `tmpfs`, `working_dir` | Every value is accepted. `env_file` is accepted too, because Compose turns it into `environment`. |
+| `cap_add`, `cap_drop`, `cgroup_parent`, `network_mode`, `oom_score_adj`, `security_opt`, `sysctls`, `user` | The privilege check judges the value (docs/08). |
+| `depends_on`, `deploy`, `healthcheck`, `logging`, `networks`, `ports`, `pull_policy`, `volumes` | Only the parts below are accepted. |
+| `cgroup`, `device_cgroup_rules`, `devices`, `group_add`, `ipc`, `oom_kill_disable`, `pid`, `privileged`, `userns_mode`, `uts`, `volumes_from` | Refused when the value reaches the host or another container, unless the inventory has an exception (docs/08). |
+
+- `deploy` holds `resources` with limits and reservations of memory, CPUs and
+  processes, and nothing else.
+- `logging` uses the driver `json-file`, `local`, `journald` or `none`.
+- `networks` gives a service `aliases` and `ipv4_address`.
+- `pull_policy` is `always`, `missing`, `if_not_present` or `never`.
+- `volumes` has the type `volume`, `bind` or `tmpfs`, with `nocopy` for a
+  volume and private propagation for a bind. A system directory, Docker's
+  socket and Monitor's own folder are refused.
+- Outside the services, the stack may hold `networks` and `volumes`. A network
+  uses the `bridge` driver, and the one driver option it may set is
+  `com.docker.network.bridge.enable_icc`. A volume uses the `local` driver,
+  and its `driver_opts` may only bind a folder of the app.
+
+An `include` or `extends` names a file of the release, not an address on the
+network.
+
+When a setting is refused, remove it from the app's `docker-compose.yml`. For
+`build`, publish the image and name it in `image`. For `configs` and `secrets`,
+put the file in the app's folder and mount it read-only, or put the value in the
+app's encrypted settings ("Where Secrets Live" below). If the app cannot run
+without the setting, open an issue in Machine's repository that names the
+setting and the app.
+
 The base `caddy` service and the bundled `auth` app already follow this pattern —
 copy from them. Caddy is the one documented exception that keeps a single
 capability (`NET_BIND_SERVICE`) so it can bind ports 80/443 as non-root.

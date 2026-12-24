@@ -263,7 +263,7 @@ install -m 0755 /t/vps-deploy-stack-gate /usr/local/sbin/vps-deploy-stack-gate
 install -m 0644 /c/check-compose-hardening.py /usr/local/lib/vps-scaffold/check-compose-hardening.py
 cat >/usr/local/bin/docker <<'D'
 #!/bin/sh
-if [ "$1 $2" = "compose config" ]; then
+if [ "$1 $2" = "compose config" ] || [ "$1 $2" = "compose --profile" ]; then
   echo '{"services":{"web":{"image":"x@sha256:aa","user":"10001:10001","cap_drop":["ALL"],"security_opt":["no-new-privileges:true"]}}}'
   exit 0
 fi
@@ -273,7 +273,7 @@ D
 chmod 0755 /usr/local/bin/docker
 find "$rel" -name '__pycache__' | grep -q . && fail "the release had bytecode before the gate ran"
 /usr/local/sbin/vps-deploy-stack-gate "$rel" >/tmp/gate.out 2>&1 || true   # the stub stack may be refused; the checkers have run either way
-grep -q 'privilege check could not run' /tmp/gate.out && fail "the gate could not run its privilege check: $(cat /tmp/gate.out)"
+grep -qE 'privilege check could not run|settings could not run' /tmp/gate.out && fail "the gate could not run its privilege check: $(cat /tmp/gate.out)"
 vps-release verify >/dev/null 2>/tmp/verify.out || fail "vps-release verify fails after the stack gate ran: $(cat /tmp/verify.out)"
 [[ -z "$(find "$rel" -name '__pycache__' -o -name '*.pyc')" ]] || fail "the gate wrote bytecode into the release"
 ok "the release still matches its manifest after the stack gate ran"

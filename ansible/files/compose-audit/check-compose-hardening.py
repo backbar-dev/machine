@@ -60,6 +60,9 @@ CONTROLS = [
     ("5.x a copy's or Caddy's volumes mounted by their own containers alone", "volumes_owned"),
     ("backbar copy: only the keys and values Machine's renderer writes", "copy_compose_allowed"),
     ("5.x each network is its own: not external, and named for its own key", "networks_own_names"),
+    ("only Compose settings that this check knows", "settings_known"),
+    ("5.x Docker's own runtime", "default_runtime"),
+    ("5.x no process with more capabilities than its container", "processes_confined"),
 ]
 
 INIT_CONTROLS = [
@@ -81,6 +84,8 @@ INIT_CONTROLS = [
     ("5.x init: cgroup_parent absent or one of the memory tiers", "cgroup_parent_tier"),
     ("5.x init: a copy's or Caddy's volumes changed by their own init alone", "volumes_owned"),
     ("scaffold init: exactly the shape render-app-uids.py writes", "init_shape"),
+    ("init: only Compose settings that this check knows", "settings_known"),
+    ("5.x init: Docker's own runtime", "default_runtime"),
 ]
 
 # The controls that stand between a compose file and root on the host. The
@@ -1071,6 +1076,161 @@ def copy_compose_allowed(c):
     return not why
 
 
+# The Compose settings a service may have, in the names that docker compose
+# config prints. Everything else is refused by name, so a setting that a later
+# Compose adds is refused until someone has looked at it. The stack gate runs
+# this check in every mode (--only settings).
+#
+# Harmless whatever the value, or in use on servers and judged by no rule here:
+SETTINGS_PLAIN = frozenset({
+    "command", "cpus", "entrypoint", "environment", "expose", "extra_hosts", "hostname", "image", "init", "labels",
+    "mem_limit", "mem_reservation", "pids_limit", "profiles", "read_only", "restart", "shm_size",
+    "stop_grace_period", "stop_signal", "tmpfs", "working_dir",
+})
+# Judged by the controls above, which the stack gate's mode governs:
+SETTINGS_CONTROLLED = frozenset({
+    "cap_add", "cap_drop", "cgroup_parent", "network_mode", "oom_score_adj", "security_opt", "sysctls", "user",
+})
+# Reach the host, or another container, when their value is not a safe one.
+# Refused in every mode unless the control passes or the inventory excepts it:
+SETTINGS_EXCEPTABLE = {
+    "privileged": "privileged", "devices": "no_devices", "device_cgroup_rules": "no_devices",
+    "group_add": "no_group_add", "volumes_from": "no_volumes_from", "oom_kill_disable": "oom_score_bounded",
+    "pid": "no_host_namespaces", "ipc": "no_host_namespaces", "uts": "no_host_namespaces",
+    "userns_mode": "no_host_namespaces", "cgroup": "no_host_namespaces",
+}
+# These logging drivers write to Docker's own files or the journal. Others
+# send the logs to an address or a socket that the options name.
+LOG_DRIVERS = frozenset({"json-file", "local", "journald", "none"})
+PULL_POLICIES = frozenset({"always", "missing", "if_not_present", "never"})
+_LIMITS = {"memory": None, "cpus": None, "pids": None}
+# Settings with settings of their own: None accepts any value, a dict names
+# the keys, a one-element list judges each entry, and a function returns
+# whether it accepts the value.
+SETTINGS_NESTED = {
+    "logging": {"driver": lambda v: v in LOG_DRIVERS, "options": None},
+    "pull_policy": lambda v: v in PULL_POLICIES,
+    "healthcheck": {"test": None, "interval": None, "timeout": None, "retries": None, "start_period": None,
+                    "start_interval": None, "disable": None},
+    "depends_on": {"*": {"condition": None, "required": None, "restart": None}},
+    "deploy": {"resources": {"limits": _LIMITS, "reservations": _LIMITS}},
+    "networks": {"*": {"aliases": None, "ipv4_address": None}},
+    "ports": [{"mode": None, "host_ip": None, "target": None, "published": None, "protocol": None, "name": None,
+               "app_protocol": None}],
+    "volumes": [{"type": lambda v: v in ("volume", "bind", "tmpfs"), "source": None, "target": None, "read_only": None,
+                 "bind": {"create_host_path": None, "propagation": lambda v: v in ("private", "rprivate")},
+                 "volume": {"nocopy": None}, "tmpfs": {"size": None, "mode": None}}],
+}
+TOP_NETWORK = {"name": None, "internal": None, "external": None, "labels": None, "driver": lambda v: v == "bridge",
+               "driver_opts": {"com.docker.network.bridge.enable_icc": None},
+               "ipam": {"driver": lambda v: v == "default",
+                        "config": [{"subnet": None, "ip_range": None, "gateway": None}]}}
+TOP_VOLUME = {"name": None, "external": None, "labels": None, "driver": lambda v: v == "local"}
+
+
+def _empty(v):
+    """What Compose prints for a setting that is not there. false is not
+    empty: a later setting may be one that false makes dangerous."""
+    return v is None or v == "" or v == [] or v == {}
+
+
+def unknown_settings(value, known, path):
+    """The settings under value that known does not accept, by name."""
+    if known is None or _empty(value):
+        return []
+    if callable(known):
+        return [] if isinstance(value, str) and known(value) else [f"{path}: {str(value)[:60]}"]
+    if isinstance(known, list):
+        if not isinstance(value, list):
+            return [path]
+        return [x for v in value for x in unknown_settings(v, known[0], path)]
+    if not isinstance(value, dict):
+        return [path]
+    out = []
+    for k, v in sorted(value.items()):
+        rule = known.get(k, known.get("*", False))
+        if rule is not False:
+            out += unknown_settings(v, rule, path if "*" in known else f"{path}.{k}")
+        elif not _empty(v):
+            out.append(f"{path}.{k}")
+    return out
+
+
+def settings_refusals(c, results, excepted=frozenset()):
+    """[(setting, control)]: the settings of a service that are refused, and
+    the control whose exception would excuse each, or None. results is what
+    evaluate() found for the service."""
+    svc = c.get("_compose")
+    if svc is None:
+        return []
+    out = []
+    for key, value in sorted(svc.items()):
+        if key in SETTINGS_PLAIN or key in SETTINGS_CONTROLLED or _empty(value):
+            continue
+        if key in SETTINGS_EXCEPTABLE:
+            control = SETTINGS_EXCEPTABLE[key]
+            if not results[control] and control not in excepted:
+                out.append((key, control))
+        elif key in SETTINGS_NESTED:
+            out += [(p, None) for p in unknown_settings(value, SETTINGS_NESTED[key], key)]
+        else:
+            out.append((key, None))
+    if "no_sensitive_mounts" not in excepted and not results["no_sensitive_mounts"]:
+        out.append(("volumes: a system directory, Docker's socket or Monitor's own folder", "no_sensitive_mounts"))
+    return out
+
+
+def top_level_refusals(cfg):
+    """The settings outside the services that are refused, by name."""
+    out = []
+    for key, value in sorted(cfg.items()):
+        if key in ("name", "services") or key.startswith("x-") or _empty(value):
+            continue
+        if key not in ("networks", "volumes"):
+            out.append(key)
+            continue
+        for name, body in sorted(value.items()):
+            body = dict(body or {})
+            if key == "volumes":
+                opts = body.pop("driver_opts", None)
+                if not _empty(opts):
+                    # Only a bind of a folder of the app: any other mount the
+                    # local driver can make may show the host's files.
+                    device = device_bind_source({**body, "driver_opts": opts})
+                    if set(opts) - {"type", "o", "device"} or opts.get("type", "none") != "none" \
+                            or device is None or device_bind_refused(device):
+                        out.append(f"volumes.{name}.driver_opts")
+            out += unknown_settings(body, TOP_VOLUME if key == "volumes" else TOP_NETWORK, f"{key}.{name}")
+    return out
+
+
+# The names Docker gives the runtime it comes with.
+DEFAULT_RUNTIMES = frozenset({"", "runc", "io.containerd.runc.v2"})
+
+
+def processes_confined(c):
+    """For a running container: no process in it may hold a capability that
+    the container's main process could not."""
+    main = (c.get("State") or {}).get("Pid") or 0
+    if not main:
+        return True
+
+    def bounding(pid):
+        try:
+            with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as fh:
+                return next(int(line.split()[1], 16) for line in fh if line.startswith("CapBnd:"))
+        except (OSError, StopIteration):
+            return None  # the process has ended
+    own = bounding(main)
+    if own is None:
+        return True
+    try:
+        pids = docker(["top", (c.get("Name") or "").lstrip("/"), "-eo", "pid"]).split()[1:]
+    except (OSError, subprocess.CalledProcessError):
+        return True  # the container has stopped
+    return not any((bounding(p) or 0) & ~own for p in pids)
+
+
 def evaluate(c):
     host = c.get("HostConfig") or {}
     cfg = c.get("Config") or {}
@@ -1082,7 +1242,7 @@ def evaluate(c):
     granted = relax_granted(c)
     net_mode = str(host.get("NetworkMode") or "")
 
-    return {
+    results = {
         "privileged": not host.get("Privileged", False),
         "cap_drop_all": "ALL" in cap_drop,
         "no_new_privileges": no_new_privileges(sec),
@@ -1112,7 +1272,11 @@ def evaluate(c):
         "networks_own_names": networks_own_names(c),
         "init_extras": not (host.get("GroupAdd") or host.get("VolumesFrom")) and sysctls_minimal(c),
         "init_shape": init_shape_ok(c),
+        "default_runtime": (host.get("Runtime") or "") in DEFAULT_RUNTIMES,
+        "processes_confined": processes_confined(c),
     }
+    results["settings_known"] = not settings_refusals(c, results)
+    return results
 
 
 def is_init_container(c):
@@ -1685,6 +1849,21 @@ def inspected_from_compose(cfg, project):
     return out
 
 
+def report_settings(inspected, top_refused, exceptions, exception_key):
+    """--only settings: a [REFUSE] line for each setting that is refused, and
+    a [NEED] line with the entry that would excuse the service."""
+    lines, need = [f"[REFUSE] the stack: {s}" for s in top_refused], {}
+    for name, c in sorted(inspected.items()):
+        ekey = f"{name}@{image_repository(c)}" if exception_key == "image" else name
+        for setting, control in settings_refusals(c, evaluate(c), set(exceptions.get(ekey, []))):
+            lines.append(f"[REFUSE] {compose_service(c)}: {setting}")
+            if control and control not in need.setdefault(ekey, []):
+                need[ekey].append(control)
+    lines += [f'[NEED] {json.dumps(k)}: [{", ".join(v)}]' for k, v in need.items() if v]
+    print("\n".join(lines) or "Every Compose setting is known.")
+    return 1 if lines else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--json")
@@ -1711,10 +1890,11 @@ def main():
     )
     ap.add_argument(
         "--only",
-        choices=["privilege"],
-        help="Judge only the controls that stand between a compose file and root on the host "
+        choices=["privilege", "settings"],
+        help="privilege: judge only the controls that stand between a compose file and root on the host "
         "(privileged, capabilities, devices, root user, unconfined profiles, cap_drop ALL). "
-        "The stack gate runs the audit this way before a deploy.",
+        "settings: refuse every Compose setting that this check does not know. "
+        "The stack gate runs the audit both ways before a deploy.",
     )
     ap.add_argument(
         "--exception-key",
@@ -1782,8 +1962,15 @@ def main():
                 internal[net] = bool(json.loads(docker(["network", "inspect", net]))[0].get("Internal"))
             except Exception:  # noqa: BLE001 - an unreadable network counts as not internal
                 internal[net] = False
+    if args.only == "settings" and not args.compose_config:
+        ap.error("--only settings needs --compose-config")
+    top_refused = top_level_refusals(cfg) if args.compose_config and args.only != "privilege" else []
+    if args.only == "settings":
+        return report_settings(inspected, top_refused, exceptions, args.exception_key)
     report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
-    failed = False
+    failed = bool(top_refused)
+    for setting in top_refused:
+        print(f"[WARN] the stack: the setting {setting}, which this check does not accept")
     need = {}
     proxy_networks = set()
     for c in inspected.values():
@@ -1838,6 +2025,11 @@ def main():
             controls = [(label, key) for label, key in controls if key in PRIVILEGE_KEYS]
         ekey = f"{name}@{image_repository(c)}" if args.exception_key == "image" else name
         excepted = set(exceptions.get(ekey, []))
+        if args.only != "privilege":
+            refused = settings_refusals(c, results, excepted)
+            results["settings_known"] = not refused
+            for setting, _ in refused:
+                print(f"[NOTE] {name}: the setting {setting}, which this check does not accept")
         report["containers"][name] = {}
         for label, key in controls:
             ok = results[key]

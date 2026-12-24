@@ -12,6 +12,9 @@
 #   because the checks below take it as their authority
 #   (check-generated-sync.sh);
 # - docker compose config must resolve the stack;
+# - every Compose setting must be one that check-compose-hardening.py knows
+#   (--only settings), in warn mode as well, and for the services of every
+#   profile. A check that cannot run refuses the deploy;
 # - (warn mode by default; enforce once the server sets deploy_stack_gate: enforce)
 #   no service may ask for more privilege than a container needs
 #   (check-compose-hardening.py --only privilege): no privileged mode, no
@@ -44,6 +47,11 @@
 # lines after it are the check's own output. Exit 2: the gate could not run.
 # The callers refuse the deploy on 1 and on 2.
 set -uo pipefail
+# Compose is asked in the caller's own environment, and takes every file from
+# the release, none from the network.
+compose=(env)
+[[ -v PYTHONDONTWRITEBYTECODE ]] || compose+=(-u PYTHONDONTWRITEBYTECODE)
+compose+=(COMPOSE_EXPERIMENTAL_GIT_REMOTE=false COMPOSE_EXPERIMENTAL_OCI_REMOTE=false)
 # Root runs the release's Python here; nothing may write bytecode into it.
 export PYTHONDONTWRITEBYTECODE=1
 # python3 -I ignores the variable, and the release's own scripts call it that
@@ -80,13 +88,31 @@ if [[ $has_gate -eq 1 && -f "$dir/scaffold/scripts/server/check-generated-sync.s
   out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
     || refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
 fi
-cfg="$(mktemp)" || exit 2
+cfg="$(mktemp)" && every="$(mktemp)" || exit 2
 # Warnings go out last: a caller that joins stderr to stdout reads a refusal
 # from the first line.
 warnings=""
-trap 'rm -f "$cfg"; printf "%s" "$warnings" >&2' EXIT
-if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
+trap 'rm -f "$cfg" "$every"; printf "%s" "$warnings" >&2' EXIT
+if ! out="$(cd "$dir" && "${compose[@]}" docker compose config --format json 2>&1 >"$cfg")" \
+    || ! out="$(cd "$dir" && "${compose[@]}" docker compose --profile '*' config --format json 2>&1 >"$every")"; then
   refuse "compose config" "docker compose could not resolve the release" "$out"
+fi
+exc=()
+[[ -f "$STACK_EXCEPTIONS" ]] && exc=(--exceptions "$STACK_EXCEPTIONS")
+# The settings, from root's own copy of the checker, whatever the mode is.
+rc=0
+out="$(python3 -I -B "$PRIVILEGE_CHECK" --only settings --exception-key image --compose-config "$every" \
+  --compose-project "$PROJECT" --release "$dir" "${exc[@]}" 2>&1)" || rc=$?
+if [[ $rc -eq 1 && "$out" == *"[REFUSE]"* ]]; then
+  found="$(sed -n 's/^\[REFUSE\] //p' <<<"$out")"
+  need="$(sed -n 's/^\[NEED\] /  /p' <<<"$out")"
+  [[ -z "$need" ]] || found+=$'\n'"Entries that would excuse them, for deploy_stack_exceptions:"$'\n'"$need"
+  refuse "Compose settings" "the release uses a Compose setting that the deploy checks do not accept" "$found
+
+docs/04-server-repo.md, \"The Compose settings a deploy accepts\", says what to do."
+elif [[ $rc -ne 0 ]]; then
+  echo "vps-deploy-stack-gate: the check of the Compose settings could not run (exit $rc): $out" >&2
+  exit 2
 fi
 # Privilege, from root's own copy of the checker. -B: nothing may write
 # bytecode into the release (vps-release verify compares its manifest).
@@ -111,8 +137,6 @@ To excuse a service on purpose, add its entry to deploy_stack_exceptions in the 
     (umask 077; printf '%s\n' "$sum" >"$STACK_GATE_WARNED") 2>/dev/null || true
   fi
 }
-exc=()
-[[ -f "$STACK_EXCEPTIONS" ]] && exc=(--exceptions "$STACK_EXCEPTIONS")
 rc=0
 # --release: a backbar.yaml copy's service may keep root, or a capability
 # from the seven A5 lists, where the release's backbar-decisions.yaml grants

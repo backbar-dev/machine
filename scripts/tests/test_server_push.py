@@ -650,9 +650,13 @@ def load_module():
     return mod
 
 
-def make_privileged(fx):
+def add_a_setting(fx, setting):
     app = fx.srv / "apps" / "ntfy" / "docker-compose.yml"
-    app.write_text(app.read_text().replace("    init: true\n", "    init: true\n    privileged: true\n", 1))
+    app.write_text(app.read_text().replace("    init: true\n", "    init: true\n    " + setting + "\n", 1))
+
+
+def make_privileged(fx):
+    add_a_setting(fx, "cap_add: [SYS_ADMIN]")
 
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
@@ -832,6 +836,15 @@ exec sh -c "$*"
         r = fx2.sp("check")
         self.assertEqual(r.returncode, EXIT["not_ready"], r.stderr)
         self.assertIn("enforce", r.stderr)
+
+    def test_a_setting_the_checks_do_not_know_is_refused_in_warn_mode(self):
+        for setting in ("a_later_setting: true", "annotations: {a: b}", "privileged: true"):
+            with self.subTest(setting=setting):
+                fx = Fixture(self, scaffold_copy=(HARDEN,))
+                add_a_setting(fx, setting)
+                r = fx.sp("check")
+                self.assertEqual(r.returncode, EXIT["not_ready"], r.stderr)
+                self.assertIn(setting.split(":")[0], r.stderr)
 
     def test_a_privilege_refusal_names_the_exception_that_would_excuse_it(self):
         fx = Fixture(self, scaffold_copy=(HARDEN,), inventory_extra="          deploy_stack_gate: enforce\n")

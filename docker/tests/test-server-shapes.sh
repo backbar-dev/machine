@@ -5,7 +5,7 @@
 # copied with this scaffold in place, its settings stubbed as the server CI
 # stubs them, rendered, resolved with docker compose config, and checked by
 # render-egress.py --verify (and render-app-uids.py --verify where that
-# exists). Every shape must pass: a check that refuses a production shape
+# exists), and by the stack gate's check of the Compose settings. Every shape must pass: a check that refuses a production shape
 # would refuse that server's every deploy.
 #
 #   bash docker/tests/test-server-shapes.sh
@@ -36,6 +36,10 @@ for shape in "$REPO"/docker/tests/fixtures/server-shapes/*/; do
     python3 -I -B scaffold/scripts/server/render-server.py >render.log 2>&1 || { echo "the update renders something else:"; tail -5 render.log; exit 1; }
     docker compose config --format json >full.json 2>config.err || { echo "config failed: $(head -c 300 config.err)"; exit 1; }
     python3 -I scaffold/docker/render-egress.py --verify . 29.0 <full.json
+    # Every Compose setting that a server uses is one the stack gate accepts.
+    docker compose --profile '*' config --format json >every.json 2>config.err || { echo "config failed: $(head -c 300 config.err)"; exit 1; }
+    python3 -I -B scaffold/ansible/files/compose-audit/check-compose-hardening.py --only settings \
+      --compose-config every.json --compose-project deploy --release .
     if [[ $name == template ]]; then
       # A new server starts with outbound access enforced: an app added with
       # no marker at all is enforced, with no route out.

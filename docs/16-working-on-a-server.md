@@ -145,7 +145,7 @@ that `.generated` is current, runs `check-inventory`, `check-server-files`,
 `check-template-consistency` and `check-image-pins` where the pinned scaffold
 has them, resolves the stack with `docker compose config` using throwaway
 `.env` files and `DOMAIN=example.org`, refuses an empty result, and runs the
-deploy's stack gate on it: outbound access, volume owners, and the privilege
+deploy's stack gate on it: the Compose settings, outbound access, volume owners, and the privilege
 check with the inventory's `deploy_stack_exceptions`, which refuses only when
 the inventory sets `deploy_stack_gate: enforce` and otherwise shows a
 warning, as the deploy does. It also runs the app declaration check; an

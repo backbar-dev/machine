@@ -333,6 +333,9 @@ STATIC_CASES = [
     ("batch tier on a proxy network", dict(HARDENED, cgroup_parent="vps-batch.slice"), "web_no_swap", False),
     ("db with a published port", dict(HARDENED, image="postgres:18", ports=[{"target": 5432, "published": "5432", "protocol": "tcp"}]), "db_no_published_ports", False),
     ("db on a proxy network", dict(HARDENED, image="postgres:18"), "db_off_proxy_network", False),
+    ("a setting the check does not know", dict(HARDENED, a_later_setting=False), "settings_known", False),
+    ("known settings", dict(HARDENED, logging={"driver": "local"}, privileged=False), "settings_known", True),
+    ("a logging driver the check does not know", dict(HARDENED, logging={"driver": "other"}), "settings_known", False),
     ("db kept off the proxy network", dict(HARDENED, image="postgres:18", networks={"app_internal": None}), "db_off_proxy_network", True),
 ]
 
@@ -1129,6 +1132,27 @@ def main():
         print("[FAIL] every container: a volume that binds /etc through driver_opts passed")
     else:
         print("[OK] every container: a volume that binds /etc through driver_opts")
+
+    # A running container: Docker's own runtime, and its processes' capabilities.
+    live = {"Name": "/web", "State": {"Pid": 10}, "HostConfig": {"Runtime": "runc"}, "Config": {}}
+    status = {"/proc/10/status": "CapBnd:\t0000000000000400\n", "/proc/11/status": "CapBnd:\t000001ffffffffff\n",
+              "/proc/12/status": "CapBnd:\t0000000000000000\n"}
+    import io
+    cch.open = lambda path, **_: io.StringIO(status[path])
+    old, results = cch.docker, []
+    for pids, runtime, want in (("10 12", "runc", (True, True)), ("10 11", "runc", (False, True)), ("10", "x", (True, False))):
+        cch.docker = lambda _, pids=pids: "PID\n" + pids.replace(" ", "\n")
+        live["HostConfig"]["Runtime"] = runtime
+        r = cch.evaluate(live)
+        results.append((r["processes_confined"], r["default_runtime"]) == want)
+    cch.docker = old
+    del cch.open
+    total += 1
+    if all(results):
+        print("[OK] a running container's processes and runtime")
+    else:
+        fails += 1
+        print(f"[FAIL] a running container's processes and runtime: {results}")
 
     print(f"\n{total - fails}/{total} passed")
     return 1 if fails else 0
