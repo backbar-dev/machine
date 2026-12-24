@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -252,12 +253,14 @@ func parseService(name string, b json.RawMessage, root string) (*Service, error)
 }
 
 // relTo reports a bind source under a release as a path relative to it, so
-// two releases' mounts compare equal when they mount the same repo file.
+// two releases' mounts compare equal when they mount the same repo file. The
+// whole release is "./".
 func relTo(src, root string) string {
+	at := path.Clean(src) + "/"
 	for _, r := range strings.Split(root, "\x00") {
 		r = strings.TrimSuffix(r, "/") + "/"
-		if r != "/" && strings.HasPrefix(src, r) {
-			return "./" + strings.TrimPrefix(src, r)
+		if r != "/" && strings.HasPrefix(at, r) {
+			return "./" + strings.TrimSuffix(strings.TrimPrefix(at, r), "/")
 		}
 	}
 	return src

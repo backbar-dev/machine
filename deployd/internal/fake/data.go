@@ -186,6 +186,9 @@ func (d *data) Running(svc string) (engine.Running, bool, error) {
 	for t, v := range c.Volumes {
 		r.Mounts = append(r.Mounts, engine.Mounted{Type: "volume", Name: v, Source: d.h().VolumePath(v), Target: t, Plain: !d.S.Fail["odd-volume"]})
 	}
+	for t, at := range c.Binds {
+		r.Mounts = append(r.Mounts, engine.Mounted{Type: "bind", Source: at, Target: t})
+	}
 	return r, true, nil
 }
 

@@ -473,14 +473,16 @@ engine compares each of these things with every earlier release that the service
 may have run from:
 
 - its definition, as Compose resolves it, and those of its volumes and networks;
-- the files of the release that it mounts;
+- the files of the release that it mounts, by the list of modes and hashes that
+  `vps-release` makes of every file, the rendered secrets included;
 - the image that it last ran, and not only the tag.
 
 Some Compose settings only point to something that can change while the
 definition stays the same: `configs`, `secrets`, `build`, `label_file`, a
-seccomp profile and the files of another image are examples. A one-shot service
-with such a setting always waits, and holds up every unattended deploy of the
-server. Mount a file of the repository instead, which the engine compares, or
+seccomp profile and the files of another image are examples. A mount of a
+symbolic link, or of a folder with one in it, is another, because the engine
+does not follow links. A one-shot service with such a setting or mount always
+waits, and holds up every unattended deploy of the server. Mount a file of the repository instead, which the engine compares, or
 use the environment. What the service finds in its volumes and in folders of the
 server is data, which no release changes, so the engine does not compare it.
 

@@ -3,6 +3,7 @@ package plan
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -376,8 +377,8 @@ func compare(o, n *Service, changed []string, changedNets map[string]bool) Servi
 		}
 		rel := strings.TrimPrefix(m.Source, "./")
 		for _, p := range changed {
-			if p == rel || strings.HasPrefix(p, rel+"/") || strings.HasPrefix(rel, p+"/") {
-				c.MountedFiles = append(c.MountedFiles, rel)
+			if rel == "" || p == rel || strings.HasPrefix(p, rel+"/") || strings.HasPrefix(rel, p+"/") {
+				c.MountedFiles = append(c.MountedFiles, path.Clean(rel))
 				break
 			}
 		}

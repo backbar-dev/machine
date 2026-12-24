@@ -562,6 +562,11 @@ func (e *Engine) settledOneShot(name string, s *plan.Service) bool {
 	return e.oneShot(name, s) && e.unproven(name) == ""
 }
 
+const (
+	otherJob = "its image, settings or mounted files have changed"
+	notKnown = "the engine could not compare it with every earlier release"
+)
+
 // unproven says why a one-shot service may do something else to the data than
 // it last did, or returns "". Its image says nothing about that, so each thing
 // that decides it has to be known to be the same: its definition and the
@@ -569,10 +574,9 @@ func (e *Engine) settledOneShot(name string, s *plan.Service) bool {
 // from; the files of the release that it mounts; and the image that ran. An
 // init that Machine writes only sets the owner of volumes.
 func (e *Engine) unproven(name string) string {
-	const changed = "its image, settings or mounted files have changed"
 	now := e.newProj.Services[name]
 	if now == nil {
-		return changed
+		return otherJob
 	}
 	if machineInit(name, now) {
 		return ""
@@ -585,17 +589,29 @@ func (e *Engine) unproven(name string) string {
 	if k := now.Elsewhere(); k != "" {
 		return "the engine does not compare what its Compose setting " + k + " points to, so every automatic deploy of this server waits"
 	}
-	files := slices.ContainsFunc(now.Mounts, func(m plan.Mount) bool { return m.Type == "bind" && strings.HasPrefix(m.Source, "./") })
-	if e.oldProj == nil || e.uncompared || files && e.filesUnread {
-		return "the engine could not compare it with every earlier release"
+	var files []string
+	for _, m := range now.Mounts {
+		if rel, ok := strings.CutPrefix(m.Source, "./"); m.Type == "bind" && ok {
+			files = append(files, path.Clean(rel))
+		} else if m.Type == "bind" && e.holdsReleases(m.Source) {
+			return "it mounts " + m.Source + ", which holds more than its own release, so every automatic deploy of this server waits"
+		}
+	}
+	if e.oldProj == nil || e.uncompared || len(files) > 0 && e.filesUnread {
+		return notKnown
 	}
 	for _, p := range append([]*plan.Project{e.oldProj}, e.otherProjs...) {
 		if !plan.SameIn(p, e.newProj, name) {
-			return changed
+			return otherJob
 		}
 	}
 	if c := e.loadPlan().Service(name); c == nil || len(c.MountedFiles) > 0 {
-		return changed
+		return otherJob
+	}
+	for _, f := range files {
+		if why := e.unlike(f); why != "" {
+			return why
+		}
 	}
 	run, found, err := e.W.Data.Running(name)
 	switch {
@@ -604,11 +620,74 @@ func (e *Engine) unproven(name string) string {
 	case found && run.NeverRan:
 		return "it has never run"
 	case found && run.ImageID != e.rec.Images[now.Image]:
-		return changed
+		return otherJob
 	case !found && !strings.Contains(now.Image, "@sha256:"):
 		return "its container is not on the server and its image has no digest, so which image last ran is not known"
 	}
 	return ""
+}
+
+// inReleases reports a path in the releases on the server, which hold no data.
+func (e *Engine) inReleases(p string) bool {
+	p = path.Clean(p) + "/"
+	return strings.HasPrefix(p, e.C.Link+"/") || strings.HasPrefix(p, e.C.ReleasesDir+"/")
+}
+
+// holdsReleases reports a path in the releases, or a folder above them.
+func (e *Engine) holdsReleases(p string) bool {
+	above := strings.TrimSuffix(path.Clean(p), "/") + "/"
+	return e.inReleases(p) || strings.HasPrefix(e.C.Link+"/", above) || strings.HasPrefix(e.C.ReleasesDir+"/", above)
+}
+
+// unlike says why a file or folder of the release is not known to be what every
+// earlier release had there, or returns "". vps-release lists every file of a
+// release with its mode and hash, and every link with its target. What a link
+// leads to is not followed.
+func (e *Engine) unlike(rel string) string {
+	now, link, err := e.listed(e.rec.Release, rel)
+	if err != nil || len(now) == 0 {
+		return notKnown
+	}
+	if link {
+		return "it mounts " + rel + " of the release, which is or contains a symbolic link, and the engine does not follow one, so every automatic deploy of this server waits"
+	}
+	dirs := []string{e.rec.BaseDir}
+	for _, c := range e.rec.OtherBases {
+		dirs = append(dirs, e.C.ReleasesDir+"/"+c)
+	}
+	for _, d := range dirs {
+		was, _, err := e.listed(d, rel)
+		if err != nil {
+			return notKnown
+		}
+		if !slices.Equal(was, now) {
+			return otherJob
+		}
+	}
+	return ""
+}
+
+// listed is what a release's manifest says of a path and all below it, and
+// whether a link is there or on the way to it.
+func (e *Engine) listed(dir, rel string) (lines []string, link bool, err error) {
+	b, err := e.W.Releases.ReadFile(dir, ".manifest")
+	if err != nil {
+		return nil, false, err
+	}
+	for l := range strings.Lines(string(b)) {
+		l = strings.TrimSuffix(l, "\n")
+		f := strings.SplitN(l, "\t", 4)
+		if len(f) != 4 || !strings.HasPrefix(f[3], "./") {
+			return nil, false, errors.New("the manifest has a line that cannot be read")
+		}
+		p := strings.TrimPrefix(f[3], "./")
+		below := rel == "." || p == rel || strings.HasPrefix(p, rel+"/")
+		if below {
+			lines = append(lines, l)
+		}
+		link = link || f[0] == "L" && (below || strings.HasPrefix(rel, p+"/"))
+	}
+	return lines, link, nil
 }
 
 // The two shapes in which Machine writes an init: docker/render-app-uids.py
@@ -1386,7 +1465,8 @@ func (e *Engine) toKeep(c *plan.ServiceChange, points []string) ([]inUse, error)
 	}
 	var ms []Mounted
 	for _, m := range run.Mounts {
-		if !m.ReadOnly && m.Type != "tmpfs" {
+		// A file of the release is no data: the next release brings its own.
+		if !m.ReadOnly && m.Type != "tmpfs" && !(m.Type == "bind" && e.inReleases(m.Source)) {
 			ms = append(ms, m)
 		}
 	}

@@ -645,16 +645,34 @@ func TestWithoutASnapshotOnlyWhereNoneCanBeTaken(t *testing.T) {
 	}
 }
 
+// cannotBeCopied puts folders into a volume that lie deeper than a path can
+// name, so that cp fails, for root too.
+func cannotBeCopied(t *testing.T, r *rig) {
+	t.Helper()
+	in, err := os.OpenRoot(r.h.VolumePath("deploy_notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.Repeat("d", 250)
+	for range 20 {
+		if err := in.Mkdir(name, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		next, err := in.OpenRoot(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Close()
+		in = next
+	}
+	in.Close()
+}
+
 // A copy that turns out not to work stops the update, unless the person has
 // given up what cannot be copied. The old version serves in between either way.
 func TestACopyThatFailsAndAPersonsWord(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can read every file")
-	}
 	r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
-	if err := os.WriteFile(filepath.Join(r.h.VolumePath("deploy_notes"), "locked"), []byte("x"), 0); err != nil {
-		t.Fatal(err)
-	}
+	cannotBeCopied(t, r)
 	if code := r.run("deploy"); code != engine.ExitHeld || r.version() != "1" || !r.h.S.Containers["deploy-notes-1"].Running {
 		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
 	}
@@ -692,25 +710,18 @@ func TestARelayForOutgoingRequestsIsSwapped(t *testing.T) {
 // copied when the deploy runs, nothing is updated, and the alert gives the
 // command that names both.
 func TestAPersonsWordReachesNoOtherService(t *testing.T) {
-	for name, spoil := range map[string]func(*rig){
-		"the disk has filled up": func(r *rig) { r.h.S.DiskFree = 1 << 30 },
-		"a file that takes more room than there is": func(r *rig) {
+	for name, spoil := range map[string]func(*testing.T, *rig){
+		"the disk has filled up": func(_ *testing.T, r *rig) { r.h.S.DiskFree = 1 << 30 },
+		"a file that takes more room than there is": func(t *testing.T, r *rig) {
 			f := filepath.Join(r.h.VolumePath("deploy_notes"), "big")
 			if err := os.WriteFile(f, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Truncate(f, 1<<43); err != nil {
-				t.Skip("this file system has no file so large")
-			}
-		},
-		"a file that cannot be copied": func(r *rig) {
-			if os.Geteuid() == 0 {
-				t.Skip("root can read every file")
-			}
-			if err := os.WriteFile(filepath.Join(r.h.VolumePath("deploy_notes"), "locked"), []byte("x"), 0); err != nil {
+			if err := os.Truncate(f, 1<<35); err != nil {
 				t.Fatal(err)
 			}
 		},
+		"folders that cannot be copied": cannotBeCopied,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
@@ -719,7 +730,7 @@ func TestAPersonsWordReachesNoOtherService(t *testing.T) {
 				t.Fatalf("exit %d\n%s", code, r.out)
 			}
 			r.alerted("run: sudo vps-deploy --no-snapshot=" + B + ":files. ")
-			spoil(r)
+			spoil(t, r)
 			r.h.Save()
 			code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"files"}})
 			if code != engine.ExitHeld || r.version() != "1" || !r.h.S.Containers["deploy-notes-1"].Running || r.h.S.Containers["deploy-files-1"].Image != "files@sha256:01" {

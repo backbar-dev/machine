@@ -22,6 +22,8 @@ type Release struct {
 	Commit   string            `json:"commit"`
 	Scaffold string            `json:"scaffold"`
 	Files    map[string]string `json:"files"`
+	// Links maps a symbolic link to its target.
+	Links map[string]string `json:"links,omitempty"`
 	// Services maps a service to its image and labels.
 	Services map[string]Svc `json:"services"`
 	// Hooks names the apps with an executable deploy hook.
@@ -72,7 +74,10 @@ type Ctr struct {
 	Private     bool   `json:"private,omitempty"`
 	ExitCode    int    `json:"exit_code,omitempty"`
 	NeverRan    bool   `json:"never_ran,omitempty"`
-	HealthOn    bool   `json:"health_on,omitempty"` // it runs its own health check
+	// Binds maps a path in the container to the folder of the host that it can
+	// write to there.
+	Binds    map[string]string `json:"binds,omitempty"`
+	HealthOn bool              `json:"health_on,omitempty"` // it runs its own health check
 	// Volumes are the named volumes it mounts.
 	Volumes map[string]string `json:"volumes,omitempty"`
 	// From is the release directory its mounts were opened in.
@@ -324,6 +329,17 @@ func (r *rel) ReadFile(dir, name string) ([]byte, error) {
 	if x == nil {
 		return nil, os.ErrNotExist
 	}
+	if name == ".manifest" && !r.S.Fail["manifest:"+x.Commit] {
+		var out []string
+		for p, v := range x.Files {
+			out = append(out, fmt.Sprintf("F\t644\t%x\t./%s\n", sha256.Sum256([]byte(v)), p))
+		}
+		for p, to := range x.Links {
+			out = append(out, "L\t-\t"+to+"\t./"+p+"\n")
+		}
+		sort.Strings(out)
+		return []byte(strings.Join(out, "")), nil
+	}
 	v, ok := x.Files[name]
 	if !ok {
 		return nil, os.ErrNotExist
@@ -348,7 +364,8 @@ func (r *rel) ChangedPaths(a, b string) ([]string, error) {
 	}
 	var out []string
 	for k, v := range rb.Files {
-		if ra.Files[k] != v {
+		// git knows a rendered secret only by its encrypted file.
+		if ra.Files[k] != v && k != "apps/notes/.env" {
 			out = append(out, k)
 		}
 	}
@@ -611,7 +628,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		if s.S.Fail["up:"+svc] || s.S.Fail["up:"+svc+"@"+s.S.Link] {
 			s.h().logf("up %s failed", svc)
 			// Compose replaced the container, and the new one never became healthy.
-			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip(), Restart: "unless-stopped", Volumes: x.volumes(), From: s.S.Link}
+			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip(), Restart: "unless-stopped", Volumes: x.volumes(), Binds: x.binds(s.S.Link), From: s.S.Link}
 			s.h().startApp(s.S.Containers[ctrName(svc)])
 			s.S.Containers[ctrName(svc)].Ready = false
 			s.h().Save()
@@ -630,7 +647,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		if x.Labels["vps-scaffold.deploy.strategy"] == "blue-green" && s.routed(svc) && c != nil {
 			s.h().violate("compose recreated blue-green %s while Caddy routed to it", svc)
 		}
-		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip(), Restart: "unless-stopped", Volumes: x.volumes(), From: s.S.Link}
+		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip(), Restart: "unless-stopped", Volumes: x.volumes(), Binds: x.binds(s.S.Link), From: s.S.Link}
 		if !s.h().startApp(s.S.Containers[ctrName(svc)]) {
 			s.h().Save()
 			return fmt.Errorf("container %s is unhealthy", ctrName(svc))
@@ -756,6 +773,19 @@ func (s *stack) NotUp() ([]string, error) {
 	return out, nil
 }
 func (s *stack) DockerRoot() (string, error) { return "/var/lib/docker", nil }
+
+// binds are the folders of the host that the service can write to.
+func (x Svc) binds(root string) map[string]string {
+	out := map[string]string{}
+	for _, m := range x.Mounts {
+		if strings.HasPrefix(m, "/") {
+			out["/m/"+m] = m
+		} else if strings.HasSuffix(m, "/data") {
+			out["/m/"+m] = root + "/" + m
+		}
+	}
+	return out
+}
 
 func (x Svc) volumes() map[string]string {
 	out := map[string]string{}

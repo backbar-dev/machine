@@ -1,0 +1,176 @@
+package engine_test
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/backbar-dev/machine/deployd/internal/engine"
+	"github.com/backbar-dev/machine/deployd/internal/fake"
+)
+
+// A one-shot service that mounts something of the release passes only if that
+// is listed alike in every earlier release, and no link is part of it.
+func TestAOneShotServiceIsComparedByWhatItMounts(t *testing.T) {
+	const file = "apps/notes/m.sql"
+	set := func(name, holds string) func(a, b *fake.Release) {
+		return func(_, b *fake.Release) { b.Files[name] = holds }
+	}
+	link := func(name string) func(a, b *fake.Release) {
+		return func(a, b *fake.Release) {
+			a.Links = map[string]string{name: "../../shared/m.sql"}
+			b.Links = a.Links
+		}
+	}
+	waits := "so every automatic deploy of this server waits"
+	for name, c := range map[string]struct {
+		mount string
+		set   func(a, b *fake.Release)
+		says  string // "" when the update goes through
+	}{
+		"a file, and another changed":        {file, set("README.md", "2"), ""},
+		"a file that changed":                {file, set(file, "2"), "mounted files have changed"},
+		"a folder, and a file beside it":     {"apps/notes", set("apps/notes.md", "2"), ""},
+		"a folder with a file that changed":  {"apps/notes", set(file, "2"), "mounted files have changed"},
+		"a folder with a new file":           {"apps/notes", set("apps/notes/new", "1"), "mounted files have changed"},
+		"a folder with a secret that is new": {"apps/notes", set("apps/notes/.env", "KEY=2"), "mounted files have changed"},
+		"a secret that changed": {"apps/notes/.env", func(a, b *fake.Release) {
+			a.Files["apps/notes/.env"], b.Files["apps/notes/.env"] = "KEY=1", "KEY=2"
+		}, "mounted files have changed"},
+		"the whole release":                {"", set("README.md", "2"), "mounted files have changed"},
+		"the live link":                    {"/opt/deploy", set("README.md", "2"), "mounted files have changed"},
+		"a file by the live link":          {"/opt/deploy/" + file, set(file, "2"), "mounted files have changed"},
+		"an unusual path to the live link": {"/opt/../opt/deploy/", set("README.md", "2"), "mounted files have changed"},
+		"all releases":                     {"/opt/deploy-releases", set("README.md", "2"), waits},
+		"a release that it names":          {fake.Dir(A) + "/../" + C + "/" + file, set("README.md", "2"), waits},
+		"the folder above them":            {"/opt", set("README.md", "2"), waits},
+		"the whole server":                 {"/", set("README.md", "2"), waits},
+		"a link":                           {"apps/notes/link.sql", link("apps/notes/link.sql"), waits},
+		"a folder with a link in it":       {"apps/notes", link("apps/notes/sub/link.sql"), waits},
+		"a file in a folder that is a link": {"linked/m.sql", func(a, b *fake.Release) {
+			link("linked")(a, b)
+			a.Files["linked/m.sql"], b.Files["linked/m.sql"] = "1", "1"
+		}, waits},
+		"something that is not there": {"apps/notes/none", set("README.md", "2"), "could not compare it"},
+		"no list of the new files":    {file, set(".fail", B), "could not compare it"},
+		"no list of the earlier ones": {file, set(".fail", A), "could not compare it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, fake.App{Version: 1})
+			s := fake.Svc{Image: "tool@sha256:01", Mounts: []string{c.mount}, Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+			besideNotes(r, "notes-migrate", s, s)
+			a, b := r.h.S.Releases[fake.Dir(A)], r.h.S.Releases[fake.Dir(B)]
+			a.Files, b.Files = maps.Clone(a.Files), maps.Clone(a.Files)
+			a.Files[file], b.Files[file] = "1", "1"
+			c.set(a, b)
+			if of := b.Files[".fail"]; of != "" {
+				delete(b.Files, ".fail")
+				r.h.S.Fail["manifest:"+of] = true
+			}
+			r.h.Save()
+			want := engine.ExitHeld
+			if c.says == "" {
+				want = engine.ExitOK
+			}
+			if code := r.run("auto"); code != want {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if c.says != "" {
+				r.alerted("- notes-migrate: it runs once before notes starts and can change the data, and ")
+				r.alerted(c.says)
+			}
+		})
+	}
+}
+
+// serverRig makes a host with the services of one of the four servers in the
+// plan's test data. The first release runs, and the second is the same.
+func serverRig(t *testing.T, name string) *rig {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("..", "plan", "testdata", "estate", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t)
+	r.h.S.Containers, r.h.S.Dials, r.h.S.Hosts = map[string]*fake.Ctr{}, nil, map[string]string{}
+	for _, commit := range []string{A, B} {
+		var p struct{ Services map[string]map[string]any }
+		if err := json.Unmarshal([]byte(strings.ReplaceAll(string(text), strings.Repeat("0", 40), commit)), &p); err != nil {
+			t.Fatal(err)
+		}
+		rel := r.h.S.Releases[fake.Dir(commit)]
+		rel.Files = map[string]string{".env": "DOMAIN=example.org\n"}
+		rel.Services = map[string]fake.Svc{}
+		for svc, raw := range p.Services {
+			s := fake.Svc{Image: raw["image"].(string), Volumes: map[string]string{}, More: raw}
+			vols, binds := map[string]string{}, map[string]string{}
+			mounts, _ := raw["volumes"].([]any)
+			for _, m := range mounts {
+				v := m.(map[string]any)
+				source, target := v["source"].(string), v["target"].(string)
+				if v["type"] == "bind" {
+					rel.Files[strings.TrimPrefix(source, fake.Dir(commit)+"/")] = "1"
+					if v["read_only"] != true {
+						binds[target] = source
+					}
+					continue
+				}
+				s.Volumes[target] = source
+				if v["read_only"] != true {
+					vols[target] = "deploy_" + source
+				}
+				fill(t, r.h.VolumePath("deploy_"+source))
+			}
+			rel.Services[svc] = s
+			if commit == A {
+				once := raw["network_mode"] == "none"
+				r.h.S.Containers["deploy-"+svc+"-1"] = &fake.Ctr{Name: "deploy-" + svc + "-1", Service: svc, Image: s.Image, Running: !once, Ready: true, Volumes: vols, Binds: binds, From: fake.Dir(A)}
+				r.h.S.Dials = append(r.h.S.Dials, svc+":8080")
+			}
+		}
+		r.h.AddRelease(rel)
+	}
+	r.h.Save()
+	return r
+}
+
+// Two of the four servers have an init that can write to a file of the
+// release. A commit that changes the file waits for a person, whose deploy
+// needs nothing but the ordinary command. No other commit waits.
+func TestAnInitThatMountsAFileOfTheRelease(t *testing.T) {
+	for server, init := range map[string]string{"server-a": "app11", "server-b": "app5", "server-c": "", "server-d": ""} {
+		t.Run(server, func(t *testing.T) {
+			r := serverRig(t, server)
+			b := r.h.S.Releases[fake.Dir(B)]
+			b.Files["README.md"] = "2"
+			r.h.Save()
+			if code := r.run("auto"); code != engine.ExitOK || len(r.h.S.Notifications) > 0 {
+				t.Fatalf("exit %d, %q\n%s", code, r.h.S.Bodies, r.out)
+			}
+			if init == "" {
+				return
+			}
+			r = serverRig(t, server)
+			b = r.h.S.Releases[fake.Dir(B)]
+			b.Files["apps/"+init+"/file2"] = "2"
+			r.h.Save()
+			if code := r.run("auto"); code != engine.ExitHeld || r.h.S.Link != fake.Dir(A) {
+				t.Fatalf("exit %d, live %s\n%s", code, r.h.S.Link, r.out)
+			}
+			r.alerted("- " + init + ": it runs once before ")
+			r.alerted("its image, settings or mounted files have changed")
+			r.alerted("sudo vps-deploy")
+			r.neverSays("--no-snapshot")
+			if code := r.run("deploy"); code != engine.ExitOK || r.h.S.Link != fake.Dir(B) {
+				t.Fatalf("exit %d, live %s\n%s", code, r.h.S.Link, r.out)
+			}
+			metas, _, err := r.engine().Snapshots.List()
+			if err != nil || len(metas) != 1 || len(metas[0].Volumes) != 2 {
+				t.Fatalf("%+v %v\n%s", metas, err, r.out)
+			}
+		})
+	}
+}
