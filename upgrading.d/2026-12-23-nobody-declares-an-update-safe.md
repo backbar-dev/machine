@@ -31,9 +31,10 @@ for a person. If it uses `configs`, `secrets` or another setting whose contents
 the engine does not compare, every unattended deploy of the server waits. Mount
 a file of the repository instead, and not a symbolic link. An init should not
 mount a file that changes often, such as a list of sites, because each change of
-it waits for a person's `sudo vps-deploy`. An init that only sets the owner of a volume often uses the app's
-own image, as `ntfy-init` does, so every update of that app would wait. Give
-such an init an image of its own, pinned to a digest, such as `busybox`.
+it waits for a person's `sudo vps-deploy`. An init that only sets the owner of a
+volume often uses the app's own image, as `ntfy-init` does, so every update of
+that app would wait. Give such an init an image of its own, pinned to a digest,
+such as `busybox`.
 
 A person's own `sudo vps-deploy` of an update that waited now takes a snapshot
 of the app's data first, with the app stopped. If the engine cannot copy all of

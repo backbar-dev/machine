@@ -267,3 +267,96 @@ func TestAGatewayOnEachServer(t *testing.T) {
 		}
 	}
 }
+
+// A folder of the release that a service writes to may hold data, which stays
+// behind in the old release. A person's deploy is refused, and says so.
+func TestAFolderOfTheReleaseMayHoldData(t *testing.T) {
+	folder := fake.Dir(A) + "/apps/notes/data"
+	oneShot := func(t *testing.T) *rig {
+		r := notesRig(t, fake.App{Version: 1})
+		a := fake.Svc{Image: "tool@sha256:01", Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+		b := a
+		b.Command = []string{"other"}
+		besideNotes(r, "notes-migrate", a, b)
+		r.h.S.Containers["deploy-notes-migrate-1"].Binds = map[string]string{"/m": folder}
+		return r
+	}
+	app := func(t *testing.T) *rig {
+		r := vendorRig(t, fake.App{Migrate: addColumn})
+		r.h.S.Containers["deploy-notes-1"].Binds = map[string]string{"/m": folder}
+		return r
+	}
+	holds := func(files map[string]string, links map[string]string) func(*rig) {
+		return func(r *rig) {
+			a := r.h.S.Releases[fake.Dir(A)]
+			a.Files, a.Links = maps.Clone(a.Files), links
+			maps.Copy(a.Files, files)
+		}
+	}
+	for name, c := range map[string]struct {
+		rig     func(*testing.T) *rig
+		set     func(*rig)
+		refused string
+	}{
+		"a one-shot, and nothing listed":       {oneShot, holds(nil, nil), "notes-migrate"},
+		"a one-shot, and a folder of one file": {oneShot, holds(map[string]string{"apps/notes/data/.keep": ""}, nil), "notes-migrate"},
+		"a one-shot, and a link":               {oneShot, holds(nil, map[string]string{"apps/notes/data": "/srv"}), "notes-migrate"},
+		"a one-shot, and a file":               {oneShot, holds(map[string]string{"apps/notes/data": "1"}, nil), ""},
+		"a one-shot, and no list": {oneShot, func(r *rig) {
+			holds(map[string]string{"apps/notes/data": "1"}, nil)(r)
+			r.h.S.Fail["manifest:"+A] = true
+		}, "notes-migrate"},
+		"a one-shot, and a file by the live link": {oneShot, func(r *rig) {
+			holds(map[string]string{"apps/notes/data": "1"}, nil)(r)
+			r.h.S.Containers["deploy-notes-migrate-1"].Binds["/m"] = "/opt/deploy/apps/notes/data"
+		}, ""},
+		"a one-shot, and the live link itself":     {oneShot, func(r *rig) { r.h.S.Containers["deploy-notes-migrate-1"].Binds["/m"] = "/opt/deploy" }, "notes-migrate"},
+		"the app itself, and a folder of one file": {app, holds(map[string]string{"apps/notes/data/.keep": ""}, nil), "notes"},
+		"the app itself, and a file":               {app, holds(map[string]string{"apps/notes/data": "1"}, nil), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := c.rig(t)
+			c.set(r)
+			r.h.Save()
+			if code := r.run("auto"); code != engine.ExitHeld {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			want := engine.ExitOK
+			if c.refused != "" {
+				want = engine.ExitHeld
+				r.alerted("--no-snapshot=" + B + ":" + c.refused)
+			}
+			if code := r.run("deploy"); code != want || len(r.snapshots()) != map[bool]int{true: 0, false: 1}[c.refused != ""] {
+				t.Fatalf("exit %d, snapshots %v\n%s", code, r.snapshots(), r.out)
+			}
+			if c.refused != "" {
+				r.alerted("no snapshot of all the data of " + c.refused + " can be taken first: it writes to /m, which is not an ordinary Docker volume")
+			}
+		})
+	}
+}
+
+// Without its container, the earlier release says where the service wrote.
+func TestAFolderOfTheReleaseMayHoldDataWithNoContainer(t *testing.T) {
+	for name, want := range map[string]int{"it holds something": engine.ExitHeld, "it is empty": engine.ExitOK, "it is a file of the release": engine.ExitOK} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, fake.App{Version: 1})
+			a := fake.Svc{Image: "tool@sha256:01", Mounts: []string{"apps/notes/data"}, Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+			b := a
+			b.Command = []string{"other"}
+			besideNotes(r, "notes-migrate", a, b)
+			delete(r.h.S.Containers, "deploy-notes-migrate-1")
+			r.h.S.Fail["holds:"+fake.Dir(A)+"/apps/notes/data"] = name != "it is empty"
+			if name == "it is a file of the release" {
+				r.h.S.Releases[fake.Dir(A)].Files["apps/notes/data"] = "1"
+			}
+			r.h.Save()
+			if code := r.run("deploy"); code != want {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if want == engine.ExitHeld {
+				r.alerted("no snapshot of all the data of notes-migrate can be taken first: it writes to /m/apps/notes/data")
+			}
+		})
+	}
+}

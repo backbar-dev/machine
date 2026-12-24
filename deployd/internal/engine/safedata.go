@@ -633,6 +633,21 @@ func (e *Engine) inReleases(p string) bool {
 	return strings.HasPrefix(p, e.C.Link+"/") || strings.HasPrefix(p, e.C.ReleasesDir+"/")
 }
 
+// releaseFile reports a file that a release brought with it. Anything else
+// there, such as a folder, may hold what an app has written.
+func (e *Engine) releaseFile(p string) bool {
+	p = path.Clean(p)
+	dir, rel := e.C.Link, strings.TrimPrefix(p, e.C.Link+"/")
+	if in, ok := strings.CutPrefix(p, e.C.ReleasesDir+"/"); ok {
+		commit, file, _ := strings.Cut(in, "/")
+		dir, rel = e.C.ReleasesDir+"/"+commit, file
+	} else if rel == p {
+		return false
+	}
+	lines, link, err := e.listed(dir, rel)
+	return err == nil && !link && len(lines) == 1 && strings.HasSuffix(lines[0], "\t./"+rel)
+}
+
 // holdsReleases reports a path in the releases, or a folder above them.
 func (e *Engine) holdsReleases(p string) bool {
 	above := strings.TrimSuffix(path.Clean(p), "/") + "/"
@@ -1466,8 +1481,23 @@ func (e *Engine) toKeep(c *plan.ServiceChange, points []string) ([]inUse, error)
 	var ms []Mounted
 	for _, m := range run.Mounts {
 		// A file of the release is no data: the next release brings its own.
-		if !m.ReadOnly && m.Type != "tmpfs" && !(m.Type == "bind" && e.inReleases(m.Source)) {
+		if !m.ReadOnly && m.Type != "tmpfs" && !(m.Type == "bind" && e.releaseFile(m.Source)) {
 			ms = append(ms, m)
+		}
+	}
+	if !found && e.oldProj != nil && e.oldProj.Services[svc] != nil {
+		for _, m := range e.oldProj.Services[svc].Mounts {
+			rel, in := strings.CutPrefix(m.Source, "./")
+			if m.Type != "bind" || m.ReadOnly || !in || e.releaseFile(e.rec.BaseDir+"/"+rel) {
+				continue
+			}
+			left, holds, err := d.Place(m.Type, e.rec.BaseDir+"/"+rel)
+			if err != nil {
+				return nil, fmt.Errorf("the data of %s could not be looked at: %w", svc, err)
+			}
+			if left.Target = m.Target; holds {
+				ms = append(ms, left)
+			}
 		}
 	}
 	if !found || c.Moved != "" || e.oneShot(svc, s) {

@@ -95,6 +95,9 @@ os._exit(0)
 
 // app runs an image's program against a folder once.
 func (h *Host) app(image, folder, mode, save string) error {
+	if folder == "" {
+		return nil // it has no volume at /data, and would write to the test's own folder
+	}
 	a := h.S.Apps[image]
 	cmd := exec.Command("/usr/bin/python3", "-I", "-c", appScript, folder, fmt.Sprint(a.Version), a.Migrate, mode, save, a.Upload)
 	var b bytes.Buffer
@@ -211,7 +214,7 @@ func (d *data) Place(typ, source string) (engine.Mounted, bool, error) {
 		m.Name, m.Source, m.Plain = source, d.h().VolumePath(source), !d.S.Fail["odd-volume"]
 	}
 	ents, _ := os.ReadDir(m.Source)
-	return m, len(ents) > 0, nil
+	return m, len(ents) > 0 || d.S.Fail["holds:"+source], nil
 }
 
 func (d *data) MountPoints() ([]string, error) { return []string{"/", "/proc"}, nil }
