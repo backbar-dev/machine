@@ -96,6 +96,7 @@ cat > "$WORK/bin/docker" <<SH
 [[ "\$*" != "ps --quiet --no-trunc" && "\$*" != "ps --all --quiet --no-trunc" ]] || exec "$real_docker" "\$@" --filter label=bbrs
 [[ "\$1" != stop || ! -e "$WORK/kill-at-stop" ]] || { kill -KILL "\$(cat "$WORK/pid")"; exit 1; }
 [[ "\$1" != start || ! -e "$WORK/kill-at-start" ]] || { "$real_docker" "\$@"; kill -KILL "\$(cat "$WORK/pid")"; exit 1; }
+[[ "\$1" != start || ! -e "$WORK/no-start" ]] || exit 1
 if [[ "\$1" == stop && -e "$WORK/stuck" ]]; then
   stuck="\$("$real_docker" inspect -f '{{.Id}}' "\$(cat "$WORK/stuck")")"
   args=(); for a in "\$@"; do [[ "\$a" == "\$stuck" ]] || args+=("\$a"); done
@@ -260,8 +261,23 @@ echo "--- A service that was removed, and names that begin with _ or ."
 printf 'snapshot\t%s\nstate\tchanging\n' "$saved" > "$WORK/unfinished/removed"
 restore removed
 check "the report names --give-up for a service that was removed" same "$rc $(grep -c -- '--service removed --give-up' "$WORK/r.log")" "1 1"
+printf 'snapshot\t%s\nstate\tchanging\n' "$saved" > "$WORK/unfinished/other"
 restore removed --give-up
-check "its restore can be given up" same "$rc $(ls "$WORK/unfinished")" "0 "
+check "its restore can be given up" same "$rc $(ls "$WORK/unfinished")" "0 other"
+check "the report promises no deploy while another restore is unfinished, and no backup of a removed service" \
+  same "$(grep -c 'deploys again\|backed up again' "$WORK/r.log") $(grep -c "The last restore of 'other' did not finish." "$WORK/r.log")" "0 1"
+touch "$WORK/no-start"
+restore photos
+check "nor does the report on a container that does not start ask for a deploy" \
+  same "$rc $(grep -c 'could not be started again' "$WORK/r.log") $(grep -c 'Deploy the server again' "$WORK/r.log")" "1 1 0"
+docker_start_all() { rm -f "$WORK/no-start"; docker start "${KEPT[@]/#/bbrs-}" > /dev/null; }
+docker_start_all
+restore other --give-up
+check "the last one says that the server deploys again" said "The restore has been given up. The server deploys again."
+touch "$WORK/no-start"
+restore photos
+docker_start_all
+check "and then a deploy is what starts the container" said "Deploy the server again to start its apps (sudo vps-deploy)."
 restic -q -r "$REPO" backup --tag _x-files "$DATA"
 service _x "$DATA"
 echo "KILL 1" > "$WORK/kill"
@@ -310,9 +326,14 @@ check "the killed restore leaves its private folder" test -d "$WORK/staging"
 before="$(cd "$DATA" && find . -type f -exec cksum {} + | sort)"
 restore photos --give-up --dry-run
 check "the dry run of --give-up changes nothing" same "$rc $(record photos state) $(ls -d "$WORK/staging")" "0 changing $WORK/staging"
+touch "$WORK/no-repository"
+restore photos
+rm "$WORK/no-repository"
+check "a repeat that cannot read the repository does not say that nothing was restored" said "The backup repository could not be read. Nothing more has been restored."
 restore photos --give-up
 check "the restore is given up" same "$rc" 0
-check "the report says what state the files are in" said "Some files and databases can be from the snapshot"
+check "the report says that both go on" said "The server deploys again, and 'photos' is backed up again."
+check "the report says what state the files are in" said "Some files and databases may be from the snapshot"
 check "the files are as they were left" same "$(cd "$DATA" && find . -type f -exec cksum {} + | sort)" "$before"
 check "no record and no private folder is left" clean photos
 check "the apps are not started" no running app
@@ -330,7 +351,7 @@ visit bbrs_data
 restore photos
 rm "$WORK/hook"
 check "one that uses the folders makes the restore fail" no same "$rc" 0
-check "the report names it" said "ran during the restore, and can have changed the folders: bbrs-visitor."
+check "the report names it" said "ran during the restore, and may have changed the folders: bbrs-visitor."
 check "the record stays, and so do the stopped apps" same "$(record photos state) $(running app || echo down)" "changing down"
 
 echo "--- An app that has run since the restore stopped"
@@ -339,7 +360,7 @@ echo newer > "$DATA/note.txt"
 export RESTORE_NO_CONFIRM=false
 restore photos < /dev/null
 check "the repeat is refused" same "$rc $(cat "$DATA/note.txt") $(running app && echo up)" "1 newer up"
-check "the report says why" said "These containers have run since the last restore stopped: bbrs-app. What they have saved since then is replaced."
+check "the report says why" said "These containers have run since the last restore stopped: bbrs-app. Anything that they have saved since then will be replaced."
 restore photos <<< photos
 export RESTORE_NO_CONFIRM=true
 check "it goes on once a person has confirmed it" same "$rc $(cat "$DATA/note.txt")" "0 older"
@@ -394,6 +415,29 @@ for next in --give-up ""; do
     check "a repeat replaces the database" same "$rc $(rows) $(find "$SQL" -name "*restore*" | wc -l)" "0 1 0"
   fi
 done
+
+echo "--- An app that turns its folder into a chain of links"
+mkdir -p "$OUT/chain/data"
+run chain -v "$OUT/chain/data:/d" -v "$OUT/chain:/e" "${SLEEP[@]}"
+python3 - "$OUT/chain" <<'PY'
+import os, sys
+os.chdir(sys.argv[1])
+os.rename("data", "moved")
+os.symlink("l1", "data")
+for i in range(1, 1500):
+    os.symlink(f"l{i + 1}", f"l{i}")
+PY
+# Python 3.13 and later can resolve them.
+if ! python3 -c 'import os, sys; os.path.realpath(sys.argv[1])' "$OUT/chain/data" 2> /dev/null; then
+  for args in "" --dry-run; do
+    # shellcheck disable=SC2086  # no argument, or one
+    restore photos $args
+    check "${args:-a restore}: it is refused before a file is moved" refused photos
+    check "${args:-a restore}: the report names the container, and does not blame Docker" \
+      same "$(grep -c "The links in a folder of the container 'bbrs-chain' could not be resolved" "$WORK/r.log") $(grep -c 'Docker did not\|Traceback' "$WORK/r.log")" "1 0"
+  done
+fi
+docker rm -f bbrs-chain > /dev/null
 
 echo "--- Docker does not answer"
 mv "$WORK/bin/docker" "$WORK/docker.saved"

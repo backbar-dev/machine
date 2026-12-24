@@ -32,7 +32,7 @@ text=""
 for n in "${names[@]}"; do
   text+="${text:+
 
-}The last restore of '$n' did not finish. Until it does, this server deploys nothing, urgent updates included, and '$n' is not backed up. The containers of '$n' can be stopped.
+}The last restore of '$n' did not finish. Until it does, this server deploys nothing, urgent updates included, and '$n' is not backed up. The containers of '$n' may be stopped at the moment.
 
 To finish the restore, run: sudo /opt/backup/restore.sh --service $n
 To leave the files as they are, run: sudo /opt/backup/restore.sh --service $n --give-up"

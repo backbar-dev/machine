@@ -481,10 +481,17 @@ check "a restore of every part is killed, and its record names each dump's snaps
 pq db notices "insert into n values (777777, 'in a newer dump')" > /dev/null
 docker exec "deploy-$COPY--db-1" pg_dump -U postgres notices > "$WORK/newer.sql"
 put_dump "$WORK/newer.sql"
+kept_first="$(recorded kept | cut -f3,4 | sed -n 's/^notices\t//p')"
 killed
 check "killed again, the record is the same" [ "$rc $(recorded dump | sort)" = "137 $pinned" ]
+kept_names="$(recorded kept | cut -f3,4 | sed -n 's/^notices\t//p' | paste -sd ' ' -)"
+check "and it still names the database as it was before the restore, first" \
+  [ "${kept_names%% *} $(wc -w <<< "$kept_names") $(pq db "$kept_first" "select count(*) from n where id = 777777")" = "$kept_first 2 1" ]
 again
 check "the repeat restores the same dump, not a newer one" [ "$rc $(row)" = "0 0" ]
+check "and says which copy is the oldest" \
+  grep -qF "From the oldest to the newest they are: $kept_names. The oldest is the database as it was before the restore." "$WORK/r.log"
+check "also at its end" grep -qF "preserved as: '$kept_first'" "$WORK/r.log"
 drop_latest_dump
 
 # As a database is renamed into place.
@@ -509,7 +516,7 @@ at_rename KILL
 check "one that is killed there has a record that says that a change was made" [ "$rc $(recorded state)" = "137 changing" ]
 again --give-up --dry-run
 check "the dry run of --give-up changes nothing" [ "$rc $(recorded state)" = "0 changing" -a -d "$RESTORE_STAGING_DIR" ]
-check "and says what state the data is in" grep -q "Some files and databases can be from the snapshot" "$WORK/r.log"
+check "and says what state the data is in" grep -q "Some files and databases may be from the snapshot" "$WORK/r.log"
 again
 check "the repeat finishes it" [ "$rc $(row)" = "0 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
 for args in "" "--component db" --no-files; do
@@ -546,7 +553,7 @@ at_rename KILL --component db
 docker stop "deploy-$COPY--db-1" > /dev/null
 again --give-up
 kept="$(sed -n "s/.*the database as it was is '\([^']*\)'.*/\1/p" "$WORK/r.log")"
-docker start "deploy-$COPY--db-1" > /dev/null
+bash -c "$(sed -n 's/.*To start the container, run: //p' "$WORK/r.log")" > /dev/null
 for _ in $(seq 60); do docker exec "deploy-$COPY--db-1" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
 check "without its container, --give-up names the kept database and prints the command" \
   [ "$rc $(row_in "$kept") $(grep -c 'ALTER DATABASE\|docker exec -it' "$WORK/r.log")" = "0 1 2" ]
@@ -557,6 +564,15 @@ for left in $(docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -At
   docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$left\"" > /dev/null
 done
 n_now="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
+
+echo "--- Two dumps, and the second has no snapshot"
+restic -r "$REPO" backup --quiet --host first-only --stdin --stdin-filename "deploy-$COPY--db-1.sql" --tag "$COPY-dump-db" < "$WORK/db.sql" > /dev/null
+pq db notices "insert into n values (777777, 'after the backup')" > /dev/null
+again --no-files --host first-only
+check "the restore is refused before the first database is replaced" [ "$rc $(row)" = "1 1" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+check "so what it says is true" grep -q "holds no snapshot tagged $COPY-dump-reports from the host first-only. Nothing has been restored." "$WORK/r.log"
+pq db notices "delete from n where id = 777777" > /dev/null
+drop_latest_dump
 
 echo "--- M4: a dump that is cut short, or fails part-way, is not taken for a restore"
 pq db notices "insert into n values (888888, 'after the backup')" > /dev/null

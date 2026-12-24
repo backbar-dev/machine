@@ -28,7 +28,7 @@ opened beneath the one before it. No link is followed at or beneath a restored
 path, in Docker's volumes, in the folder of a volume's own device or in a
 folder that a container can write to, whoever owns the link. Above those, a
 link is followed if it belongs to root and only root can change the folders
-that lead to it. Run: python3 -I restore-files.py
+above it. Run: python3 -I restore-files.py
 """
 import errno
 import hashlib
@@ -165,7 +165,7 @@ class Restore:
             and not any(beneath(at, above) for above in self.closed | self.restored)
 
     def holds(self, path):
-        """Whether PATH is, or leads to, a place that this script knows by
+        """Whether PATH is, or points to, a place that this script knows by
         its path: it is merged, and never replaced."""
         return path in self.forms or any(p.startswith(path + "/") for p in (self.sqlite, *self.devices, *self.unmounted, *self.forms))
 

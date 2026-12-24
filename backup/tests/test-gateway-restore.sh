@@ -556,6 +556,22 @@ STUB_VERIFY_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 ]] \
   && ok "a release that differs from its manifest stops the restore before the gateway is stopped" \
   || bad "a release that differs from its manifest (exit $rrc): $(calls | tr '\n' ';')"
+[[ "$rout" == *"run sudo vps-deploy"* && "$rout" != *--give-up* ]] \
+  && ok "it says what brings a matching release" || bad "the advice after a release that differs: $rout"
+# A deploy is refused while a restore is unfinished.
+mkdir -p "$W/unfinished"
+printf 'snapshot\tx\nstate\tchanging\n' > "$W/unfinished/notes"
+STUB_VERIFY_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && "$rout" == *"run sudo vps-deploy"*"Before a deploy, the restore of 'notes' has to be given up."*"--service notes --give-up"* ]] \
+  && ok "with an unfinished restore, it says that this has to be given up before a deploy" || bad "the advice while a restore is unfinished (exit $rrc): $rout"
+rm "$W/unfinished/notes"
+# While a gateway's record of removals has still to be put back, a deploy would
+# start the gateway without it.
+printf 'snapshot\tx\nstate\tchanging\ngateway\tauth\tledger\n' > "$W/unfinished/notes"
+STUB_VERIFY_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && "$rout" == *"Undo the changes that are listed above"*"Do not give the restore up."* && "$rout" != *"run sudo vps-deploy"* && "$rout" != *"has to be given up"* ]] \
+  && ok "before the record of removals is put back, it advises neither a deploy nor --give-up" || bad "the advice before the record is put back (exit $rrc): $rout"
+rm "$W/unfinished/notes"
 
 # --- without --gateway-ledger-dir: -after-restore still runs, ledger kept -----
 restore_fixture
@@ -878,12 +894,12 @@ PY
 RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" init >/dev/null
 RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" backup --tag links-files \
   --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$DATA" >/dev/null
-service_env links "$LINKS/l0:$DATA" "$W/repos/links"
+service_env links "$VOL/deploy_notes/_data:$LINKS/l0:$DATA" "$W/repos/links"
 do_restore --service links --gateway-ledger-dir "$W/ledgers"
 if python3 -c 'import os, sys; os.path.realpath(sys.argv[1])' "$LINKS/l0" 2> /dev/null; then
   [[ -n "$(first_line "$STOP_RE")" ]] && ok "a path of many links: the gateway is stopped" || bad "a path of many links (exit $rrc): $(calls | tr '\n' ';')"
 else
-  [[ $rrc -ne 0 && "$(cat "$DATA/auth.db")" == db-v2 && ! -e "$W/unfinished/links" && "$rout" == *"could not be resolved"* && "$rout" != *Traceback* ]] \
+  [[ $rrc -ne 0 && "$(cat "$DATA/auth.db")" == db-v2 && ! -e "$W/unfinished/links" && -z "$(first_line "$STOP_RE")" && "$rout" == *"The links in the path '$LINKS/l0' could not be resolved"* && "$rout" != *Traceback* ]] \
     && ok "a path whose links cannot be resolved is refused" || bad "a path of many links (exit $rrc, db $(cat "$DATA/auth.db")): $rout"
 fi
 # backup.sh cannot tell whether such a path leads into a guard volume.
@@ -1101,6 +1117,7 @@ do_restore --service auth
 mv "$W/ledgers.away" "$W/ledgers"
 [[ $rrc -eq 0 && "$(cat "$DATA/auth.db")" == since && ! -e "$W/unfinished/auth" && -z "$(first_line "$STOP_RE")$(first_line "$AFTER_RE")" \
   && -n "$(first_line "$UP_RE")" && "$(calls | grep -c -- '-check-revocations$')" == 1 ]] \
+  && [[ "$rout" == *"The gateway 'auth' is running already"* && "$rout" != *"it signs everyone out"* ]] \
   && ok "with everything in place, a repeat only starts the gateway and makes the check" || bad "a repeat with everything in place (exit $rrc): $(calls | tr '\n' ';') $rout"
 cp "$W/placed" "$W/unfinished/auth"
 do_restore --service auth --give-up
