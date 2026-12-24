@@ -57,7 +57,7 @@ gen() { cat "$VOLS/deploy_auth_guard/_data/generation" 2>/dev/null || echo none;
 
 # The ledger copy is written from the Caddy image the scaffold pins, as on a
 # server (restore.sh finds it in the release; the drill's project has none).
-RESTORE_UTILITY_IMAGE=$(grep -oE 'image:[[:space:]]*caddy:[^[:space:]]+@sha256:[0-9a-f]{64}' "$SCAFFOLD/docker/caddy.base.yml" | head -n1 | sed -E 's/^image:[[:space:]]*//')
+RESTORE_UTILITY_IMAGE=$(grep -m1 -oE 'image:[[:space:]]*caddy:[^[:space:]]+@sha256:[0-9a-f]{64}' "$SCAFFOLD/docker/caddy.base.yml" | sed -E 's/^image:[[:space:]]*//')
 [[ -n $RESTORE_UTILITY_IMAGE ]] || die "no pinned Caddy image in the scaffold"
 export RESTORE_UTILITY_IMAGE
 docker pull -q "$RESTORE_UTILITY_IMAGE" >/dev/null || die "could not pull $RESTORE_UTILITY_IMAGE"
@@ -84,9 +84,9 @@ COOKIE_DOMAIN=.drill.example.invalid
 ADMIN_EMAILS=$ADMIN
 SESSION_SECRET=$(openssl rand -hex 32)
 DATA_ENCRYPTION_KEY=$(openssl rand -hex 32)
-EMAIL_BACKEND=log
+EMAIL_BACKEND=smtp
+SMTP_HOST=mail.drill.example.invalid
 EMAIL_FROM=Sign-in <auth@drill.example.invalid>
-COOKIE_INSECURE=true
 TOTP_ENABLED=true
 APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
 EOF
@@ -176,7 +176,9 @@ pass "the scratch restore did not stop, mark or restart the gateway (generation 
 
 # --- 5. same-host restore --------------------------------------------------
 step "5. the same-host restore (restore.sh --service auth)"
-export RESTORE_DEPLOY_DIR=$W/deploy RESTORE_DEPLOY_LOCK=$W/deploy.lock
+# The drill's folder is not a release of a server's repository, so it has no
+# manifest to compare it with.
+export RESTORE_DEPLOY_DIR=$W/deploy RESTORE_DEPLOY_LOCK=$W/deploy.lock RESTORE_VERIFY=true
 RESTORE_NO_CONFIRM=true bash "$SCAFFOLD/ansible/roles/backup/files/restore.sh" --service auth >"$W/restore-same.log" 2>&1 \
   || { tail -30 "$W/restore-same.log"; die "restore.sh --service auth failed"; }
 grep -q 'stop auth\|Stopping the sign-in gateway' "$W/restore-same.log" || die "restore.sh did not stop the gateway"
@@ -252,10 +254,11 @@ pass "after the rebuild the gateway repeated the removal from the exported ledge
 
 # --- 8. a ledger copy with a line it did not seal: the urgent alert (L5) ---
 step "8. a rebuild with a ledger copy that holds a line the gateway did not seal"
-# The gateway refuses a line it did not seal, so the record is partial and
-# -check-revocations fails after the start. restore.sh must fail, send one
-# urgent alert naming the failure and the finishing command, and leave the
-# gateway serving (the owner's decision, 7 December 2026).
+# The gateway refuses a line it did not seal, so the record has a gap and
+# -check-revocations fails after the start. restore.sh must not exit 0. It
+# must send one urgent alert that gives the finishing command, and leave the
+# gateway serving (the owner's decision, 7 December 2026). Once an
+# administrator accepts the gap, the check passes.
 dc down -v >/dev/null 2>&1
 dc up -d auth >/dev/null
 wait_healthy
@@ -270,11 +273,16 @@ BACKUP_NOTIFY=$W/fakebin/vps-notify RESTORE_NO_CONFIRM=true GATEWAY_HEALTH_WAIT=
 [[ $rc -ne 0 ]] || { tail -20 "$W/restore-rotated.log"; die "restore.sh passed although the ledger copy holds a forged line"; }
 [[ $(grep -c . "$W/alerts.log") == 1 && $(cut -f2 "$W/alerts.log") == urgent ]] \
   || die "restore.sh did not send exactly one urgent alert: $(cat "$W/alerts.log")"
-grep -q -- "-check-revocations" "$W/alerts.log" || die "the alert does not give the finishing command"
+grep -Eq -- "-(accept-record-gap|check-revocations)" "$W/alerts.log" || die "the alert does not give the finishing command"
 state=$(docker inspect -f '{{.State.Status}}' "$(dc ps -aq auth)" 2>/dev/null || echo gone)
 [[ $state == running ]] || die "the gateway was not left running: $state"
 pass "with a forged ledger line, restore.sh failed after the start, sent one urgent alert, and left the gateway serving"
 sed 's/^/  alert: /' "$W/alerts.log" | cut -c1-400
+if [[ $rc -eq 93 ]]; then
+  gw -accept-record-gap >"$W/accept.txt" 2>&1 || { cat "$W/accept.txt"; die "-accept-record-gap failed"; }
+  gw -check-revocations >"$W/check-accepted.txt" 2>&1 || { cat "$W/check-accepted.txt"; die "-check-revocations fails although the gap was accepted"; }
+  pass "once the gap is accepted, -check-revocations passes"
+fi
 
 dc down -v >/dev/null 2>&1 || true
 echo "a restored gateway revived nothing, same host and rebuilt; a failed check alerts and keeps serving; ${reach}"

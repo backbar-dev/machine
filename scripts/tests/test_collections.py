@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,6 +138,42 @@ class Collections(unittest.TestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
                 move(self.root, "ansible.posix", "99.1.0", wrong)
         self.assertTrue((self.folder / f"{POSIX}-99.0.0.tar.gz").exists())
+
+    def test_an_older_version_is_named_as_older(self):
+        move, out = load("move-collection-pin").move, io.StringIO()
+        with contextlib.redirect_stdout(out):
+            move(self.root, "ansible.posix", "10.0.0", archive("ansible.posix", "10.0.0"))
+            self.assertNotIn("older", out.getvalue())
+            move(self.root, "ansible.posix", "9.0.0", archive("ansible.posix", "9.0.0"))
+        self.assertIn("Version 9.0.0 is older than the pinned 10.0.0.", out.getvalue())
+
+    def test_a_download_must_have_the_checksum_that_galaxy_publishes(self):
+        module = load("move-collection-pin")
+        data = archive("ansible.posix", "99.0.0")
+
+        def galaxy(sha):
+            answer = json.dumps({"artifact": {"sha256": sha}}).encode()
+            return lambda url, timeout: io.BytesIO(answer if "/versions/99.0.0/" in url else data)
+        self.assertEqual(module.fetch("ansible.posix", "99.0.0", galaxy(hashlib.sha256(data).hexdigest())), data)
+        with self.assertRaisesRegex(SystemExit, "does not have the checksum that Galaxy publishes"):
+            module.fetch("ansible.posix", "99.0.0", galaxy("0" * 64))
+
+    def test_an_unknown_name_or_version_is_answered_plainly(self):
+        module = load("move-collection-pin")
+
+        def answers(error):
+            def get(url, timeout):
+                raise error
+            return get
+        for error, says in ((urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO()), "Galaxy has no version 9.9.9 of ansible.posix"),
+                            (urllib.error.HTTPError("u", 503, "Busy", {}, io.BytesIO()), "status 503"),
+                            (urllib.error.URLError("no route"), "could not be reached")):
+            with self.assertRaisesRegex(SystemExit, says):
+                module.fetch("ansible.posix", "9.9.9", answers(error))
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+        with self.assertRaisesRegex(SystemExit, "a.b is not one of the collections"):
+            module.pinned(self.root, "a.b")
 
     def test_nothing_installs_from_galaxy(self):
         # Only the script that moves a pin may name Galaxy's address, and CI,

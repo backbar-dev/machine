@@ -29,7 +29,7 @@ class CaddyLimit(unittest.TestCase):
         self.isolated = self.project / "restore-isolated"
         self.launcher = self.project / "launcher"
         self.launcher.write_text(LAUNCHER.read_text()
-                                 .replace('"/etc/vps-scaffold/restore-isolated"', repr(str(self.isolated)))
+                                 .replace('"/etc/vps-scaffold"', repr(str(self.project)))
                                  .replace('"/usr/bin/docker"', repr(shutil.which("docker")))
                                  .replace('Path("/proc/meminfo")', f"Path({str(self.meminfo)!r})")
                                  .replace('"/usr/local/lib/vps-scaffold/caddy.host.yml"', repr(str(self.host))))
@@ -63,6 +63,12 @@ class CaddyLimit(unittest.TestCase):
             self.assertEqual(setting(mib, checkout=True), "0")
             self.isolated.unlink()
             self.assertEqual(setting(mib), "0")
+            # A new server that waits for its DNS records asks for no public certificate.
+            waiting = self.project / "dns-waiting"
+            waiting.touch()
+            self.assertEqual(setting(mib), "1")
+            self.assertEqual(setting(mib, checkout=True), "0")
+            waiting.unlink()
 
     def test_thresholds_and_project_networks(self):
         baseline = self.config(legacy=True)

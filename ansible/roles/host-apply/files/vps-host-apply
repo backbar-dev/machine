@@ -72,9 +72,14 @@
 #      ago (scripts/server/machine-release.py). Machine's Release workflow
 #      publishes a release only after the upgrade test has passed. While the
 #      release is too recent, or GitHub cannot be asked, nothing is applied
-#      and the check is made again in the next window; a person is asked once
-#      it has not succeeded for RELEASE_NIGHTS runs. If a waiting upgrade note
-#      says "Urgent: yes", one alert says so at once and names --notes-done.
+#      and the check is made again in the next window. When GitHub cannot be
+#      asked, the run first asks again for half an hour and holds no lock while
+#      it waits. A person is asked once RELEASE_NIGHTS runs have ended without
+#      an answer. A run that finds the release too recent is not counted, unless
+#      that release replaced another that was too recent, or has been too recent
+#      for more than RELEASE_NIGHTS runs, as when this server's clock is wrong.
+#      If a waiting upgrade note says "Urgent: yes", one alert says so at once
+#      and names --notes-done.
 #      A changed host file that is not a TRUST_FILE gets no release check: its
 #      upgrade note and the rule for added access are what judge it.
 #      The rules behind this step, and the inventory check, are those of the
@@ -156,9 +161,11 @@ SERVICE=vps-host-apply.service
 MAX_FAILURES=3      # the night it failed, and two more
 MAX_TRANSIENT=7
 RETRY_EVERY_DAYS=7  # once the nightly retries are spent
-RELEASE_NIGHTS=5    # the 3-day wait, and a margin, before a person is asked
+RELEASE_NIGHTS=5    # nights without an answer about the release, before a person is asked
+RELEASE_ASK_FOR=1800   # seconds in which one run asks GitHub again
+RELEASE_ASK_EVERY=600
 URGENT_TOLD="$STATE/urgent-told"   # the urgent notes a waiting release was last alerted for
-RELEASE_WAIT="$STATE/release-wait" # "<applied> <deployed> <runs> <status> <why>" of the last release check
+RELEASE_WAIT="$STATE/release-wait" # "<applied> <deployed> <runs> <status> <young> <why>" of the last release check
 CLASSES="$STATE/failure-classes"   # "<scaffold> <kind>" per kind already alerted
 
 FIRST="$STATE/first-run"           # "<attempt> <status> <server commit> <scaffold> <log> <why>"
@@ -428,6 +435,8 @@ TRUST_FILES=(
   ansible/roles/deploy-user/files/vps-deploy-stale-mounts
   scripts/server/check-caddy-adapt.sh
   ansible/roles/deploy-user/files/vps-compose-project
+  ansible/roles/deploy-user/files/vps-dns-arrival
+  scripts/server/dns-route53.py
   docker/caddy.host.yml
   ansible/roles/deploy-user/files/python3-nobytecode
   ansible/roles/deploy-user/files/auto-deploy
@@ -656,25 +665,64 @@ access_widens() {
 # "wait" when the server should look again in the next window, and "person"
 # when it is not such a release or the check has not succeeded for
 # RELEASE_NIGHTS runs. release_why says why. Only a real run asks GitHub and
-# counts; --plan and --status report what the last run found. The runs are
-# counted against the applied scaffold, so a server that deploys a newer
-# release every night is not left waiting without a word.
+# counts; --plan and --status report what the last run found. Waiting for a
+# release to be old enough is no failure and is not counted. The runs are
+# counted against the applied scaffold, and a release that replaced one still
+# too recent does count, so a server that deploys a newer release every night
+# is not left waiting without a word. Nor is one whose clock is days behind: the
+# runs that found this same release too recent are "young", and once there are
+# more than RELEASE_NIGHTS of them, each one counts too.
 release_state=""; release_why=""
+# superseded: a hold, a deploy or a site play has come since this run judged.
+superseded() {
+  local a r
+  a="$(first_hex "$APPLIED_FILE" || true)"; r="$(first_hex "$APPLIED_REPO_FILE" || true)"
+  [[ -e "$HOLD" || "$(readlink -f /opt/deploy)" != "$release" || "${a:-none}" != "$applied" || "$r" != "$applied_repo" ]]
+}
+# wait_to_ask SECONDS UNTIL waits before GitHub is asked again. No lock is held,
+# so a deploy, a play, a hold or a person's command can come in the meantime.
+# Everything judged so far is then out of date, and the run starts again from
+# the top, with the same end to its asking.
+wait_to_ask() {
+  local end=$(( $(date +%s) + $1 ))
+  while (( $(date +%s) < end )); do
+    sleep 5
+    if [[ -e "$FLAGS" ]] || superseded; then
+      echo "vps-host-apply: something changed during the wait; judging again"
+      VPS_HOST_APPLY_ASK_UNTIL="$2" exec "$0"
+    fi
+  done
+}
 release_check() {
-  local w_applied="" w_deployed="" runs=0 status="" why="" checker="$TRUSTED/scripts/server/machine-release.py"
-  if [[ -f "$RELEASE_WAIT" ]]; then read -r w_applied w_deployed runs status why < "$RELEASE_WAIT" || true; fi
+  local w_applied="" w_deployed="" w_status="" runs=0 young=0 status why="" until left
+  local checker="$TRUSTED/scripts/server/machine-release.py"
+  if [[ -f "$RELEASE_WAIT" ]]; then read -r w_applied w_deployed runs w_status young why < "$RELEASE_WAIT" || true; fi
+  status="$w_status"
   [[ "$w_applied" == "$applied" && "$runs" =~ ^[0-9]{1,6}$ ]] || runs=0
+  [[ "$w_applied $w_deployed" == "$applied $deployed" && "$young" =~ ^[0-9]{1,6}$ ]] || young=0
   if [[ "$mode" == run ]]; then
     status=0
     if [[ -f "$checker" && -f "$TRUSTED/scripts/server/presets.py" ]]; then
-      why="$(timeout --kill-after=5 900 python3 -I -B "$checker" verify --git-dir "$SCAFFOLD_GIT" "$deployed" 2>/dev/null)" || status=$?
+      until="${VPS_HOST_APPLY_ASK_UNTIL:-$(( $(date +%s) + RELEASE_ASK_FOR ))}"
+      while :; do
+        status=0
+        why="$(timeout --kill-after=5 900 python3 -I -B "$checker" verify --git-dir "$SCAFFOLD_GIT" "$deployed" 2>/dev/null)" || status=$?
+        left=$(( until - $(date +%s) ))
+        # 4 is the checker's "the answer could not be had".
+        (( status == 4 && left > 0 )) || break
+        (( left < RELEASE_ASK_EVERY )) || left=$RELEASE_ASK_EVERY
+        echo "vps-host-apply: $why; asking again in $left seconds"
+        wait_to_ask "$left" "$until"
+      done
     else
       status=5; why="the applied scaffold has no rule for judging a release"
     fi
     why="$(printf '%s' "${why:-the release check did not finish}" | tr '\n' ' ' | head -c 300)"
     if (( status == 0 )); then rm -f "$RELEASE_WAIT"; release_state=ok; return; fi
-    runs=$((runs + 1))
-    printf '%s %s %s %s %s\n' "$applied" "$deployed" "$runs" "$status" "$why" > "$RELEASE_WAIT"
+    # 3 is "too recent".
+    if (( status == 3 )); then young=$((young + 1)); fi
+    if (( status != 3 || young > RELEASE_NIGHTS )) || [[ "$w_status" == 3 && "$w_deployed" != "$deployed" ]]; then runs=$((runs + 1)); fi
+    printf '%s %s %s %s %s %s\n' "$applied" "$deployed" "$runs" "$status" "$young" "$why" > "$RELEASE_WAIT"
   elif [[ "$w_applied" != "$applied" || "$w_deployed" != "$deployed" ]]; then
     status=""; why="this server has not yet confirmed that scaffold ${deployed:0:7} is an official Machine release"
   fi
@@ -909,6 +957,11 @@ elif [[ $rc -ne 0 || ! "$out" =~ ^acquired\ [0-9a-f]{32}$ ]]; then
   exit 1
 fi
 token="${out#acquired }"
+# The wait for the lock, and the last answer from GitHub, can each take minutes.
+if (( ! first_run )) && superseded; then
+  echo "vps-host-apply: a hold, a deploy or a site play came before this run had the lock, so nothing is applied; judging again in the next window"
+  exit 0
+fi
 # Reserve the exact handover only after all planning gates and the site lock.
 # --notes-done acknowledges ordinary reasons; it cannot bypass failed proof.
 handover=0
