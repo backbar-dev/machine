@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/engine"
 	"github.com/backbar-dev/machine/deployd/internal/fake"
 )
@@ -211,4 +212,58 @@ func TestAFolderOfTheServerIsNotGivenUpUnsaid(t *testing.T) {
 		t.Fatalf("exit %d, live %s\n%s", code, r.h.S.Link, r.out)
 	}
 	r.alerted("no snapshot of all the data of notes-migrate can be taken first: it writes to /srv")
+}
+
+// A sign-in gateway goes through by itself between two images that carry the
+// same data fingerprint, on every server. The first image to carry one waits.
+// On server-a the gateway shares a private network with an app that keeps data,
+// so a person has to name the gateway there. On the others the ordinary command
+// takes a snapshot.
+func TestAGatewayOnEachServer(t *testing.T) {
+	for server, named := range map[string]bool{"server-a": true, "server-b": false, "server-d": false} {
+		for old, first := range map[string]bool{fake.Value("1"): false, "": true} {
+			for _, action := range []string{"auto", "deploy"} {
+				t.Run(server+" "+action+" from "+old, func(t *testing.T) {
+					r := serverRig(t, server)
+					b := r.h.S.Releases[fake.Dir(B)]
+					s := b.Services["auth"]
+					was := map[string]string{}
+					if !first {
+						was[appdata.LabelData] = old
+					}
+					now := s.Image + "ff"
+					r.h.S.Apps = map[string]*fake.App{s.Image: {Labels: was}, now: {Labels: map[string]string{appdata.LabelData: fake.Value("1")}}}
+					r.h.S.ImageIDs[now] = "sha256:next"
+					s.More = maps.Clone(s.More)
+					s.Image, s.More["image"] = now, now
+					b.Services["auth"] = s
+					r.h.Save()
+					want := engine.ExitOK
+					if first && (action == "auto" || named) {
+						want = engine.ExitHeld
+					}
+					if code := r.run(action); code != want {
+						t.Fatalf("exit %d\n%s", code, r.out)
+					}
+					if !first {
+						if n := r.snapshots(); len(n) > 0 {
+							t.Fatal(n)
+						}
+						return
+					}
+					if !named {
+						if n := r.snapshots(); action == "deploy" && len(n) != 1 {
+							t.Fatal(n)
+						}
+						return
+					}
+					r.alerted("it works with app12, which keeps data of its own")
+					r.alerted("sudo vps-deploy --no-snapshot=" + B + ":auth")
+					if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"auth"}}); code != engine.ExitOK {
+						t.Fatalf("exit %d\n%s", code, r.out)
+					}
+				})
+			}
+		}
+	}
 }
