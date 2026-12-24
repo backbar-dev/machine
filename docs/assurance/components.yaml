@@ -89,7 +89,7 @@ components:
       - docs/07-auth.md
       - scripts/server/ci-forward-auth-test.sh
     evidence_external:
-      - "backbar-dev/interlock at 7e29c60: [the assurance case](https://github.com/backbar-dev/interlock/blob/7e29c60a2a153c7a41e7835df44c6f4ad8434dd8/security/assurance-case.md), [the app identity contract, version 1](https://github.com/backbar-dev/interlock/blob/7e29c60a2a153c7a41e7835df44c6f4ad8434dd8/security/app-identity-contract.md), [the security defaults](https://github.com/backbar-dev/interlock/blob/7e29c60a2a153c7a41e7835df44c6f4ad8434dd8/security/defaults.md), [the ASVS register](https://github.com/backbar-dev/interlock/blob/7e29c60a2a153c7a41e7835df44c6f4ad8434dd8/security/asvs/register.yaml) and [the security assumptions](https://github.com/backbar-dev/interlock/blob/7e29c60a2a153c7a41e7835df44c6f4ad8434dd8/docs/security-assumptions.md)"
+      - "backbar-dev/interlock at 993cf0a: [the assurance case](https://github.com/backbar-dev/interlock/blob/993cf0a12dc0c523eb8b326e2cdb23f131ec202c/security/assurance-case.md), [the app identity contract, version 1](https://github.com/backbar-dev/interlock/blob/993cf0a12dc0c523eb8b326e2cdb23f131ec202c/security/app-identity-contract.md), [the security defaults](https://github.com/backbar-dev/interlock/blob/993cf0a12dc0c523eb8b326e2cdb23f131ec202c/security/defaults.md), [the ASVS register](https://github.com/backbar-dev/interlock/blob/993cf0a12dc0c523eb8b326e2cdb23f131ec202c/security/asvs/register.yaml) and [the security assumptions](https://github.com/backbar-dev/interlock/blob/993cf0a12dc0c523eb8b326e2cdb23f131ec202c/docs/security-assumptions.md)"
     ci:
       - "{asvs_ci}"
       - The forward-auth test, which checks that client-supplied identity headers are stripped

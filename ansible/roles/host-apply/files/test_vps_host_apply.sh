@@ -141,6 +141,7 @@ name "TASK [demo task]"
 if [[ -e /etc/vps/stub-control ]]; then name $'TASK [a \e[2Jname\r]'; fi
 echo "ok: [myserver] => {\"msg\": \"the token is s3cretvalue\"}"
 while [[ -e /etc/vps/stub-wait ]]; do sleep 0.2; done
+if [[ -e /etc/vps/stub-hold && $check -eq 1 ]]; then touch /etc/vps/host-auto-apply.hold; fi
 if [[ -e /etc/vps/stub-fail-late ]]; then
   # A play that fails after it has recorded the commits.
   sed -n 's/^scaffold=//p' "$rel/.release" > /var/lib/vps-site-applied
@@ -763,6 +764,11 @@ git -C "$OFFICIAL" update-ref refs/heads/main "$cn"
 publish 2.9 '{"body": "Auto-apply: yes\nUrgent: yes\n"}'; fresh; run
 [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "a recent release: plan $($HA --plan), notes $(cat "$NOTES")"
 [[ "$($HA --status)" == *"less than 3 days old"* ]] && ok || bad "status for a recent release: $($HA --status)"
+# An older version wrote no count of young runs, and its reason keeps every word.
+printf '%s\n' "$(cut -d' ' -f1-4 /var/lib/vps-host-apply/release-wait) the release is less than 3 days old" > /tmp/older-wait
+cp -p /var/lib/vps-host-apply/release-wait /tmp/newer-wait; cp /tmp/older-wait /var/lib/vps-host-apply/release-wait
+[[ "$($HA --status)" == *"the release is less than 3 days old"* ]] && ok || bad "status from an older state file: $($HA --status)"
+cp /tmp/newer-wait /var/lib/vps-host-apply/release-wait
 run; run; run; run
 counted() { [[ "$(cut -d' ' -f3 /var/lib/vps-host-apply/release-wait)" == "$1" ]]; }
 [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && counted 0 && ok || bad "waiting for one release to be old enough asked a person: $(cat "$NOTES")"
@@ -849,6 +855,10 @@ from_c5 trust "$VR"; publish 4
 locked_out touch /etc/vps/host-auto-apply.hold
 locked_out release_for "$c4" "$r2"
 locked_out applied "$cn" "$r2"
+# A hold that comes during the check run is seen before the real one.
+rm -f "${RELEASES:?}/down"; fresh; touch /etc/vps/stub-hold; run; rm -f /etc/vps/stub-hold
+[[ "$(plays)" -eq 1 && ! -s "$NOTES" && "$(/usr/local/sbin/vps-site-lock status)" == free ]] && grep -q -- '--check' "$PLAYLOG" && ok \
+  || bad "a hold during the check run: $(cat "$NOTES" "$PLAYLOG")"
 fresh; flock /run/vps-heavy.lock sleep 5 &
 sleep 1; run
 applied_now && ok || bad "a run that only waited for the lock did not apply: $(cat "$NOTES")"
