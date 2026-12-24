@@ -108,6 +108,7 @@ PY
 cat >/usr/local/sbin/vps-release <<'SH'
 #!/bin/bash
 set -euo pipefail
+umask 022  # as the real one, whoever calls it
 S=/var/lib/vps-deploy R=/opt/deploy-releases
 case "$1" in
   current) if [[ -L /opt/deploy ]]; then sed -n 's/^commit=//p' /opt/deploy/.release; else echo none; fi ;;
