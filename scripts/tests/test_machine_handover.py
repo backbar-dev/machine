@@ -281,6 +281,8 @@ python3() { printf 'plan\\n' >> "$TRACE"; }
         self.assertIn('SERVER_ROOT="$release" bash "$TRUSTED/scripts/server/check-inventory.sh"', source)
         self.assertLess(source.index('token="${out#acquired }"'), source.index('"$HANDOVER_HELPER" pending'))
         self.assertLess(source.index('"$HANDOVER_HELPER" pending'), source.index('\nrun_play run\n'))
+        # A run that a hold stops after its check must leave no pending record.
+        self.assertLess(source.index('came before the real run'), source.index('"$HANDOVER_HELPER" pending'))
         self.assertLess(source.index('\nrun_play run\n'), source.index('"$HANDOVER_HELPER" complete'))
         self.assertLess(source.index('"$HANDOVER_HELPER" recover'), source.index('echo current'))
 

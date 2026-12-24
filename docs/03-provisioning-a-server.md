@@ -81,7 +81,13 @@ If the server at the same address was installed again, `run` stops with
 `run` records its progress for one alias and one address. A run for another
 address starts again from the first step on the server. If `run` has already
 created a server at Hetzner and the domain in the answers changes, it stops
-with `server-has-another-name`.
+with `server-has-another-name`. `run` reads the domain's alias from the labels
+that it gave the server, `backbar-server` and `backbar-alias`. If a recorded
+server no longer has them, `run` stops with `server-without-labels`.
+
+When the domain changes, `run` removes the inventory settings that belong to the
+earlier server, such as its CloudWatch alarm and its monitoring check, and names
+those that a person must add again. The other settings stay.
 
 Before `run` buys or makes anything, it looks up every site's A, AAAA and CNAME
 records, and for Amazon SES the MX, TXT and CNAME records of `mail.<domain>`.
