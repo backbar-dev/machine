@@ -98,8 +98,10 @@ jobs:
           [ -n "$files" ] || { echo "no shell scripts found" >&2; exit 1; }
           echo "$files"
           echo "$(wc -l <<<"$files") files"
+          # Ubuntu 24.04 has an older version, which warns of other things.
           # shellcheck disable=SC2086
-          shellcheck $files
+          docker run --rm --network none -v "$PWD":/mnt:ro -w /mnt \
+            koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d $files
 
       # Every tracked Python file, found the same way: each file ending .py,
       # and each file whose first line is a python shebang.
