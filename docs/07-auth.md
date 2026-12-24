@@ -703,8 +703,17 @@ of someone probing the login wall.
 
 ## Operator alerts from the gateway
 
-A gateway sends its own operator alerts (a held or failed group feed, for
-example) to ntfy. It reads `NTFY_URL` and `NTFY_TOKEN` from
+A gateway has two operator alerts of its own, both about a group that a feed
+fills: the feed needs attention, or it has changed the members. **On a new
+server these alerts reach nobody.** The gateway sends them to the address in
+`GROUP_FEED_ALERT_URL`, with the token in `GROUP_FEED_ALERT_TOKEN`, and nothing
+sets either. It also cannot reach the server's own ntfy, because its outbound
+access is limited to the hosts in its `scaffold-egress` marker. If you set up a
+feed, look at **Groups** in the gateway's admin pages for the state of the feed.
+The page names each feed that has not answered.
+
+The server also prepares `NTFY_URL` and `NTFY_TOKEN` for a gateway, which the
+gateway does not read yet. They come from
 `/etc/vps-scaffold/gateway-alerts.env`, which the notify role writes on the
 server from the server's own settings: the address is
 `https://ntfy.<DOMAIN>/alerts` and the token belongs to `gateway-bot`, an ntfy user that may only write to the `alerts` topic (the notify role makes it, and it is not the admin token). The file
