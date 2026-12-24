@@ -27,6 +27,7 @@ STUB
 cat > "$TMP/bin/du" <<STUB
 #!/bin/sh
 for a; do p=\$a; done
+p="\$(cd "\$p" && pwd)"
 printf '%s\t%s\n' "\$(cat "$TMP/size.\$(basename "\$p")")" "\$p"
 STUB
 # df: a 10000 MiB root file system at 10% for the host sweep.
@@ -39,7 +40,12 @@ case "$*" in
   *) printf 'Filesystem Size Used Avail Use%% Mounted on\n/dev/vda1 10G 1G 9G 10%% /\n' ;;
 esac
 STUB
-printf '#!/bin/sh\nshift 2; exec "$@"\n' > "$TMP/bin/nice"
+# nice: it refuses an argument that is not valid UTF-8, as Ubuntu 26.04's does.
+cat > "$TMP/bin/nice" <<'STUB'
+#!/bin/sh
+for a; do printf '%s' "$a" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 125; done
+shift 2; exec "$@"
+STUB
 printf '#!/bin/sh\nshift; exec "$@"\n' > "$TMP/bin/ionice"
 cat > "$TMP/bin/vps-notify" <<STUB
 #!/bin/sh
@@ -83,6 +89,14 @@ run DISK_WATCH_VOLUME_LIMITS="db_data=1000"
 grep -q '^Volume db_data holds 900 MB|.*which is 90% of its ceiling of 1000 MB' "$TMP/sent" && ok "a ceiling warns at 80%" \
   || bad "no ceiling warning: $(sent)"
 
+# app_data is critical here. A du that fails says nothing about it.
+mv "$TMP/bin/du" "$TMP/du"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/bin/du"; chmod +x "$TMP/bin/du"
+run
+[ ! -s "$TMP/sent" ] && [ "$(cat "$TMP/state/volume-app_data.level")" = crit ] && ok "a volume that cannot be measured keeps its level" \
+  || bad "a volume that cannot be measured: level $(cat "$TMP/state/volume-app_data.level"), $(sent)"
+mv "$TMP/du" "$TMP/bin/du"
+
 echo 100 > "$TMP/size.app_data"
 run
 grep -q '^Volume app_data is back to 100 MB|' "$TMP/sent" && ok "recovery is announced" || bad "no recovery: $(sent)"
@@ -120,5 +134,17 @@ rm -f "$TMP/state"/disk*.level; : > "$TMP/sent"
 env PATH="$TMP/bin2:$TMP/bin:$PATH" VPS_NOTIFY_CONF=/dev/null VPS_NOTIFY_STATE_DIR="$TMP/state" \
   VPS_DISK_RECLAIM_BIN="$TMP/absent" bash "$HERE/vps-disk-watch"
 grep -q '^Disk 91% full' "$TMP/sent" && ok "without vps-disk-reclaim the thresholds are as before" || bad "no alert without reclaim"
+
+# A mount point can hold any byte.
+odd="$TMP/vol-"$'\xff'
+if mkdir "$odd" 2>/dev/null; then  # macOS refuses the name
+  mv "$TMP/vol/app_data" "$odd/app_data"
+  sed "s|echo \"$TMP/vol/|echo \"$odd/|" "$TMP/bin/docker" > "$TMP/docker" && chmod +x "$TMP/docker" && mv "$TMP/docker" "$TMP/bin/docker"
+  rm -rf "$TMP/state"; mkdir "$TMP/state"
+  echo 4500 > "$TMP/size.app_data"
+  run
+  grep -q '^Volume app_data holds 4500 MB|' "$TMP/sent" && ok "a volume at a mount point that is not UTF-8 is measured" \
+    || bad "a volume at a mount point that is not UTF-8 was not measured: $(sent)"
+fi
 
 [ "$fails" -eq 0 ] && echo "all vps-disk-watch tests passed" || { echo "$fails failed"; exit 1; }
