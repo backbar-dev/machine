@@ -18,7 +18,7 @@ known_hosts before the first play. The rule is new-server's:
 
 The keys go into the file, and under the name, that ssh itself uses for the
 address ("ssh -G"), because an ssh_config can move both. ALIAS is a name in the
-ssh_config that leads to the same server. The keys are recorded for it as well
+ssh_config that stands for the same server. The keys are recorded for it as well
 when ssh looks them up elsewhere for that name.
 
 The server is asked with ssh-keyscan, which uses no ProxyJump or ProxyCommand,
