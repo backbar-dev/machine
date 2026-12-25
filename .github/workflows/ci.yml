@@ -562,6 +562,7 @@ jobs:
           bash docker/tests/test-set-app-secret.sh
           bash docker/tests/test-setup-gateway-keys.sh
           bash docker/tests/test-setup-age-keys.sh
+          bash docker/tests/test-replace-recovery-key.sh
           python3 docker/tests/test_aws_setup_scripts.py
           python3 scripts/tests/test_new_server_setup.py
           python3 scripts/tests/test_setup_tools.py
