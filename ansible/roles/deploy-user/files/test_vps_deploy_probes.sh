@@ -120,6 +120,17 @@ grep -q 'FAIL docs.example.org with a forged identity header: answered 200' "$wo
 grep -q 'notify: Deploy probes failed on 1 site(s)' "$NOTIFY_LOG" || fail "no notification: $(cat "$NOTIFY_LOG")"
 grep -q 'docs.example.org (forged identity header)' "$NOTIFY_LOG" || fail "the notification does not name the host"
 ok "a gated site that honours a forged identity header fails and is notified"
+answers 'auth.example.org|-|200|' 'ntfy.example.org|-|404|' \
+        'docs.example.org|-|200|' \
+        'docs.example.org|Remote-Email: forged@example.invalid|200|' \
+        'hooks.example.org|-|404|' \
+        'planka.example.org|-|302|https://auth.example.org/login' \
+        'planka.example.org|Remote-Email: forged@example.invalid|302|https://auth.example.org/login' \
+        'www.example.org|-|302|https://example.org/' 'example.org|-|200|' 'sample-app.example.org|-|200|'
+if run; then fail "an open gated site passed"; fi
+grep -q '2 probe(s) failed' "$work/out.log" || fail "the site does not have two findings: $(cat "$work/out.log")"
+grep -q 'notify: Deploy probes failed on 1 site(s)' "$NOTIFY_LOG" || fail "one site with two findings is not counted once: $(cat "$NOTIFY_LOG")"
+ok "a site with two findings is counted once in the alert"
 
 # 3. A gated site that answers 200 without any header fails; a 302 anywhere
 #    but the gateway's /login fails too; a 5xx on a public site fails; a site

@@ -243,7 +243,9 @@ echo "vps-deploy-probes: ${#failed[@]} probe(s) failed:" >&2
 printf '  %s\n' "${failed[@]}" >&2
 echo "vps-deploy-probes: $outcome" >&2
 if [[ -n "$notify" && -x "$notify" ]]; then
-  "$notify" "Deploy probes failed on ${#failed[@]} site(s)" \
+  # A site can have two findings, and each begins with its host.
+  sites_failed="$(printf '%s\n' "${failed[@]%% (*}" | sort -u | wc -l | tr -d ' ')"
+  "$notify" "Deploy probes failed on $sites_failed site(s)" \
 "After compose up reported the containers healthy, these sites did not answer as their access rules declare:
 $(printf '%s\n' "${failed[@]}")
 
