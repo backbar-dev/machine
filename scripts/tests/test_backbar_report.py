@@ -175,7 +175,7 @@ class Golden(unittest.TestCase):
             if not dec:
                 continue
             seen = [g for row in rep["rows"] for g in (row.get("grant") or [])]
-            for g in br.grant_objects(lib.read_file(dec)):
+            for _, g in br.grant_entries(lib.read_file(dec)):
                 with self.subTest(example=name, grant=g["kind"]):
                     carried += 1
                     self.assertIn(g, seen)
@@ -260,6 +260,34 @@ class Golden(unittest.TestCase):
         got = {tuple(r["request"].get("relax", r["request"].get("capabilities"))): [g["why"] for g in r["grant"]]
                for r in rows}
         self.assertEqual(got, {("root",): ["A"], ("CHOWN",): ["B"]})
+
+    def test_matching_uses_service_identity_even_when_both_containers_display_as_web(self):
+        d, x = example("relax-granted-in-any-order")
+        service = d["services"][0]
+        service["name"] = "web"
+        x["services"]["web"] = x["services"].pop("db")
+        x["grants"]["relax"][0].update(service="web", why="Service files")
+        d["relax"] = ["root"]
+        x["grants"]["relax"].append({"relax": ["root"], "why": "App files"})
+        # Both containers can mount a distinct folder at the same path.
+        d["storage"][0]["path"] = "/data/db"
+        x["grants"]["unbacked"] = [
+            {"service": target, "path": "/data/db", "why": reason}
+            for target, reason in (("app", "App files"), ("web", "Service files"))]
+
+        rows = br.build_rows(d, x, {})
+        protections = len(service["relax"]) + len(service["capabilities"])
+        for kind, count in (("not-backed-up", 1), ("protections-without", protections)):
+            actual = [(r.request.get("service"), [g["why"] for g in r.grant]) for r in rows if r.row == kind]
+            self.assertEqual(actual, [(None, ["App files"])] + [("web", ["Service files"])] * count)
+        reasons = [r.line.split("Reason: ")[1] for r in rows if r.row == "not-backed-up"]
+        self.assertEqual(reasons, ["App files", "Service files"])
+
+        del service["storage"]
+        x["grants"]["unbacked"].pop()
+        rows = br.build_rows(d, x, {})
+        self.assertEqual([r.request for r in rows if r.row == "nothing-kept"],
+                         [{"service": "web", "image": service["image"]}])
 
     def test_exact_requests_of_representative_rows(self):
         d, x = example("complete")
