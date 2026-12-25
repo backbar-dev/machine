@@ -32,7 +32,9 @@ way, because it installs the host layer of the live release and rolls back the
 commit that names this version. In that commit, list each site that the alert
 names in `deploy-probes.skip` at the root of the server's repository, one
 hostname and a reason on each line (docs/05). The deploy then stays live and the
-server applies this version. Remove those lines in the next commit.
+server applies this version. Remove those lines once
+`sudo vps-host-apply --plan` prints `current`. The server does not check the
+listed sites until you do.
 
 An administrator who keeps a smoke hook of their own has already set
 `deploy_engine_smoke: none`, and the play leaves that hook alone.

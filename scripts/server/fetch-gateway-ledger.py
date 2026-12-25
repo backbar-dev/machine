@@ -5,7 +5,7 @@ sign-in gateway's record of removals, for a host rebuild.
 The gateway keeps its record of removals (passkeys, cards, authenticators,
 roles, list memberships) in the ledger/ of its restore guard, a volume the
 backups leave out. The log export copies that directory off the box every
-hour with the logs (docs/09, "The gateway after a restore"). After a host
+hour with the logs (docs/gateway-restores.md). After a host
 rebuild, restore.sh puts the newest copy back before the gateway starts on
 the restored database, so that the removals made since the backup are made
 again.

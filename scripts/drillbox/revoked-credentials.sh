@@ -2,8 +2,8 @@
 # revoked-credentials.sh: the drill programme's stage 9, run as root ON a
 # drill box by drill-rebuild.sh. It proves, with the real gateway image and
 # the scaffold's own backup, restore and log-export scripts, that a restored
-# gateway does not revive what was revoked after the backup (docs/09, "The
-# gateway after a restore"):
+# gateway does not revive what was revoked after the backup
+# (docs/gateway-restores.md):
 #
 #   1. a gateway with its restore guard (RESTORE_GUARD_DIR on its own named
 #      volume) starts, and check-restore-guard.py accepts its compose file;

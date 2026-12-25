@@ -138,8 +138,8 @@ for p in "${extra[@]}"; do
   # A sign-in gateway's restore guard (a Docker volume named *_guard) leaves
   # the box with its ledger/ only. Its generation file must never leave: a
   # copy put back after a rebuild would make the restored database look
-  # current, and the restore would go unseen (docs/09, "The gateway after a
-  # restore"). The filter holds whatever EXTRA_PATHS names, the whole
+  # current, and the restore would go unseen (docs/gateway-restores.md).
+  # The filter holds whatever EXTRA_PATHS names, the whole
   # volume or the volumes directory included.
   # Each file is judged by its path as found and by its real path, so a guard
   # reached through a link is still a guard (review L4); the check-restore-

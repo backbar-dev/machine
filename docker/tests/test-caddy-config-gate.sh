@@ -41,13 +41,17 @@ if [[ "${1:-}" != inside ]]; then
   docker run -d --name "$box" --privileged --cpus 2 -e DOCKER_TLS_CERTDIR= \
     -v "$tree":/r:ro -v "$REPO/docker/tests":/tests:ro -v "$work/in":/in:ro "$DIND" >/dev/null
   for _ in $(seq 60); do docker exec "$box" docker info >/dev/null 2>&1 && break; sleep 1; done
+  docker exec "$box" docker info >/dev/null || { echo "FAIL: the test's own Docker did not start"; exit 1; }
   docker exec "$box" apk add -q --no-progress bash coreutils curl findutils git grep openssl procps python3 py3-jinja2 py3-yaml sed util-linux
   docker exec -e CADDY_CHECK_MEASURE="${CADDY_CHECK_MEASURE:-}" "$box" bash /tests/test-caddy-config-gate.sh inside
   exit
 fi
 
-fail() { echo "FAIL: $*"; echo "--- output"; tail -40 /tmp/out.log; echo "--- alerts"; cat /tmp/notify.log; echo "--- mounted files"; tail -120 /tmp/mounts.log; exit 1; }
+fail() { named=1; echo "FAIL: $*"; echo "--- output"; tail -40 /tmp/out.log; echo "--- alerts"; cat /tmp/notify.log; echo "--- mounted files"; tail -120 /tmp/mounts.log; exit 1; }
 ok() { echo "ok: $*"; }
+# A command that fails outside a check ends the test too, and is named.
+named=""
+trap 'code=$?; [[ $code -eq 0 || -n "$named" ]] || { echo "FAIL: exit $code from: $BASH_COMMAND"; tail -40 /tmp/out.log; }' EXIT
 cd /
 : >/tmp/notify.log; : >/tmp/out.log; : >/tmp/mounts.log
 
@@ -189,7 +193,27 @@ state() {
   docker ps -a --no-trunc --format '{{.ID}} {{.Names}}' | sort
   docker ps -aq | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.RestartCount}}'
 }
-served() { curl -fsSk -m 5 --resolve notes.clinic-fictional.example:443:127.0.0.1 https://notes.clinic-fictional.example/; }
+# served: what the site answers. Only a refused connection (curl's exit 7) is
+# tried again, for at most 30 s. Every other answer or error is the result.
+served() {
+  local code
+  for _ in $(seq 60); do
+    code=0; curl -fsSk -m 5 --resolve notes.clinic-fictional.example:443:127.0.0.1 https://notes.clinic-fictional.example/ 2>/tmp/curl.log || code=$?
+    [[ $code -eq 7 ]] || break
+    sleep 0.5
+  done
+  return $code
+}
+# answers WANT WHEN: the site answers WANT.
+answers() {
+  local got; got="$(served)" || got+=" ($(cat /tmp/curl.log))"
+  [[ "$got" == "$1" ]] || fail "$engine: $2, the site answers '$got', not '$1'"
+}
+# went_live WHAT [COMMIT]: the deploy succeeded, and COMMIT (the tip) is live.
+went_live() {
+  [[ $rc -eq 0 ]] || fail "$engine: $1 failed (exit $rc)"
+  [[ "$(live)" == "${2:-$tip}" ]] || fail "$engine: after $1, $(live) is live, not ${2:-$tip}"
+}
 deploy() { : >/tmp/notify.log; rc=0; /usr/local/sbin/vps-deploy "$@" >/tmp/out.log 2>&1 || rc=$?; }
 # refused NAME WORDS [TITLE]: the deploy of the current tip is refused in WORDS.
 refused() {
@@ -217,9 +241,9 @@ for engine in shell deployd; do
   site "$good$engine one\"
 }"
   deploy
-  [[ $rc -eq 0 && "$(live)" == "$tip" ]] || fail "$engine: a valid first deploy did not go live (exit $rc)"
+  went_live "a valid first deploy"
   [[ ! -s /tmp/notify.log ]] || fail "$engine: a valid deploy sent an alert"
-  [[ "$(served)" == "release $engine one" ]] || fail "$engine: the site does not answer"
+  answers "release $engine one" "after the first deploy"
   first="$tip"
   ok "$engine: a valid bundle deploys, with no Caddy running before it"
 
@@ -230,7 +254,7 @@ for engine in shell deployd; do
   sed -i 's|tmpfs: .*|tmpfs: ["/tmp:size=16m"]\n    restart: unless-stopped\n    cgroup_parent: vps-noswap.slice|' apps/notes/docker-compose.yml
   site "$duplicate"
   refused "the site an older renderer wrote" "the matcher '@backbar_no_upgrade' is defined more than once"
-  [[ "$(served)" == "release $engine one" ]] || fail "$engine: the site stopped answering after a refusal"
+  answers "release $engine one" "after a refusal"
   rm apps/notes/backbar*.yaml; cp /tmp/notes.yml apps/notes/docker-compose.yml
   site "$bad_syntax"
   refused "an unknown directive" "unrecognized directive: reverse_prxy"
@@ -240,10 +264,11 @@ for engine in shell deployd; do
   site "$good$engine two\"
 }"
   deploy
-  [[ $rc -eq 0 && "$(live)" == "$tip" ]] || fail "$engine: the fix after a refusal did not deploy (exit $rc)"
-  [[ "$(served)" == "release $engine two" ]] || fail "$engine: after a refusal, the next deploy left the older route in place"
+  went_live "the fix after a refusal"
+  answers "release $engine two" "after the fix"
   deploy --rollback
-  [[ $rc -eq 0 && "$(live)" == "$first" && "$(served)" == "release $engine one" ]] || fail "$engine: the rollback did not return to the first release (exit $rc)"
+  went_live "the rollback to the first release" "$first"
+  answers "release $engine one" "after the rollback"
   ok "$engine: the fix deploys, and a rollback returns to the older release"
   [[ -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "$engine: a check left its container"
 
@@ -258,7 +283,8 @@ for engine in shell deployd; do
   deploy; [[ $rc -eq 0 ]] || fail "$engine: the third release did not deploy (exit $rc)"
   echo 'echo "check-caddy-adapt: Caddy refuses this configuration because of the test"; exit 1' >$lib/check-caddy-adapt.sh
   deploy --rollback
-  [[ $rc -eq 0 && "$(live)" != "$tip" ]] || fail "$engine: a refusal stopped a rollback (exit $rc)"
+  [[ $rc -eq 0 ]] || fail "$engine: a refusal stopped a rollback (exit $rc)"
+  [[ "$(live)" != "$tip" ]] || fail "$engine: a rollback left the newest release live"
   grep -qx 'ALERT Stack gate: Caddy may refuse this rollback' /tmp/notify.log || fail "$engine: the rollback sent no warning"
   cp /tmp/held $lib/check-caddy-adapt.sh
   ok "$engine: a refusal is a warning for a rollback that a person runs"
@@ -279,7 +305,8 @@ for engine in shell deployd; do
   real="$(readlink -f /usr/local/bin/docker)"; mv "$real" "$real.real"; : >/tmp/calls
   printf '#!/bin/sh\n[ "$1" != compose ] || { tr "\\0" "\\n" </proc/$$/environ | grep -v "^VPS_CADDY_MEM_LIMIT=" | sort | tr "\\n" " "; echo "| $*"; } >>/tmp/calls\nexec %s "$@"\n' "$real.real" >"$real"; chmod 0755 "$real"
   deploy; mv "$real.real" "$real"
-  [[ $rc -eq 0 && "$(docker inspect -f '{{.HostConfig.Privileged}}' deploy-notes-1)" == false ]] || fail "$engine: a deploy started something else than the gate read (exit $rc)"
+  [[ $rc -eq 0 ]] || fail "$engine: the deploy with recorded calls failed (exit $rc)"
+  [[ "$(docker inspect -f '{{.HostConfig.Privileged}}' deploy-notes-1)" == false ]] || fail "$engine: a deploy started something else than the gate read"
   for call in pull 'config --format json' 'up -d'; do grep -q " $call" /tmp/calls || fail "$engine: no call of Compose with $call: $(cat /tmp/calls)"; done
   [[ "$(cut -d'|' -f1 /tmp/calls | sort -u | wc -l)" == 1 ]] || fail "$engine: Compose was called with different variables: $(sort -u /tmp/calls)"
   ok "$engine: every call of Compose has the same variables"
@@ -347,18 +374,25 @@ for engine in shell deployd; do
     for _ in $(seq 60); do served >/dev/null 2>&1 && return; sleep 0.5; done
     fail "$engine: Caddy did not answer after a restart"
   }
-  running() { echo "$(served | sed "s/^release $engine //") $(docker exec deploy-notes-1 cat /m/settings.txt /m/signing.key /m/cur | xargs)"; }
+  running() { echo "$({ served || echo " ($(cat /tmp/curl.log))"; } | sed "s/^release $engine //") $(docker exec deploy-notes-1 cat /m/settings.txt /m/signing.key /m/cur | xargs)"; }
+  holds() {  # holds WANT WHAT: the route and the three files say WANT
+    local got; got="$(running)"
+    [[ "$got" == "$1" ]] || fail "$engine: $2: '$got', not '$1'"
+  }
   started() { docker inspect -f '{{.Id}}' deploy-notes-1 deploy-caddy-1 deploy-auth-1 | xargs; }
   hook() { printf '#!/bin/sh\nexit %s\n' "$1" >apps/notes/deploy.sh; chmod 0755 apps/notes/deploy.sh; }
   hook 0; release four; deploy
-  [[ $rc -eq 0 && "$(running)" == "four four four four" ]] || fail "$engine: the release with three kinds of file did not deploy (exit $rc): $(running)"
+  [[ $rc -eq 0 ]] || fail "$engine: the release with three kinds of file failed (exit $rc)"
+  holds "four four four four" "the release with three kinds of file is not what runs"
   for n in one two; do
     hook 1; release "stopped-$n"; before="$(started)"; deploy
-    [[ $rc -eq 1 && "$(started)" == "$before" ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+    [[ $rc -eq 1 ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+    [[ "$(started)" == "$before" ]] || fail "$engine: a deploy that its hook stopped recreated a container"
   done
   # The next commit changes the hook alone.
   hook 0; git add -A; git commit -qm "repair the hook"; tip="$(git rev-parse HEAD)"; deploy
-  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: the deploy after two stopped ones left older files in place (exit $rc): $(running)"
+  [[ $rc -eq 0 ]] || fail "$engine: the deploy after two stopped ones failed (exit $rc)"
+  holds "stopped-two stopped-two stopped-two stopped-two" "the deploy after two stopped ones left older files in place"
   ok "$engine: a deploy after two stopped ones brings the route, the mounted file and the secret up to date"
 
   # A restart opens each mount through the link, which a stopped deploy has
@@ -366,7 +400,8 @@ for engine in shell deployd; do
   hook 1; release six; deploy; [[ $rc -eq 1 ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
   restart
   hook 0; release stopped-two; deploy
-  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: files of a stopped deploy stayed in place after a restart (exit $rc): $(running)"
+  [[ $rc -eq 0 ]] || fail "$engine: the deploy after a stopped one and a restart failed (exit $rc)"
+  holds "stopped-two stopped-two stopped-two stopped-two" "files of a stopped deploy stayed in place after a restart"
   # The same without the check of the running containers: the commits find it,
   # and one alert says that the check is missing.
   mv /usr/local/sbin/vps-deploy-stale-mounts /tmp/stale-mounts
@@ -374,7 +409,8 @@ for engine in shell deployd; do
   cp /tmp/notify.log /tmp/notify.first
   restart
   hook 0; release stopped-two; deploy
-  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: without the check, files of a stopped deploy stayed in place (exit $rc): $(running)"
+  [[ $rc -eq 0 ]] || fail "$engine: the deploy without the check failed (exit $rc)"
+  holds "stopped-two stopped-two stopped-two stopped-two" "without the check, files of a stopped deploy stayed in place"
   [[ "$(cat /tmp/notify.first /tmp/notify.log | grep -c '^ALERT Mounted files could not be checked')" == 1 ]] || fail "$engine: a missing check did not send one alert: $(cat /tmp/notify.log)"
   mv /tmp/stale-mounts /usr/local/sbin/vps-deploy-stale-mounts
   ok "$engine: a change taken back after a stopped deploy and a restart is gone, also without the check of the containers"
@@ -385,10 +421,10 @@ for engine in shell deployd; do
   deploy; ln -sfn "$older" /opt/.link && mv -T /opt/.link /opt/deploy
   restart
   ln -sfn "$stale" /opt/.link && mv -T /opt/.link /opt/deploy
-  [[ "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: the test did not make a stale container: $(running)"
+  holds "stopped-two stopped-two stopped-two stopped-two" "the test did not make a stale container"
   auth="$(docker inspect -f '{{.Id}}' deploy-auth-1)"
   /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"
-  [[ "$(running)" == "seven seven seven seven" ]] || fail "$engine: auto-deploy did not repair the containers: $(running)"
+  holds "seven seven seven seven" "auto-deploy did not repair the containers"
   [[ "$(docker inspect -f '{{.Id}}' deploy-auth-1)" == "$auth" ]] || fail "$engine: the repair recreated a container that was up to date"
   before="$(started)"; rm -f /var/lib/vps-deploy/mounts-checked
   for _ in 1 2; do /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"; done
@@ -397,7 +433,9 @@ for engine in shell deployd; do
   # A container whose own files are the same in the new release stays up.
   notes="$(docker inspect -f '{{.Id}}' deploy-notes-1)"; site "$good$engine eight\"
 }"; deploy
-  [[ $rc -eq 0 && "$(running)" == "eight seven seven seven" && "$(docker inspect -f '{{.Id}}' deploy-notes-1)" == "$notes" ]] || fail "$engine: a container whose files did not change was recreated (exit $rc): $(running)"
+  [[ $rc -eq 0 ]] || fail "$engine: the deploy that changes the route alone failed (exit $rc)"
+  holds "eight seven seven seven" "after a deploy that changes the route alone"
+  [[ "$(docker inspect -f '{{.Id}}' deploy-notes-1)" == "$notes" ]] || fail "$engine: a container whose files did not change was recreated"
   ok "$engine: a container whose files did not change is left alone"
   # A mounted file whose folder became a file differs, and the rest of the
   # answer still arrives.
@@ -577,22 +615,26 @@ ok "no word or line of a setting, and nothing from a private file, is printed"
 # --- The limits, on a busy machine --------------------------------------------------
 for _ in $(seq 12); do (while :; do :; done) & busy+=" $!"; done
 # gone: Docker may take a while to remove a container on a busy machine.
-gone() { for _ in $(seq 30); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || return 0; sleep 1; done; return 1; }
+gone() { for _ in $(seq 60); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || return 0; sleep 1; done; return 1; }
 took() { local s=$SECONDS; CADDY_CHECK_TIMEOUT=$1 check "$2" /tmp/cfg.json; took=$((SECONDS - s)); }
 copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
 took 8 /tmp/rel
-[[ $rc -eq 2 && $took -le 30 ]] && gone || fail "a check that hangs took ${took}s of its 8 (exit $rc)"
+[[ $rc -eq 2 && $took -le 30 ]] || fail "a check that hangs took ${took}s of its 8 (exit $rc)"
+gone || fail "a check that hangs left its container"
 ok "a check that hangs ends at its limit under load (${took}s for a limit of 8)"
 docker create --name "caddy-check-$(($(date +%s) - 5))-old" "$image" >/dev/null
 check "$rel" /tmp/cfg.json
-[[ $rc -eq 0 ]] && gone || fail "a check left an expired container of an earlier one (exit $rc)"
+[[ $rc -eq 0 ]] || fail "a check beside an expired container failed (exit $rc)"
+gone || fail "a check left an expired container of an earlier one"
 ok "a check clears an expired container of an earlier one"
 copy; sed -i '2i yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' /tmp/rel/scaffold/docker/run-caddy.sh
 # A slow machine may need most of the limit to print that much. The message
 # tells the two ends apart.
 took 60 /tmp/rel
-[[ $rc -eq 2 && $took -le 75 ]] && grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output was not stopped (exit $rc, ${took}s)"
-[[ "$(wc -c </tmp/out.log)" -lt 2000 ]] && gone || fail "a flood of output left something behind"
+[[ $rc -eq 2 && $took -le 75 ]] || fail "a flood of output held the check for ${took}s (exit $rc)"
+grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output ended the check for another reason (${took}s)"
+[[ "$(wc -c </tmp/out.log)" -lt 2000 ]] || fail "a flood of output was passed on"
+gone || fail "a flood of output left its container"
 ok "a flood of output is stopped as it is read (${took}s)"
 # The first Docker never answers. The second answers all but the run, which
 # only the check's own limit can end.
@@ -613,8 +655,9 @@ for late in "" "sleep 6; "; do
   shim "if [[ \$1 == run ]]; then shift; { $late$real.real create \"\$@\" >/dev/null; touch /tmp/created; } </dev/null >/dev/null 2>&1 & exec sleep 300; fi"
   rm -f /tmp/created
   took 5 "$rel"
-  for _ in $(seq 20); do [[ ! -e /tmp/created ]] || break; sleep 1; done
-  [[ $rc -eq 2 && -e /tmp/created ]] || fail "the container that never starts was not made (exit $rc)"
+  for _ in $(seq 60); do [[ ! -e /tmp/created ]] || break; sleep 1; done
+  [[ $rc -eq 2 ]] || fail "a container that never starts was judged (exit $rc)"
+  [[ -e /tmp/created ]] || fail "the container that never starts was not made"
   gone || fail "a container that never started was left (${late:-at once})"
 done
 mv "$real.real" "$real"
@@ -637,8 +680,7 @@ if pgrep -f $word >/dev/null; then fail "a setting is in the process list"; fi
 kill -9 $checker; wait $checker 2>/dev/null || true
 held="$(find /tmp /run /var/tmp /dev/shm /var/lib/docker/containers -type f -exec grep -l $word {} + 2>/dev/null || true)"
 [[ -z "$held" ]] || fail "a killed check left a setting in $held"
-for _ in $(seq 60); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || break; sleep 1; done
-[[ -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a killed check left its container running"
+gone || fail "a killed check left its container running"
 ok "a check that is killed leaves no setting behind, and its container ends"
 
 # --- An app that extends caddy, against a live Caddy --------------------------------
@@ -655,18 +697,19 @@ shape() {
   chmod -R a+rX $rel/apps
   (cd $rel && bash scaffold/docker/render-caddy-routes.sh) >/tmp/render.log 2>&1 || { cat /tmp/render.log; fail "$name did not render"; }
 }
-# live_caddy: does the same release's own caddy service start?
+# live_caddy: does the same release's own caddy service start? It stops only
+# when its container has ended, however long a busy machine needs.
 live_caddy() {
-  local verdict=stops
+  local verdict="neither starts nor stops"
   (cd $rel && docker compose -p shape run -d --name shape-live caddy) >/tmp/live.log 2>&1 || { cat /tmp/live.log; fail "$name: the live Caddy could not be created"; }
-  for _ in $(seq 30); do
+  for _ in $(seq 120); do
     if docker exec shape-live curl -fsS -o /dev/null --unix-socket /run/caddy-admin/admin.sock http://localhost/config/ >/dev/null 2>&1; then verdict=starts; break; fi
-    [[ "$(docker inspect -f '{{.State.Running}}' shape-live)" == true ]] || break
+    [[ "$(docker inspect -f '{{.State.Running}}' shape-live)" == true ]] || { verdict=stops; break; }
     sleep 0.5
   done
   docker logs shape-live >/tmp/live.log 2>&1 || true
   (cd $rel && docker rm -f shape-live && docker compose -p shape down -v) >/dev/null 2>&1
-  echo $verdict
+  echo "$verdict"
 }
 same() {  # same starts|stops: the gate and a live Caddy both say so
   gate X=1; local said=stops was; [[ $rc -ne 0 ]] || said=starts
