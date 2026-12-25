@@ -105,7 +105,8 @@ EOF
 (cd "$srv" && bash scaffold/docker/render-caddy-routes.sh >/dev/null)
 # The containers read these files as users of their own.
 chmod -R go+rX "$srv"
-docker run -d --name "$box" --privileged --cpus 2 -e DOCKER_TLS_CERTDIR= -v "$srv":/srv/stack "$DIND" >/dev/null
+docker run -d --name "$box" --privileged --cpus 2 -e DOCKER_TLS_CERTDIR= -v "$srv":/srv/stack "$DIND" \
+  ${DOCKER_HUB_MIRROR:+--registry-mirror="$DOCKER_HUB_MIRROR"} >/dev/null
 for _ in $(seq 90); do docker exec "$box" docker info >/dev/null 2>&1 && break; sleep 1; done
 docker cp -q "$box":/usr/local/bin/docker "$work/docker"
 docker run -d --name "$box-host" --network "container:$box" -e DOCKER_HOST=tcp://127.0.0.1:2375 \

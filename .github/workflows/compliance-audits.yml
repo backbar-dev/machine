@@ -64,6 +64,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # The tests in ci.yml run on Ubuntu 24.04, as the servers do. A few of the
       # backup's tests also run on the next Ubuntu here.

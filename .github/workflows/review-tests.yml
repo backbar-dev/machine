@@ -27,6 +27,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
       - name: Pull the small image the container tests use
         run: docker pull --quiet python:3.13-alpine
       - name: Unit tests
