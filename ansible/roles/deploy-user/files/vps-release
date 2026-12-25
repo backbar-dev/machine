@@ -15,7 +15,9 @@
 #   vps-release recheck DIR    re-verify a kept release's commit and manifest (before a rollback)
 #   vps-release trust COMMIT   record COMMIT as the verified baseline (a person's
 #                              act; see "The signature gate" below)
-#   vps-release verify [DIR]   check a release's files against its manifest (default: the live one)
+#   vps-release verify [DIR]   check a release's files against its manifest (default: the live one).
+#                              With DIR, as with recheck, it first removes bytecode that Python
+#                              wrote into the release (see clear_bytecode)
 #   vps-release check-applied  reverify the fixed root-recorded applied server commit's signature
 #   vps-release previous       print the release deployed before the current one
 #                              that has come up on this server (see do_ran)
@@ -696,6 +698,8 @@ do_prepare() {
   record_accepted "$commit"
   dest="$RELEASES/$commit"
   if is_release "$dest"; then
+    # Not the live release: its bytecode is for the daily check to report.
+    [[ "$dest" == "$(current_dir)" ]] || clear_bytecode "$dest"
     echo "$dest"; return 0
   fi
   install -d -m 0755 -o root -g root "$RELEASES"
@@ -789,6 +793,34 @@ write_manifest() {
         done )
 }
 
+# clear_bytecode DIR removes the bytecode that Python wrote into a release
+# after its manifest was made, so that the release can be used again. Python
+# loads such a file in place of the source beside it, so it is never read,
+# never run and never left out of the comparison: it is removed, and named on
+# stderr and in the system log. Only a regular file goes, and only when the
+# manifest lists the source that it was compiled from and does not list the
+# file itself. Every other addition is for do_verify to refuse. The daily
+# check of the live release does not come here: it removes nothing and
+# reports every addition.
+clear_bytecode() {
+  local dest="$1" f gone=()
+  { is_release "$dest" && [[ -f "$dest/.manifest" ]]; } || return 0
+  while IFS= read -r -d '' f; do
+    [[ "$f" =~ ^(.*)/__pycache__/([^/]+)\.cpython-[0-9]+(\.opt-[12])?\.pyc$ ]] || continue
+    listed "$dest" "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}.py" || continue
+    if listed "$dest" "$f"; then continue; fi
+    rm -f -- "$dest/$f"
+    rmdir -- "$dest/${f%/*}" 2>/dev/null || true
+    gone+=("$f")
+  done < <(cd "$dest" && find . -xdev -type f -name '*.pyc' -print0)
+  (( ${#gone[@]} )) || return 0
+  f="removed bytecode that Python had written into $(basename "$dest"):$(printf ' %q' "${gone[@]}")"
+  echo "vps-release: $f" >&2
+  logger -t vps-release -- "$f" 2>/dev/null || true
+}
+# listed DIR PATH: the manifest lists the file PATH.
+listed() { P="$2" awk -F'\t' '$1 == "F" && $4 == ENVIRON["P"] { found = 1; exit } END { exit !found }' "$1/.manifest"; }
+
 # do_verify [DIR] compares a release with the manifest written when it was
 # prepared, and checks that /opt/deploy points at a prepared release. It
 # prints the paths that differ, never their contents, and fails on any.
@@ -827,6 +859,7 @@ do_recheck() {
   verify "$commit"
   # The files a rollback or restore brings up are the ones the stack gate
   # judged when the release was prepared: nothing in the tree has changed.
+  clear_bytecode "$dest"
   do_verify "$dest" >&2
 }
 
@@ -1136,7 +1169,7 @@ case "${1:-}" in
   backup-set) shift; do_backup_set "${1:?release directory}" "${@:2}" ;;
   recheck) do_recheck "${2:?release directory}" ;;
   trust) do_trust "${2:?commit}" ;;
-  verify) do_verify "${2:-}" ;;
+  verify) [[ -z "${2:-}" ]] || clear_bytecode "$2"; do_verify "${2:-}" ;;
   check-applied) [[ $# -eq 1 ]] || exit 2; do_check_applied ;;
   current) do_current ;;
   previous) do_previous ;;

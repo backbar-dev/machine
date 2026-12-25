@@ -39,6 +39,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from aws_setup_common import BOLD, GREEN, RESET, claim_bucket, create_iam_user as _create_iam_user, ok, section, server_root, skip, warn  # noqa: E402
 

@@ -4,7 +4,6 @@
 image-verify.yml runs it on the laptop (tasks/image-verify-known-hosts-file.yml)
 before it pins a new server's host keys, so the keys go into the file the
 play's own connection checks, not into ~/.ssh/known_hosts by assumption.
-restore.sh runs it to find the stale key for a new address.
 
   ssh-known-hosts-file --ssh=EXE [--ssh-args=S] [--port=P] [--user=U]
                        [--common-args=S] [--extra-args=S] -- HOST

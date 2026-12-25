@@ -86,6 +86,8 @@ import sys
 import unicodedata
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 LABEL = "org.vps-app-kit.declaration"
 # The sign-in gateway's build, demo or standard, and the inventory line that
 # marks a demonstration server (docs/04 "What an app may declare").

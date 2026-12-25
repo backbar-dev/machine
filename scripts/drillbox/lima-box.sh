@@ -56,7 +56,6 @@ Host {host}
   IdentitiesOnly yes
   UserKnownHostsFile {b['known_hosts']}
   HostKeyAlias {host}
-  StrictHostKeyChecking accept-new
   BatchMode yes
   ConnectTimeout 15
   ServerAliveInterval 15
@@ -67,8 +66,15 @@ for path, text in ((b["ssh_config"], cfg), (f"{d}/box.json", json.dumps(b, inden
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.write(fd, text.encode())
     os.close(fd)
-print(json.dumps(b, indent=2))
 PY
+    # The first contact records the host key, once. The ssh_config does not
+    # accept a new key by itself, as an operator's does not.
+    for _ in {1..60}; do
+      ! ssh -F "$DIR/ssh_config" -o StrictHostKeyChecking=accept-new -l root "drill-lima-$NAME" true >/dev/null 2>&1 || break
+      sleep 5
+    done
+    [[ -s $DIR/known_hosts ]] || { echo "lima-box.sh: the box did not answer SSH within 5 minutes" >&2; exit 1; }
+    cat "$DIR/box.json"
     ;;
   reboot)
     # Lima pins the first host key it saw, and a restart can move the

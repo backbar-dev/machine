@@ -447,9 +447,27 @@ first_run_stage() {
 # ssh_box <cmd>       run <cmd> on the box, stream output, return its status.
 # remote_test <cmd>   run <cmd> quietly, return only the status (for guards).
 # run_box <cmd>       DRY_RUN-aware mutating remote command.
-# All use accept-new host keys so a rebuilt box never triggers an interactive
-# yes/no prompt (which would breach the two-prompt budget).
-_SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10)
+# Only first_contact records a server's host key, and it shows the fingerprint.
+# No connection here accepts a key that is not recorded.
+_SSH_OPTS=(-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10)
+
+# first_contact ADDRESS [ALIAS] — record the server's SSH host keys before the first
+# connection, print the fingerprint, and stop when a recorded key has changed
+# (first-contact.py). ADDRESS is the one that Ansible connects to: Ansible
+# refuses a server whose key is not recorded. ALIAS is the name that ssh uses
+# for the same server, whose settings can look the key up elsewhere. When no key
+# could be recorded, every connection is refused. UNRECORDED=gate_fail then
+# makes that a gate, for a caller whose gates are still to be reported.
+first_contact() {
+  local port said rc=0
+  port="$(inv_value ansible_port)"
+  said="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/../first-contact.py" ${port:+--port "$port"} "$@" 2>&1)" || rc=$?
+  case "$rc" in
+    0) ok "$said" ;;
+    1) die "$said" ;;
+    *) "${UNRECORDED:-warn}" "${said:-the SSH host key of $1 could not be read.}" ;;
+  esac
+}
 
 # use_inventory_identity — add the inventory's ansible_ssh_private_key_file to
 # every ssh call here, as Ansible uses it. restore.sh connects to a bare IP,

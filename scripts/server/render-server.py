@@ -40,6 +40,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 HERE = Path(__file__).resolve().parent
 ROUTES = HERE.parents[1] / "docker" / "render-caddy-routes.sh"
 CADDY = os.path.join(".generated", "caddy")

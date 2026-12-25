@@ -45,6 +45,7 @@ fi
 exit 255
 EOF
 for c in ansible-playbook ansible-galaxy scp; do printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/$c"; done
+printf '#!/usr/bin/env bash\nexit 1\n' > "$stubs/ssh-keyscan"
 # gh does not run, so the preflight's GitHub check stays off the network.
 printf '#!/usr/bin/env bash\nexit 127\n' > "$stubs/gh"
 chmod +x "$stubs"/*
@@ -155,7 +156,7 @@ PATH="$work/asroot:$PATH" HOST_ALIAS=clinic DRY_RUN=0 bash -c 'set -euo pipefail
 # --- a real run stops at the gates and lists them all
 rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" clinic 2>&1)" || rc=$?
-[[ $rc -eq 1 && "$out" == *"8 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
+[[ $rc -eq 1 && "$out" == *"ssh-keyscan got no SSH host key"*"9 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
   && ok_ "a real run stops before bootstrap and counts every failed gate" || bad "a real run stops before bootstrap and counts every failed gate (rc $rc)"
 
 # --- the ssh alias check: ssh -G answers for any name

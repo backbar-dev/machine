@@ -294,7 +294,9 @@ func (a *app) up(ctx context.Context, o upOptions) error {
 // writeSSHConfig writes the run's own ssh_config, so that every drill script
 // reaches the box with `ssh -F <ssh_config> <ssh_host>`, with the run's key
 // and known_hosts file only. HostKeyAlias keeps the pinned host key under the
-// run's name, whatever address and port the box has.
+// run's name, whatever address and port the box has. The file does not say that
+// a new host key is accepted: sshWait does that once, so that a tool under test
+// which relies on such a setting fails here as it would for an operator.
 func writeSSHConfig(b box) error {
 	cfg := fmt.Sprintf(`# Written by drillbox up for the run %s; deleted by drillbox down.
 Host %s
@@ -305,7 +307,6 @@ Host %s
   IdentitiesOnly yes
   UserKnownHostsFile %s
   HostKeyAlias %s
-  StrictHostKeyChecking accept-new
   BatchMode yes
   ConnectTimeout 15
   ServerAliveInterval 15
@@ -589,7 +590,7 @@ func sshWait(ctx context.Context, cfg, host string, timeout time.Duration) error
 	deadline := time.Now().Add(timeout)
 	var last error
 	for time.Now().Before(deadline) {
-		cmd := exec.CommandContext(ctx, "ssh", "-F", cfg, "-o", "ConnectTimeout=5", host, "true")
+		cmd := exec.CommandContext(ctx, "ssh", "-F", cfg, "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=5", host, "true")
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			return nil

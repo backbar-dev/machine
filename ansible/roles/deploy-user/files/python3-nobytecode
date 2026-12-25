@@ -6,4 +6,5 @@
 # bytecode into the release: `python3 -I` ignores PYTHONDONTWRITEBYTECODE, and
 # a cache file left in a release makes `vps-release verify` fail on a release
 # nobody touched.
-exec /usr/bin/python3 -B "$@"
+# With the prefix, Python does not load a cache file from the release either.
+exec /usr/bin/python3 -B -X pycache_prefix=/nonexistent "$@"

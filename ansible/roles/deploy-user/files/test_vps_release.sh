@@ -253,6 +253,44 @@ grep -q "changed: $f" <<<"$out" || fail "recheck did not name the changed file: 
 cp /tmp/orig "$rel/$f"
 ok "recheck refuses a kept release that differs from its manifest"
 
+# Bytecode that Python wrote into a release after its manifest was made. The
+# daily check of the live release reports it and removes nothing, and neither
+# does a second deploy of the live commit. A rollback, a restore (verify DIR)
+# and a deploy of a kept release remove it first.
+py="$(cd "$rel" && find . -type f -name '*.py' | LC_ALL=C sort | sed -n 1p)"
+[[ -n "$py" ]] || fail "the release has no Python source to test with"
+cache="$(dirname "$py")/__pycache__"; pyc="$cache/$(basename "$py" .py).cpython-312.pyc"
+compiled() { mkdir -p "$rel/$cache"; echo not-bytecode >"$rel/$pyc"; }
+compiled
+out="$(vps-release verify 2>&1)" && fail "the daily check passed a release with bytecode in it"
+[[ "$out" == *"added: $pyc"* && -f "$rel/$pyc" ]] || fail "the daily check did not report the bytecode and leave it: $out"
+vps-release prepare >/dev/null 2>&1 || fail "prepare refused the live release"
+[[ -f "$rel/$pyc" ]] || fail "prepare removed a file from the live release"
+for how in "recheck $rel" "verify $rel" prepare; do
+  compiled
+  if [[ "$how" == prepare ]]; then ln -sfn /opt/deploy-releases/none /opt/deploy; fi
+  # shellcheck disable=SC2086  # a command and its argument
+  out="$(vps-release $how 2>&1)" || fail "vps-release ${how%% *} refused a release with bytecode in it: $out"
+  [[ "$out" == *"removed bytecode"*"$pyc"* && ! -e "$rel/$cache" ]] || fail "vps-release ${how%% *} did not remove and name the bytecode: $out"
+  ln -sfn "$rel" /opt/deploy
+  vps-release verify >/dev/null 2>&1 || fail "the release differs from its manifest after vps-release ${how%% *}"
+done
+ok "a rollback, a restore and a deploy of a kept release remove the bytecode that Python wrote, and name it"
+# Nothing else goes: a file with no listed source, a link, and a file whose
+# name is not that of bytecode are refused and stay where they are.
+mkdir -p "$rel/$cache/deeper"
+for other in "$cache/deeper/$(basename "$py" .py).cpython-312.pyc" "$cache/planted.cpython-312.pyc" "$cache/planted.py" "$(dirname "$py")/planted.pyc"; do
+  echo x >"$rel/$other"
+  out="$(vps-release recheck "$rel" 2>&1)" && fail "recheck passed $other"
+  [[ "$out" == *"added: $other"* && -f "$rel/$other" ]] || fail "recheck did not refuse and leave $other: $out"
+  rm "$rel/$other"
+done
+ln -s /etc/hostname "$rel/$pyc"
+vps-release recheck "$rel" >/dev/null 2>&1 && fail "recheck passed a link in place of bytecode"
+rm -r "${rel:?}/$cache"
+vps-release verify >/dev/null || fail "verify failed after the tree was restored"
+ok "every other added file is refused and stays"
+
 # F6: root's Python in the deploy path writes no bytecode into the release, so
 # the manifest still matches after the stack gate has run the release's own
 # checkers. The gate here is the real one, with a stub docker that prints one
