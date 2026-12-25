@@ -832,7 +832,7 @@ without a fingerprint is given only copies that the same image had saved.
 
 An interrupted restore is a record in the journal with the state `placing` in
 its `safe` entry, and the next run puts the present data back. An engine older
-than 0.1.20 does not know that state, and stops with exit 5.
+than 0.1.21 does not know that state, and stops with exit 5.
 
 ### Where the engine is stricter than the shell
 
