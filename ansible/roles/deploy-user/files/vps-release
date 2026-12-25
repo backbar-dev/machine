@@ -597,7 +597,8 @@ do_prepare() {
   record_accepted "$commit"
   dest="$RELEASES/$commit"
   if is_release "$dest"; then
-    clear_bytecode "$dest"
+    # Not the live release: its bytecode is for the daily check to report.
+    [[ "$dest" == "$(current_dir)" ]] || clear_bytecode "$dest"
     echo "$dest"; return 0
   fi
   install -d -m 0755 -o root -g root "$RELEASES"
@@ -700,21 +701,20 @@ write_manifest() {
 # check of the live release does not come here: it removes nothing and
 # reports every addition.
 clear_bytecode() {
-  local dest="$1" f src gone=()
+  local dest="$1" f gone=()
   { is_release "$dest" && [[ -f "$dest/.manifest" ]]; } || return 0
   while IFS= read -r -d '' f; do
-    src="${f%/__pycache__/*}/${f##*/}"
-    src="${src%.cpython-*}.py"
-    listed "$dest" "$src" || continue
+    [[ "$f" =~ ^(.*)/__pycache__/([^/]+)\.cpython-[0-9]+(\.opt-[12])?\.pyc$ ]] || continue
+    listed "$dest" "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}.py" || continue
     if listed "$dest" "$f"; then continue; fi
     rm -f -- "$dest/$f"
+    rmdir -- "$dest/${f%/*}" 2>/dev/null || true
     gone+=("$f")
-  done < <(cd "$dest" && find . -type f -path '*/__pycache__/*.cpython-*.pyc' -print0)
-  if (( ${#gone[@]} )); then
-    printf 'vps-release: removed bytecode that Python had written into %s: %s\n' "$(basename "$dest")" "${gone[*]}" >&2
-    logger -t vps-release -- "removed bytecode that Python had written into $(basename "$dest"): ${gone[*]}" 2>/dev/null || true
-    find "$dest" -type d -name __pycache__ -empty -delete
-  fi
+  done < <(cd "$dest" && find . -xdev -type f -name '*.pyc' -print0)
+  (( ${#gone[@]} )) || return 0
+  f="removed bytecode that Python had written into $(basename "$dest"):$(printf ' %q' "${gone[@]}")"
+  echo "vps-release: $f" >&2
+  logger -t vps-release -- "$f" 2>/dev/null || true
 }
 # listed DIR PATH: the manifest lists the file PATH.
 listed() { P="$2" awk -F'\t' '$1 == "F" && $4 == ENVIRON["P"] { found = 1; exit } END { exit !found }' "$1/.manifest"; }

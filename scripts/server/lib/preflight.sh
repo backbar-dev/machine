@@ -580,7 +580,7 @@ pf_server() {
   fi
   # Root's key is tried as stage 1 tries it, with no inventory key.
   local opts=("${_SSH_OPTS[@]}")
-  [[ "$target" == root@* ]] && opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8)
+  [[ "$target" == root@* ]] && opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8)
   if ! out="$(ssh "${opts[@]}" "$target" "bash -c $(printf '%q' "$(_pf_probe_cmd)")" 2>/dev/null)"; then
     printf 'FAIL this computer could not run the read-only server check over SSH as %s; run: ssh %s true\n' "$target" "$target"
     return 0
@@ -646,7 +646,7 @@ check_ssh_settings() {
 # ssh said is kept in ROOT_KEY_SAID.
 ROOT_KEY_SAID=""
 root_key_works() {
-  ROOT_KEY_SAID="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
+  ROOT_KEY_SAID="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
     ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>&1 >/dev/null)"
 }
 

@@ -85,9 +85,53 @@ contact
 printf 'other.example %s' "$(cut -d' ' -f1,2 "$work/one/ed25519.pub")" > "$known"
 contact
 [[ $rc == 0 && "$(wc -l < "$known")" -eq 3 ]] && connects && ok "a new key goes on a line of its own" || bad "a file without a last newline (rc $rc): $(cat "$known")"
+# Any bytes in the file are kept, and a file that cannot be used is named.
+printf 'caf\351.example %s\n' "$(cut -d' ' -f1,2 "$work/one/ed25519.pub")" > "$known"
+contact
+[[ $rc == 0 && "$(LC_ALL=C grep -c "$(printf 'caf\351')" "$known")" -eq 1 ]] && connects && ok "a known_hosts file that is not UTF-8 is read, and kept" || bad "a file that is not UTF-8 (rc $rc): $out"
+if [[ "$(id -u)" != 0 ]]; then
+  : > "$known"; chmod 0400 "$known"; contact
+  [[ $rc == 2 && "$out" == *"cannot be recorded in $known (Permission denied)"* ]] && ok "a read-only file is named" || bad "a read-only file (rc $rc): $out"
+  chmod 0000 "$known"; contact
+  [[ $rc == 2 && "$out" == *"$known cannot be read (Permission denied)"* ]] && ok "an unreadable file is named" || bad "an unreadable file (rc $rc): $out"
+  chmod 0600 "$known"
+fi
+# A path with a space, before the file is there, and an alias that has a name
+# of its own in the same file.
+cp "$work/ssh_config" "$work/ssh_config.first"
+printf 'Host 127.0.0.1\n  Port %s\n  UserKnownHostsFile "%s"\nHost clinic\n  HostName 127.0.0.1\n  Port %s\n  HostKeyAlias clinic\n  UserKnownHostsFile "%s"\n' \
+  "$port" "$work/lap top/known_hosts" "$port" "$work/lap top/known_hosts" > "$work/ssh_config"
+rc=0; out="$(python3 -I "$here/scripts/server/first-contact.py" 127.0.0.1 clinic 2>&1)" || rc=$?
+[[ $rc == 0 && ! -e "$work/lap" && "$(cut -d' ' -f1 "$work/lap top/known_hosts" | sort -u | tr '\n' ' ')" == "[127.0.0.1]:$port clinic " ]] \
+  && connects && ok "a path with a space is used whole, and an alias gets its own entry" || bad "a path with a space (rc $rc): $out"
+cp "$work/ssh_config.first" "$work/ssh_config"
+
+# ssh reaches a server through another host, which ssh-keyscan cannot do: it is
+# not asked, because another server could answer, no key is recorded, and a
+# person is told how. Once the key is recorded, the run goes on.
+cat > "$work/proxy.py" <<PY
+import os, socket, threading
+s = socket.create_connection(("127.0.0.1", $port))
+def up():
+    while (d := os.read(0, 65536)):
+        s.sendall(d)
+threading.Thread(target=up, daemon=True).start()
+while (d := s.recv(65536)):
+    os.write(1, d)
+PY
+printf '  ProxyCommand python3 %s\n' "$work/proxy.py" >> "$work/ssh_config"
+: > "$known"
+contact
+[[ $rc == 2 && "$out" == *"through another host (ProxyJump or ProxyCommand)"*"run ssh root@127.0.0.1"* && ! -s "$known" ]] && ! connects \
+  && ok "behind a proxy nothing is recorded unseen, and a person is told what to do" || bad "a proxy (rc $rc): $out"
+printf 'clinic %s\n' "$(cut -d' ' -f1,2 "$work/two/ed25519.pub")" > "$known"
+contact
+[[ $rc == 0 && "$out" == *"$(fp two)"*"ssh compares the two when it connects"* ]] && connects && ok "a key that the person accepted is enough" || bad "a proxy, a recorded key (rc $rc): $out"
+cp "$work/ssh_config.first" "$work/ssh_config"
+: > "$known"
 stop_sshd
 contact
-[[ $rc == 2 && "$out" == *"presented no SSH host key"* ]] && ok "a server that does not answer is named" || bad "no answer (rc $rc): $out"
+[[ $rc == 2 && "$out" == *"got no SSH host key from 127.0.0.1"* ]] && ok "a server that does not answer is named" || bad "no answer (rc $rc): $out"
 
 # restore.sh and provision.sh make the first contact before the first play and
 # before every other connection. No script removes a recorded key by itself, and
@@ -97,6 +141,7 @@ for s in restore provision; do
     "$here/scripts/server/$s.sh" && ok "$s.sh makes the first contact before it connects" || bad "$s.sh connects before the first contact"
 done
 ! grep -nE '^[^#]*ssh-keygen -R' "$here"/scripts/server/*.sh "$here"/scripts/server/lib/*.sh && ok "no script removes a recorded key" || bad "a script removes a recorded key"
+! grep -rnE '^[^#]*accept-new' "$here/scripts/server" && ok "no connection accepts a key that the first contact did not record" || bad "a script accepts a new key"
 ! grep -rnE '^ *StrictHostKeyChecking (accept-new|no)' "$here/scripts/drillbox" && ok "no test box's ssh_config accepts a new key" || bad "a test box's ssh_config accepts a new key"
 
 ((failures == 0)) || { echo "$failures check(s) failed"; exit 1; }
