@@ -64,10 +64,14 @@ class CaddyLimit(unittest.TestCase):
         self.assertEqual(name(config, link), commit)  # what Compose does by itself
         for stack in (link, releases / commit):
             self.assertEqual(name([*launch, str(stack), *config], stack), "deploy")
-        self.assertEqual(name([*launch, str(link), *config], link, COMPOSE_PROJECT_NAME="own"), "own")
+        self.assertEqual(name([*launch, str(link), *config], link, COMPOSE_PROJECT_NAME="own"), "deploy")
         # A checkout, the older layout, keeps the name that Compose gives it.
         for args in ([], ["--checkout-overrides"]):
             self.assertEqual(name([*launch, *args, str(self.project), *config], self.project), name(config, self.project))
+        main_file = self.project / "docker-compose.yml"
+        main_file.write_text("name: chosen\n" + main_file.read_text())
+        for args in ([], ["--checkout-overrides"]):
+            self.assertEqual(name([*launch, *args, str(self.project), *config], self.project), "chosen")
 
     @staticmethod
     def memory(config):

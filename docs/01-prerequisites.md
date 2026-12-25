@@ -1,7 +1,7 @@
 # Prerequisites
 
 Start in the server repo with [the provisioning guide](03-provisioning-a-server.md).
-With Python 3 on the laptop, run `scripts/new-server setup-laptop`.
+With Python 3.9 or later on the laptop, run `scripts/new-server setup-laptop`.
 On a Mac, `setup-laptop` installs missing tools with Homebrew and installs
 PyYAML with Homebrew or pip if needed. On Linux, `setup-laptop` lists
 missing tools, prints installation instructions and installs the program

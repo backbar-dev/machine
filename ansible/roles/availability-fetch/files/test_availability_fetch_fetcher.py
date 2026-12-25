@@ -401,6 +401,16 @@ class Greener(unittest.TestCase):
         self.assertEqual(measures(rec)["longest_outage_minutes"], 30)
         self.assertEqual(rec["counts"]["fail"], 2)
 
+    def test_missing_check_breaks_a_run_of_unanswered_checks(self):
+        page = checks2(n=10, status=lambda i: None if i in (2, 3, 5) else 200)
+        del page[4]
+        rec = build_v2({TARGETS[0]: page})
+        self.assert_honest(rec)
+        self.assertEqual(rec["outcome"], "fail")
+        self.assertEqual(rec["counts"]["fail"], 3)
+        self.assertEqual(rec["counts"]["not_checked"], 1)
+        self.assertEqual(measures(rec)["longest_outage_minutes"], 30)
+
     def test_skipped_runs_are_not_answers(self):
         gappy = checks()
         del gappy[100:400]   # GitHub skipped 300 runs

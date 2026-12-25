@@ -219,10 +219,17 @@ class SharedExamples(unittest.TestCase):
             errors = self.validator.validate({**load(BASE), "deploy": {"migration": value}}, "backbar")
             self.assertEqual(errors, [says])
         errors = self.validator.validate({**load(BASE), "deploy": {"migration": "none", "strategy": "recreate"}}, "backbar")
-        self.assertEqual(errors[0], says)
-        self.assertEqual(len(errors), 2)
-        for other in ({}, None, "migration"):
-            self.assertTrue(self.validator.validate({**load(BASE), "deploy": other}, "backbar"))
+        block = ("Remove the deploy block from backbar.yaml. "
+                 "The server owner chooses deploy.strategy in backbar-decisions.yaml.")
+        self.assertEqual(errors, [says, block])
+        for other in ({}, None, "migration", {"strategy": "recreate"}):
+            errors = self.validator.validate({**load(BASE), "deploy": other}, "backbar")
+            self.assertEqual(errors, [block], other)
+        errors = self.validator.validate({**load(BASE), "datta": {}, "deploy": {}}, "backbar")
+        self.assertEqual(errors, ["$: unknown key 'datta'", block])
+        mixed = {"migration": None, "strategy": "recreate"}
+        errors = self.validator.validate({**load(BASE), "deploy": mixed, "datta": {}}, "backbar")
+        self.assertEqual(errors, [says, "$: unknown key 'datta'", block])
 
     def test_every_schema_example_fails_this_validator(self):
         for path in sorted((EXAMPLES / "invalid").glob("*.yaml")):

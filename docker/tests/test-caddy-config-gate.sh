@@ -54,10 +54,11 @@ cd /
 # --- The host layer, as the deploy-user role installs it ----------------------
 files=/r/ansible/roles/deploy-user/files
 lib=/usr/local/lib/vps-scaffold
-mkdir -p /usr/local/sbin $lib/bin /etc/vps-scaffold /var/lib/vps-deploy /opt/deploy-releases
+mkdir -p /usr/local/sbin $lib/bin $lib/compose-bin /etc/vps-scaffold /var/lib/vps-deploy /opt/deploy-releases
 ln -sf /usr/local/bin/docker /usr/bin/docker
 install -m 0750 $files/vps-deploy-stack-gate $files/vps-deploy-stale-mounts $files/auto-deploy /in/vps-deployd /usr/local/sbin/
 install -m 0755 $files/vps-compose-project $lib/
+ln -s ../vps-compose-project $lib/compose-bin/docker
 # Each comparison of the mounted files is recorded for a failure's output: what
 # every container has mounted, the same file in the release, and the answer.
 mv /usr/local/sbin/vps-deploy-stale-mounts /usr/local/sbin/compare-mounts
@@ -190,13 +191,13 @@ state() {
 }
 served() { curl -fsSk -m 5 --resolve notes.clinic-fictional.example:443:127.0.0.1 https://notes.clinic-fictional.example/; }
 deploy() { : >/tmp/notify.log; rc=0; /usr/local/sbin/vps-deploy "$@" >/tmp/out.log 2>&1 || rc=$?; }
-# refused NAME WORDS: the deploy of the current tip is refused in WORDS.
+# refused NAME WORDS [TITLE]: the deploy of the current tip is refused in WORDS.
 refused() {
-  local before; before="$(state)"
+  local before title="${3:-Caddy configuration}"; before="$(state)"
   deploy --auto
   [[ $rc -eq 1 ]] || fail "$engine: $1 exited $rc, not 1"
   [[ "$(state)" == "$before" ]] || fail "$engine: $1 changed the server: $(diff <(echo "$before") <(state))"
-  [[ "$(grep -c '^ALERT Deploy' /tmp/notify.log)" == 1 ]] && grep -qx 'ALERT Deploy refused: Caddy configuration' /tmp/notify.log \
+  [[ "$(grep -c '^ALERT Deploy' /tmp/notify.log)" == 1 ]] && grep -qx "ALERT Deploy refused: $title" /tmp/notify.log \
     || fail "$engine: $1 did not send the one alert"
   grep -qF "$2" /tmp/notify.log || fail "$engine: the alert for $1 does not say: $2"
   if grep -qi 'clinic-fictional' /tmp/notify.log /tmp/out.log; then fail "$engine: $1 printed a setting's value"; fi
@@ -223,11 +224,14 @@ for engine in shell deployd; do
   ok "$engine: a valid bundle deploys, with no Caddy running before it"
 
   # The renderer takes this site only from an app declared in backbar.yaml.
+  # Its container then has the settings that Machine writes for such an app.
   cp $copy/backbar.yaml $copy/backbar-decisions.yaml apps/notes/
+  cp apps/notes/docker-compose.yml /tmp/notes.yml
+  sed -i 's|tmpfs: .*|tmpfs: ["/tmp:size=16m"]\n    restart: unless-stopped\n    cgroup_parent: vps-noswap.slice|' apps/notes/docker-compose.yml
   site "$duplicate"
   refused "the site an older renderer wrote" "the matcher '@backbar_no_upgrade' is defined more than once"
   [[ "$(served)" == "release $engine one" ]] || fail "$engine: the site stopped answering after a refusal"
-  rm apps/notes/backbar*.yaml
+  rm apps/notes/backbar*.yaml; cp /tmp/notes.yml apps/notes/docker-compose.yml
   site "$bad_syntax"
   refused "an unknown directive" "unrecognized directive: reverse_prxy"
   site "$bad_import"
@@ -259,15 +263,81 @@ for engine in shell deployd; do
   cp /tmp/held $lib/check-caddy-adapt.sh
   ok "$engine: a refusal is a warning for a rollback that a person runs"
 
+  # What the gate reads is what the deploy starts. Compose is given the same
+  # variables at each call, and the release's own files alone.
+  cp apps/notes/docker-compose.yml /tmp/notes.yml
+  job() {  # job [SETTING]: a file with one more service
+    printf 'services:\n  notes-job:\n    image: %s\n    command: ["sleep", "300"]\n    user: "10001:10001"\n    cap_drop: [ALL]\n    security_opt: [no-new-privileges:true]\n    read_only: true\n    mem_limit: 64m\n    pids_limit: 32\n%s' "$image" "${1:+    $1$'\n'}"
+  }
+  compose_file() {  # compose_file SETTING TOP: the app's file with both added
+    { cat /tmp/notes.yml; printf '%b' "${1:+    $1\n}${2:+$2\n}"; } >apps/notes/docker-compose.yml
+    site "$good$engine calls\"
+}"
+  }
+  job >apps/notes/extra.yml
+  compose_file 'privileged: "${COMPOSE_EXPERIMENTAL_GIT_REMOTE:-true}"' ''
+  real="$(readlink -f /usr/local/bin/docker)"; mv "$real" "$real.real"; : >/tmp/calls
+  printf '#!/bin/sh\n[ "$1" != compose ] || { tr "\\0" "\\n" </proc/$$/environ | grep -v "^VPS_CADDY_MEM_LIMIT=" | sort | tr "\\n" " "; echo "| $*"; } >>/tmp/calls\nexec %s "$@"\n' "$real.real" >"$real"; chmod 0755 "$real"
+  deploy; mv "$real.real" "$real"
+  [[ $rc -eq 0 && "$(docker inspect -f '{{.HostConfig.Privileged}}' deploy-notes-1)" == false ]] || fail "$engine: a deploy started something else than the gate read (exit $rc)"
+  for call in pull 'config --format json' 'up -d'; do grep -q " $call" /tmp/calls || fail "$engine: no call of Compose with $call: $(cat /tmp/calls)"; done
+  [[ "$(cut -d'|' -f1 /tmp/calls | sort -u | wc -l)" == 1 ]] || fail "$engine: Compose was called with different variables: $(sort -u /tmp/calls)"
+  ok "$engine: every call of Compose has the same variables"
+
+  job 'privileged: true' >apps/notes/extra.yml
+  for n in 0 1 2 3 '${SHLVL:-0}'; do job >"apps/notes/x-$n.yml"; done
+  compose_file '' 'include:\n  - /opt/deploy/apps/notes/extra.yml'
+  refused "an absolute include" "include path /opt/deploy/apps/notes/extra.yml" "Compose settings"
+  compose_file '' 'include: [ "x-${SHLVL:-0}.yml" ]'
+  refused "an include with a variable" 'include path x-${SHLVL:-0}.yml' "Compose settings"
+  compose_file 'volumes: ["${SHLVL:+vv}${SHLVL-/}:/host:ro"]' 'volumes: {vv0: {}, vv1: {}, vv2: {}, vv3: {}}'
+  refused "a volume with a variable for its source" "a volume whose source is a variable" "Compose settings"
+  compose_file 'privileged: true\n    container_name: deploy-notes-zz-1' "$(job 'profiles: [never]' | sed 1d | sed 's/notes-job/notes-zz/')"
+  refused "a service with its container's name set" "notes: privileged" "Compose settings"
+  # A tagged path names one file to a reader that ignores the tag, and another
+  # to Compose. The harmless file is in the release that runs.
+  tagged="$(printf /opt/deploy/apps/notes/extra.yml | base64 | tr -d '\n')"; mkdir -p "apps/notes/$(dirname "$tagged")"
+  echo 'services: {}' >"apps/notes/$tagged"
+  job >apps/notes/extra.yml; compose_file '' ''; deploy; [[ $rc -eq 0 ]] || fail "$engine: a harmless file beside the app's was refused (exit $rc)"
+  job 'privileged: true' >apps/notes/extra.yml
+  compose_file '' "include: [ !!binary \"$tagged\" ]"
+  refused "a path with a tag" "holds a YAML tag" "Compose settings"
+  compose_file '' "!!binary \"$(printf include | base64)\": [ /opt/deploy/apps/notes/extra.yml ]"
+  refused "a key with a tag" "holds a YAML tag" "Compose settings"
+  rm -r apps/notes/{extra.yml,x-*.yml,"${tagged%%/*}"}
+  compose_file 'volumes: ["./:/x"]' ''
+  refused "a service that may write to its own folder" "notes may write to apps/notes/" "Compose settings"
+  mkdir -p apps/notes/data/sub; touch apps/notes/data/sub/keep
+  compose_file 'volumes: ["./data:/x", "./data/sub:/y:ro"]' ''
+  refused "a mount inside a folder that a service may write to" "notes may write to apps/notes/data, which holds apps/notes/data/sub" "Compose settings"
+  # No part of a path may be a link, wherever the link points.
+  ln -s data/sub/.. apps/notes/start; compose_file 'volumes: ["./data:/x", "./start:/y"]' ''
+  refused "a mount through a link" "'apps/notes/start' is a link. Name the file or folder itself." "Compose settings"
+  job >apps/notes/part.txt; ln -sfn data/sub/../../part.txt apps/notes/start
+  compose_file 'volumes: ["./data:/x"]' 'include: [start]'
+  refused "an included file that is a link" "'apps/notes/start' is a link" "Compose settings"
+  cp apps/notes/docker-compose.yml /tmp/linked.yml; sed '/^include/d' /tmp/linked.yml >apps/notes/part.txt; echo 'include: [start]' >apps/notes/docker-compose.yml
+  refused "an app's file that only includes a link" "'apps/notes/start' is a link" "Compose settings"
+  rm apps/notes/{start,part.txt}
+  # A link that a container leaves in its own folder is not in the next release.
+  compose_file 'volumes: ["./data:/x"]' ''; deploy; [[ $rc -eq 0 ]] || fail "$engine: a writable folder of the app was refused (exit $rc)"
+  docker exec -u 0 deploy-notes-1 sh -c 'rm -r /x/sub && ln -s / /x/sub'
+  [[ -L /opt/deploy/apps/notes/data/sub ]] || fail "$engine: the container left no link"
+  compose_file 'volumes: ["./data/sub:/y:ro"]' ''; deploy; [[ $rc -eq 0 ]] || fail "$engine: the deploy after it was refused (exit $rc)"
+  docker exec deploy-notes-1 sh -c '[ -e /y/keep ] && [ ! -e /y/etc ]' || fail "$engine: the deploy after it mounted what the container left"
+  ok "$engine: a link that a container leaves does not reach the next deploy"
+  rm -r apps/notes/data
+  cp /tmp/notes.yml apps/notes/docker-compose.yml
+
   # A deploy after a stopped one recreates everything that changed since the
   # last completed deploy (docs/15). notes gets a mounted file, a rendered
-  # secret and a mounted link, and the site above is the route file.
+  # secret and a second file, and the site above is the route file.
   cp apps/notes/docker-compose.yml /tmp/notes.yml
   printf '    volumes:\n      - ./settings.txt:/m/settings.txt:ro\n      - ./signing.key:/m/signing.key:ro\n      - ./cur:/m/cur:ro\n      - ./folder/f:/m/f:ro\n' >>apps/notes/docker-compose.yml
   mkdir apps/notes/folder; echo f >apps/notes/folder/f
   release() {  # release WORD: all four kinds of file say WORD
     echo "$1" >apps/notes/settings.txt
-    echo "$1" >"apps/notes/at-$1"; ln -sfn "at-$1" apps/notes/cur
+    echo "$1" >apps/notes/cur
     mkdir -p secrets/apps/notes; echo "$1" >secrets/apps/notes/signing.key.sops
     site "$good$engine $1\"
 }"
@@ -336,7 +406,7 @@ for engine in shell deployd; do
   answer="$(/usr/local/sbin/vps-deploy-stale-mounts "$(/usr/local/sbin/vps-release prepare)")"
   [[ "$answer" == "$(printf 'notes\tapps/notes/folder/f\nnotes\tapps/notes/settings.txt\nend')" ]] || fail "$engine: the check of the mounted files answered: $answer"
   ok "$engine: a folder that became a file is a difference like any other"
-  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt,folder,cur,at-*} secrets
+  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt,folder,cur} secrets
 
   # A container that was started from somewhere else than a release: the check
   # says that it cannot tell, rather than that everything matches.

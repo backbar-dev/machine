@@ -49,13 +49,17 @@ git config --system --add safe.directory '*'
 # /tmp/labels/<image name>.fail exists.
 install -D -m 0755 /t/files/vps-compose-project /usr/local/lib/vps-scaffold/vps-compose-project
 sed -i 's@/proc/meminfo@/tmp/caddy-meminfo@; s@/usr/bin/docker@/usr/local/bin/docker@' /usr/local/lib/vps-scaffold/vps-compose-project
+mkdir -p /usr/local/lib/vps-scaffold/compose-bin && ln -s ../vps-compose-project /usr/local/lib/vps-scaffold/compose-bin/docker
 printf 'MemTotal: 978944 kB\n' >/tmp/caddy-meminfo
 mkdir -p /usr/local/sbin /usr/local/bin /var/lib/vps-deploy /run /tmp/labels
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
+# The launcher names the project's folder and files: this answers from the folder.
+if [ "$1 $2" = "compose --project-directory" ] && [ "$5" != - ]; then cd "$3" || exit 1; shift 3; while [ "$1" = -f ]; do shift 2; done; set -- compose "$@"; fi
 echo "docker $*" >>/tmp/docker.log
-if [ "$1 $2" = "compose --profile" ]; then echo caddy; exit 0; fi
-case "$1 $2" in
+if [ "$1 $2 $4 $5" = "compose --profile config --services" ]; then echo caddy; exit 0; fi
+if [ "$1 $2" = "compose --profile" ]; then every=1; shift 3; set -- compose "$@"; fi
+case "$1 $2$every" in
   'compose pull'|'compose config'|'compose up')
     printf '%s %s %s\n' "$(pwd -P)" "$2" "${VPS_CADDY_MEM_LIMIT:-base}" >>/tmp/caddy-budget.log ;;
 esac
@@ -139,7 +143,7 @@ install -m 0755 /t/files/vps-deploy-stack-gate /usr/local/sbin/vps-deploy-stack-
 mkdir -p /usr/local/lib/vps-scaffold
 cat >/usr/local/lib/vps-scaffold/check-compose-hardening.py <<'PY'
 import os, sys
-if os.path.exists("/tmp/privilege-fail"):
+if "privilege" in sys.argv and os.path.exists("/tmp/privilege-fail"):
     print("[WARN] deploy-app-1: 5.4 not privileged")
     sys.exit(1)
 sys.exit(0)

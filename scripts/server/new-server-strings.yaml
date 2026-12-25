@@ -574,13 +574,13 @@ guide:
   worked: "Expected result:"
   not_worked: "If the result is different:"
   steps:
-    - title: "Install gh and sign in to GitHub"
+    - title: "Install git, gh and Python, and sign in to GitHub"
       text:
-        - "The server's settings are kept in your private repository on GitHub, so this computer needs git and GitHub's command-line tool, gh. On macOS, install Homebrew from https://brew.sh, then run this command."
+        - "The server's settings are kept in your private repository on GitHub, so this computer needs git and GitHub's command-line tool, gh. new-server needs Python 3.9 or later. On macOS, install Homebrew from https://brew.sh, then run this command."
       commands:
-        - "brew install git gh"
+        - "brew install git gh python"
       after:
-        - "On Linux, install git with your package manager, and gh as https://github.com/cli/cli/blob/trunk/docs/install_linux.md describes."
+        - "On Linux, install git and Python 3.9 or later with your package manager, and gh as https://github.com/cli/cli/blob/trunk/docs/install_linux.md describes."
         - "Then sign in with the command below. Choose GitHub.com, then SSH. Let gh generate a new SSH key, give the key a passphrase, and store the passphrase in your password manager. Then choose Login with a web browser."
       commands_after:
         - "gh auth login"

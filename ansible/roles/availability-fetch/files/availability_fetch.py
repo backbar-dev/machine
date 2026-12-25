@@ -445,9 +445,15 @@ def build_record(interval, per_target, now, settings, meta=None):
             continue
         expected = max(int((p[-1][0] - p[0][0]).total_seconds() // interval) + 1, len(p))
         longest, run = 0, 0
-        for _, ok in p:
+        previous_slot = None
+        for when, ok in p:
+            # Use the same slots as merge(). A missing check breaks the run.
+            slot = int(when.timestamp()) // interval
+            if previous_slot != slot - 1:
+                run = 0
             run = 0 if ok else run + 1
             longest = max(longest, run)
+            previous_slot = slot
         per.append({"expected": expected, "made": len(p), "failed": sum(1 for _, ok in p if not ok),
                     "longest": longest, "period": p[-1][0] - p[0][0], "newest": p[-1][0]})
 
