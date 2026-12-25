@@ -1,0 +1,3681 @@
+{
+ "comment": "Vendored from handover evidence round3-r13/main/guard/guard_files.json (59 witness files of rounds 10 to 14) and round3-r13/options/cleaks.py (L2 and L4). Each witness request met a more open route ('answered_by') than the one it should have met ('meets') under an earlier renderer. Webhook secrets are renamed for each file.",
+ "files": [
+  {
+   "name": "review:headcap",
+   "host": "leak00",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*/q/export",
+     "methods": [
+      "GET"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/zz/*/export.csv",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/p00/p00",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p01/p01",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p02/p02",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p03/p03",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p04/p04",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p05/p05",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p06/p06",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p07/p07",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p08/p08",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p09/p09",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p10/p10",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p11/p11",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p12/p12",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p13/p13",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p14/p14",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p15/p15",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p16/p16",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p17/p17",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p18/p18",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p19/p19",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p20/p20",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p21/p21",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p22/p22",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p23/p23",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p24/p24",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p25/p25",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p26/p26",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p27/p27",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p28/p28",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p29/p29",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p30/p30",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p31/p31",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p32/p32",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p33/p33",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p34/p34",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p35/p35",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p36/p36",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p37/p37",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p38/p38",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p39/p39",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p40/p40",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p41/p41",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p42/p42",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p43/p43",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p44/p44",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p45/p45",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p46/p46",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p47/p47",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p48/p48",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p49/p49",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p50/p50",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p51/p51",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p52/p52",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p53/p53",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p54/p54",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p55/p55",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p56/p56",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p57/p57",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p58/p58",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p59/p59",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p60/p60",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p61/p61",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p62/p62",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p63/p63",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p64/p64",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p65/p65",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p66/p66",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p67/p67",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p68/p68",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/p69/p69",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    }
+   ],
+   "witness": {
+    "method": "GET",
+    "target": "/zz/Q/export.csv",
+    "meets": "/*/q/export admin",
+    "answered_by": "/zz/*/export.csv public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "review:casehook",
+   "host": "leak01",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/notes/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/notes/inbox/*",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK01_1"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/NOTES/inbox/inbox",
+    "meets": "/notes/inbox/* webhook",
+    "answered_by": "/notes/** user",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "review:thirdparty-h2a",
+   "host": "leak02",
+   "kind": "third-party",
+   "routes": [
+    {
+     "path": "/exports/*.csv",
+     "methods": [
+      "GET"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "GET",
+    "target": "/exports/EXPORTS",
+    "meets": "/exports/*.csv admin",
+    "answered_by": "/** public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "review:mixcase",
+   "host": "leak03",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/notes/inbox/*",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK03_0"
+     ]
+    },
+    {
+     "path": "/notes/*/*",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/notes/INBOX/INBOX",
+    "meets": "/notes/inbox/* webhook",
+    "answered_by": "/notes/*/* public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "review:compound-suffix",
+   "host": "leak04",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/hooks/e.json",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK04_0"
+     ]
+    },
+    {
+     "path": "/hooks/*.json",
+     "methods": [
+      "POST"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/hooks/E.json",
+    "meets": "/hooks/e.json webhook",
+    "answered_by": "/hooks/*.json public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "R2-1",
+   "host": "leak05",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/exports/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/exports.csv/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "GET",
+    "target": "/exports.csv",
+    "meets": "/exports/** admin",
+    "answered_by": "/exports.csv/** public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "R2-2",
+   "host": "leak06",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/a/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/*.json",
+     "methods": [
+      "POST"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/A.json",
+    "meets": "/a/** admin",
+    "answered_by": "/*.json public",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "R2-3",
+   "host": "leak07",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/x.csv",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK07_0"
+     ]
+    },
+    {
+     "path": "/*.csv",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/X.csv",
+    "meets": "/x.csv webhook",
+    "answered_by": "/*.csv public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "circuit:brute101:548",
+   "host": "leak08",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/",
+     "methods": [
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/*.json",
+     "methods": [
+      "DELETE",
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK08_1"
+     ]
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK08_2"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "DELETE",
+    "target": "/A.JSON.json",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json webhook",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "circuit:brute101:639",
+   "host": "leak09",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/b",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/a/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK09_2"
+     ]
+    },
+    {
+     "path": "/*.json",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "GET",
+    "target": "/a.json.json",
+    "meets": "/a/** webhook",
+    "answered_by": "/*.json public",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "circuit:brute101:2363",
+   "host": "leak10",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*.json",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "DELETE",
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK10_1"
+     ]
+    },
+    {
+     "path": "/*/.all",
+     "methods": [
+      "DELETE",
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/b/x.csv",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK10_3"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/a.json.json",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json public",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "circuit:brute102:1657",
+   "host": "leak11",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/b",
+     "methods": [
+      "GET"
+     ],
+     "who": "zzed"
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK11_1"
+     ]
+    },
+    {
+     "path": "/*/x.csv",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/*.json",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK11_3"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/A.json/",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json webhook",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "circuit:brute102:2772",
+   "host": "leak12",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*.json",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK12_0"
+     ]
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK12_1"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/a.json.json",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json webhook",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "circuit:brute102:2812",
+   "host": "leak13",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/a.json",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK13_0"
+     ]
+    },
+    {
+     "path": "/*.json",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/a.json/.all",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/notes",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzed"
+    }
+   ],
+   "witness": {
+    "method": "DELETE",
+    "target": "/A.JSON.json",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "circuit:brute102:2833",
+   "host": "leak14",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/a.json",
+     "methods": [
+      "DELETE",
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK14_0"
+     ]
+    },
+    {
+     "path": "/b/a",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK14_1"
+     ]
+    },
+    {
+     "path": "/*.json",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/notes",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "DELETE",
+    "target": "/A.JSON.json",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json public",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "circuit:brute103:1616",
+   "host": "leak15",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/x.csv",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK15_0"
+     ]
+    },
+    {
+     "path": "/*.csv",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK15_1"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/X.csv/",
+    "meets": "/x.csv webhook",
+    "answered_by": "/*.csv webhook",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "circuit:brute104:919",
+   "host": "leak16",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*/inbox",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/a/b",
+     "methods": [
+      "POST"
+     ],
+     "who": "zzed"
+    },
+    {
+     "path": "/x.csv",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK16_2"
+     ]
+    },
+    {
+     "path": "/*.csv",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "DELETE",
+    "target": "/X.csv",
+    "meets": "/x.csv webhook",
+    "answered_by": "/*.csv public",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "circuit:brute104:1221",
+   "host": "leak17",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/a/a",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/inbox/a.json",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/a/**",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "zzed"
+    },
+    {
+     "path": "/a.json/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK17_3"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/a.json/",
+    "meets": "/a/** ed",
+    "answered_by": "/a.json/** webhook",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "circuit:brute104:1330",
+   "host": "leak18",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*.json",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK18_1"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "HEAD",
+    "target": "/A.json/",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json public",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "circuit:brute104:2065",
+   "host": "leak19",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*.csv",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK19_0"
+     ]
+    },
+    {
+     "path": "/.all",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/x.csv",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK19_2"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/X.csv",
+    "meets": "/x.csv webhook",
+    "answered_by": "/*.csv webhook",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "circuit:brute104:2163",
+   "host": "leak20",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*.csv",
+     "methods": [
+      "DELETE",
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/x.csv",
+     "methods": [
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK20_1"
+     ]
+    },
+    {
+     "path": "/*/.all",
+     "methods": [
+      "DELETE",
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/a/a",
+     "methods": [
+      "DELETE",
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK20_3"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/X.csv",
+    "meets": "/x.csv webhook",
+    "answered_by": "/*.csv public",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "circuit:brute104:2889",
+   "host": "leak21",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/a/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "zzed"
+    },
+    {
+     "path": "/a.json/**",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "admin"
+    },
+    {
+     "path": "/inbox/a",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "admin"
+    }
+   ],
+   "witness": {
+    "method": "HEAD",
+    "target": "/A.JSON.json",
+    "meets": "/a/** ed",
+    "answered_by": "/a.json/** admin",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "circuit:brute105:521",
+   "host": "leak22",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*.json",
+     "methods": [
+      "DELETE",
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/notes",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK22_2"
+     ]
+    },
+    {
+     "path": "/b/a",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/a.json.json/",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json public",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "circuit:brute106:19",
+   "host": "leak23",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/inbox/**",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK23_0"
+     ]
+    },
+    {
+     "path": "/a.json",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK23_1"
+     ]
+    },
+    {
+     "path": "/*.json",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK23_3"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "DELETE",
+    "target": "/A.json",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json public",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "circuit:brute106:549",
+   "host": "leak24",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK24_0"
+     ]
+    },
+    {
+     "path": "/b/inbox",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/x.csv",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK24_2"
+     ]
+    },
+    {
+     "path": "/*.csv",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK24_3"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/x.csv.csv/",
+    "meets": "/x.csv webhook",
+    "answered_by": "/*.csv webhook",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "circuit:brute106:978",
+   "host": "leak25",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/a.json",
+     "methods": [
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK25_0"
+     ]
+    },
+    {
+     "path": "/inbox/x.csv",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/a/*.json",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/*.json",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK25_3"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "HEAD",
+    "target": "/a.json.json/",
+    "meets": "/a.json webhook",
+    "answered_by": "/*.json webhook",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "circuit:brute106:1387",
+   "host": "leak26",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/b/a.json",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK26_0"
+     ]
+    },
+    {
+     "path": "/a.json/b",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/b/*.json",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "HEAD",
+    "target": "/b/a.json.json/",
+    "meets": "/b/a.json webhook",
+    "answered_by": "/b/*.json public",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "circuit:brute106:2386",
+   "host": "leak27",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/*",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/notes",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/a/*.json",
+     "methods": [
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/*/a.json",
+     "methods": [
+      "DELETE",
+      "GET"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK27_3"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/a/A.json/",
+    "meets": "/*/a.json webhook",
+    "answered_by": "/a/*.json public",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "rand:2",
+   "host": "leak28",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/hooks",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK28_0"
+     ]
+    },
+    {
+     "path": "/_backbarx/**",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzoncall"
+    },
+    {
+     "path": "/a/.well-known",
+     "methods": [
+      "POST",
+      "PATCH",
+      "OPTIONS"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "POST",
+      "PUT",
+      "OPTIONS"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/",
+     "methods": [
+      "PUT"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "network"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/HOOKS",
+    "meets": "/hooks webhook",
+    "answered_by": "/** public",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "rand:4",
+   "host": "leak29",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/.well-known/*",
+     "methods": [
+      "POST",
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/approve/*/b",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK29_1"
+     ]
+    },
+    {
+     "path": "/v2/*",
+     "methods": [
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/.well-known/*",
+     "methods": [
+      "GET",
+      "OPTIONS"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/hooks/**",
+     "methods": [
+      "OPTIONS"
+     ],
+     "who": "user"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/.WELL-KNOWN/.well-known",
+    "meets": "/.well-known/* admin",
+    "answered_by": "/.well-known/* user",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "rand:7",
+   "host": "leak30",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/",
+     "methods": [
+      "POST",
+      "PATCH"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/items",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK30_2"
+     ]
+    },
+    {
+     "path": "/r-1/approve",
+     "methods": [
+      "POST",
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "platform"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/items",
+    "meets": "/** user",
+    "answered_by": "/items webhook",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "rand:9",
+   "host": "leak31",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/r-1/*/.well-known",
+     "methods": [
+      "PUT"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/static/**",
+     "methods": [
+      "GET",
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/static/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK31_2"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/static",
+    "meets": "/static/** platform",
+    "answered_by": "/static/** webhook",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "rand:12",
+   "host": "leak32",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/x1/*.csv",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK32_0"
+     ]
+    },
+    {
+     "path": "/x1/*.csv",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "zzclinician"
+    },
+    {
+     "path": "/r-1/*/a",
+     "methods": [
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/admin/*",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/x1/A.csv",
+    "meets": "/x1/*.csv clinician",
+    "answered_by": "/x1/*.csv webhook",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "rand:15",
+   "host": "leak33",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/approve/b",
+     "methods": [
+      "POST",
+      "DELETE"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/..x/*.csv",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/a/*/..x",
+     "methods": [
+      "GET"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/v2/_backbarx",
+     "methods": [
+      "GET",
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/items/*.tar.gz",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-6",
+      "BACKBAR_HOOK_LEAK33_6"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/",
+    "meets": "/ admin",
+    "answered_by": "/ webhook",
+    "answered_by_route": 6
+   }
+  },
+  {
+   "name": "rand:16",
+   "host": "leak34",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/board/*.tar.gz",
+     "methods": [
+      "DELETE",
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/hooks/*.ics",
+     "methods": [
+      "PATCH",
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/hooks/*.ics",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK34_2"
+     ]
+    },
+    {
+     "path": "/board/*.tar.gz",
+     "methods": [
+      "POST",
+      "PUT",
+      "PATCH"
+     ],
+     "who": "admin"
+    },
+    {
+     "path": "/approve",
+     "methods": [
+      "PUT",
+      "PATCH"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/BOARD/APPROVE.q0z.tar.gz",
+    "meets": "/board/*.tar.gz platform",
+    "answered_by": "/board/*.tar.gz admin",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "rand:21",
+   "host": "leak35",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/**",
+     "methods": [
+      "GET",
+      "POST",
+      "PUT"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/_backbarx/**",
+     "methods": [
+      "POST",
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/x1/*.tar.gz",
+     "methods": [
+      "PUT"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/api/*/approve",
+     "methods": [
+      "POST"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "network"
+     ]
+    },
+    {
+     "path": "/r-1/*",
+     "methods": [
+      "GET",
+      "PATCH",
+      "OPTIONS"
+     ],
+     "who": "user"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/_BACKBARX",
+    "meets": "/** platform",
+    "answered_by": "/_backbarx/** user",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "rand:22",
+   "host": "leak36",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/hooks/*/r-1",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK36_0"
+     ]
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "admin"
+    },
+    {
+     "path": "/static/**",
+     "methods": [
+      "POST",
+      "PATCH"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "GET",
+      "DELETE",
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/approve",
+     "methods": [
+      "GET",
+      "PATCH",
+      "OPTIONS"
+     ],
+     "who": "zzeditor"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/HOOKS/APPROVE/R-1",
+    "meets": "/hooks/*/r-1 webhook",
+    "answered_by": "/** admin",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "rand:38",
+   "host": "leak37",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/v2/*/r-1",
+     "methods": [
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "PUT"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/_backbarx/*.json",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK37_2"
+     ]
+    },
+    {
+     "path": "/admin/**",
+     "methods": [
+      "PUT"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "network"
+     ]
+    },
+    {
+     "path": "/items/**",
+     "methods": [
+      "OPTIONS"
+     ],
+     "who": "platform"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/_backbarx/_backbarx.json",
+    "meets": "/** user",
+    "answered_by": "/_backbarx/*.json webhook",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "rand:41",
+   "host": "leak38",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/cal/status",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK38_0"
+     ]
+    },
+    {
+     "path": "/cal/status",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/v2/*.tar.gz",
+     "methods": [
+      "PUT",
+      "DELETE",
+      "OPTIONS"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "network"
+     ]
+    },
+    {
+     "path": "/.well-known/*.csv",
+     "methods": [
+      "PUT"
+     ],
+     "who": "zzeditor"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/cal/status",
+    "meets": "/cal/status user",
+    "answered_by": "/cal/status webhook",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "rand:43",
+   "host": "leak39",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/files/*/.well-known",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/..x/static",
+     "methods": [
+      "POST",
+      "DELETE",
+      "OPTIONS"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/v2",
+     "methods": [
+      "GET",
+      "PATCH"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "OPTIONS"
+     ],
+     "who": "platform"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/..x/static",
+    "meets": "/** platform",
+    "answered_by": "/..x/static public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "rand:50",
+   "host": "leak40",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/status",
+     "methods": [
+      "GET",
+      "PATCH",
+      "OPTIONS"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/x1/*",
+     "methods": [
+      "PATCH",
+      "DELETE"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/x1/*.json",
+     "methods": [
+      "GET",
+      "PUT",
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/items/*/api",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK40_3"
+     ]
+    },
+    {
+     "path": "/items/*/api",
+     "methods": [
+      "PUT",
+      "DELETE",
+      "OPTIONS"
+     ],
+     "who": "user"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/items/API/api",
+    "meets": "/items/*/api user",
+    "answered_by": "/items/*/api webhook",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "rand:52",
+   "host": "leak41",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/x1",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK41_0"
+     ]
+    },
+    {
+     "path": "/static/*/a",
+     "methods": [
+      "GET",
+      "POST",
+      "PUT"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/board/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK41_2"
+     ]
+    },
+    {
+     "path": "/static/*.tar.gz",
+     "methods": [
+      "PUT"
+     ],
+     "who": "zzclinician"
+    },
+    {
+     "path": "/static/*.tar.gz",
+     "methods": [
+      "GET",
+      "POST",
+      "DELETE"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/static/a.q0z.tar.gz",
+    "meets": "/static/*.tar.gz clinician",
+    "answered_by": "/static/*.tar.gz public",
+    "answered_by_route": 4
+   }
+  },
+  {
+   "name": "rand:68",
+   "host": "leak42",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/**",
+     "methods": [
+      "GET",
+      "PUT",
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/static/**",
+     "methods": [
+      "PUT",
+      "PATCH",
+      "OPTIONS"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK42_2"
+     ]
+    },
+    {
+     "path": "/_backbarx/*.ics",
+     "methods": [
+      "PUT"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/files/*/static",
+     "methods": [
+      "PUT",
+      "PATCH"
+     ],
+     "who": "platform"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/",
+    "meets": "/** user",
+    "answered_by": "/** webhook",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "rand:78",
+   "host": "leak43",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/v2/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-0",
+      "BACKBAR_HOOK_LEAK43_0"
+     ]
+    },
+    {
+     "path": "/.well-known/*",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK43_1"
+     ]
+    },
+    {
+     "path": "/hooks",
+     "methods": [
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/status",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK43_3"
+     ]
+    },
+    {
+     "path": "/admin/*.ics",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-4",
+      "BACKBAR_HOOK_LEAK43_4"
+     ]
+    },
+    {
+     "path": "/hooks",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/static/**",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/hooks",
+    "meets": "/hooks user",
+    "answered_by": "/hooks public",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "rand:80",
+   "host": "leak44",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/**",
+     "methods": [
+      "PUT",
+      "PATCH"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "network"
+     ]
+    },
+    {
+     "path": "/static/*.tar.gz",
+     "methods": [
+      "POST"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/r-1/*/hooks",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK44_3"
+     ]
+    },
+    {
+     "path": "/files/**",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzeditor"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/",
+    "meets": "/** user",
+    "answered_by": "/** public",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "rand:81",
+   "host": "leak45",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/board",
+     "methods": [
+      "POST"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "network"
+     ]
+    },
+    {
+     "path": "/r-1/*/_backbarx",
+     "methods": [
+      "GET",
+      "POST",
+      "PATCH"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/board",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/b/*/cal",
+     "methods": [
+      "GET",
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/",
+     "methods": [
+      "OPTIONS"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/..x/*/cal",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/BOARD",
+    "meets": "/board user",
+    "answered_by": "/board user",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "rand:83",
+   "host": "leak46",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/x1/*",
+     "methods": [
+      "POST"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/cal/**",
+     "methods": [
+      "POST",
+      "PUT",
+      "PATCH"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "network"
+     ]
+    },
+    {
+     "path": "/v2/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK46_2"
+     ]
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/items/*.tar.gz",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-4",
+      "BACKBAR_HOOK_LEAK46_4"
+     ]
+    },
+    {
+     "path": "/.well-known",
+     "methods": [
+      "GET",
+      "PUT"
+     ],
+     "who": "zzclinician"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "platform"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/CAL",
+    "meets": "/** platform",
+    "answered_by": "/cal/** user",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "rand:86",
+   "host": "leak47",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/admin/*/files",
+     "methods": [
+      "GET",
+      "DELETE"
+     ],
+     "who": "zzoncall"
+    },
+    {
+     "path": "/x1/items",
+     "methods": [
+      "GET"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "card"
+     ]
+    },
+    {
+     "path": "/..x/approve",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK47_2"
+     ]
+    },
+    {
+     "path": "/x1/items",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK47_3"
+     ]
+    },
+    {
+     "path": "/r-1/*",
+     "methods": [
+      "GET",
+      "PUT",
+      "DELETE"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/x1/items",
+     "methods": [
+      "PUT"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/.well-known",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-6",
+      "BACKBAR_HOOK_LEAK47_6"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/x1/items",
+    "meets": "/x1/items user",
+    "answered_by": "/x1/items webhook",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "rand:87",
+   "host": "leak48",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/api/**",
+     "methods": [
+      "POST",
+      "PATCH"
+     ],
+     "who": "zzadmin"
+    },
+    {
+     "path": "/b/**",
+     "methods": [
+      "POST",
+      "PATCH",
+      "OPTIONS"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/status/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK48_2"
+     ]
+    },
+    {
+     "path": "/_backbarx",
+     "methods": [
+      "PUT"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/board/**",
+     "methods": [
+      "PUT"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/api/hooks",
+     "methods": [
+      "POST"
+     ],
+     "who": "admin"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/api/hooks",
+    "meets": "/api/** admin",
+    "answered_by": "/api/hooks admin",
+    "answered_by_route": 5
+   }
+  },
+  {
+   "name": "rand:90",
+   "host": "leak49",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/hooks",
+     "methods": [
+      "GET"
+     ],
+     "who": "zzoncall",
+     "readers": [
+      "person",
+      "card"
+     ]
+    },
+    {
+     "path": "/b/**",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/admin/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/static/*.csv",
+     "methods": [
+      "PUT",
+      "PATCH"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/status/*.csv",
+     "methods": [
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/static/cal",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-5",
+      "BACKBAR_HOOK_LEAK49_5"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/static/cal",
+    "meets": "/static/*.csv user",
+    "answered_by": "/static/cal webhook",
+    "answered_by_route": 5
+   }
+  },
+  {
+   "name": "rand:91",
+   "host": "leak50",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/api/*/_backbarx",
+     "methods": [
+      "POST",
+      "DELETE"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/..x/*",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK50_1"
+     ]
+    },
+    {
+     "path": "/..x/*",
+     "methods": [
+      "PATCH",
+      "DELETE"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/board/a",
+     "methods": [
+      "GET"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "card"
+     ]
+    },
+    {
+     "path": "/api/**",
+     "methods": [
+      "GET",
+      "POST",
+      "PATCH"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/hooks/*",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/..x/..x",
+    "meets": "/..x/* platform",
+    "answered_by": "/..x/* webhook",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "rand:92",
+   "host": "leak51",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/x1/..x",
+     "methods": [
+      "PUT",
+      "PATCH",
+      "OPTIONS"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/static/*",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK51_1"
+     ]
+    },
+    {
+     "path": "/approve",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/static/*",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/files",
+     "methods": [
+      "GET"
+     ],
+     "who": "user"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/static/..x",
+    "meets": "/static/* platform",
+    "answered_by": "/static/* webhook",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "rand:96",
+   "host": "leak52",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/r-1/**",
+     "methods": [
+      "GET",
+      "OPTIONS"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/api/v2",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK52_1"
+     ]
+    },
+    {
+     "path": "/approve",
+     "methods": [
+      "OPTIONS"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "POST",
+      "OPTIONS"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/b/*/status",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-4",
+      "BACKBAR_HOOK_LEAK52_4"
+     ]
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "PUT"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/cal/*",
+     "methods": [
+      "DELETE",
+      "OPTIONS"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/API/V2",
+    "meets": "/api/v2 webhook",
+    "answered_by": "/** public",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "rand:98",
+   "host": "leak53",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/approve/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/approve/**",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/x1/*",
+     "methods": [
+      "POST",
+      "PUT"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-3",
+      "BACKBAR_HOOK_LEAK53_3"
+     ]
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "GET",
+      "PATCH"
+     ],
+     "who": "platform"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/",
+    "meets": "/** platform",
+    "answered_by": "/** webhook",
+    "answered_by_route": 3
+   }
+  },
+  {
+   "name": "rand:116",
+   "host": "leak54",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/files/*/admin",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/approve/..x",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-1",
+      "BACKBAR_HOOK_LEAK54_1"
+     ]
+    },
+    {
+     "path": "/_backbarx/**",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-2",
+      "BACKBAR_HOOK_LEAK54_2"
+     ]
+    },
+    {
+     "path": "/v2/status",
+     "methods": [
+      "POST"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/approve/..x",
+     "methods": [
+      "GET",
+      "PUT",
+      "DELETE"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/",
+     "methods": [
+      "GET",
+      "PUT"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/b/*/board",
+     "methods": [
+      "GET",
+      "POST"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "public"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/approve/..x",
+    "meets": "/approve/..x platform",
+    "answered_by": "/approve/..x webhook",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "rand:117",
+   "host": "leak55",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/status/*",
+     "methods": [
+      "POST",
+      "DELETE",
+      "OPTIONS"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "network"
+     ]
+    },
+    {
+     "path": "/.well-known/b",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/status/*",
+     "methods": [
+      "GET",
+      "PATCH"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/files",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/api/**",
+     "methods": [
+      "POST",
+      "PATCH"
+     ],
+     "who": "admin"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/api",
+    "meets": "/** platform",
+    "answered_by": "/api/** admin",
+    "answered_by_route": 5
+   }
+  },
+  {
+   "name": "rand:118",
+   "host": "leak56",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/a/**",
+     "methods": [
+      "PUT"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/board",
+     "methods": [
+      "GET",
+      "POST",
+      "OPTIONS"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/files",
+     "methods": [
+      "GET"
+     ],
+     "who": "user",
+     "readers": [
+      "person",
+      "card"
+     ]
+    },
+    {
+     "path": "/",
+     "methods": [
+      "GET",
+      "DELETE"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/..x/cal",
+     "methods": [
+      "PUT",
+      "PATCH",
+      "DELETE"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/board/**",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzoncall"
+    }
+   ],
+   "witness": {
+    "method": "POST",
+    "target": "/board",
+    "meets": "/board/** oncall",
+    "answered_by": "/board public",
+    "answered_by_route": 1
+   }
+  },
+  {
+   "name": "rand:119",
+   "host": "leak57",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/approve/*",
+     "methods": [
+      "POST",
+      "PATCH",
+      "DELETE"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/..x/*/board",
+     "methods": [
+      "PUT",
+      "OPTIONS"
+     ],
+     "who": "user"
+    },
+    {
+     "path": "/..x/**",
+     "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/r-1/*/a",
+     "methods": [
+      "GET",
+      "POST",
+      "PATCH"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/a",
+     "methods": [
+      "PUT"
+     ],
+     "who": "platform"
+    },
+    {
+     "path": "/approve/*.tar.gz",
+     "methods": [
+      "PUT",
+      "DELETE",
+      "OPTIONS"
+     ],
+     "who": "platform"
+    }
+   ],
+   "witness": {
+    "method": "DELETE",
+    "target": "/approve/..X",
+    "meets": "/approve/*.tar.gz platform",
+    "answered_by": "/approve/* public",
+    "answered_by_route": 0
+   }
+  },
+  {
+   "name": "rand:120",
+   "host": "leak58",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/api/*.ics",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/v2/*",
+     "methods": [
+      "POST",
+      "PATCH",
+      "DELETE"
+     ],
+     "who": "zzoncall"
+    },
+    {
+     "path": "/api/cal",
+     "methods": [
+      "PATCH"
+     ],
+     "who": "admin"
+    },
+    {
+     "path": "/a/**",
+     "methods": [
+      "DELETE"
+     ],
+     "who": "zzeditor"
+    },
+    {
+     "path": "/board",
+     "methods": [
+      "POST"
+     ],
+     "who": "webhook",
+     "check": [
+      "X-Hook-4",
+      "BACKBAR_HOOK_LEAK58_4"
+     ]
+    }
+   ],
+   "witness": {
+    "method": "PATCH",
+    "target": "/api/cal",
+    "meets": "/api/*.ics editor",
+    "answered_by": "/api/cal admin",
+    "answered_by_route": 2
+   }
+  },
+  {
+   "name": "L2 carver",
+   "host": "leak59",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/admin/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "admin"
+    },
+    {
+     "path": "/admin/*.css",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/admin/help",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ]
+  },
+  {
+   "name": "L4 ordw",
+   "host": "leak60",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/maps/*/edits",
+     "methods": [
+      "GET"
+     ],
+     "who": "admin"
+    },
+    {
+     "path": "/maps/latest/*",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ]
+  },
+  {
+   "name": "L4 ordw, lower case only",
+   "host": "leak61",
+   "kind": "backbar",
+   "routes": [
+    {
+     "path": "/",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    },
+    {
+     "path": "/maps/*/edits",
+     "methods": [
+      "GET"
+     ],
+     "who": "admin"
+    },
+    {
+     "path": "/maps/latest/**",
+     "methods": [
+      "GET"
+     ],
+     "who": "public"
+    }
+   ]
+  }
+ ]
+}
