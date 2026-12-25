@@ -62,7 +62,8 @@ deploy.
      `SESSION_SECRET` and `DATA_ENCRYPTION_KEY` into
      `secrets/apps/auth/.env.sops` without showing them, and leaves a key
      that is already set unchanged. For a gateway that has never run, it also
-     writes `TOTP_SETUP_CODE`. It writes them all in one step. `scripts/new-server run` does all of this, and
+     writes `TOTP_SETUP_CODE` and the key that signs the apps' identity
+     assertion ([Signed identity](#signed-identity)). It writes them all in one step. `scripts/new-server run` does all of this, and
      writes the address, the administrator and the email settings too. Write the other settings with
      `set-app-secret.sh`, or edit the file with `sops` on your laptop, then
      commit signed and push. The deploy renders it to
@@ -494,7 +495,7 @@ Copy `apps/auth/docker-compose.yml` and `.env.example` into the new folder,
 rename the service, give it its own data volume and backup entry, and set its
 own `DOMAIN`, `AUTH_PUBLIC_URL`, `COOKIE_DOMAIN`, `SESSION_SECRET`,
 `DATA_ENCRYPTION_KEY` and `ADMIN_EMAILS`
-(`bash scripts/setup.sh gateway-keys auth-<name>` generates the two keys). A gateway's cookie is scoped to its own domain, so the browser
+(`bash scripts/setup.sh gateway-keys auth-<name>` generates its keys). A gateway's cookie is scoped to its own domain, so the browser
 never sends one gateway's session to the other's sites.
 
 Keep the label `vps-scaffold.deploy.precheck: "-check-config"` in the copied
@@ -539,9 +540,18 @@ so the app's compose file carries no mount of its own.
 The gateway's public key set is `apps/<gateway>/signing-keys.pub` in the
 server repo, committed in the clear: `apps/auth/signing-keys.pub` for the
 first gateway, and `apps/auth-<name>/signing-keys.pub` for a second one. The
-gateway's README says how to generate the key pair. The seed goes in the
-server's SOPS secrets as `AUTH_SIGNING_KEY`, and the public line goes in
-`signing-keys.pub`, which the gateway's own compose file mounts.
+seed goes in the server's SOPS secrets as `AUTH_SIGNING_KEY`, and the public
+line goes in `signing-keys.pub`.
+
+For a gateway that has none of its keys yet, `bash scripts/setup.sh
+gateway-keys` generates the seed and writes the public line, and
+`scripts/new-server run` does the same and commits both. Neither command
+replaces a signing key that is already set, or adds one to a gateway that has
+its other keys. For such a gateway, follow the gateway's README, which says
+how to generate the key pair.
+
+The gateway checks its key against `signing-keys.pub` as it starts only when
+its compose file mounts that file and sets `AUTH_SIGNING_KEYS_FILE`.
 
 To have the key set mounted into an app, put this marker line in the app's
 snippet:

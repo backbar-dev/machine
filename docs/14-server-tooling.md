@@ -69,7 +69,8 @@ CI runs the suite only at a commit in that repository's `main` history.
 the image used by Machine's tests. Machine checks the image's provenance
 against the recorded source. The server operator chooses the running
 gateway image by digest in `apps/auth/docker-compose.yml` and keeps the
-suite at the corresponding commit. Creating a server sets up the CI
+suite at the corresponding commit. The server's CI warns when that image
+differs from the recorded one, and the check still passes. Creating a server sets up the CI
 configuration. It does not install the gateway or replace an existing
 server's choices.
 

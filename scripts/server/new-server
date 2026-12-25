@@ -992,7 +992,7 @@ NS_FILES = (".sops.yaml", "ansible/inventory.yml", "secrets/.env.sops", "secrets
             "secrets/apps/ntfy/.env.sops", "secrets/apps/auth/.env.sops", "secrets/backup/config.env.sops",
             "secrets/backup/services/ntfy.env.sops", "secrets/backup/services/auth.env.sops",
             "secrets/recovery.sops", "commissioning/evidence/heartbeat.json",
-            "apps/auth/docker-compose.yml", ".generated/caddy/egress.yml", ".generated/caddy/egress/auth.conf",
+            "apps/auth/docker-compose.yml", "apps/auth/signing-keys.pub", ".generated/caddy/egress.yml", ".generated/caddy/egress/auth.conf",
             ".generated/caddy/egress-subnets.tsv")
 # The template's apps that hold data. Each has its backup settings, without a
 # secret, in backup/services/<app>.env.example.
@@ -3272,7 +3272,8 @@ LAPTOP_TOOLS = [
     ("ssh", "openssh", None, None, None),
     ("ssh-keygen", "openssh", None, None, None),
     ("ssh-keyscan", "openssh", None, None, None),
-    ("openssl", "openssl@3", None, None, None),
+    # LibreSSL, which macOS has, cannot make the gateway's signing key.
+    ("openssl", "openssl@3", "1.1.1", ["openssl", "version"], r"^OpenSSL (\d[\d.]*)"),
     ("sops", "sops", "3.12", ["sops", "--version", "--disable-version-check"], r"^sops (\d[\d.]*)"),
     ("age-keygen", "age", "1.3", ["age-keygen", "--version"], r"^v?(\d[\d.]*)"),
     ("ansible-playbook", "ansible", None, None, None),
@@ -3350,8 +3351,9 @@ def setup_mac(out):
     missing, old = [], []
     for tool in LAPTOP_TOOLS:
         problem = tool_problem(tool)
-        # Homebrew may not be where the old Compose came from.
-        if (problem == "missing" or problem and tool[0] == "docker-compose") and tool[1] not in missing:
+        # Homebrew may not be where the old Compose came from, and the openssl
+        # that macOS has is not Homebrew's.
+        if (problem == "missing" or problem and tool[0] in ("docker-compose", "openssl")) and tool[1] not in missing:
             missing.append(tool[1])
         elif problem == "old" and tool[1] not in old:
             old.append(tool[1])

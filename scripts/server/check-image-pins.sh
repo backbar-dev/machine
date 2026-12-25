@@ -16,6 +16,8 @@
 #   * no `build:` (a locally built image has no digest to pin);
 #   * deploy hooks: no docker run/pull/create of an unpinned image and no
 #     download piped into a shell.
+# A sign-in gateway that differs from the one in scaffold/pins/interlock.json
+# gives a warning, and the check still passes.
 # Trailing comments on an image: line are stripped before the digest test, so
 # a comment cannot hide an unpinned image. A whole-line comment in a deploy
 # hook is skipped, since it runs nothing. The verdict is always the last line.
@@ -93,6 +95,16 @@ for f in apps/*/deploy.sh; do
     fail=1
   done < <(grep -nE '\b(curl|wget)\b[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba|z|da)?sh\b' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' || true)
 done
+
+# 3. A warning only: a gateway other than the one Machine was tested with can be
+# the right one, for example just after a gateway update.
+pin="$(sed -n 's/.*"image_digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../../pins/interlock.json" 2>/dev/null || true)"
+if [[ -n "$pin" && -f apps/auth/docker-compose.yml ]] && grep -qE '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose\.yml' docker-compose.yml 2>/dev/null; then
+  used="$(sed -nE 's/^[[:space:]]*image:[^#]*@(sha256:[0-9a-f]{64}).*/\1/p' apps/auth/docker-compose.yml | head -1)"
+  if [[ -n "$used" && "$used" != "$pin" ]]; then
+    echo "::warning file=apps/auth/docker-compose.yml::The sign-in gateway in apps/auth/docker-compose.yml is $used, and this version of Machine was tested with $pin. The checks that Machine makes after a deploy are tested only with that gateway, so they could refuse a deploy that works. Update Machine first, if there is a newer version. Otherwise put the tested digest into apps/auth/docker-compose.yml, together with that gateway's auth.caddy."
+  fi
+fi
 
 if [[ $fail -ne 0 ]]; then
   echo "" >&2

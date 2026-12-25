@@ -266,9 +266,9 @@ steps:
     done: "The SSH alias {alias} is in {path}."
     would: "A real run writes the SSH alias {alias} to {path}."
   settings:
-    done: "The domain, ntfy's admin password and alert token, and the sign-in gateway's keys are encrypted with SOPS in secrets/."  # approved by the owner, 24 December 2026
+    done: "The domain, ntfy's admin password and alert token, and the sign-in gateway's keys are encrypted with SOPS in secrets/. The public half of the gateway's signing key is in apps/auth/signing-keys.pub."  # approved by the owner, 24 December 2026
     sign_in_off: "The sign-in gateway, apps/auth, is switched off in docker-compose.yml, so nobody can sign in to this server. The gateway's settings are ready for when you switch it on."  # approved by the owner, 24 December 2026
-    would: "A real run writes the domain into secrets/.env.sops, generates ntfy's admin password and alert token and the sign-in gateway's keys, and encrypts them with SOPS without showing them."  # approved by the owner, 24 December 2026
+    would: "A real run writes the domain into secrets/.env.sops, generates ntfy's admin password and alert token and the sign-in gateway's keys, and encrypts them with SOPS without showing them. It writes the public half of the gateway's signing key into apps/auth/signing-keys.pub."  # approved by the owner, 24 December 2026
   aws:
     none: "aws_profile is empty, so new-server changes nothing in AWS. The run keeps the log export and monitoring settings that this repository holds."  # approved by the owner, 24 December 2026
     early_alerts: "Alerts can reach your phone before the server's domain resolves. They go through ntfy.sh, a public service, which receives the server's hostname and the title of each alert."  # approved by the owner, 24 December 2026

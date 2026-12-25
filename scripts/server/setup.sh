@@ -78,7 +78,9 @@ do_signing() {
 # already set is never replaced, because a new DATA_ENCRYPTION_KEY makes what
 # the gateway has stored unreadable. Each value goes from openssl to
 # set-app-secret.sh through a pipe: it is never printed, logged or put on a
-# command line.
+# command line. A gateway that has never run also gets AUTH_SIGNING_KEY, the
+# Ed25519 seed that signs Remote-Assertion for the apps, and its public line in
+# signing-keys.pub.
 GATEWAY_KEYS=(SESSION_SECRET DATA_ENCRYPTION_KEY)
 
 # gateway_keys_set <file>: print the names of the gateway keys that hold a
@@ -112,6 +114,34 @@ write_generated() {
       || { rm -f "$new"; return 1; }
   fi
   mv "$new" "$f"
+}
+
+# publish_signing_key SECRETS-FILE FOLDER: the public line of AUTH_SIGNING_KEY
+# is in FOLDER/signing-keys.pub. No other line of that file is changed.
+publish_signing_key() {
+  local f="$1" pub="$2/signing-keys.pub" line held
+  held="$(sops_dotenv "$f" | sed -n 's/^AUTH_SIGNING_KEY=..*/set/p')" \
+    || die "$f could not be decrypted, so $pub has not been written. Run this command again."
+  [[ -n "$held" ]] || return 0
+  if ! line="$(sops_dotenv "$f" | sed -n 's/^AUTH_SIGNING_KEY=//p' | signing_key_line)"; then
+    warn "AUTH_SIGNING_KEY in $f is not 64 hex characters, so $pub has been left unchanged"
+    return 0
+  fi
+  if [[ -L "$pub" || ( -e "$pub" && ! -f "$pub" ) ]]; then
+    die "$pub is not an ordinary file. Remove it, and run this command again."
+  fi
+  if [[ -f "$pub" ]] && awk '{ print $1, $2 }' "$pub" | grep -qxF -- "$line"; then return 0; fi
+  if ! {
+    if [[ -f "$pub" ]]; then
+      awk 1 "$pub"  # ends the last line, if it has no line break
+    else
+      echo "# The public keys of this gateway's Remote-Assertion (scaffold/docs/07-auth.md, \"Signed identity\")."
+    fi
+    printf '%s\n' "$line"
+  } > "$pub.new" || ! mv "$pub.new" "$pub"; then
+    die "$pub could not be written."
+  fi
+  ok "The public line of AUTH_SIGNING_KEY has been written to $pub"
 }
 
 do_gateway_keys() {
@@ -152,6 +182,15 @@ do_gateway_keys() {
   if { [[ -z "$have" ]] || ((new_gateway)); } && ! sops_dotenv "$f" | grep -q '^TOTP_SETUP_CODE=..*'; then
     new_keys+=(TOTP_SETUP_CODE)
   fi
+  # A gateway without any key has never signed for an app, so it gets the key
+  # that signs Remote-Assertion too. RFC 8037's example shows first that this
+  # openssl can make the public line.
+  if [[ -z "$have" && ( ! -f "$f" || -z "$(sops_dotenv "$f" | sed -n 's/^AUTH_SIGNING_KEY=..*/set/p')" ) ]]; then
+    [[ "$(printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' | signing_key_line)" \
+       == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" ]] \
+      || die "gateway-keys: the openssl on this computer cannot make Ed25519 keys, so nothing was written. Install OpenSSL 1.1.1 or later (macOS: brew install openssl@3)."
+    new_keys+=(AUTH_SIGNING_KEY)
+  fi
   if ((${#new_keys[@]})); then
     write_generated "$f" "${new_keys[@]}" || die "gateway-keys could not write ${new_keys[*]} to $f, so $f is unchanged; see the message above."
     for key in "${new_keys[@]}"; do
@@ -162,7 +201,10 @@ do_gateway_keys() {
       fi
     done
   fi
-  info "Commit $f signed and push. The next deploy gives the keys to the gateway."
+  # After the seed, so that a run that stops between the two is finished by the
+  # next one. The gateway of a server that already runs is left as it is.
+  if [[ -z "$have" ]] || ((new_gateway)); then publish_signing_key "$f" "apps/$app"; fi
+  info "Commit $f and any change in apps/$app/ signed, and push. The next deploy gives the keys to the gateway."
 }
 
 # --- setup.sh ntfy-password --------------------------------------------------

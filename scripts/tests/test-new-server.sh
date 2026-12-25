@@ -570,6 +570,11 @@ exec(compile(open(p).read(), p, "exec"), {"__name__": "__main__", "__file__": p}
 [[ "$out" == *"Every tool new-server needs is installed"* || "$out" == *"installing the Python module pyyaml"* ]] \
   && ok "setup-laptop runs, from the strings' JSON copy, on a Python without PyYAML" || bad "setup-laptop without PyYAML (rc $rc): $out"
 : > "$work/brew.log"
+printf '#!/bin/sh\necho "LibreSSL 3.3.6"\n' > "$iso/openssl"
+rc=0; out="$(NEW_SERVER_TEST_PLATFORM=darwin laptop 2>&1)" || rc=$?
+[[ $rc == 0 ]] && grep -qx 'brew install openssl@3' "$work/brew.log" \
+  && ok "the openssl that macOS has is replaced by an install, because Homebrew has nothing to upgrade" || bad "setup-laptop with LibreSSL: $(cat "$work/brew.log") $out"
+: > "$work/brew.log"
 printf '#!/bin/sh\necho "something unexpected"\n' > "$iso/aws"
 rc=0; out="$(NEW_SERVER_TEST_PLATFORM=darwin laptop 2>&1)" || rc=$?
 [[ $rc == 0 ]] && grep -qx 'brew upgrade awscli' "$work/brew.log" \
@@ -797,6 +802,8 @@ tr -d '\r' < "$work/r2.err" | grep -A1 'Name: clinic.example.test' | grep -q 'Va
 made="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("commit") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
 [[ -n "$made" && "$(git -C "$repo.origin.git" rev-parse main)" == "$made" ]] \
   && ok "new-server's own commit is pushed to main by its SHA, through provision's guard" || bad "the settings commit reaches main"
+git -C "$repo" show "$made:apps/auth/signing-keys.pub" 2>/dev/null | grep -Eq '^[A-Za-z0-9_-]{43} [A-Za-z0-9_-]{43}$' \
+  && ok "the commit holds the public line of the gateway's signing key" || bad "the gateway's public signing key is not in the commit"
 python3 "$work/validate.py" "$work/events.schema.json" "$work/r1.jsonl" "$work/r2.jsonl" \
   && ok "the real run's lines match the events schema" || bad "the real run's lines match the events schema"
 [[ ! -e "$recfile" ]] && ok "the recovery key file is deleted once it is stored" || bad "the recovery key file is deleted"

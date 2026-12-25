@@ -1202,7 +1202,8 @@ if [[ -x /usr/local/sbin/vps-container-logs ]]; then
   /usr/local/sbin/vps-container-logs save || echo "vps-deploy: could not save the containers' log lines before the deploy" >&2
 fi
 {% if deploy_release_tree | default(false) | bool %}
-# --- Automatic rollback (docs/15 "Automatic rollback") ---------------------
+# --- Automatic rollback (docs/15-release-tree.md, "Automatic rollback (owner
+# decision, 2026-11-06)") ---------------------------------------------------
 # One rule, three triggers: the acceptance probes failed, the health wait
 # failed, or the post-deploy watch found a fault. A deploy is undone when this
 # server allows it (PROBE_ROLLBACK), there is an earlier release that has run
@@ -1456,7 +1457,8 @@ record_deployed "$new_head"
 # public site must answer below 500, and nothing may answer 5xx or not at
 # all. A failure is reported and notified, and the wrapper exits non-zero at
 # the end so auto-deploy records it. What happens to the deploy depends on
-# the layout (docs/05 "Acceptance probes", docs/15 "Automatic rollback").
+# the layout (docs/05 "Acceptance probes", docs/15-release-tree.md
+# "Automatic rollback (owner decision, 2026-11-06)").
 probe_rc=0
 {% if deploy_release_tree | default(false) | bool %}
 # Under the release tree the previous release is still on disk, so a deploy

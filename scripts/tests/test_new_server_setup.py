@@ -1843,6 +1843,60 @@ class NewServerSetup(unittest.TestCase):
                           (text + "    # scaffold-egress: mail.example.org:587 -- codes\n", 0o644)):
             self.assertIn("changes more of", problem(new, mode), new)
 
+    def test_the_push_guard_takes_only_the_public_line_of_the_committed_signing_key(self):
+        self.server_repo()
+        key = self.dir / "signing"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        for k, v in (("gpg.format", "ssh"), ("user.signingkey", str(key)), ("commit.gpgsign", "true")):
+            self.git("config", k, v)
+        pub = self.repo / "apps/auth/signing-keys.pub"
+        lib = str(SERVER / "lib/orchestrate.sh")
+        seed = "ab" * 32
+        line = subprocess.run(["bash", "-c", 'source "$1"; signing_key_line', "_", lib], input=seed, capture_output=True,
+                              text=True, check=True).stdout
+
+        def problem(text, secret=seed):
+            pub.write_text(text)
+            if secret:
+                run_for(self.ns, self.dir / "state").set_secret(["auth"], "AUTH_SIGNING_KEY", secret)
+            self.git("add", "-A")
+            self.git("commit", "-qm", "new-server: settings for clinic-example")
+            p = subprocess.run(["bash", "-c", 'source "$1"; HOST_ALIAS=clinic-example; _run_commit_problem HEAD', "_", lib],
+                               cwd=self.repo, capture_output=True, text=True, check=True)
+            self.git("reset", "-q", "--hard", "HEAD^")
+            return p.stdout.strip()
+        self.assertEqual(problem("# the gateway's key\n" + line), "")
+        for text, secret in ((line + "other key\n", seed), ("other key\n", seed), (line, "cd" * 32), (line, None), ("", seed)):
+            self.assertIn("public line of its own AUTH_SIGNING_KEY", problem(text, secret), text)
+        pub.write_text("older key\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "an earlier key")
+        self.assertEqual(problem("older key\n" + line), "")
+        self.assertIn("public line of its own AUTH_SIGNING_KEY", problem(line))
+
+    def test_a_new_server_gets_the_gateways_signing_key_and_its_public_line(self):
+        self.fresh_settings()
+        self.settings_for("clinic.example")
+        pub = self.repo / "apps/auth/signing-keys.pub"
+        seed, text = self.ns.sops_settings("secrets/apps/auth/.env.sops")["AUTH_SIGNING_KEY"], pub.read_text()
+        self.assertRegex(seed, "^[0-9a-f]{64}$")
+        self.assertRegex(text, r"(?m)^[\w-]{43} [\w-]{43}$")
+        self.assertNotIn(seed, text)
+        self.settings_for("clinic.example")
+        self.assertEqual((self.ns.sops_settings("secrets/apps/auth/.env.sops")["AUTH_SIGNING_KEY"], pub.read_text()), (seed, text))
+        self.assertIn("apps/auth/signing-keys.pub", self.ns.NS_FILES)
+
+    def test_the_openssl_of_macos_counts_as_old(self):
+        tool = next(t for t in self.ns.LAPTOP_TOOLS if t[0] == "openssl")
+        for says, want in (("LibreSSL 3.3.6", "old"), ("OpenSSL 1.0.2k  26 Jan 2017", "old"), ("OpenSSL 1.1.1w  11 Sep 2023", None),
+                           ("OpenSSL 3.5.6 7 Apr 2026 (Library: OpenSSL 3.5.6)", None)):
+            bin_ = self.dir / "bin-openssl"
+            bin_.mkdir(exist_ok=True)
+            (bin_ / "openssl").write_text(f"#!/bin/sh\necho '{says}'\n")
+            (bin_ / "openssl").chmod(0o755)
+            with patch.dict(os.environ, {"PATH": f"{bin_}:{os.environ['PATH']}"}):
+                self.assertEqual(self.ns.tool_problem(tool) or None, want, says)
+
     def test_the_last_words_lead_to_a_page_the_first_administrator_can_open(self):
         (self.repo / "docker-compose.yml").write_text("include:\n  - apps/auth/docker-compose.yml\n")
 
