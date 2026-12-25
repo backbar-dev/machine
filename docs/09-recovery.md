@@ -153,8 +153,13 @@ The annotated manual steps below are the reference, and exactly what
 `restore.sh` executes in order (the "order matters" note is why the
 orchestrator enforces it).
 
-1. Create a fresh VPS at the provider (same Ubuntu LTS). Note the IP. Clear
-   the stale SSH host key locally: `ssh-keygen -R <ip>`.
+1. Create a fresh VPS at the provider (same Ubuntu LTS). Note the IP. If you
+   have reinstalled a server, or the provider has given you an address that an
+   earlier server had, remove that server's SSH host key from this computer:
+   `ssh-keygen -R <ip>`. `restore.sh` does not remove it for you: it records the
+   host key of an address that this computer does not know, shows the
+   fingerprint, and stops when the server presents another key than the
+   recorded one.
 2. Recover the inventory and the restic configuration into a fresh clone of
    the server repo. For a drill, first create the drill branch from `main`
    and write the drill settings above into `ansible/inventory.yml`. With the
@@ -280,6 +285,26 @@ certificates and stores their data under `/tmp` in the container. For a
 drill check the site with `curl -k --resolve <host>:443:<new-ip>
 https://<host>/`. A real rebuild replaces this container at cutover.
 Check public TLS without `-k` after that deploy.
+
+### Restoring one app's data
+
+On a server with `deploy_engine: deployd`, `sudo vps-app-restore` lists the apps
+whose data it can restore, `sudo vps-app-restore APP` lists the copies of one
+app's data, and `sudo vps-app-restore APP COPY` restores one of them. The server
+keeps the present data in a snapshot first, and the output gives the command
+that goes back to it ([deploy-engine.md](deploy-engine.md#restoring-an-apps-data)).
+
+For an app that `vps-app-restore` cannot restore, and on a server without the
+engine, use the backup's own script:
+
+1. Run `sudo /opt/backup/restore.sh --service NAME --list` to see the backups.
+2. Run `sudo /opt/backup/restore.sh --service NAME`. It restores the latest
+   backup, stops the apps that use the files and starts them again. For an app
+   with its own PostgreSQL, stop the app first and leave its database running.
+   To choose an older backup, add `--snapshot ID`, and for a declared app also
+   `--component`. The top of the script describes these options.
+
+The script replaces the live files and keeps no copy of them.
 
 ### A restore that did not finish
 
@@ -485,11 +510,18 @@ until the next patch-window or operator reboot applies it.
 
     cat /proc/cmdline | tr ' ' '\n' | grep -E 'memmap|pstore|log_buf'
     cat /sys/module/ramoops/parameters/mem_address      # decimal; matches crash-record.env
-    cat /sys/module/pstore/parameters/backend           # ramoops
-    journalctl -b -k -g ramoops                         # "using 0x100000@0x..." plus the header verdict
+    cat /sys/module/pstore/parameters/backend           # ramoops, or another store such as efi_pstore
+    journalctl -b -k -g 'ramoops|pstore'                # "Registered ramoops as persistent store backend" plus the header verdict
     sudo ls -la /sys/fs/pstore /var/lib/systemd/pstore  # empty until a panic
 
-The first boot with the reservation can only report that the region is live
+The kernel registers one store only. On a server with UEFI firmware,
+`efi_pstore` can be registered before `ramoops` loads, and the kernel log then
+says `ramoops: registering with pstore failed`. The record goes to the
+firmware's variables instead, `systemd-pstore` archives it in the same way,
+and "Crash record active" names that store. If the kernel registered no store,
+the check sends "Crash record not active after boot" at every boot.
+
+With `ramoops`, the first boot with the reservation can only report that the region is live
 (`vps-crash-record-check` sends "Crash record active" and clears the pending
 marker). Whether the region survives a reboot on this hypervisor is proven at
 the second boot: the module says `found existing empty buffer` when it finds

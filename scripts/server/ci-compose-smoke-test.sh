@@ -113,20 +113,28 @@ assert_http_redirect() {
 assert_https_body() {
   local expected_host="$1"
   local attempts=0
+  local limit=20
   local body=""
+  local rc
 
-  until body="$(
-    curl \
+  # The server's own Caddyfile.local is used unchanged. With it, Caddy's storage
+  # cleaning can delete a new certificate's folder at the start, and Caddy
+  # refuses TLS for that site (curl's exit 35) until it tries again after 60
+  # seconds (certmagic issue 426). Only that error is waited out for longer.
+  while :; do
+    rc=0
+    body="$(curl \
       --silent \
       --show-error \
       --fail \
       --insecure \
       --resolve "${expected_host}:${HTTPS_PORT}:127.0.0.1" \
       "https://${expected_host}:${HTTPS_PORT}/" \
-      2>/dev/null
-  )"; do
+      2>/dev/null)" || rc=$?
+    [[ "$rc" -ne 0 ]] || break
+    if [[ "$rc" -eq 35 ]]; then limit=90; else limit=20; fi
     attempts=$((attempts + 1))
-    if [[ "$attempts" -ge 20 ]]; then
+    if [[ "$attempts" -ge "$limit" ]]; then
       "${BASE_COMPOSE[@]}" logs caddy || true
       echo "caddy did not serve expected host ${expected_host} over HTTPS" >&2
       return 1

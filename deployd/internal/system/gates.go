@@ -58,7 +58,8 @@ func heldService(app, service string) bool {
 }
 
 // Declarations runs check-app-declarations.py from the release's own
-// scaffold, as the shell does (#259): exit 0 is clean, exit 1 lists the apps
+// scaffold, as the shell does (#259), and without writing bytecode into the
+// release (-I ignores PYTHONDONTWRITEBYTECODE) or loading any from it: exit 0 is clean, exit 1 lists the apps
 // held back in a file read strictly, anything else refuses the deploy.
 func (g *Gates) Declarations(checkerRoot, dir string) ([]engine.Hold, bool, error) {
 	checker := filepath.Join(checkerRoot, "scaffold", "scripts", "server", "check-app-declarations.py")
@@ -72,7 +73,7 @@ func (g *Gates) Declarations(checkerRoot, dir string) ([]engine.Hold, bool, erro
 	name := f.Name()
 	f.Close()
 	defer os.Remove(name)
-	err = g.R.Stream(10*time.Minute, dir, nil, nil, "/usr/bin/python3", "-I", checker, "--root", dir, "--labels", "local", "--holds", name)
+	err = g.R.Stream(10*time.Minute, dir, nil, nil, "/usr/bin/python3", "-I", "-B", "-X", "pycache_prefix=/nonexistent", checker, "--root", dir, "--labels", "local", "--holds", name)
 	if err == nil {
 		return nil, true, nil
 	}

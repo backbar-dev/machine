@@ -769,8 +769,9 @@ class Out:
 LOCKS = {}
 
 
-def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=False, pass_fds=()):
-    """Run a command; its arguments never hold a secret. Values go on stdin."""
+def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=False, pass_fds=(), on_line=None):
+    """Run a command; its arguments never hold a secret. Values go on stdin.
+    on_line gets each line that the command prints, as it is printed."""
     e = dict(os.environ)
     e.update(env or {})
     kw = {"cwd": cwd or ROOT, "env": e, "text": True, "pass_fds": (*pass_fds, *LOCKS.values())}
@@ -781,6 +782,13 @@ def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=Fals
     elif not tty:
         kw["stdin"] = subprocess.DEVNULL
     try:
+        if on_line:
+            with subprocess.Popen(argv, **{**kw, "stderr": subprocess.STDOUT}) as p:
+                lines = []
+                for line in p.stdout:
+                    lines.append(line)
+                    on_line(line)
+            return subprocess.CompletedProcess(argv, p.returncode, "".join(lines), "")
         return subprocess.run(argv, **kw)
     except FileNotFoundError:
         return subprocess.CompletedProcess(argv, 127, "", f"{argv[0]}: not found")
@@ -2549,11 +2557,25 @@ class Run:
             script("aws-logs-setup.py", "--bucket", f"{self.alias}-logs", "--iam-user", f"{self.alias}-log-writer", *common)
         inv = open(os.path.join(ROOT, "ansible", "inventory.yml"), encoding="utf-8").read()
         if not re.search(r"^\s*notify_heartbeat_cloudwatch:\s*true", inv, re.M):
-            script("heartbeat-setup.py", "enable", "--server", self.alias, "--no-commit", *common)
+            self.heartbeat("enable", "--server", self.alias, "--no-commit", *common)
         self.step("aws", "done", S("steps.aws.done"))
         self.early_alerts()
         if not self.v["smtp_host"]:
             self.amazon_ses(script, common)
+
+    def heartbeat(self, *a):
+        """heartbeat-setup.py, with its waits shown as they happen: AWS and
+        ntfy.sh can take minutes to pass the test alarm on."""
+        def waiting(line):
+            said = line.strip().removeprefix("heartbeat-setup: ")
+            if "waiting for" in said:
+                self.step("aws", "start", said[:1].upper() + said[1:])
+        name = "heartbeat-setup.py"
+        q = run_cmd([sys.executable, self.scaffold(name), *a], env={"SERVER_ROOT": ROOT}, on_line=waiting)
+        if q.returncode == 4:  # EXIT_NOT_RECEIVED
+            raise Stop("test-alarm-not-received")
+        if q.returncode != 0:
+            raise Stop("aws-refused", script=name, why=last_line(q))
 
     def early_alerts(self):
         """The server's own ntfy needs the first deploy and the domain. Until
@@ -3442,12 +3464,14 @@ def cmd_guide(_args):
     """Theatre's SETTING-UP.md, printed from the guide: section of the strings.
     Every command sits alone in its own grey box."""
     g = STRINGS["guide"]
+    # {step:TITLE} in a text is the number of the step with that title.
+    numbers = {st["title"]: str(n) for n, st in enumerate(g["steps"], 1)}
     lines = ["<!-- Printed by scripts/new-server guide from scaffold/scripts/server/new-server-strings.yaml.",
              "     Change the wording there, then run: scripts/new-server guide > SETTING-UP.md -->",
              "", f"# {g['title']}", ""]
 
     def para(text):
-        lines.extend([text, ""])
+        lines.extend([re.sub(r"\{step:([^}]*)\}", lambda m: numbers[m.group(1)], text), ""])
 
     def code(cmds):
         for c in cmds:

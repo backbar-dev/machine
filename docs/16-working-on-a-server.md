@@ -77,8 +77,14 @@ timer installed and enabled, a push does not start a deployment.
 The poll starts nothing while a deploy is already running. It judges each
 commit once: a commit that fails the signature check sends one alert and is not
 checked again, a commit whose deploy fails is not started again (the failed
-unit has already alerted), and a new commit on the branch is judged afresh. The
-scheduled auto-deploy timer still runs as before. The poll waits only ten seconds for the release lock, and a check that times out or finds the lock busy is asked again at the next poll, with no alert; only the signature check's own refusal counts. If neither the state file nor its copy in `/run` can be written, the poll stops before it starts or alerts anything. After six polls in a row without an answer from the server repository (about thirty minutes) it sends one alert for that outage. Under the release
+unit alerts, or the next poll does when that alert did not go out), and a new
+commit on the branch is judged afresh. A run that a restart, a power cut or a
+signal ended is no verdict: the next poll takes the commit again, after a
+deploy that was cut off has been finished. After three such runs of one commit
+the server holds it back and sends an alert; `sudo vps-release unhold` releases
+it. The daily automatic deploy tries a failed commit once more, but not one that
+is held. The
+scheduled auto-deploy timer still runs as before. The poll waits only ten seconds for the release lock, and a check that times out or finds the lock busy is asked again at the next poll, with no alert; only the signature check's own refusal counts. If neither the state file nor its copy in `/run` can be written, the poll stops before it starts or alerts anything. When a repository cannot be read, whether by the poll or by the deploy that it started, nothing changes and the next poll tries again. After six such polls in a row (about thirty minutes) it sends one alert for that outage, and `sudo vps-release status` shows when each repository last answered. Under the release
 tree the deploy renders the secrets into the new release, switches the
 `/opt/deploy` link to that release, and only then runs `docker compose up`. A
 container inspected before compose has recreated it still shows the old
@@ -281,6 +287,7 @@ aim is to see it grow slowly. The wrappers write it themselves:
 | `host-apply-hold` | the nightly apply first finds `/etc/vps/host-auto-apply.hold` |
 | `deploy-by-hand` | a person runs `vps-deploy` or `~/deploy` (auto-deploy is not recorded) |
 | `rollback-by-hand` | a person runs `vps-deploy --rollback` |
+| `restore-by-hand` | a person restores an app's older data with `vps-app-restore` |
 | `site-play` | a person starts a site play, from a laptop or on the box |
 | `site-lock-force` | a person runs `vps-site-lock release --force` |
 | `unclean-boot` | the server stopped uncleanly and the kernel left no crash record, so it was reset from the provider's panel or by the host |

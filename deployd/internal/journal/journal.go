@@ -58,8 +58,13 @@ const SchemaVersion = 1
 // rather than bring the old version up on data it did not know had changed.
 const SchemaSafe = 2
 
+// SchemaRestore is the format of a record of a restore. An engine from before
+// restores does not know the phase Placing, and would start an app on data that
+// is only partly in place.
+const SchemaRestore = 3
+
 // KnownSchema reports whether this engine understands a record's format.
-func KnownSchema(n int) bool { return n == SchemaVersion || n == SchemaSafe }
+func KnownSchema(n int) bool { return n >= SchemaVersion && n <= SchemaRestore }
 
 // Known reports whether s is a state this engine knows.
 func (s State) Known() bool {
@@ -132,6 +137,9 @@ const (
 	Closing      Phase = "closing"
 	Stopping     Phase = "stopping"
 	Snapshotting Phase = "snapshotting"
+	// Placing: a restore is putting the older data in place. A failure restores
+	// the snapshot.
+	Placing Phase = "placing"
 	// Checking: the new version may have changed the live data. A failure
 	// restores the snapshot.
 	Checking Phase = "checking"
@@ -183,6 +191,11 @@ type Safe struct {
 	StartsWithin int64 `json:"starts_within,omitempty"`
 	// NotRehearsed says why the new version was not tried on a copy first.
 	NotRehearsed string `json:"not_rehearsed,omitempty"`
+	// Point is the snapshot or the backup that a restore puts in place.
+	Point string `json:"point,omitempty"`
+	// Replaced: restore.sh has put other data in place of what this run had to
+	// put back (--replace-unfinished-update).
+	Replaced bool `json:"replaced,omitempty"`
 }
 
 // Volume is a named volume and its folder on the host.
@@ -276,6 +289,9 @@ func (r *Record) AddSafe(x *Safe) {
 		r.Safe = map[string]*Safe{}
 	}
 	r.Safe[x.Service], r.Schema = x, SchemaSafe
+	if x.Point != "" {
+		r.Schema = SchemaRestore
+	}
 }
 
 // SafeNames returns the services with a data update, in a stable order.

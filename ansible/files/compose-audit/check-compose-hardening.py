@@ -34,6 +34,8 @@ import stat
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 # CIS Docker Benchmark §5 controls we assert from `docker inspect`.
 CONTROLS = [
     ("5.4 not privileged", "privileged"),

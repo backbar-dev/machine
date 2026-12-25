@@ -1237,6 +1237,7 @@ if [[ "$1" == -G ]]; then echo "hostname $2"; exit 0; fi
 exit 255
 EOF
   for c in ansible-playbook ansible-galaxy scp sops; do printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/$c"; done
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$stubs/ssh-keyscan"
   chmod +x "$stubs"/*
   orig_path="$PATH"
   export PATH="$stubs:$PATH"

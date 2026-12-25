@@ -17,7 +17,8 @@ name="backbar-data-e2e-$$"
 cleanup() { docker rm -f -v "$name" > /dev/null 2>&1 || true; docker image rm "$name" > /dev/null 2>&1 || true; }
 trap cleanup EXIT
 docker build -q -t "$name" "$here" > /dev/null
-docker run -d --privileged --cpus "${E2E_CPUS:-2}" --name "$name" -e DOCKER_TLS_CERTDIR= "$name" > /dev/null
+docker run -d --privileged --cpus "${E2E_CPUS:-2}" --name "$name" -e DOCKER_TLS_CERTDIR= "$name" \
+  ${DOCKER_HUB_MIRROR:+--registry-mirror="$DOCKER_HUB_MIRROR"} > /dev/null
 docker cp -q "$here/../../../pins/interlock.json" "$name:/e2e/interlock.json"
 docker cp -q "$here/../../../docker/caddy.base.yml" "$name:/e2e/caddy.base.yml"
 docker cp -q "$here/../../../docker/run-caddy.sh" "$name:/e2e/run-caddy.sh"

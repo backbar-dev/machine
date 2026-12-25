@@ -77,6 +77,9 @@ terminal themselves.
 
 If the server at the same address was installed again, `run` stops with
 `host-key-mismatch` until the old entry is removed from `known_hosts`.
+`provision.sh` follows the same rule when you run it yourself: it records the
+host key of a server that this computer does not know, shows the fingerprint,
+and stops when the recorded key has changed.
 
 `run` records its progress for one alias and one address. A run for another
 address starts again from the first step on the server. If `run` has already

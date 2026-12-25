@@ -69,7 +69,7 @@
         cmd: "cat /var/lib/vps-image-verify/report.txt 2>/dev/null || echo 'no image verification on record: this server was built before the step existed, or not with provision.sh or restore.sh'"
       - name: outbound-access
         rows: "3"
-        cmd: "python3 -I /opt/deploy/scaffold/docker/render-egress.py --status /opt/deploy 2>&1 || echo 'this scaffold does not report outbound access'"
+        cmd: "python3 -I -B -X pycache_prefix=/nonexistent /opt/deploy/scaffold/docker/render-egress.py --status /opt/deploy 2>&1 || echo 'this scaffold does not report outbound access'"
       - name: docker-daemon
         rows: "2"
         cmd: "docker version --format 'engine {{ '{{' }}.Server.Version{{ '}}' }}' 2>/dev/null; docker info --format '{{ '{{' }}json .SecurityOptions{{ '}}' }}' 2>/dev/null"

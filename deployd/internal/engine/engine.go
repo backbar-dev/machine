@@ -148,6 +148,7 @@ type Engine struct {
 	accepted map[string][]appdata.TableChange
 	// backupLock releases the backup lock, while this run holds it.
 	backupLock func()
+	unread     bool // the backups of the app to restore could not be listed
 	// stuck are the services an update could not put back.
 	stuck []string
 	// down are the services whose data is back, and whose previous version did
@@ -262,6 +263,11 @@ func (e *Engine) Run(o Options) int {
 	if !o.PlanOnly {
 		e.openServing()
 	}
+	return e.ended(err)
+}
+
+// ended closes the record of a run, and turns its result into an exit code.
+func (e *Engine) ended(err error) int {
 	if err == nil {
 		return ExitOK
 	}

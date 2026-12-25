@@ -447,9 +447,27 @@ first_run_stage() {
 # ssh_box <cmd>       run <cmd> on the box, stream output, return its status.
 # remote_test <cmd>   run <cmd> quietly, return only the status (for guards).
 # run_box <cmd>       DRY_RUN-aware mutating remote command.
-# All use accept-new host keys so a rebuilt box never triggers an interactive
-# yes/no prompt (which would breach the two-prompt budget).
-_SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10)
+# Only first_contact records a server's host key, and it shows the fingerprint.
+# No connection here accepts a key that is not recorded.
+_SSH_OPTS=(-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10)
+
+# first_contact ADDRESS [ALIAS] — record the server's SSH host keys before the first
+# connection, print the fingerprint, and stop when a recorded key has changed
+# (first-contact.py). ADDRESS is the one that Ansible connects to: Ansible
+# refuses a server whose key is not recorded. ALIAS is the name that ssh uses
+# for the same server, whose settings can look the key up elsewhere. When no key
+# could be recorded, every connection is refused. UNRECORDED=gate_fail then
+# makes that a gate, for a caller whose gates are still to be reported.
+first_contact() {
+  local port said rc=0
+  port="$(inv_value ansible_port)"
+  said="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/../first-contact.py" ${port:+--port "$port"} "$@" 2>&1)" || rc=$?
+  case "$rc" in
+    0) ok "$said" ;;
+    1) die "$said" ;;
+    *) "${UNRECORDED:-warn}" "${said:-the SSH host key of $1 could not be read.}" ;;
+  esac
+}
 
 # use_inventory_identity — add the inventory's ansible_ssh_private_key_file to
 # every ssh call here, as Ansible uses it. restore.sh connects to a bare IP,
@@ -1655,9 +1673,9 @@ ensure_deploy_key() {
   key="$(deploy_key_path)" || die "deploy_release_key_source in the inventory is '$(inv_value deploy_release_key_source)'. It must be a file in the deploy account's home, such as /home/deploy/.ssh/github-deploy."
   qk="$(printf %q "$key")"
   repo="$(github_repo_slug "$url")"
-  local deploy_test="GIT_SSH_COMMAND='ssh -i $qk -o IdentitiesOnly=yes' git ls-remote $url HEAD"
+  local deploy_test="GIT_SSH_COMMAND='ssh -i $qk -o IdentitiesOnly=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' timeout -k 5 60 git ls-remote $url HEAD"
   # As vps-release fetches: root's copy of the key and the pinned known_hosts.
-  local root_test="sudo -n env GIT_SSH_COMMAND='ssh -F /dev/null -i /etc/vps-scaffold/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/vps-scaffold/known_hosts -o GlobalKnownHostsFile=/dev/null' git ls-remote $url HEAD"
+  local root_test="sudo -n env GIT_SSH_COMMAND='ssh -F /dev/null -i /etc/vps-scaffold/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/vps-scaffold/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' timeout -k 5 60 git ls-remote $url HEAD"
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
     if remote_test "$root_test" || remote_test "$(deploy_cmd "$deploy_test")"; then ok "the box can read $url with its deploy key"; fi
     if gh_is_repo_admin "$repo"; then

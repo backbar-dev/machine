@@ -24,7 +24,9 @@ case "\$1" in
                [ -e "$TMP/net-down" ] && { echo "ssh: connect to host example port 22: Connection timed out" >&2; exit 1; }; f remote ;;
   current) f live ;;
   held) f held ;;
-  fetch) f remote ;;
+  hold) [ ! -e "$TMP/hold-fails" ] || exit 75; cp "$TMP/s/state" "$TMP/s/at-hold"; echo "\$2" > "$TMP/held" ;;
+  no-contact) f offline ;;
+  fetch) [ -e "$TMP/fetch-down" ] && { echo "vps-release: the server repository could not be read in two tries: no answer within 300 seconds. Nothing has changed." >&2; exit 69; }; f remote ;;
   check-commit) [ -e "$TMP/check-rc" ] && exit "\$(cat "$TMP/check-rc")"
                 if [ -e "$TMP/unsigned" ]; then echo "vps-release: \$2 is not a verified signed commit - refusing to deploy." >&2; exit 1; fi ;;
 esac
@@ -35,30 +37,43 @@ cat > "$B/systemctl" <<STUB
 #!/bin/bash
 case "\$1" in
   is-enabled) [ ! -e "$TMP/timer-off" ] ;;
-  show) [[ "\$*" != *ExecMainStatus* ]] || { cat "$TMP/status" 2>/dev/null || echo 0; exit 0; }
+  show) case "\$*" in
+          *ExecMainStatus*) cat "$TMP/status" 2>/dev/null || echo 0; exit 0 ;;
+          *ExecMainExitTimestamp*) cat "$TMP/told-at" 2>/dev/null; exit 0 ;;
+          *Result*notify@*) echo success; exit 0 ;;
+          *Result*) cat "$TMP/result" 2>/dev/null || echo success; exit 0 ;;
+        esac
         cat "$TMP/active" 2>/dev/null || echo inactive ;;
   start)
     echo "systemctl \$*" >> "$TMP/calls"
+    cp "$TMP/s/state" "$TMP/s/at-start" 2>/dev/null
     [ -e "$TMP/start-sleep" ] && sleep "\$(cat "$TMP/start-sleep")"
     [ -e "$TMP/start-finishes" ] && rm -f "$TMP"/j/*
-    [ -e "$TMP/start-fails" ] && exit 1
+    if [ -e "$TMP/start-cut" ]; then echo inactive > "$TMP/active"; echo signal > "$TMP/result"; exit 1; fi
+    if [ -e "$TMP/start-fails" ]; then
+      echo failed > "$TMP/active"; echo exit-code > "$TMP/result"
+      [ -e "$TMP/no-notice" ] || date +@%s > "$TMP/told-at"
+      exit 1
+    fi
     [ -e "$TMP/start-moves" ] && cp "$TMP/remote" "$TMP/live"
     exit 0 ;;
 esac
 STUB
 cat > "$B/vps-notify" <<STUB
 #!/bin/sh
+[ ! -e "$TMP/notify-dies" ] || exit 143
 printf 'ALERT %s\n%s\n' "\$1" "\$2" >> "$TMP/sent"
 STUB
 chmod +x "$B"/*
 touch "$TMP/release.env"
 
-reset() { rm -f "$TMP"/{remote,live,held,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-moves,start-finishes,status,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
+reset() { rm -f "$TMP"/{remote,live,held,offline,fetch-down,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-cut,hold-fails,no-notice,notify-dies,result,told-at,last,start-moves,start-finishes,status,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
 poll() {
   env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_NOTIFY="$B/vps-notify" \
     VPS_DEPLOY_POLL_STATE="$TMP/s/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/s/run-state" VPS_DEPLOY_POLL_FAILS="$TMP/s/fails" VPS_DEPLOY_POLL_LOCK="$TMP/lock" VPS_DEPLOY_POLL_CONF="$TMP/release.env" \
     VPS_DEPLOY_POLL_JOURNAL="$TMP/j" VPS_DEPLOY_POLL_DEPLOY_LOCK="$TMP/deploy.lock" VPS_DEPLOY_POLL_ENGINE_OFF="$TMP/engine-off" \
     VPS_DEPLOY_POLL_RESUME_STATE="$TMP/s/resume" VPS_DEPLOY_POLL_RESUME_RUN_STATE="$TMP/s/run-resume" \
+    VPS_DEPLOY_POLL_LAST_DEPLOYED="$TMP/last" VPS_DEPLOY_POLL_TOLD_WAIT=0 \
     VPS_DRILL_MARKER="$TMP/drill" "$@" bash "$HERE/vps-deploy-poll" > "$TMP/out" 2>&1 || bad "the poll exited non-zero: $(cat "$TMP/out")"
 }
 starts() { grep -c '^systemctl start auto-deploy.service' "$TMP/calls" || true; }
@@ -128,6 +143,81 @@ poll VPS_DEPLOY_POLL_RETRY_AFTER=0
 [ "$(starts)" -eq 2 ] && ok "one retry after the wait" || bad "no retry: $(starts)"
 poll VPS_DEPLOY_POLL_RETRY_AFTER=0
 [ "$(starts)" -eq 2 ] && ok "and no third try" || bad "third try: $(starts)"
+
+# 8a. The deploy that the poll started could not read a repository: no attempt
+# is spent and nothing is alerted, so the next poll starts it again.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "the server repository could not be read: no answer" > "$TMP/offline"
+poll; poll; poll
+[ "$(starts)" -eq 3 ] && [ "$(alerts)" -eq 0 ] && ok "a deploy without contact is started again at each poll, quietly" || bad "offline: starts $(starts), alerts $(alerts)"
+rm -f "$TMP/offline"; : > "$TMP/start-moves"
+poll
+[ "$(starts)" -eq 4 ] && [ ! -e "$TMP/s/fails" ] && [ ! -e "$TMP/s/state" ] && ok "with contact again, the commit goes live and the outage is over" || bad "after the outage: starts $(starts)"
+# 8b. The upstream answers the question but not the fetch: this counts as an outage too.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/fetch-down"
+for _ in 1 2 3 4 5; do poll; done
+[ "$(alerts)" -eq 0 ] && [ "$(starts)" -eq 0 ] && ok "five fetches without an answer send nothing" || bad "fetch down: alerts $(alerts) starts $(starts)"
+poll; poll
+[ "$(alerts)" -eq 1 ] && grep -q 'no answer within 300 seconds' "$TMP/sent" && ok "the sixth sends one alert with the reason" || bad "fetch down: $(cat "$TMP/sent")"
+
+# 8c. A run that ended by a signal is no verdict: the next poll starts the
+# commit again. The third such run counts as failed, with one alert.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-cut"
+poll
+grep -q "interrupted" "$TMP/s/state" && [ "$(alerts)" -eq 0 ] && ok "an interrupted run is recorded as that, quietly" || bad "state: $(cat "$TMP/s/state")"
+poll
+[ "$(starts)" -eq 2 ] && [ "$(alerts)" -eq 0 ] && ok "the next poll starts the commit again" || bad "starts $(starts), alerts $(alerts)"
+: > "$TMP/hold-fails"; poll
+[ "$(starts)" -eq 3 ] && [ "$(alerts)" -eq 0 ] && [ ! -s "$TMP/held" ] && ok "a commit that could not be held is not called final" || bad "alerts $(alerts)"
+rm "$TMP/hold-fails"; poll; poll
+[ "$(cat "$TMP/held")" = "$Bc" ] && ok "the third interruption holds the commit, so the daily deploy skips it too" || bad "held: $(cat "$TMP/held")"
+[ "$(starts)" -eq 3 ] && [ "$(alerts)" -eq 1 ] && grep -q 'was interrupted 3 times' "$TMP/sent" && ok "after the third the commit counts as failed, with one alert" || bad "starts $(starts): $(cat "$TMP/sent")"
+rm -f "$TMP/start-cut"; echo "$Cc" > "$TMP/remote"; : > "$TMP/start-moves"; poll
+[ "$(starts)" -eq 4 ] && ok "a new commit after that is started" || bad "a new commit was not started"
+# The poll ends right after the hold: the alert still goes out, once.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-cut"; poll; poll
+: > "$TMP/notify-dies"; poll
+[ "$(cat "$TMP/held")" = "$Bc" ] && [ "$(alerts)" -eq 0 ] || bad "the third interruption did not hold the commit first"
+rm "$TMP/notify-dies"; poll; poll
+[ "$(alerts)" -eq 1 ] && ok "a poll that ends after the hold leaves the alert to the next one" || bad "alerts $(alerts)"
+# At the moment of the hold the record is there already.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-cut"; poll; poll; poll
+grep -q 'cut-untold' "$TMP/s/at-hold" && ok "the record comes before the hold" || bad "at the hold: $(cat "$TMP/s/at-hold")"
+# A hold that is late: the branch has moved on, or the commit is live by now.
+for late in moved live; do
+  reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-cut"; poll; poll; : > "$TMP/hold-fails"; poll
+  grep -q 'cut-untold' "$TMP/s/state" || bad "$late: no record of the hold that failed: $(cat "$TMP/s/state")"
+  rm "$TMP/hold-fails" "$TMP/start-cut"
+  if [ "$late" = moved ]; then echo "$Cc" > "$TMP/remote"; echo "$Cc" > "$TMP/held"; else echo "$Bc" > "$TMP/live"; echo "$Bc" > "$TMP/last"; echo "$A" > "$TMP/held"; fi
+  was="$(cat "$TMP/held")"; poll; poll
+  [ "$(cat "$TMP/held")" = "$was" ] && [ "$(alerts)" -eq 0 ] && ! grep -qs 'cut-untold' "$TMP/s/state" "$TMP/s/run-state" && ok "a late hold is dropped ($late)" || bad "$late: held $(cat "$TMP/held"), alerts $(alerts)"
+done
+# 8d. The poll was ended with the run, by a restart or a power cut: its record says started.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"
+printf '%s\tstarted\t1\t%s\n' "$Bc" "$(date +%s)" > "$TMP/s/state"
+: > "$TMP/net-down"; poll; poll; rm "$TMP/net-down"; : > "$TMP/start-moves"
+poll
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 0 ] && ok "a commit whose run left no result is started again" || bad "starts $(starts), $(cat "$TMP/out")"
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"
+for _ in 1 2 3 4; do
+  rm -f "$TMP/s/at-start"; poll
+  # What the record says when the power goes while the deploy runs.
+  if [ -e "$TMP/s/at-start" ]; then cp "$TMP/s/at-start" "$TMP/s/state"; rm -f "$TMP/s/run-state"; fi
+done
+[ "$(starts)" -eq 3 ] && [ "$(alerts)" -eq 1 ] && ok "a commit whose runs stop the server is given up after three" || bad "starts $(starts), alerts $(alerts)"
+# The run had switched the release and not finished: it is finished.
+reset; echo "$Bc" > "$TMP/remote"; echo "$Bc" > "$TMP/live"; echo "$A" > "$TMP/last"
+poll; [ "$(starts)" -eq 0 ] || bad "a live commit was started without an interrupted run"
+printf '%s\tstarted\t1\t%s\n' "$Bc" "$(date +%s)" > "$TMP/s/state"
+poll; [ "$(starts)" -eq 1 ] && ok "a commit that is live but was not brought up is finished" || bad "not finished: $(cat "$TMP/out")"
+# 8e. A failure is final only once an alert was handed over.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-fails"; : > "$TMP/no-notice"; : > "$TMP/notify-dies"
+poll; poll
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 0 ] && grep -q 'failed-untold' "$TMP/s/state" && ok "a failure that nobody was told of is recorded as that" || bad "state: $(cat "$TMP/s/state")"
+rm -f "$TMP/notify-dies"; echo "$Bc" > "$TMP/live"; : > "$TMP/net-down"; poll; poll
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 1 ] && grep -q 'Auto-deploy failed for commit bbbbbbb' "$TMP/sent" && ok "the next poll sends the alert, once" || bad "alerts $(alerts): $(cat "$TMP/sent")"
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/unsigned"; : > "$TMP/notify-dies"; poll
+rm -f "$TMP/notify-dies"; poll; poll
+[ "$(alerts)" -eq 1 ] && ok "a refusal whose alert was cut off is alerted at the next poll, once" || bad "alerts $(alerts)"
 
 # 9. Switched off, or a drill box.
 reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/timer-off"

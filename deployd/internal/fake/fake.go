@@ -192,7 +192,7 @@ func (h *Host) violate(format string, a ...any) {
 
 // World returns the engine's view of this host.
 func (h *Host) World() engine.World {
-	return engine.World{Releases: (*rel)(h), Stack: (*stack)(h), Router: (*router)(h), Prober: (*prober)(h), Host: (*host)(h), Gates: (*gates)(h), Data: (*data)(h)}
+	return engine.World{Releases: (*rel)(h), Stack: (*stack)(h), Router: (*router)(h), Prober: (*prober)(h), Host: (*host)(h), Gates: (*gates)(h), Data: (*data)(h), Backups: (*backups)(h)}
 }
 
 // Dir is the release directory of a commit.

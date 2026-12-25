@@ -146,9 +146,9 @@ file and no deploy holds the deploy lock. It does so twice at most in a day,
 15 minutes apart, and does not count a start that only waited for a busy lock. The engine's
 record and marker have no such limit, by design: while either remains,
 every run of `auto-deploy` retries the deploy, and each failed retry sends
-an alert. If the deploy that would finish the interruption keeps failing
-(for example, because GitHub cannot be reached), the alerts continue on
-every tick until it succeeds or a person runs `sudo vps-deployd status` and
+an alert, unless a repository could not be read, which `vps-deploy-poll`
+alerts by itself (docs/16). If the deploy that would finish the interruption
+keeps failing, the alerts continue on every tick until it succeeds or a person runs `sudo vps-deployd status` and
 deals with the cause. When the tip is held, that run
 brings the live release up again in its place and leaves the hold as it
 is, whatever then fails; a failing candidate in a `--rollback` holds nothing
@@ -772,6 +772,67 @@ Caddy goes ahead, and can go back, only if it is the service in Machine's own
 Machine release that this server deployed before. Machine tests its Caddy images
 against each other (`docker/tests/test-image-updates.sh`). Any other change of
 Caddy's image waits for a person.
+
+### Restoring an app's data
+
+`sudo vps-app-restore` puts an older copy of one app's data back, with the
+version of the app that is live now. The command alone lists the apps. With an
+app's name it lists the copies of its data, which are the backups and the
+snapshots above. With an app and a copy it says how old the copy is and what
+will be lost, and asks the person to type the app's name.
+
+The restore runs in the transient unit `vps-app-restore.service`, and the command
+shows its output. The restore goes on when the person's connection drops, and
+`sudo journalctl -u vps-app-restore` shows how it stands. When the unit is killed or stopped,
+systemd ends everything in it and starts `vps-deploy-resume.service`, which puts
+the present data back.
+
+A backup is read first, into `/var/lib/vps-deploy/app-restore/staging`, before the
+restore asks for a lock and while people still use the app. If the repository
+does not answer, nothing has changed. The engine then does the following, under
+the locks of a deploy:
+
+1. It asks `vps-restore-gate` whether an earlier `restore.sh` has finished. It
+   copies the chosen snapshot, while people still use the app.
+2. It closes the app's page, stops the app and takes a snapshot of the present
+   data.
+3. It checks that no other container uses the volumes.
+4. It puts the older data in place. For a backup it runs
+   `/opt/backup/restore.sh --staged`, which needs no repository, so a file that the backup does not hold stays
+   where it is.
+5. It starts the live version's own check on that data, privately, and then
+   opens the app. An image without a fingerprint has no such check.
+
+If anything fails before the app starts to open, or the server stops, the engine
+puts the present data back and opens the app with it. Once the app has started
+to open, nothing goes back by itself, because a person may have saved something.
+The output gives the command that restores the data from before the restore. The
+chosen snapshot is copied and not moved, so it can be restored again. The
+count of two does not include the snapshots from before a restore: each of them
+is kept for the full time.
+The way back also works when the app has no container because it did not come up.
+
+Each `restore.sh` that the engine starts holds
+`/var/lib/vps-deploy/app-restore/deploy.lock`. The engine takes that lock before it
+puts the present data back, so it waits for a `restore.sh` that is still at work.
+If it waits for five minutes, the app stays closed and a person is told.
+
+The engine restores only an app whose data is all in volumes that it can copy.
+It refuses the sign-in gateway, Caddy, an app that writes to a folder of the
+server, one that works with another service which keeps its own data, and one
+with a deploy hook. A backup can be restored only if the backup and today's plan both hold exactly the
+volumes that the app writes to, and the plan names a folder with a required
+SQLite database. For everything else,
+[09-recovery.md](09-recovery.md#restoring-one-apps-data) gives the steps.
+
+It also refuses a copy that the present version may not be able to read. A copy
+is accepted if the same image had saved it, if it carries the same fingerprint,
+or if its fingerprint opened on this server before the present one did. An image
+without a fingerprint is given only copies that the same image had saved.
+
+An interrupted restore is a record in the journal with the state `placing` in
+its `safe` entry, and the next run puts the present data back. An engine older
+than 0.1.21 does not know that state, and stops with exit 5.
 
 ### Where the engine is stricter than the shell
 

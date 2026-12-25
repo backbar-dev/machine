@@ -16,7 +16,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
 
 
 # Load the rules from this Machine checkout, even under python3 -I.

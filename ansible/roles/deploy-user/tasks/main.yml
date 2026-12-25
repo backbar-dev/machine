@@ -931,6 +931,14 @@
         systemd_unit_state: started
         systemd_unit_daemon_reload: true
 
+    - name: Install the restore of one app's data
+      ansible.builtin.copy:
+        src: vps-app-restore
+        dest: /usr/local/sbin/vps-app-restore
+        owner: root
+        group: root
+        mode: "0755"
+
     # The smoke layer of the engine's verification (docs/deploy-engine.md): a smoke session
     # from the gateway, refused by every guard, and two requests through
     # Caddy. A server with no gateway, or one built before the smoke session,
@@ -970,6 +978,11 @@
 - name: Retire the boot-time finish when the shell deploys
   when: deploy_engine != 'deployd'
   block:
+    - name: Remove the restore of one app's data, which the engine does
+      ansible.builtin.file:
+        path: /usr/local/sbin/vps-app-restore
+        state: absent
+
     - name: Disable the boot-time finish
       ansible.builtin.systemd:
         name: vps-deploy-resume.service
@@ -1688,6 +1701,45 @@
     - deploy_trust_github_merges | bool
 
 # --- Hands-off updates (see defaults for the model) ----------------------
+
+# A restart waits for a running deploy (vps-deploy holds a delay inhibitor), for
+# at most this long. The name sorts after the unattended-upgrades package's own
+# file for the same setting, so this value is the one in force.
+- name: Create the folder for systemd-logind's settings
+  ansible.builtin.file:
+    path: /etc/systemd/logind.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  register: deploy_logind_dir
+
+- name: Set how long a restart waits for a running deploy
+  ansible.builtin.copy:
+    dest: /etc/systemd/logind.conf.d/vps-deploy-restart-delay.conf
+    content: |
+      # Managed by Ansible (deploy-user role)
+      [Login]
+      InhibitDelayMaxSec={{ deploy_restart_delay_sec | int }}
+    owner: root
+    group: root
+    mode: "0644"
+  register: deploy_restart_delay
+  # A dry run makes no folder; the real run writes the file into it.
+  when: not (ansible_check_mode and deploy_logind_dir is changed)
+
+- name: Put that limit into force  # noqa: no-handler
+  ansible.builtin.command: systemctl reload-or-restart systemd-logind.service
+  when:
+    - deploy_restart_delay is changed
+    - ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+  changed_when: true
+  vars:
+    lint_escape_systemd_unit: >-
+      systemd-logind is the system's own unit. It is asked to read its settings
+      again, and nothing is enabled or installed.
+  tags:
+    - molecule-notest
 
 - name: Install auto-deploy and scaffold-drift scripts
   ansible.builtin.copy:

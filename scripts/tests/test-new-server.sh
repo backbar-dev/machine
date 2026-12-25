@@ -890,6 +890,9 @@ else
   # keychain, so a key without one is offered beside it.
   printf 'Host clinic-example-test 192.0.2.10\n  HostName 192.0.2.10\n  ProxyCommand nc 127.0.0.1 %s\n  HostKeyAlias box\n  UserKnownHostsFile %s\n  IdentityFile %s\nHost *\nInclude %s\n' \
     "$port" "$work/box-known-hosts" "$work/box-key" "$work/home/.ssh/config" > "$work/box-ssh-config"
+  # ssh reaches the server through a command, which ssh-keyscan cannot, so a
+  # person has accepted the server's host key beforehand.
+  printf 'box %s\n' "$(docker exec "$box" cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > "$work/box-known-hosts"
   mkdir "$work/box-bin"
   real_ssh="$(PATH="${PATH#"$stubs:"}" command -v ssh)"
   printf '#!/bin/sh\nexec "%s" -F "%s" "$@"\n' "$real_ssh" "$work/box-ssh-config" > "$work/box-bin/ssh"

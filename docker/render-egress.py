@@ -74,6 +74,8 @@ from pathlib import Path
 import re
 import sys
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 MARKER_RE = re.compile(r"^\s*#\s*(scaffold-egress(?:-enforce|-open|-services)?)(?::|\s|$)(.*)$")
 DEFAULT_POOL = "10.231.0.0/16"

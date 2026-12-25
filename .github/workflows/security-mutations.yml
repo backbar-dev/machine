@@ -51,6 +51,9 @@ jobs:
           # zero would fall through to the shallow checkout.
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: ${{ env.CHECK_TAG == 'true' && '0' || '1' }}
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
       - name: Is this commit a release
         id: release
         run: |

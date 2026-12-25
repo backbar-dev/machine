@@ -49,6 +49,10 @@ type Volume struct {
 	Path string `json:"path"`
 }
 
+// BeforeRestore is the reason of a snapshot that a restore took of the data it
+// replaced.
+const BeforeRestore = "before-restore"
+
 // Meta describes a snapshot. It holds names and counts, and nothing from
 // inside the data.
 type Meta struct {
@@ -56,7 +60,7 @@ type Meta struct {
 	ID      string    `json:"id"`
 	Service string    `json:"service"`
 	Deploy  string    `json:"deploy"`
-	Reason  string    `json:"reason"` // before-update or before-restore
+	Reason  string    `json:"reason"` // before-update or BeforeRestore
 	Taken   time.Time `json:"taken"`
 	Image   string    `json:"image"`    // the version that made the data
 	ImageID string    `json:"image_id"` // that image's local ID
@@ -442,6 +446,83 @@ func (s *Store) Restore(id string, byPerson bool) error {
 	return nil
 }
 
+// Incoming copies a kept snapshot's volumes, so that putting them in place later
+// is a rename and the snapshot itself stays whole.
+func (s *Store) Incoming(from, deploy, service string) (*Work, error) {
+	m, err := s.Load(from)
+	if err != nil {
+		return nil, err
+	}
+	src, _ := s.dir(from)
+	w := &Work{s: s, Dir: filepath.Join(s.Root, "work-"+ID(deploy, service))}
+	if err := os.RemoveAll(w.Dir); err != nil {
+		return nil, err
+	}
+	for _, v := range m.Volumes {
+		kept := Volume{Name: v.Name, Path: filepath.Join(src, "volumes", v.Name)}
+		if err := eachVolume([]Volume{kept}, filepath.Join(w.Dir, "volumes"), s.copyStopped); err != nil {
+			return w, plain(err)
+		}
+		to := filepath.Join(w.Dir, "volumes", v.Name)
+		if _, _, err := sameTree(kept.Path, to); err != nil {
+			return w, fmt.Errorf("the copy of the volume %s is not complete: %w", v.Name, plain(err))
+		}
+		w.Volumes = append(w.Volumes, Volume{Name: v.Name, Path: to})
+	}
+	return w, plain(syncTree(w.Dir))
+}
+
+// PutInPlace moves the live folders of the volumes aside, into the snapshot id
+// that was just taken of them, and the prepared copies into their place. Cut
+// short at any point, it is undone by Restore of id.
+func (s *Store) PutInPlace(id string, w *Work) error {
+	m, err := s.Load(id)
+	if err != nil {
+		return err
+	}
+	dir, _ := s.dir(id)
+	aside := filepath.Join(dir, "replaced")
+	for _, in := range w.Volumes {
+		i := slices.IndexFunc(m.Volumes, func(v Volume) bool { return v.Name == in.Name })
+		if i < 0 {
+			return fmt.Errorf("snapshot: %s does not hold the volume %s", id, in.Name)
+		}
+		live, old := m.Volumes[i].Path, filepath.Join(aside, in.Name)
+		if err := os.RemoveAll(old); err != nil {
+			return err
+		}
+		if err := os.Rename(live, old); err != nil {
+			return fmt.Errorf("the present data of the volume %s could not be moved aside: %w", in.Name, err)
+		}
+		s.step("aside " + in.Name)
+		if err := os.Rename(in.Path, live); err != nil {
+			return fmt.Errorf("the volume %s could not be put in place: %w", in.Name, err)
+		}
+		s.step("in place " + in.Name)
+		for _, d := range []string{filepath.Dir(live), filepath.Dir(in.Path), aside} {
+			if err := syncDir(d); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ForgetReplaced deletes what PutInPlace moved aside. The snapshot itself holds
+// the same data.
+func (s *Store) ForgetReplaced(id string) error {
+	dir, err := s.dir(id)
+	if err != nil {
+		return err
+	}
+	aside := filepath.Join(dir, "replaced")
+	ents, err := os.ReadDir(aside)
+	for _, e := range ents {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(aside, e.Name())))
+	}
+	return err
+}
+
 // Discard deletes a snapshot, finished or partial. The name goes first, so a
 // deletion cut short never leaves half a snapshot under a finished name.
 func (s *Store) Discard(id string) error {
@@ -514,7 +595,8 @@ func (s *Store) List() (metas []*Meta, unreadable []string, err error) {
 // of each service, and never the one named in spare. The count does not delete
 // a service's newest snapshot that lacks nothing. It goes by the time in
 // the snapshot's name when its description cannot be read, so that damage
-// never keeps personal data for longer.
+// never keeps personal data for longer. The count leaves out the snapshots from
+// before a restore, because each of them is a person's way back.
 func (s *Store) Expire(maxAge time.Duration, keep int, spare map[string]bool) (deleted []string, err error) {
 	metas, unreadable, err := s.List()
 	if err != nil {
@@ -535,12 +617,15 @@ func (s *Store) Expire(maxAge time.Duration, keep int, spare map[string]bool) (d
 		if spare[m.ID] {
 			continue
 		}
-		seen[m.Service]++
-		newestWhole := len(m.Without) == 0 && !whole[m.Service]
-		whole[m.Service] = whole[m.Service] || newestWhole
+		counted, newestWhole := m.Reason != BeforeRestore, false
+		if counted {
+			seen[m.Service]++
+			newestWhole = len(m.Without) == 0 && !whole[m.Service]
+			whole[m.Service] = whole[m.Service] || newestWhole
+		}
 		// A clock that has jumped back makes a snapshot look newer than now;
 		// the count still limits it.
-		if now.Sub(m.Taken) < maxAge && (seen[m.Service] <= keep || newestWhole) {
+		if now.Sub(m.Taken) < maxAge && (!counted || seen[m.Service] <= keep || newestWhole) {
 			continue
 		}
 		if derr := s.Discard(m.ID); derr != nil {
