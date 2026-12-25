@@ -14,6 +14,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -111,6 +112,23 @@ func (r *Runner) Stream(timeout time.Duration, dir string, extraEnv []string, st
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s %s: %w", name, strings.Join(redact(args), " "), err)
+	}
+	return nil
+}
+
+// StreamAll is Stream for a program that starts others: at the limit all of
+// them are killed. They are a process group of their own, so a terminal's Ctrl-C
+// does not reach them.
+func (r *Runner) StreamAll(timeout time.Duration, dir string, extraEnv []string, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := r.command(ctx, dir, extraEnv, name, args...)
+	cmd.Stdout, cmd.Stderr = r.Out, r.Out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 10 * time.Second
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s %s: %w", name, strings.Join(redact(args), " "), err)
 	}

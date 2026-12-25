@@ -878,6 +878,11 @@ jobs:
       - name: Run the deploy probe checks
         if: steps.scope.outputs.run == 'true'
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
+      # The restore of one app's data: what a person is asked, with stand-ins
+      # for the engine and the locks.
+      - name: Run the app restore checks
+        if: steps.scope.outputs.run == 'true'
+        run: sudo bash ansible/roles/deploy-user/files/test_vps_app_restore.sh
       # The engine's gateway smoke test, against stub docker and curl.
       - name: Run the deploy smoke checks
         if: steps.scope.outputs.run == 'true'

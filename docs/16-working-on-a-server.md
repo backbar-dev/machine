@@ -287,6 +287,7 @@ aim is to see it grow slowly. The wrappers write it themselves:
 | `host-apply-hold` | the nightly apply first finds `/etc/vps/host-auto-apply.hold` |
 | `deploy-by-hand` | a person runs `vps-deploy` or `~/deploy` (auto-deploy is not recorded) |
 | `rollback-by-hand` | a person runs `vps-deploy --rollback` |
+| `restore-by-hand` | a person restores an app's older data with `vps-app-restore` |
 | `site-play` | a person starts a site play, from a laptop or on the box |
 | `site-lock-force` | a person runs `vps-site-lock release --force` |
 | `unclean-boot` | the server stopped uncleanly and the kernel left no crash record, so it was reset from the provider's panel or by the host |

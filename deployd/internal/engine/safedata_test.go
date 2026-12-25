@@ -158,7 +158,7 @@ func TestDataUpdateOpensTheNewVersion(t *testing.T) {
 		t.Fatalf("snapshots %v", s)
 	}
 	led, err := r.engine().Ledgers.Load("notes")
-	if err != nil || led.Pending != nil || led.Attempts != 0 || len(led.Opened) != 1 || led.Opened[0].Data != fake.Value("2") {
+	if err != nil || led.Pending != nil || led.Attempts != 0 || len(led.Opened) != 2 || led.Opened[0].Data != fake.Value("1") || led.Opened[1].Data != fake.Value("2") {
 		t.Fatalf("ledger %+v %v", led, err)
 	}
 }

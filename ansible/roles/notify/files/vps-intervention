@@ -50,6 +50,7 @@ KINDS = {
     "host-apply-hold": "a person placed /etc/vps/host-auto-apply.hold",
     "deploy-by-hand": "vps-deploy run by a person rather than auto-deploy",
     "rollback-by-hand": "vps-deploy --rollback run by a person",
+    "restore-by-hand": "an app's older data restored by a person with vps-app-restore",
     "site-play": "a site play started by a person (from a laptop or the box)",
     "site-lock-force": "vps-site-lock release --force",
     "unclean-boot": "an unclean stop with no crash record: a reset from the panel or the host",

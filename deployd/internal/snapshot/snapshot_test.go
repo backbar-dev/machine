@@ -152,6 +152,51 @@ func TestRestoreCutShortAtEachStep(t *testing.T) {
 	}
 }
 
+// Older data put in place of the present data is undone by the snapshot of the
+// present data, wherever it was cut short, and the older snapshot stays whole.
+func TestOlderDataPutInPlaceCanBeUndone(t *testing.T) {
+	for _, at := range []string{"aside one", "in place one", "aside two", "in place two", ""} {
+		s, vols := setUp(t)
+		old := take(t, s, vols)
+		change(t, vols)
+		live := listing(t, vols[0].Path) + listing(t, vols[1].Path)
+		in, err := s.Incoming(old.ID, "20261224T000000Z-0123abcd", "notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now, err := s.Take(Meta{Service: "notes", Deploy: "20261224T000000Z-0123abcd", Reason: "before-restore", Volumes: vols})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Step = func(p string) {
+			if p == at {
+				panic("killed")
+			}
+		}
+		func() {
+			defer func() {
+				if killed := recover() != nil; killed != (at != "") {
+					t.Fatalf("at %q: stopped %v", at, killed)
+				}
+			}()
+			if err := s.PutInPlace(now.ID, in); err != nil {
+				t.Fatal(err)
+			}
+			isOld(t, vols)
+		}()
+		s.Step = nil
+		if err := s.Restore(now.ID, false); err != nil {
+			t.Fatalf("at %q: %v", at, err)
+		}
+		if back := listing(t, vols[0].Path) + listing(t, vols[1].Path); back != live {
+			t.Fatalf("at %q: the data is\n%s\nand was\n%s", at, back, live)
+		}
+		if n, err := s.Unrestored(old.ID); err != nil || n != len(vols) {
+			t.Fatalf("at %q: the older snapshot holds %d volumes, %v", at, n, err)
+		}
+	}
+}
+
 func TestAnOpenedSnapshotNeedsAPerson(t *testing.T) {
 	s, vols := setUp(t)
 	m := take(t, s, vols)

@@ -55,8 +55,12 @@ type DataState struct {
 	// Acked are the saves the app has told somebody it has kept.
 	Acked []string `json:"acked,omitempty"`
 	// OpenedOn names each image that has started on the live data for people.
-	OpenedOn   []string `json:"opened_on,omitempty"`
-	BackupLock bool     `json:"-"`
+	OpenedOn []string `json:"opened_on,omitempty"`
+	// Backup is a folder with the backup of the volume deploy_notes.
+	Backup string `json:"backup,omitempty"`
+	// Staged is the backup that has been read from the repository.
+	Staged     string `json:"staged,omitempty"`
+	BackupLock bool   `json:"-"`
 }
 
 // VolumePath is a volume's folder.
@@ -338,6 +342,78 @@ func (d *data) BackupLock(time.Duration) (func(), error) {
 	}
 	d.S.BackupLock = true
 	return func() { d.S.BackupLock = false }, nil
+}
+
+type backups Host
+
+// List has one backup, whose files are in the folder that Backup names.
+func (b *backups) List([]string) (string, []engine.Backup, string, error) {
+	if b.S.Fail["backup-list"] {
+		return "", nil, "", fmt.Errorf("the repository did not answer")
+	}
+	if b.S.Backup == "" {
+		return "", nil, "this server makes no backup of its volumes", nil
+	}
+	return "notes", []engine.Backup{{ID: strings.Repeat("c", 64), Taken: (*host)(b).Now().Add(-72 * time.Hour), Image: "notes@sha256:01", Data: Value("1"), Other: b.S.Fail["other-folders"]}}, "", nil
+}
+
+func (b *backups) Stage(name, id string) error {
+	h := (*Host)(b)
+	h.logf("stage %s %s", name, id[:8])
+	if len(b.S.Closed) > 0 {
+		h.violate("a backup was read from the repository while a page was closed")
+	}
+	if b.S.Fail["stage"] {
+		return fmt.Errorf("the repository did not answer")
+	}
+	b.S.Staged = id
+	h.Save()
+	return nil
+}
+
+func (b *backups) Staged(_, id string) bool { return b.S.Staged == id }
+
+func (b *backups) Place(name, id string) error {
+	h := (*Host)(b)
+	if !b.S.BackupLock {
+		h.violate("a backup was put in place without the backup lock")
+	}
+	for _, c := range b.S.Containers {
+		if c.Running && c.Volumes["/data"] == "deploy_notes" {
+			h.violate("a backup was put in place under %s", c.Name)
+		}
+	}
+	h.logf("place %s %s", name, id[:8])
+	if b.S.Staged != id {
+		h.violate("a backup was put in place that had not been read")
+	}
+	live := h.VolumePath("deploy_notes")
+	if err := os.RemoveAll(filepath.Join(live, "app.db-wal")); err != nil {
+		return err
+	}
+	if b.S.Fail["place"] { // part of the files only
+		os.Remove(filepath.Join(live, "uploads/plan.txt"))
+		return fmt.Errorf("restore.sh failed")
+	}
+	return exec.Command("/bin/cp", "-a", b.S.Backup+"/.", live).Run()
+}
+
+func (b *backups) Quiet(time.Duration) (func(), error) {
+	if b.S.Fail["quiet"] {
+		return nil, fmt.Errorf("an earlier restore of a backup is still at work")
+	}
+	(*Host)(b).logf("quiet")
+	b.S.Staged = ""
+	return func() {}, nil
+}
+
+func (b *backups) Expire(time.Duration) error { return nil }
+
+func (b *backups) Unfinished() (string, error) {
+	if b.S.Fail["unfinished"] {
+		return "The last restore of 'other' did not finish.", nil
+	}
+	return "", nil
 }
 
 func (r *router) Close(service string) error {

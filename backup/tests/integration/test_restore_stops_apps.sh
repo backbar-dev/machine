@@ -599,7 +599,7 @@ update() {  # update PHASE VOLUME-PATH
   printf '{"state": "activate", "safe": {"notes": {"phase": "%s", "volumes": [{"name": "v", "path": "%s"}]}}}\n' "$1" "$2" \
     > "$WORK/journal/20261224T000000Z-0123abcd.json"
 }
-for phase in checking checked restoring; do
+for phase in placing checking checked restoring; do
   update "$phase" "$DATA"
   restore photos
   check "$phase: the restore is refused" refused photos
@@ -627,7 +627,7 @@ half_updated() {  # half_updated PHASE: the update has changed both volumes
     "$1" "$own" "$DATA" "$OTHER" > "$WORK/journal/20261224T000000Z-0123abcd.json"
   echo half > "$DATA/note.txt"; echo half > "$OTHER/other.txt"
 }
-in_journal() { python3 -c 'import json, sys; n = json.load(open(sys.argv[1]))["safe"]["notes"]; print(n["phase"], n["container"], n["snapshot"])' "$WORK/journal/20261224T000000Z-0123abcd.json"; }
+in_journal() { python3 -c 'import json, sys; n = json.load(open(sys.argv[1]))["safe"]["notes"]; print(n["phase"], n["container"], n["snapshot"], *["replaced"] * (n.get("replaced") is True))' "$WORK/journal/20261224T000000Z-0123abcd.json"; }
 engines_own() { (cd "$SNAPSHOTS/$own" 2> /dev/null && cat meta.json volumes/v/note.txt volumes/w/other.txt | paste -sd ' ' -); }
 kept_data() { (cd "$SNAPSHOTS"/*--notes.before-restore && echo * "$(cat present/v/note.txt present/w/other.txt | paste -sd ' ' -)"); }
 both() { cat "$DATA/note.txt" "$OTHER/other.txt" | paste -sd ' ' -; }
@@ -657,7 +657,7 @@ restore photos "${ways[@]}"
 check "the restore then goes on, and leaves the other volume" same "$rc $(both)" "0 older half"
 check "the present data is kept, with the engine's own snapshot" same "$(kept_data) $(find "$SNAPSHOTS" -mindepth 1 -maxdepth 1 | wc -l) $(cat "$SNAPSHOTS"/*/update/volumes/w/other.txt)" "present update half half 1 before"
 check "only root can read it" same "$(stat -c %a "$SNAPSHOTS"/*--notes.before-restore)" 700
-check "the journal says that the data is back, and nothing else has changed in it" same "$(in_journal)" "restored c $own"
+check "the journal says that the data is back and is not the engine's, and nothing else has changed in it" same "$(in_journal)" "restored c $own replaced"
 check "the end says how to start the app" said "To start 'notes' again, run: sudo vps-deploy"
 check "the engine's own check of the new version stays stopped, and the apps run" bash -c "! docker inspect -f '{{.State.Running}}' bbrs-private | grep -q true"
 check "the other apps run again" all_running "${KEPT[@]}"
@@ -693,7 +693,7 @@ for sig in KILL TERM; do
       if [[ -z "$next" ]]; then
         # TERM before the first move leaves no record, so the options are needed.
         if [[ -e "$WORK/unfinished/photos" ]]; then restore photos; else restore photos "${ways[@]}"; fi
-        check "$what: the repeat finishes" same "$rc $(both) $(in_journal)" "0 older half restored c $own"
+        check "$what: the repeat finishes" same "$rc $(both) $(in_journal)" "0 older half restored c $own replaced"
         check "$what: the data from before the restore is kept" bash -c "grep -qx half '$SNAPSHOTS'/*--notes.before-restore/present/v/note.txt && ! grep -rqx older '$SNAPSHOTS'"
         check "$what: and so is the engine's snapshot" same "$(cat "$SNAPSHOTS"/*/update/volumes/w/other.txt)" before
         continue
@@ -705,7 +705,7 @@ for sig in KILL TERM; do
         ! said "has been given up" || check "$what, given up: the report says what the deploy does" said "The update of 'notes' is still unfinished. The next deploy tries to put its data back as it was before the update."
         check "$what, given up: it does not promise a deploy" no said "The server deploys again"
       else
-        check "$what, given up: the files of the restore are in place" same "$(both) $(in_journal)" "older half restored c $own"
+        check "$what, given up: the files of the restore are in place" same "$(both) $(in_journal)" "older half restored c $own replaced"
       fi
     done
   done
@@ -714,6 +714,42 @@ rm -rf "$WORK/journal" "$SNAPSHOTS" "$WORK/unfinished"
 unset PYTHONPATH
 echo live > "$OTHER/other.txt"; rm "$OTHER/other.txt"
 restore photos
+
+echo "--- The snapshot is read first, and put in place later"
+steps="$(volume steps)"
+run steps -v bbrs_steps:/data "${SLEEP[@]}"
+sql() { python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(*[r[0] for r in c.execute(sys.argv[2])]); c.commit()' "$steps/app.db" "$1"; }
+sql "create table s(w)" > /dev/null; sql "insert into s values('saved')" > /dev/null
+mkdir -p "$SQLITE_STAGING_DIR/steps$steps"; cp "$steps/app.db" "$SQLITE_STAGING_DIR/steps$steps/"
+restic -q -r "$REPO" backup --tag steps-files --exclude "$steps/app.db" "$steps" "$SQLITE_STAGING_DIR/steps"
+service steps "$steps"; echo "SQLITE_REQUIRED=$steps" >> "$WORK/etc/services/steps.env"
+sql "insert into s values('later')" > /dev/null
+part=(--component @files --snapshot "$(latest steps)")
+since="$(started steps)"
+restore steps "${part[@]}" --staged
+check "nothing is restored that has not been read" same "$rc $(sql 'select w from s') $(started steps)" "1 saved later $since"
+touch "$WORK/no-repository"
+restore steps "${part[@]}" --stage
+check "a repository that does not answer: nothing is left" same "$rc $(ls -d "$WORK"/staging* 2> /dev/null)" "1 "
+rm "$WORK/no-repository"
+restore steps "${part[@]}" --stage
+check "reading changes nothing, and the app goes on" same "$rc $(sql 'select w from s') $(started steps)" "0 saved later $since"
+touch "$WORK/no-repository"
+restore steps "${part[@]}" --staged
+check "putting it in place needs no repository" same "$rc $(sql 'select w from s')" "0 saved"
+check "the app runs again, and nothing is left" same "$(running steps && ls -d "$WORK"/staging* 2> /dev/null)" ""
+rm "$WORK/no-repository"
+restore steps "${part[@]}" --stage
+echo TERM 0 > "$WORK/kill"
+restore steps "${part[@]}" --staged
+rm "$WORK/kill"
+check "a step that is cut short gives no advice to repeat it" no said "To finish the restore, run"
+restore steps --give-up
+service steps "$steps:$OTHER"; echo "SQLITE_REQUIRED=$steps" >> "$WORK/etc/services/steps.env"
+restore steps "${part[@]}" --stage
+check "a backup that lacks a folder of today is not read" same "$rc $(ls -d "$WORK"/staging* 2> /dev/null)" "1 "
+check "the reason is that it lacks a folder" said "does not hold every folder that 'steps' backs up now"
+docker rm -f bbrs-steps > /dev/null
 
 echo "--- Docker does not answer"
 mv "$WORK/bin/docker" "$WORK/docker.saved"
