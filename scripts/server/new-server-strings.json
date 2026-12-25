@@ -173,7 +173,7 @@
     "worked": "The first run creates the recovery key, then stops with the stop code recovery-key-unconfirmed. Go on with the next step, Store the recovery key. If the recovery key is already stored and confirmed, go on with the step after it, Add the DNS records and verify your email address."
    },
    {
-    "not_worked": "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Create a new recovery key before you rely on the server, by following Rotation in scaffold/docs/13-secrets.md.",
+    "not_worked": "If you ran the second command before the note was saved, the key file has been deleted and nobody can recover it. Once the run has finished, make a new recovery key before you rely on the server: run bash scripts/setup.sh replace-recovery-key, and follow 'Replacing the recovery key' in scaffold/docs/13-secrets.md.",
     "text": [
      "The recovery key is the only way to decrypt the server's secrets if this computer is lost, so it must be in your password manager before the run goes on. The stop message gives two commands. The first copies the key with pbcopy on macOS, and prints the key with cat on Linux.",
      "Save the whole of the key as a secure note in your password manager straight away, before you copy anything else. Call the note Backbar recovery key, followed by your domain.",

@@ -29,6 +29,9 @@
 #                                         post-quantum key, unless one exists; with
 #                                         --recovery, also a new recovery key in a
 #                                         temporary folder, for the password manager
+#   bash scripts/setup.sh replace-recovery-key [--recovery-key-stored]
+#                                         make a new recovery key, encrypt every file to it
+#                                         in place of the old one, check them and commit
 #
 # Exit status: 0 all done, 3 a step is pending, 2 usage.
 # See docs/03-provisioning-a-server.md.
@@ -361,8 +364,17 @@ do_age_keys() {
   fi
 }
 
+# --- setup.sh replace-recovery-key --------------------------------------------
+do_replace_recovery_key() {
+  command -v sops >/dev/null || die "replace-recovery-key: sops is not installed (macOS: brew install sops age)."
+  command -v age-keygen >/dev/null || die "replace-recovery-key: age is not installed (macOS: brew install sops age)."
+  age_keygen_has_pq || die "replace-recovery-key: this age-keygen cannot make hybrid post-quantum keys; install age 1.3.0 or later (macOS: brew upgrade age)."
+  exec python3 -I "$SCRIPT_DIR/replace-recovery-key.py" "$@"
+}
+
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
+  replace-recovery-key) shift; do_replace_recovery_key "$@" ;;
   age-keys) shift; do_age_keys "$@"; exit 0 ;;
   signing) shift; do_signing "$@"; exit 0 ;;
   seal-inventory)

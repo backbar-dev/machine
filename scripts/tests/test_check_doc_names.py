@@ -46,7 +46,20 @@ class DocNames(unittest.TestCase):
         root = tree(["docs/adversarial-security-audit-2026-07-05.md", "docs/asvs-5.md"])
         self.assertEqual(docnames.refused(root), [])
 
+    def test_a_section_that_does_not_exist_is_refused(self):
+        root = tree(["docs/13-secrets.md", "scripts/server/new-server-strings.yaml"])
+        with open(os.path.join(root, "docs/13-secrets.md"), "w") as f:
+            f.write("## `Whole` files\n\nSee docs/13, \"Whole\nfiles\", and docs/99.\n")
+        with open(os.path.join(root, "scripts/server/new-server-strings.yaml"), "w") as f:
+            f.write("a: \"Follow 'Rotation' in scaffold/docs/13-secrets.md.\"\nb: \"Follow 'Whole files' in scaffold/docs/13-secrets.md.\"\n")
+        self.assertEqual(docnames.missing_sections(root), [
+            "docs/13-secrets.md: docs/99 does not exist",
+            "scripts/server/new-server-strings.yaml: docs/13-secrets has no section 'Rotation'",
+        ])
+        self.assertEqual(docnames.main(["x", root]), 1)
+
     def test_this_repository_passes(self):
+        self.assertEqual(docnames.missing_sections(os.path.join(HERE, "..", "..")), [])
         self.assertEqual(docnames.refused(os.path.join(HERE, "..", "..")), [])
 
 
