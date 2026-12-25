@@ -95,7 +95,7 @@
 #   PostgreSQL dump as above, each into its own database, with the password
 #   read inside its container, and then BACKUP_PATHS.
 #
-# SIGN-IN GATEWAY (docs/09, "The gateway after a restore")
+# SIGN-IN GATEWAY (docs/gateway-restores.md)
 #   A service whose BACKUP_PATHS lie in the data volume of a gateway, a compose
 #   service that sets RESTORE_GUARD_DIR, is restored so that the gateway signs
 #   everyone out and repeats the removals made since the backup:

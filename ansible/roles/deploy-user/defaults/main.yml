@@ -235,7 +235,7 @@ deploy_heavy_lock_wait_sec: 2700
 # runs as root, turns off the seccomp or AppArmor profile, or lacks cap_drop
 # ALL. A service that must do one of these is named here, by its production
 # container name, with the controls it is excused from, and the reason beside
-# it (docs/08-security-model.md, "Accepted exceptions"). It is the inventory's
+# it (docs/08-security-model.md, "Exceptions register"). It is the inventory's
 # and not the release's, so a commit cannot excuse itself. A key is the
 # container name, then @, then the image's repository (no tag, no digest), so
 # a service that is renamed or given another image does not inherit it.

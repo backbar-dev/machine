@@ -361,7 +361,7 @@ def main(argv):
     rows = []
     for vol in sorted(declared, key=lambda v: (declared[v][0], v)):
         app, rel, _n = declared[vol]
-        # A gateway's restore guard (docs/09, "The gateway after a restore")
+        # A gateway's restore guard (docs/gateway-restores.md)
         # must never be backed up, and backup.sh leaves every *_guard volume
         # out; a service file that names one by path is worth a warning.
         if vol.endswith("_guard"):

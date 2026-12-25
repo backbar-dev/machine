@@ -65,8 +65,9 @@
 #                      ([VOLUME=]FILE, VOLUME defaulting to deploy_auth_guard).
 #                      The data restore puts it back before the gateway starts
 #                      on the restored database, so the removals made since
-#                      the backup are made again (docs/09, "The gateway after
-#                      a restore"). A real rebuild of a server whose gateway
+#                      the backup are made again
+#                      (docs/gateway-restores.md).
+#                      A real rebuild of a server whose gateway
 #                      has a restore guard stops before the data restore
 #                      without this or --no-gateway-ledger
 #     --no-gateway-ledger  restore without the record: the gateway asks the
@@ -259,8 +260,8 @@ check_signing
 check_signer_allowed ansible/inventory.yml
 gates_report
 
-# The sign-in gateway's record of removals (docs/09, "The gateway after a
-# restore"). The copy is checked and unpacked here, on the laptop, into
+# The sign-in gateway's record of removals (docs/gateway-restores.md).
+# The copy is checked and unpacked here, on the laptop, into
 # <guard volume>/revocations.jsonl, so a wrong file stops the run before the
 # box is touched. Only the ledger members are read from a log archive.
 GATEWAY_GUARDED=0

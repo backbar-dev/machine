@@ -1355,8 +1355,8 @@ backup_service() {
         _paths=("${_present[@]}")
       fi
     fi
-    # The sign-in gateway's restore guard (docs/09, "The gateway after a
-    # restore") is never backed up: a guard restored with its database could
+    # The sign-in gateway's restore guard (docs/gateway-restores.md)
+    # is never backed up: a guard restored with its database could
     # not tell the restore from the live pair, and every removal made since
     # the backup would come back. Any Docker volume named *_guard is left
     # out, whether BACKUP_PATHS names it, a path inside it, or a directory

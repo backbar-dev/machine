@@ -44,8 +44,8 @@ log_export_state_dir: /var/lib/log-export
 # removals it has made (passkeys, cards, authenticators, roles, list
 # memberships), each line sealed with the gateway's DATA_ENCRYPTION_KEY. After
 # a host rebuild, restore.sh puts the newest copy back before the gateway
-# starts, so the removals made since the backup are made again (docs/09, "The
-# gateway after a restore"). Only ledger/ is named, and log-export.sh never
+# starts, so the removals made since the backup are made again
+# (docs/gateway-restores.md). Only ledger/ is named, and log-export.sh never
 # ships the guard's generation file whatever is named here. A second gateway
 # (apps/auth-<name>) adds its own: /var/lib/docker/volumes/deploy_auth_<name>_guard/_data/ledger.
 log_export_extra_paths:
