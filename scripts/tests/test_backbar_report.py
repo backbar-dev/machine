@@ -885,6 +885,26 @@ class SummaryKinds(unittest.TestCase):
                 self.assertEqual(br.pair_parts("catalogue", (new, x), (d, x)), ["a change to backbar.yaml"])
                 self.assertEqual(br.pair_parts("catalogue", (d, x), (new, x)), ["a raised memory ceiling"])
 
+    def test_the_app_and_a_service_named_web_can_change_memory_independently(self):
+        def pair(app, service):
+            d, x = example("container-settings")
+            d["resources"]["memory"] = app
+            d["services"][0].update(name="web", memory=service)
+            grant = {"memory": app, "why": "The two exports run at the same time."}
+            if service != "256m":
+                grant["services"] = {"web": service}
+            x.setdefault("grants", {})["resources"] = grant
+            return d, x
+
+        old = pair("512m", "512m")
+        self.assertEqual(br.pair_parts("catalogue", pair("1g", "512m"), old), ["a raised memory ceiling"])
+        self.assertEqual(br.pair_parts("catalogue", pair("512m", "1g"), old), ["a raised memory ceiling"])
+        mixed = ["a raised memory ceiling", "changes the grant memory", "a change to backbar.yaml"]
+        a, b = pair("1g", "512m"), pair("512m", "1g")
+        self.assertEqual(br.pair_parts("catalogue", a, b), mixed)
+        self.assertEqual(br.pair_parts("catalogue", b, a), mixed)
+        self.assertEqual(br.pair_parts("catalogue", pair("1g", "256m"), old), mixed)
+
     def test_a_raised_memory_ceiling(self):
         def fn(d, x):
             d["resources"]["memory"] = "1g"
