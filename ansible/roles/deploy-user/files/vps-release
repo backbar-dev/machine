@@ -388,7 +388,7 @@ select_scaffold_repository() {
 scaffold_fetch() {  # scaffold_fetch REFSPEC... : root's fetch from the pinned URL
   [[ -n "$SCAFFOLD_URL" && -n "$SCAFFOLD_REMOTE" ]] || return 1
   init_mirror "$SCAFFOLD_MIRROR"
-  net_git scaffold "$NET_LIMIT" "$SCAFFOLD_MIRROR" fetch --quiet --prune --no-tags "$SCAFFOLD_URL" "$@"
+  net_git scaffold "${NET_LIMIT:-300}" "$SCAFFOLD_MIRROR" fetch --quiet --prune --no-tags "$SCAFFOLD_URL" "$@"
 }
 scaffold_on_main() {
   rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$SCAFFOLD_MAIN" 2>/dev/null

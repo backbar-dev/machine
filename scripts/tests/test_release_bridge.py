@@ -73,6 +73,9 @@ rgit() {
   done
   command git "${args[@]}"
 }
+# net_git starts git as a program of its own, past the mapping above. Its limits
+# and retries have a test of their own, test_vps_release_network.sh.
+net_git() { local dir="$3"; shift 3; rgit --git-dir="$dir" "$@" || return 69; }
 init_mirror() { test -d "$1"; }
 '''
         return subprocess.run(["bash", "-c", shim + FUNCTIONS + BEHIND + "\n" + script],
