@@ -283,6 +283,13 @@ class Golden(unittest.TestCase):
         reasons = [r.line.split("Reason: ")[1] for r in rows if r.row == "not-backed-up"]
         self.assertEqual(reasons, ["App files", "Service files"])
 
+        changed = edit(d, x, lambda d, x: x["grants"]["unbacked"][0].update(why="Rebuild app files."))
+        self.assertEqual(br.pair_parts("catalogue", changed, (d, x)),
+                         ["changes the grant no backup of /data/db of container web"])
+        changed = edit(d, x, lambda d, x: x["grants"]["unbacked"][1].update(why="Rebuild service files."))
+        self.assertEqual(br.pair_parts("catalogue", changed, (d, x)),
+                         ["changes the grant no backup of /data/db of the service named web"])
+
         del service["storage"]
         x["grants"]["unbacked"].pop()
         rows = br.build_rows(d, x, {})
