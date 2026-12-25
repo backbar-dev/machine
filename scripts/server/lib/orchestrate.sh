@@ -456,8 +456,8 @@ _SSH_OPTS=(-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10)
 # (first-contact.py). ADDRESS is the one that Ansible connects to: Ansible
 # refuses a server whose key is not recorded. ALIAS is the name that ssh uses
 # for the same server, whose settings can look the key up elsewhere. When no key
-# could be recorded, the run goes on to name what else is wrong, but every
-# connection is refused.
+# could be recorded, every connection is refused. UNRECORDED=gate_fail then
+# makes that a gate, for a caller whose gates are still to be reported.
 first_contact() {
   local port said rc=0
   port="$(inv_value ansible_port)"
@@ -465,7 +465,7 @@ first_contact() {
   case "$rc" in
     0) ok "$said" ;;
     1) die "$said" ;;
-    *) warn "${said:-the SSH host key of $1 could not be read.}" ;;
+    *) "${UNRECORDED:-warn}" "${said:-the SSH host key of $1 could not be read.}" ;;
   esac
 }
 

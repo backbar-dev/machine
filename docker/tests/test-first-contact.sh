@@ -122,7 +122,7 @@ PY
 printf '  ProxyCommand python3 %s\n' "$work/proxy.py" >> "$work/ssh_config"
 : > "$known"
 contact
-[[ $rc == 2 && "$out" == *"through another host (ProxyJump or ProxyCommand)"*"run ssh root@127.0.0.1"* && ! -s "$known" ]] && ! connects \
+[[ $rc == 2 && "$out" == *"through another host (ProxyJump or ProxyCommand)"*"run ssh -p $port root@127.0.0.1"* && ! -s "$known" ]] && ! connects \
   && ok "behind a proxy nothing is recorded unseen, and a person is told what to do" || bad "a proxy (rc $rc): $out"
 printf 'clinic %s\n' "$(cut -d' ' -f1,2 "$work/two/ed25519.pub")" > "$known"
 contact

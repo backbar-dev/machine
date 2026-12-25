@@ -141,7 +141,7 @@ def contact(address, host, port, path, name, proxied):
     if not presented and recorded:
         return 0, (f"{path} holds an SSH host key for {name}: {shown(recorded)}. The server's own key could not be read "
                    "before the first connection, so ssh compares the two when it connects, and refuses another key.")
-    by_hand = (f"run ssh root@{address}, compare the fingerprint with the one that your provider shows, and accept it. "
+    by_hand = (f"run ssh {f'-p {port} ' if port != '22' else ''}root@{address}, compare the fingerprint with the one that your provider shows, and accept it. "
                "Then run the same command again.")
     if proxied:
         raise Unrecorded(f"ssh reaches {address} through another host (ProxyJump or ProxyCommand), so its SSH host key "
@@ -154,7 +154,7 @@ def contact(address, host, port, path, name, proxied):
     if recorded and not set(recorded) & set(presented):
         return 1, (f"{path} holds an SSH host key for {name} with the fingerprint {shown(recorded)}, "
                    f"and the server now presents {shown(presented)}. If you have reinstalled the server, or rented a new "
-                   f"one at the same address, run ssh-keygen -R {shlex.quote(name)} -f {shlex.quote(path)}, and then run "
+                   f"one at the same address, or if this run has just replaced the server's keys, run ssh-keygen -R {shlex.quote(name)} -f {shlex.quote(path)}, and then run "
                    "the same command again. Otherwise do not continue, and ask your provider which server answers.")
     if recorded:
         return 0, (f"The server at {host} presents the SSH host key that {path} holds for {name}: "
