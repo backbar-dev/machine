@@ -58,7 +58,9 @@ could not be written. Exit 8 means such a check failed, the deploy is live
 and was not rolled back, and the one alert says why. Exit 75 means a lock
 wait ran out and nothing changed: the wrapper's heavy-operation lock, or
 `vps-release`'s own lock during the plan. `auto-deploy` reads 3, 4, 7, 8
-and 75 as handled, so the alert already sent is the only one.
+and 75 as handled, so the alert already sent is the only one. Exit 69 means
+`vps-release` could not read a repository, so no new release was deployed.
+The next poll tries again, and `vps-deploy-poll` alerts once for a long outage.
 
 Two codes are the engine's own. Exit 6 means the deploy is live, its local
 probes passed, and one of the engine's later checks (external, release,
@@ -185,7 +187,7 @@ name; any alias on a `*_proxy` network; `pid` or `ipc` set to
 for any service but Caddy.
 
 The fingerprint covers the new release's `.release` and `.manifest` (every
-file's mode and hash, rendered secrets included), both resolved
+entry, with each file's mode and hash, rendered secrets included), both resolved
 configurations and the live link. Validate recomputes it, and the
 activation checks the link again, so a release, a setting or a link that
 changed after the plan is refused.
@@ -785,7 +787,8 @@ The restore runs in the transient unit `vps-app-restore.service`, and the comman
 shows its output. The restore goes on when the person's connection drops, and
 `sudo journalctl -u vps-app-restore` shows how it stands. When the unit is killed or stopped,
 systemd ends everything in it and starts `vps-deploy-resume.service`, which puts
-the present data back.
+the present data back. A restart of the server waits for a restore that holds the
+locks, as it does for a deploy (docs/12).
 
 A backup is read first, into `/var/lib/vps-deploy/app-restore/staging`, before the
 restore asks for a lock and while people still use the app. If the repository

@@ -35,6 +35,7 @@ func TestAOneShotServiceIsComparedByWhatItMounts(t *testing.T) {
 		"a file, and another changed":        {file, set("README.md", "2"), ""},
 		"a file that changed":                {file, set(file, "2"), "mounted files have changed"},
 		"a folder, and a file beside it":     {"apps/notes", set("apps/notes.md", "2"), ""},
+		"a folder, and an older list":        {"apps/notes", set(".folders", B), ""},
 		"a folder with a file that changed":  {"apps/notes", set(file, "2"), "mounted files have changed"},
 		"a folder with a new file":           {"apps/notes", set("apps/notes/new", "1"), "mounted files have changed"},
 		"a folder with a secret that is new": {"apps/notes", set("apps/notes/.env", "KEY=2"), "mounted files have changed"},
@@ -70,6 +71,10 @@ func TestAOneShotServiceIsComparedByWhatItMounts(t *testing.T) {
 			if of := b.Files[".fail"]; of != "" {
 				delete(b.Files, ".fail")
 				r.h.S.Fail["manifest:"+of] = true
+			}
+			if of := b.Files[".folders"]; of != "" {
+				delete(b.Files, ".folders")
+				r.h.S.Fail["folders:"+of] = true
 			}
 			r.h.Save()
 			want := engine.ExitHeld

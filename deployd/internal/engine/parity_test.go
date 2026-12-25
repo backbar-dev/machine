@@ -373,6 +373,11 @@ func autoDeployHandled(t *testing.T) map[int]bool {
 // side breaks this test.
 func TestParityExitCodesAndAlerts(t *testing.T) {
 	handled := autoDeployHandled(t)
+	// 69 is handled once vps-release confirms that a repository did not answer.
+	if !strings.Contains(repoFile(t, "ansible/roles/deploy-user/files/auto-deploy"), `if [[ $rc -eq 1 || $rc -eq 69 ]]; then`) {
+		t.Fatal("auto-deploy no longer asks vps-release about a deploy that ended with 69")
+	}
+	handled[engine.ExitNoContact] = true
 	for _, c := range []int{3, 4, 6, 7, 8, 75} {
 		if !handled[c] {
 			t.Fatalf("auto-deploy no longer reads %d as handled: %v", c, handled)
@@ -440,6 +445,8 @@ func TestParityExitCodesAndAlerts(t *testing.T) {
 			shellText: []string{`"$1 and was not rolled back"`}},
 		{name: "vps-release lock busy", action: "auto", code: engine.ExitLockTimeout, total: 0,
 			setup: func(r *rig) { r.h.S.Fail["release-lock"] = true }},
+		{name: "a repository cannot be read", action: "auto", code: engine.ExitNoContact, total: 0,
+			setup: func(r *rig) { r.h.S.Fail["release-offline"] = true }},
 		// The shell exits with the hook's own status; the engine always 1
 		// (an intended difference: a hook's 3, 4, 7 or 8 must not read as
 		// handled). Neither alerts; auto-deploy does.
@@ -493,7 +500,7 @@ func TestParityExitCodesAndAlerts(t *testing.T) {
 			}
 		})
 	}
-	if !strings.Contains(probes, `"Deploy probes failed on ${#failed[@]} site(s)"`) {
+	if !strings.Contains(probes, `"Deploy probes failed on $sites_failed site(s)"`) {
 		t.Fatal("vps-deploy-probes no longer titles its alert as the engine does")
 	}
 }
@@ -523,6 +530,14 @@ func TestParityAlertBodies(t *testing.T) {
 		if !strings.Contains(b, want) {
 			t.Fatalf("rollback body lacks %q:\n%s", want, b)
 		}
+	}
+	r = newRig(t)
+	r.h.S.Fail["probes:"+fake.Dir(B)], r.h.S.Fail["probes-forged"] = true, true
+	r.h.S.Releases[fake.Dir(B)].Files["apps/api/deploy.sh"] = "#!/bin/sh\n"
+	r.h.Save()
+	r.run("deploy")
+	if b := r.body("Deploy probes failed on 1 site(s)"); !strings.Contains(b, "app.example.org\napp.example.org (forged identity header)\n") {
+		t.Fatalf("one site with two findings:\n%s", b)
 	}
 	r = newRig(t)
 	r.h.S.Releases[fake.Dir(B)].Files["apps/api/deploy.sh"] = "#!/bin/sh\n"

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -233,6 +234,14 @@ func (lockTimeout) Error() string {
 }
 func (lockTimeout) ExitCode() int { return 75 }
 
+// noContact is vps-release's exit 69: a repository could not be read.
+type noContact struct{}
+
+func (noContact) Error() string {
+	return "vps-release: the server repository could not be read in two tries: exit status 69"
+}
+func (noContact) ExitCode() int { return 69 }
+
 // held is vps-release's exit 3: the change waits for an administrator's signature.
 type held struct{}
 
@@ -245,6 +254,9 @@ func (r *rel) Prepare() (string, error) {
 	}
 	if r.S.Fail["release-lock"] {
 		return "", fmt.Errorf("vps-release prepare: %w", lockTimeout{})
+	}
+	if r.S.Fail["release-offline"] {
+		return "", fmt.Errorf("vps-release prepare: %w", noContact{})
 	}
 	if r.S.Fail["prepare"] {
 		return "", fmt.Errorf("signature check failed")
@@ -333,6 +345,15 @@ func (r *rel) ReadFile(dir, name string) ([]byte, error) {
 		var out []string
 		for p, v := range x.Files {
 			out = append(out, fmt.Sprintf("F\t644\t%x\t./%s\n", sha256.Sum256([]byte(v)), p))
+		}
+		if r.S.Fail["folders:"+x.Commit] { // the folders, which an older vps-release does not list
+			seen := map[string]bool{}
+			for p := range x.Files {
+				for d := path.Dir(p); d != "." && !seen[d]; d = path.Dir(d) {
+					seen[d] = true
+					out = append(out, "D\t-\t-\t./"+d+"\n")
+				}
+			}
 		}
 		for p, to := range x.Links {
 			out = append(out, "L\t-\t"+to+"\t./"+p+"\n")
@@ -872,6 +893,9 @@ func (p *prober) External(host, path string) (engine.Probe, bool) {
 }
 func (p *prober) LocalProbes(dir string) ([]string, error) {
 	if p.S.Fail["probes"] || p.S.Fail["probes:"+p.S.Link] {
+		if p.S.Fail["probes-forged"] {
+			return []string{"app.example.org", "app.example.org (forged identity header)"}, nil
+		}
 		return []string{"app.example.org"}, nil
 	}
 	return nil, nil
