@@ -41,7 +41,8 @@
 # most in a day, RETRY_AFTER apart, and the daily auto-deploy tries again after
 # that. A start that only waited for a busy lock does not count, and neither
 # does one that could not read a repository. After such a start the next one
-# waits until the repository answers again.
+# waits until the repository answers again. The engine needs no repository to bring
+# the live release up again, so this is rare.
 #
 # It never fails its own unit: a network fault, a busy lock or a slow fetch
 # ends the run quietly and the next poll tries again. Only the signature gate's
@@ -208,15 +209,16 @@ interrupted() {
 # no_contact REASON counts a poll in which a repository could not be read, and
 # sends one alert for each outage. answered ends the outage.
 no_contact() {
-  local n=0 alerted=0
+  local n=0 alerted=0 apps="and the apps keep running"
   if [[ -f "$FAILS" && ! -L "$FAILS" ]]; then read -r n alerted <"$FAILS" || true; fi
   [[ "$n" =~ ^[0-9]+$ ]] || n=0; [[ "$alerted" == 1 ]] || alerted=0
   n=$((n + 1))
+  [[ -z "$unfinished" ]] || apps="and the deploy $unfinished is not finished, so an app may be closed or stopped. sudo vps-deployd status shows that deploy"
   if (( n >= FAIL_ALERT_AFTER && alerted == 0 )); then
     "$NOTIFY" "The server cannot reach its repository" \
 "The server has tried ${n} times in a row to read new commits, without success${1:+: ${1}}
 
-The server deploys no new commit while this lasts, and the apps keep running. The server tries again every five minutes, and sends this alert once for each outage. sudo vps-release status shows when each repository last answered." \
+The server deploys no new commit while this lasts, $apps. The server tries again every five minutes, and sends this alert once for each outage. sudo vps-release status shows when each repository last answered." \
       high warning || true
     alerted=1
   fi
@@ -252,13 +254,13 @@ finish_deploy() {
   if [[ "$status" == 75 ]]; then
     log "vps-deploy-resume.service waited for a busy lock and changed nothing"
     write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" waited "$p_n" || log "the wait could not be recorded"
-  elif [[ "$status" == 69 ]]; then
+  elif [[ "$status" == 69 ]] && offline="$("$RELEASE" no-contact "$began" 2>/dev/null)" && [[ -n "$offline" ]]; then
+    # Without a reason, the status is that of an earlier run, and this start counts.
     # The run may have put the app in order and left only the bring-up, under
     # another name.
     find_unfinished
     [[ -z "$unfinished" ]] || write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" offline "$p_n" || log "the lack of contact could not be recorded"
-    offline="$("$RELEASE" no-contact "$began" 2>/dev/null || true)"
-    log "vps-deploy-resume.service could not finish the deploy: ${offline:-a repository could not be read}"
+    log "vps-deploy-resume.service could not finish the deploy: $offline"
     no_contact "$offline"
   fi
   exit 0

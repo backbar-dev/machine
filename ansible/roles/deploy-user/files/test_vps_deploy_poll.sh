@@ -346,6 +346,12 @@ rm "$TMP/net-down"; echo 1 > "$TMP/status"; poll
 [ "$(resumes)" -eq 2 ] && ok "it is started again as soon as the repository answers" || bad "starts: $(resumes)"
 for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
 [ "$(resumes)" -eq 3 ] && ok "and the start without contact was not counted" || bad "starts: $(resumes)"
+grep -q 'is not finished, so an app may be closed or stopped' "$TMP/sent" && ! grep -q 'apps keep running' "$TMP/sent" \
+  && ok "the alert says that an app may be closed or stopped" || bad "the alert: $(cat "$TMP/sent")"
+# 69 without a reason from vps-release is the status of an earlier run.
+cut_off 20261224T000000Z-0123abcd current; echo 69 > "$TMP/status"
+for _ in 1 2 3 4 5 6 7 8; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 2 ] && [ "$(alerts)" -eq 0 ] && ok "a stale 69 counts as a start, and alerts nobody" || bad "starts: $(resumes), alerts: $(alerts)"
 # The shell path cannot finish one, and an unwritable record starts nothing.
 cut_off 20261224T000000Z-0123abcd current; : > "$TMP/engine-off"; poll
 [ "$(resumes)" -eq 0 ] && ok "nothing is started with the engine switched off" || bad "started with the engine off"
