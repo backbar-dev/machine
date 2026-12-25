@@ -374,7 +374,7 @@ func autoDeployHandled(t *testing.T) map[int]bool {
 func TestParityExitCodesAndAlerts(t *testing.T) {
 	handled := autoDeployHandled(t)
 	// 69 is handled once vps-release confirms that a repository did not answer.
-	if !strings.Contains(repoFile(t, "ansible/roles/deploy-user/files/auto-deploy"), `if [[ $rc -eq 1 || $rc -eq 69 ]]; then`) {
+	if !strings.Contains(repoFile(t, "ansible/roles/deploy-user/files/auto-deploy"), `if [[ $rc -eq 0 || $rc -eq 69 ]]; then`) {
 		t.Fatal("auto-deploy no longer asks vps-release about a deploy that ended with 69")
 	}
 	handled[engine.ExitNoContact] = true

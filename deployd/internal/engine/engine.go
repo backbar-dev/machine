@@ -159,6 +159,8 @@ type Engine struct {
 	// person has been told of one, and notUp names every one of this process.
 	down    []downed
 	wasDown bool
+	// offline: this run finishes an interrupted deploy without the repository.
+	offline bool
 	notUp   []string
 	// owed are the services of an alert that promised another one if the
 	// update fails.
@@ -400,7 +402,16 @@ func (e *Engine) doPlan(o Options) error {
 		}
 	} else {
 		dir, err = w.Releases.Prepare()
-		if err != nil {
+		var x interface{ ExitCode() int }
+		if errors.As(err, &x) && x.ExitCode() == ExitNoContact && o.Action == "auto" && e.interrupted && r.OldDir != "" {
+			// An app may be closed or stopped until the interrupted deploy is
+			// finished, and the live release is on this server already.
+			e.logf("%v. The live release %s is brought up again without the repository.", err, liveName(r.OldDir))
+			if err := w.Releases.Recheck(r.OldDir); err != nil {
+				return releaseStop(err, "the live release %s no longer verifies: %v. Nothing has changed.", r.OldDir, err)
+			}
+			dir, r.Converge, e.offline = r.OldDir, true, true
+		} else if err != nil {
 			return releaseStop(err, "vps-release could not prepare the release: %v. Nothing has changed.", err)
 		}
 	}
@@ -413,7 +424,7 @@ func (e *Engine) doPlan(o Options) error {
 	if !shaRe.MatchString(r.NewHead) {
 		return stop(ExitFailed, journal.Failed, "%s names no commit. Nothing has changed.", dir)
 	}
-	if o.Action == "auto" {
+	if o.Action == "auto" && !r.Converge {
 		if held, _ := w.Releases.Held(); held == r.NewHead {
 			why := "after a rollback or a failed check"
 			if w.Releases.HeldForMigration() {
@@ -717,6 +728,13 @@ func (e *Engine) doPrepare() error {
 		return err
 	}
 	r := e.rec
+	if e.offline {
+		// The registry may not answer either, and the server has had these images.
+		if ids, err := e.imageIDs(); err == nil {
+			r.Images = ids
+			return e.save("pulled")
+		}
+	}
 	if err := e.W.Stack.Pull(r.Release); err != nil {
 		return stop(ExitFailed, journal.Failed, "the image pull failed: %v. The running release is unchanged.", err)
 	}

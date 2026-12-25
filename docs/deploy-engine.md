@@ -138,14 +138,19 @@ forgotten. A shell deploy that records its commit also clears the marker,
 because the shell brings up the whole live release. `auto-deploy` and a
 oneshot after `docker.service` at boot run `vps-deploy --auto` whenever a
 record is unfinished or the marker is set, even when the branch has not
-moved. `auto-deploy` acts on these two files only while `deploy_engine` is
+moved. When the repository does not answer, such a run brings the live release up
+again from what is on the server, once `vps-release recheck` has passed. It asks the
+registry only for an image that the server does not have. So an app
+that the interruption left closed or stopped does not wait for the repository, and
+the next poll deploys a new commit. `auto-deploy` acts on these two files only while `deploy_engine` is
 `deployd` and `deploy-engine-off` is absent. It also runs a deploy when the
 live release differs from the last deployed commit, once for each such
 pair of commits, so a fault that recurs sends one alert rather than one an
 hour; a deploy that records its commit clears that record. `vps-deploy-poll`, which
 runs every five minutes, starts the boot oneshot as well when it finds either
 file and no deploy holds the deploy lock. It does so twice at most in a day,
-15 minutes apart, and does not count a start that only waited for a busy lock. The engine's
+15 minutes apart, and does not count a start that only waited for a busy lock or could not read a
+repository. The engine's
 record and marker have no such limit, by design: while either remains,
 every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert, unless a repository could not be read, which `vps-deploy-poll`
