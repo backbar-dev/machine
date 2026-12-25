@@ -370,6 +370,40 @@ rc=0; two_signature_gate "$Wd" check 2>/dev/null || rc=$?; [[ "$rc" == 1 ]] || f
 rc=0; two_signature_gate "$Wd" check 2>/dev/null || rc=$?; [[ "$rc" == 3 ]] || fail "(d) the second check exited $rc, wanted 3"
 [[ ! -s "$T/notified" ]] || fail "(d) check told the administrator itself, so the poll would tell them twice"
 ok "(d) a widening change signed only by web-flow is refused, the running release stays, and the administrator is told once"
+# The app already has CHOWN. Its service named web gains the same capability.
+gate_case
+put apps/rota/backbar.yaml 'backbar: 1
+name: rota
+title: Rota
+site: {port: 8080, health: {command: [CMD, /app/health]}}
+data: {class: none}
+routes: [{path: /**, methods: [GET], who: user}]
+relax: [root]
+capabilities: [CHOWN]
+services:
+  - name: web
+    image: redis:7-alpine
+    health: {command: [CMD, redis-cli, ping]}
+    relax: [root]'
+put apps/rota/backbar-decisions.yaml "$(decisions ghcr.io/example/rota:1.4 1)
+services: {web: \"redis:7-alpine@sha256:$(sha64 2)\"}
+grants:
+  relax:
+    - {relax: [root], capabilities: [CHOWN], why: Set the owner of the app files.}
+    - service: web
+      relax: [root]
+      why: Set the owner of the service files."
+base_web="$(mkc admin app-has-chown)"
+echo "$base_web" >"$ACCEPTED"
+put apps/rota/backbar.yaml "$(cat "$W/apps/rota/backbar.yaml")
+    capabilities: [CHOWN]"
+put apps/rota/backbar-decisions.yaml "$(cat "$W/apps/rota/backbar-decisions.yaml")
+      capabilities: [CHOWN]"
+web_cap="$(mkc web service-gains-chown)"; publish
+expect widening "$base_web" "$web_cap" "CHOWN added to the service named web"
+refused "CHOWN added to the service named web" "$web_cap"
+ok "the service named web needs its own approval for CHOWN"
+
 # A key that is not in allowed_signers does not count either.
 gate_case
 put apps/new/backbar-decisions.yaml "$(decisions ghcr.io/example/new:1.0 5)"; Ws="$(mkc stranger widening-by-stranger)"; publish
