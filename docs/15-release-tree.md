@@ -436,9 +436,9 @@ alerts and exit codes; the engine starts no post-deploy watch
   place `vps-release verify` runs daily (`vps-release-verify.timer`) and
   compares the live release, rendered secrets included, with the manifest
   written when the release was prepared; a difference fails the unit and
-  alerts over ntfy. The check covers every kind of entry: files, links,
-  folders and anything else. A manifest from before engine 0.1.22 lists no
-  folders, so folders are not compared with it. A release never changes after its export, which is what
+  alerts over ntfy. The check covers every file and link, and every special
+  entry such as a pipe, a socket or a device. An empty folder is not a difference,
+  because Docker makes one for a missing bind mount. A release never changes after its export, which is what
   makes the manifest a complete description of it. The Python that Machine
   runs from a release therefore writes no bytecode there. A release that a
   deploy before 25 December 2026 left with bytecode in it is cleaned before it

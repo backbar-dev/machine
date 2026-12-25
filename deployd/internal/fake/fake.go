@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -345,15 +344,6 @@ func (r *rel) ReadFile(dir, name string) ([]byte, error) {
 		var out []string
 		for p, v := range x.Files {
 			out = append(out, fmt.Sprintf("F\t644\t%x\t./%s\n", sha256.Sum256([]byte(v)), p))
-		}
-		if r.S.Fail["folders:"+x.Commit] { // the folders, which an older vps-release does not list
-			seen := map[string]bool{}
-			for p := range x.Files {
-				for d := path.Dir(p); d != "." && !seen[d]; d = path.Dir(d) {
-					seen[d] = true
-					out = append(out, "D\t-\t-\t./"+d+"\n")
-				}
-			}
 		}
 		for p, to := range x.Links {
 			out = append(out, "L\t-\t"+to+"\t./"+p+"\n")

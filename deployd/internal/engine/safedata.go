@@ -696,9 +696,6 @@ func (e *Engine) listed(dir, rel string) (lines []string, link bool, err error) 
 		if len(f) != 4 || !strings.HasPrefix(f[3], "./") {
 			return nil, false, errors.New("the manifest has a line that cannot be read")
 		}
-		if f[0] == "D" {
-			continue // an older release's manifest lists no folders
-		}
 		p := strings.TrimPrefix(f[3], "./")
 		below := rel == "." || p == rel || strings.HasPrefix(p, rel+"/")
 		if below {

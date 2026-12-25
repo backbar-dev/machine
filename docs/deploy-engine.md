@@ -187,7 +187,7 @@ name; any alias on a `*_proxy` network; `pid` or `ipc` set to
 for any service but Caddy.
 
 The fingerprint covers the new release's `.release` and `.manifest` (every
-entry, with each file's mode and hash, rendered secrets included), both resolved
+file's mode and hash, rendered secrets included), both resolved
 configurations and the live link. Validate recomputes it, and the
 activation checks the link again, so a release, a setting or a link that
 changed after the plan is refused.

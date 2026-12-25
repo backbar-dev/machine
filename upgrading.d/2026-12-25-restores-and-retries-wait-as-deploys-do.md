@@ -13,11 +13,7 @@ Auto-apply: yes
   server's alias, when the alias has a known_hosts file or a `HostKeyAlias` of
   its own that already holds a key for the server.
 - The alert "Deploy probes failed on N site(s)" counts each site once.
-- The manifest of a release now lists folders, and the check covers every kind
-  of entry. A release from before this version has no folders in its manifest,
-  so its folders are not compared.
+- The check of a release against its manifest also covers special entries, such as
+  a pipe, a socket or a device. An empty folder is still no difference.
 
-**Operator actions.** None. If `vps-release-verify.service` names an added
-folder after the next deploy, look for a bind mount in an app's compose file
-whose source is not in the repository: Docker creates a folder for it. Add the
-source to the repository, or write the mount with `create_host_path: false`.
+**Operator actions.** None.
