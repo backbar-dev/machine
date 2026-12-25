@@ -4,15 +4,16 @@ A full walkthrough from creating a VPS to a hardened, Docker-ready server.
 
 ## The one command: `scripts/new-server`
 
-A new server is provisioned with `scripts/new-server`. One step asks every
-question, and one command does everything else:
+Run `scripts/new-server` at a terminal, and have your password manager open.
+The first run stops once it has made the recovery key, so that you can save
+the key.
 
 ```bash
-scripts/new-server init        # asks the questions at a terminal, writes new-server.answers.yaml
-scripts/new-server run         # everything else, unattended
+scripts/new-server init        # save your answers in new-server.answers.yaml
+scripts/new-server run         # start or resume setup
 ```
 
-An assistant needs only the answers file. `scripts/new-server example`
+An assistant can prepare the answers file. `scripts/new-server example`
 prints a complete, commented answers file, `scripts/new-server schema` prints
 its JSON Schema, and `scripts/new-server check FILE` lists every problem in
 it at once. `scripts/new-server questions --json` gives the same questions as
@@ -23,10 +24,11 @@ result object (`schema --events` gives its schema).
 Every question also has a flag named after its id (`--domain`,
 `--owner-email`, `--server existing --ip ...`, `--server hetzner --location
 ... --type ...`, `--aws-profile`). An answer comes from its flag first, then
-from the answers file, then from the question's default. `run` with every
-answer supplied never prompts. With an answer missing, it asks that one
-question at a terminal; with no terminal, or with `--json`, it stops at once
-with the code `answer-missing` and names the missing ids. No secret is ever
+from the answers file, then from the question's default.
+At a terminal, `run` asks for missing answers.
+Without a terminal or with `--json`, a missing answer stops the run with
+`answer-missing` and the missing ids. The person at the terminal still
+enters passwords and confirms that the recovery key is safe. No secret is ever
 a question or a flag: the Hetzner token is read from a file
 (`hetzner_token_file`, or `HCLOUD_TOKEN_FILE`), and the password for an SMTP
 server other than Amazon SES is typed unseen at the terminal during `run`.
@@ -44,10 +46,12 @@ whose sudo runs only the deploy wrapper, has none. It creates the server at Hetz
 hands it a first host key in its cloud-init and pins that key, or, for an
 existing server from any provider, pins the key it presents (checked against
 the fingerprint, when one is given) and puts the administrator key on root.
-Every check that can run before a server is bought does so, and `--dry-run`
-makes the same checks: the Hetzner token, the AWS CLI profile and region, Amazon
-SES, and the protection on `main`. The dry run reads from Hetzner and AWS and
-changes nothing there.
+Use `scripts/new-server run --dry-run` before you start. The dry run checks
+the protection on `main`. If you gave an AWS CLI profile, the dry run checks
+the profile and its region, and Amazon SES when SES is to send the email. If
+you asked for a new Hetzner server, the dry run also checks the Hetzner Cloud
+API token. A new setup with `--server existing` uses the IP address you
+supply. The dry run changes nothing at AWS or Hetzner.
 
 `new-server` works some answers out, and `init` does not ask for them. It
 offers Route 53 only when the AWS account holds the hosted zone that serves
@@ -266,7 +270,9 @@ pending. An assistant does the `todo` steps and stops at a
 The order is deliberate. Commit signing comes first, because every commit to
 the server repo should be signed and the server can be told to refuse one
 that is not. The encryption keys come next, because every secret is
-encrypted as it is written. The data class comes before the VPS is bought,
+encrypted as it is written. The step for the gateway's keys also asks for
+`AUTH_SIGNING_KEY` and for its public line in `apps/auth/signing-keys.pub`
+([Authentication](07-auth.md), "Signed identity"). The data class comes before the VPS is bought,
 because it decides where the VPS may be hosted (Step 1).
 
 ## Fast path — `scripts/provision.sh`

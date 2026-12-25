@@ -12,15 +12,16 @@
                                       the answers file (new-server.answers.yaml)
     new-server run [--answers FILE] [--json] [--dry-run] [ANSWER FLAGS]
                    [--recovery-key-stored] [--image-findings-reviewed]
-                                      everything else, unattended
+                                      start or resume setup
 
 Every question has a flag named after its id (owner_email is --owner-email).
 An answer comes from its flag first, then from the answers file, then from the
-question's default. run with every answer supplied never prompts. With an
-answer missing, run asks that one question at a terminal; with no terminal,
-or with --json, it stops at once with the code answer-missing. No secret is
-ever a question, a flag or an argument: the Hetzner token is read from a file,
-and the password for a mail service is typed unseen during run.
+question's default. At a terminal, run asks for missing answers. Without a
+terminal or with --json, a missing answer stops the run with answer-missing.
+Some steps ask for a password or a confirmation at the terminal. The run that
+makes the recovery key stops, so that you can save the key. No secret is ever
+a question, a flag or an argument: the Hetzner token is read from a file, and
+the password for a mail service is typed unseen during run.
 
 run generates every key and secret through the existing steps (setup.sh
 age-keys, ntfy-password and gateway-keys, set-app-secret.sh), creates the
