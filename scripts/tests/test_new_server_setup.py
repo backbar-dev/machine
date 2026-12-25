@@ -385,6 +385,22 @@ class NewServerSetup(unittest.TestCase):
         (self.repo / "ansible" / "inventory.yml").write_text("all: {}\n")
         return r, self.events(r.aws) + self.events(r.backups)
 
+    def test_the_guide_works_out_the_step_numbers_that_it_names(self):
+        def guide():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.ns.cmd_guide(None)
+            text = out.getvalue()
+            self.assertNotIn("{step:", text)
+            number = re.search(r"(?m)^## (\d+)\. Start the first run$", text)[1]
+            self.assertIn(f"repeat the step {number} command for your computer", text)
+            return int(number)
+        steps = self.ns.STRINGS["guide"]["steps"]
+        self.assertNotRegex(json.dumps(steps), r"(?i)\bsteps? \d")  # a number written by hand
+        before = guide()
+        with patch.dict(self.ns.STRINGS["guide"], steps=[{"title": "Another step", "worked": "x", "not_worked": "y"}, *steps]):
+            self.assertEqual(guide(), before + 1)
+
     def test_a_test_alarm_that_does_not_arrive_has_a_stop_of_its_own(self):
         r = run_for(self.ns, self.dir / "state")
         r.scaffold = lambda name: str(self.dir / name)

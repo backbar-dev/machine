@@ -3464,12 +3464,14 @@ def cmd_guide(_args):
     """Theatre's SETTING-UP.md, printed from the guide: section of the strings.
     Every command sits alone in its own grey box."""
     g = STRINGS["guide"]
+    # {step:TITLE} in a text is the number of the step with that title.
+    numbers = {st["title"]: str(n) for n, st in enumerate(g["steps"], 1)}
     lines = ["<!-- Printed by scripts/new-server guide from scaffold/scripts/server/new-server-strings.yaml.",
              "     Change the wording there, then run: scripts/new-server guide > SETTING-UP.md -->",
              "", f"# {g['title']}", ""]
 
     def para(text):
-        lines.extend([text, ""])
+        lines.extend([re.sub(r"\{step:([^}]*)\}", lambda m: numbers[m.group(1)], text), ""])
 
     def code(cmds):
         for c in cmds:
