@@ -37,7 +37,7 @@ def save():
     json.dump(state, open(state_path, "w"))
 def post(topic, title, message):
     with open(os.environ["FAKE_NTFY_MESSAGES"], "a") as f:
-        f.write(json.dumps({"topic": topic, "time": int(time.time()), "event": "message",
+        f.write(json.dumps({"id": os.urandom(6).hex(), "topic": topic, "time": int(time.time()) + state.get("clock", 0), "event": "message",
                             "title": title, "message": message}) + "\n")
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
@@ -100,6 +100,11 @@ if (svc, op) == ("cloudwatch", "describe-alarms"):
     print(json.dumps({"MetricAlarms": [{"AlarmName": opt("--alarm-names"), "StateValue": state["alarm"]}]})); sys.exit(0)
 if (svc, op) == ("cloudwatch", "set-alarm-state"):
     new = opt("--state-value")
+    if new == "ALARM" and state.get("raises_first") and state["alarm"] != "ALARM":
+        # CloudWatch's own evaluation comes first, so the test changes nothing.
+        state["alarm"] = "ALARM"
+        post(state["topic"], state["server"] + " has stopped sending its heartbeat",
+             "CloudWatch recorded this reason: no datapoints were received")
     changed = new != state["alarm"]
     state["alarm"] = new; save()
     if changed and new == "ALARM" and state.get("deliver", True):
@@ -375,10 +380,23 @@ class Setup(unittest.TestCase):
 
     def test_test_alarm_that_never_arrives_does_not_hold(self):
         self.state(deliver=False)
-        p = self.run_cmd("setup", "--server", "club-prod")
-        self.assertEqual(p.returncode, 1)
+        p = self.run_cmd("enable", "--server", "club-prod", "--no-commit", env_over={"HEARTBEAT_PROGRESS_SECS": "0.1"})
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertIn("still waiting for the message", p.stdout)
         ev = json.loads(read(os.path.join(self.repo, "commissioning", "evidence", "heartbeat.json")))
         self.assertFalse(ev["holds"])
+
+    def test_cloudwatch_raising_the_alarm_before_the_test_is_a_proof_too(self):
+        self.state(raises_first=True, clock=-3600)  # and this computer's clock is an hour ahead
+        p = self.run_cmd("setup", "--server", "club-prod")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = json.loads(read(os.path.join(self.repo, "commissioning", "evidence", "heartbeat.json")))
+        test = [o for o in ev["observations"] if o["check"] == "test-alarm"][0]
+        self.assertEqual((ev["holds"], test["arrived"], test["raised_by_test"]), (True, True, False))
+        # The same message, still on the topic, proves nothing the next time.
+        self.state(deliver=False, raises_first=False)
+        p = self.run_cmd("setup", "--server", "club-prod", "--retest")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
 
     def test_missing_confirmation_stops_for_a_person(self):
         self.state(send_confirmation=False)
@@ -505,7 +523,7 @@ class Setup(unittest.TestCase):
         self.git_repo()
         self.state(deliver=False)
         p = self.run_cmd("enable")
-        self.assertEqual(p.returncode, 1)
+        self.assertEqual(p.returncode, 4)
         self.assertNotIn("notify_heartbeat_cloudwatch", read(os.path.join(self.repo, "ansible", "inventory.yml")))
 
     def test_enable_dry_run_changes_nothing(self):

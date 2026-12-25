@@ -393,6 +393,9 @@ stops:
   aws-refused:
     message: "{script} did not finish: {why}"
     action: "Read the message above, and correct the cause in AWS or in the answers. The steps already done are not repeated. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  test-alarm-not-received:
+    message: "AWS accepted the heartbeat alarm, but its test message did not reach the ntfy.sh topic in five minutes. AWS has not refused anything, and the steps already done are kept."
+    action: "Delivery by AWS or ntfy.sh can be delayed. Wait a few minutes, then run new-server again with this command, which sends the test again: {rerun}"
   settings-failed:
     message: "new-server could not write the server's keys or settings: {why}"
     action: "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026

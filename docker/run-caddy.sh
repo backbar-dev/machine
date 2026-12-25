@@ -80,7 +80,10 @@ awk -v globals="$mounted_globals" -v sites="$mounted_sites" '
   # Neither the local authority nor its autosave belongs on a data volume.
   if [ "${VPS_RESTORE_LOCAL_TLS:-0}" = 1 ]; then
     export XDG_DATA_HOME=/tmp/restore-data XDG_CONFIG_HOME=/tmp/restore-config
-    printf '\tlocal_certs\n\tskip_install_trust\n'
+    # The storage is empty at each start. Caddy's cleaning at the start can then
+    # delete a new certificate's folder, and Caddy tries again only after a
+    # minute (certmagic issue 426). There is nothing to clean here.
+    printf '\tlocal_certs\n\tskip_install_trust\n\tstorage_clean_interval off\n'
   elif [ -n "${ACME_EMAIL:-}" ]; then
     printf '\temail %s\n' "$ACME_EMAIL"
   fi

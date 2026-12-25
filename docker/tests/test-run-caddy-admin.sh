@@ -38,9 +38,9 @@ printf ':80 {\n\trespond ok\n}\n' >"$work/Caddyfile"
 echo "echo \$XDG_DATA_HOME \$XDG_CONFIG_HOME" >>"$work/run.sh"
 rebuild="$(ACME_EMAIL=admin@example.test VPS_RESTORE_LOCAL_TLS=1 sh "$work/run.sh")"
 [[ "$rebuild" == *"/tmp/restore-data /tmp/restore-config"* && "$rebuild" == *"local_certs"* &&
-   "$rebuild" == *"skip_install_trust"* && "$rebuild" != *"email admin@"* && "$rebuild" == *"respond ok"* ]]
+   "$rebuild" == *"skip_install_trust"* && "$rebuild" == *"storage_clean_interval off"* && "$rebuild" != *"email admin@"* && "$rebuild" == *"respond ok"* ]]
 live="$(ACME_EMAIL=admin@example.test XDG_DATA_HOME=/data XDG_CONFIG_HOME=/config VPS_RESTORE_LOCAL_TLS=0 sh "$work/run.sh")"
 [[ "$live" == *"/data /config"* && "$live" != *"local_certs"* &&
-   "$live" != *"skip_install_trust"* && "$live" == *"email admin@"* && "$live" == *"respond ok"* ]]
+   "$live" != *"skip_install_trust"* && "$live" != *"storage_clean_interval"* && "$live" == *"email admin@"* && "$live" == *"respond ok"* ]]
 echo "run-caddy admin checks: $pass passed, $fail failed"
 [[ $fail == 0 ]]

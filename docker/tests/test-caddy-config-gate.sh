@@ -162,7 +162,9 @@ YML
 done
 cp /in/auth.caddy apps/auth/auth.caddy
 printf 'include:\n  - scaffold/docker/caddy.base.yml\n  - .generated/caddy/networks.yml\n  - apps/auth/docker-compose.yml\n  - apps/notes/docker-compose.yml\n' >docker-compose.yml
-printf '{\n\tlocal_certs\n}\n' >Caddyfile
+# Without this option, certmagic issue 426: the storage cleaning at the start can delete a new
+# certificate's folder, and Caddy tries again only after 60 seconds.
+printf '{\n\tlocal_certs\n\tstorage_clean_interval off\n}\n' >Caddyfile
 # site BODY: the notes site, rendered into the bundle and committed.
 site() {
   printf '%s\n' "$1" >apps/notes/notes.caddy

@@ -2549,11 +2549,29 @@ class Run:
             script("aws-logs-setup.py", "--bucket", f"{self.alias}-logs", "--iam-user", f"{self.alias}-log-writer", *common)
         inv = open(os.path.join(ROOT, "ansible", "inventory.yml"), encoding="utf-8").read()
         if not re.search(r"^\s*notify_heartbeat_cloudwatch:\s*true", inv, re.M):
-            script("heartbeat-setup.py", "enable", "--server", self.alias, "--no-commit", *common)
+            self.heartbeat("enable", "--server", self.alias, "--no-commit", *common)
         self.step("aws", "done", S("steps.aws.done"))
         self.early_alerts()
         if not self.v["smtp_host"]:
             self.amazon_ses(script, common)
+
+    def heartbeat(self, *a):
+        """heartbeat-setup.py, with its waits shown as they happen: AWS and
+        ntfy.sh can take minutes to pass the test alarm on."""
+        name, lines = "heartbeat-setup.py", []
+        with subprocess.Popen([sys.executable, self.scaffold(name), *a], cwd=ROOT, env={**os.environ, "SERVER_ROOT": ROOT},
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              pass_fds=tuple(LOCKS.values())) as q:
+            for ln in q.stdout:
+                lines.append(ln)
+                said = ln.strip().removeprefix("heartbeat-setup: ")
+                if "waiting for" in said:
+                    self.step("aws", "start", said[:1].upper() + said[1:])
+        why = last_line(subprocess.CompletedProcess(a, q.returncode, "".join(lines), ""))
+        if q.returncode == 4:  # EXIT_NOT_RECEIVED
+            raise Stop("test-alarm-not-received")
+        if q.returncode != 0:
+            raise Stop("aws-refused", script=name, why=why)
 
     def early_alerts(self):
         """The server's own ntfy needs the first deploy and the domain. Until

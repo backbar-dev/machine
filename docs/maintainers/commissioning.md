@@ -246,8 +246,10 @@ none and pipes it into `set-app-secret.sh --host` (never shown), reads the
 subscription's confirmation token from the ntfy.sh topic and confirms it with
 `aws sns confirm-subscription --authenticate-on-unsubscribe true` (so a
 reader of the topic cannot unsubscribe it), and finally proves the path: it
-sets the alarm to `ALARM` with `set-alarm-state`, waits for that message on
-the topic, and writes the evidence. CloudWatch acts only on a change of
+sets the alarm to `ALARM` with `set-alarm-state`, waits for a new message of
+this alarm on the topic, and writes the evidence. CloudWatch also evaluates the
+alarm by itself, and can raise it just before the test does. Its message then
+counts, because it takes the same way. CloudWatch acts only on a change of
 state, so an alarm already in `ALARM` (a new server that is not yet sending)
 is first set to `INSUFFICIENT_DATA`, which sends nothing.
 `heartbeat-setup.py status --json` reports the step's state read-only. `heartbeat-setup.py qr` shows the topic

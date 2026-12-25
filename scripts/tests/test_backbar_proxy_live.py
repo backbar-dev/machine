@@ -134,7 +134,9 @@ def build_server(root: Path):
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"{cmd[1]}: {r.stdout[-1500:]}{r.stderr[-1500:]}")
-    (root / "Caddyfile").write_text("{\n\tlocal_certs\n\tservers {\n\t\tstrict_sni_host on\n\t}\n}\n")
+    # certmagic issue 426: the storage cleaning at the start can delete a new
+    # certificate's folder, and Caddy tries again only after 60 seconds.
+    (root / "Caddyfile").write_text("{\n\tlocal_certs\n\tstorage_clean_interval off\n\tservers {\n\t\tstrict_sni_host on\n\t}\n}\n")
 
 
 def docker(*args, check=True, **kw):
@@ -872,7 +874,7 @@ class IdentityLookalikes(LiveCase):
             under = " ".join(sorted({n for n in names if "_" in n}))
             dot = " ".join(sorted({n for n in names if "." in n}))
             lax = Path(STACK["tmp"]) / "Caddyfile.lax"
-            lax.write_text("{\n\tlocal_certs\n\tservers {\n\t\tstrict_sni_host on\n"
+            lax.write_text("{\n\tlocal_certs\n\tstorage_clean_interval off\n\tservers {\n\t\tstrict_sni_host on\n"
                            f"\t\texpected_underscore_headers {under}\n"
                            f"\t\texpected_dot_headers {dot}\n\t}}\n}}\n")
             STACK["lax_port"] = cls.start_caddy(STACK["tag"] + "-caddy-lax", lax)

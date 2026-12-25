@@ -35,7 +35,9 @@ commit="$(pin commit)"; digest="$(pin image_digest)"
 srv="$work/srv"
 mkdir -p "$srv/apps/auth"
 copy_scaffold "$REPO" "$srv"
-cp "$REPO/scripts/containment/fixture/Caddyfile" "$srv/Caddyfile"
+# Without the second option, certmagic issue 426: the storage cleaning at the start can delete a new
+# certificate's folder, and Caddy tries again only after 60 seconds.
+printf '{\n\tlocal_certs\n\tstorage_clean_interval off\n}\n' >"$srv/Caddyfile"
 curl -fsSL --proto '=https' --retry 3 -o "$srv/apps/auth/auth.caddy" \
   "https://raw.githubusercontent.com/backbar-dev/interlock/$commit/deploy/auth.caddy"
 mark_signin_public "$srv/apps/auth/auth.caddy"

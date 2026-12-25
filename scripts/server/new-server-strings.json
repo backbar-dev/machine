@@ -772,6 +772,10 @@
    "action": "On macOS, run ssh-add --apple-use-keychain {key}. On Linux, run ssh-add {key}. Type the passphrase when ssh-add asks for it. Then run new-server again with this command: {rerun}",
    "message": "The signing key needs its passphrase before new-server can commit, and new-server does not ask for passphrases itself."
   },
+  "test-alarm-not-received": {
+   "action": "Delivery by AWS or ntfy.sh can be delayed. Wait a few minutes, then run new-server again with this command, which sends the test again: {rerun}",
+   "message": "AWS accepted the heartbeat alarm, but its test message did not reach the ntfy.sh topic in five minutes. AWS has not refused anything, and the steps already done are kept."
+  },
   "tools-linux": {
    "action": "Install them with the commands listed above, then run scripts/new-server setup-laptop to check.",
    "message": "These tools are not installed on this computer: {tools}. On Linux, new-server installs only docker-compose by itself."
