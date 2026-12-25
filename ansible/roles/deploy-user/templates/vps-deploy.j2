@@ -17,6 +17,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PYTHONDONTWRITEBYTECODE=1
 export PATH=/usr/local/lib/vps-scaffold/bin:$PATH
 compose_project=/usr/local/lib/vps-scaffold/vps-compose-project
+[[ -x "$compose_project" ]] || { echo "vps-deploy: $compose_project is missing; run the host play (site-quick.yml)" >&2; exit 1; }
 project_compose() { "$compose_project" "$PWD" docker compose "$@"; }
 umask 022
 
@@ -420,10 +421,10 @@ not_held() {
 # release's configuration cannot be read. Used by the automatic rollback
 # (rollback_risk) and by the refusal to apply an incompatible change by itself.
 migration_scan() {
-  python3 -I - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" "$compose_project" <<'PY'
 import json, subprocess, sys
 def services(d):
-    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=d,
+    r = subprocess.run([sys.argv[3], d, "docker", "compose", "config", "--format", "json"], cwd=d,
                        capture_output=True, text=True)
     if r.returncode != 0:
         return None

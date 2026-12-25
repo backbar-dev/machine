@@ -11,6 +11,7 @@ import importlib.machinery
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -114,6 +115,48 @@ class SetupTools(unittest.TestCase):
                     "htpasswd": "apache2-utils"}
         for tool in {t[0] for t in module.LAPTOP_TOOLS} - {"docker-compose"}:  # setup-laptop installs that one itself
             self.assertRegex(text, rf"\b{re.escape(packages.get(tool, tool))}\b")
+
+    def test_the_shim_says_what_to_install_when_python_is_missing_or_too_old(self):
+        shim = (HERE / "server-files/scripts/new-server").read_text()
+        needed = re.search(r"^NEEDED=(3\.\d+)$", shim, re.M).group(1)
+        minor = int(needed[2:])
+        self.assertIn(f"Python {needed} or later", " ".join(load().STRINGS["guide"]["steps"][0]["text"]))
+        self.assertIn(f"Python {needed} or later", (HERE / "docs/01-prerequisites.md").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, tools = Path(tmp) / "a server", Path(tmp) / "tools"
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "scripts/new-server").write_text(shim)
+            tools.mkdir()
+            (tools / "dirname").symlink_to(shutil.which("dirname"))
+
+            def program(name, body):
+                (tools / name).write_text("#!/bin/sh\n" + body)
+                (tools / name).chmod(0o755)
+
+            def run(system):
+                program("uname", f"echo {system}\n")
+                return subprocess.run([shutil.which("bash"), str(repo / "scripts/new-server"), "run", "two words"],
+                                      env={"PATH": str(tools)}, capture_output=True, text=True)
+
+            missing = f"new-server needs Python {needed} or later, but python3 does not run on this computer."
+            for system, command in (("Darwin", "brew install python"), ("Linux", "sudo apt-get install -y python3")):
+                got = run(system)
+                self.assertEqual((got.returncode, got.stdout), (3, ""))
+                self.assertIn(missing, got.stderr)
+                self.assertIn(command, got.stderr)
+                self.assertEqual(len(got.stderr.splitlines()), 3, got.stderr)
+            # What macOS puts in the place of python3 without the developer tools.
+            program("python3", "echo 'xcode-select: note: No developer tools were found' >&2; exit 1\n")
+            self.assertIn(missing, run("Darwin").stderr)
+            for version, accepted in ((f"3.{minor - 1}.20", False), ("2.7.18", False), (f"{needed}.0", True), ("3.14.5", True), ("4.0.0", True)):
+                program("python3", f'[ "$1" != -c ] || {{ echo {version}; exit; }}\nprintf "%s|" "$@"\n')
+                got = run("Linux")
+                if accepted:
+                    self.assertEqual((got.returncode, got.stderr), (0, ""))
+                    self.assertEqual(got.stdout, f"{(repo / 'scaffold/scripts/server/new-server').resolve()}|run|two words|".replace(str(repo.resolve()), str(repo)))
+                else:
+                    self.assertEqual((got.returncode, got.stdout), (3, ""))
+                    self.assertIn(f"but python3 on this computer is version {version}.", got.stderr)
 
     def test_a_compose_that_is_new_enough_is_found_without_docker(self):
         tool = run_as_module("docker/compose_tool.py")

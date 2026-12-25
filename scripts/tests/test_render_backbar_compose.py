@@ -225,6 +225,37 @@ class Render(unittest.TestCase):
         finally:
             cch.RELEASE[:] = []
 
+    @unittest.skipUnless(shutil.which("docker") and subprocess.run(
+        ["docker", "compose", "version"], capture_output=True).returncode == 0, "needs docker compose")
+    def test_the_stack_gate_knows_every_setting_as_compose_resolves_them(self):
+        names = ("container-settings", "complete", "services")
+        for name in names:
+            self.add(name)
+        (self.root / "docker-compose.yml").write_text(
+            "include:\n" + "".join(f"  - apps/{name}/docker-compose.yml\n" for name in names))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for name in names:
+            with self.subTest(copy=name):
+                folder = self.root / "apps" / name
+                (folder / ".env").touch()
+                doc = self.compose(name)
+                # The scaffold's overlay puts a web service on its proxy network.
+                doc["services"][name].setdefault("networks", [f"{name}_proxy"])
+                for extra in ("networks", "volumes"):
+                    used = {n for s in doc["services"].values() for n in s.get("networks") or [] if extra == "networks"}
+                    doc[extra] = {**{n: {"internal": True} if n.endswith(("_private", "_members")) else None for n in used}, **(doc.get(extra) or {})}
+                cfg = self.root / f"{name}.json"
+                p = subprocess.run(["docker", "compose", "-p", "deploy", "--project-directory", str(folder), "-f", "-",
+                                    "config", "--format", "json"], input=json.dumps(doc), capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                cfg.write_text(p.stdout)
+                p = subprocess.run([sys.executable, "-I", "-B",
+                                    str(REPO / "ansible/files/compose-audit/check-compose-hardening.py"), "--only", "settings",
+                                    "--compose-config", str(cfg), "--compose-project", "deploy", "--release", str(self.root)],
+                                   capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def test_the_stack_gate_accepts_init_the_data_tier_and_the_members_network_as_rendered(self):
         # The release audit and the renderer agree on init: true (A5), the
         # data tier (A7) and the members network (A10.5), and the audit stops

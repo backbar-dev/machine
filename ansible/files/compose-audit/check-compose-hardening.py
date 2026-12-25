@@ -60,6 +60,9 @@ CONTROLS = [
     ("5.x a copy's or Caddy's volumes mounted by their own containers alone", "volumes_owned"),
     ("backbar copy: only the keys and values Machine's renderer writes", "copy_compose_allowed"),
     ("5.x each network is its own: not external, and named for its own key", "networks_own_names"),
+    ("only Compose settings that this check knows", "settings_known"),
+    ("5.x Docker's own runtime", "default_runtime"),
+    ("5.x no process with more capabilities than its container", "processes_confined"),
 ]
 
 INIT_CONTROLS = [
@@ -81,6 +84,8 @@ INIT_CONTROLS = [
     ("5.x init: cgroup_parent absent or one of the memory tiers", "cgroup_parent_tier"),
     ("5.x init: a copy's or Caddy's volumes changed by their own init alone", "volumes_owned"),
     ("scaffold init: exactly the shape render-app-uids.py writes", "init_shape"),
+    ("init: only Compose settings that this check knows", "settings_known"),
+    ("5.x init: Docker's own runtime", "default_runtime"),
 ]
 
 # The controls that stand between a compose file and root on the host. The
@@ -101,6 +106,13 @@ PRIVILEGE_KEYS = {
     "oom_score_bounded", "copy_compose_allowed", "init_extras", "init_shape",
     "cgroup_parent_tier", "volumes_owned", "networks_own_names",
 }
+
+# The controls that deploy_stack_exceptions may name, which are those of
+# deploy_stack_exception_controls in the deploy-user role's defaults. The rest
+# have no exception.
+EXCEPTABLE = frozenset({
+    "privileged", "cap_drop_all", "cap_add_minimal", "non_root", "confined", "no_devices", "network_none",
+})
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
 # root) or of a top-level system directory turns cap_drop/read-only into
@@ -1071,6 +1083,185 @@ def copy_compose_allowed(c):
     return not why
 
 
+# The Compose settings a service may have, in the names that docker compose
+# config prints. Everything else is refused by name, so a setting that a later
+# Compose adds is refused until someone has looked at it. The stack gate runs
+# this check in every mode (--only settings).
+#
+# Harmless whatever the value, or in use on servers and judged by no rule here:
+SETTINGS_PLAIN = frozenset({
+    "command", "cpus", "entrypoint", "environment", "expose", "extra_hosts", "hostname", "image", "init", "labels",
+    "mem_limit", "mem_reservation", "pids_limit", "profiles", "read_only", "restart", "shm_size",
+    "stop_grace_period", "stop_signal", "tmpfs", "working_dir",
+})
+# Judged by the controls above, in every mode but for a service's user:
+SETTINGS_CONTROLLED = frozenset({
+    "cap_add", "cap_drop", "cgroup_parent", "network_mode", "oom_score_adj", "security_opt", "sysctls", "user",
+})
+# Reach the host, or another container, when their value is not a safe one.
+# Refused unless the control passes or the inventory excepts it:
+SETTINGS_EXCEPTABLE = {
+    "privileged": "privileged", "devices": "no_devices", "device_cgroup_rules": "no_devices",
+    "group_add": "no_group_add", "volumes_from": "no_volumes_from", "oom_kill_disable": "oom_score_bounded",
+    "pid": "no_host_namespaces", "ipc": "no_host_namespaces", "uts": "no_host_namespaces",
+    "userns_mode": "no_host_namespaces", "cgroup": "no_host_namespaces",
+}
+# These logging drivers write to Docker's own files or the journal. Others
+# send the logs to an address or a socket that the options name.
+LOG_DRIVERS = frozenset({"json-file", "local", "journald", "none"})
+PULL_POLICIES = frozenset({"always", "missing", "if_not_present", "never"})
+_LIMITS = {"memory": None, "cpus": None, "pids": None}
+# Settings with settings of their own: None accepts any value, a dict names
+# the keys, a one-element list judges each entry, and a function returns
+# whether it accepts the value.
+SETTINGS_NESTED = {
+    "logging": {"driver": lambda v: v in LOG_DRIVERS, "options": None},
+    "pull_policy": lambda v: v in PULL_POLICIES,
+    "healthcheck": {"test": None, "interval": None, "timeout": None, "retries": None, "start_period": None,
+                    "start_interval": None, "disable": None},
+    "depends_on": {"*": {"condition": None, "required": None, "restart": None}},
+    "deploy": {"resources": {"limits": _LIMITS, "reservations": _LIMITS}},
+    "networks": {"*": {"aliases": None, "ipv4_address": None}},
+    "ports": [{"mode": None, "host_ip": None, "target": None, "published": None, "protocol": None, "name": None,
+               "app_protocol": None}],
+    "volumes": [{"type": lambda v: v in ("volume", "bind", "tmpfs"), "source": None, "target": None, "read_only": None,
+                 "bind": {"create_host_path": None, "propagation": lambda v: v in ("private", "rprivate")},
+                 "volume": {"nocopy": None}, "tmpfs": {"size": None, "mode": None}}],
+}
+TOP_NETWORK = {"name": None, "internal": None, "external": None, "labels": None, "driver": lambda v: v == "bridge",
+               # The renderer writes false for an app with a subnet of its own.
+               "enable_ipv6": lambda v: v is False,
+               "driver_opts": {"com.docker.network.bridge.enable_icc": None},
+               "ipam": {"driver": lambda v: v == "default",
+                        "config": [{"subnet": None, "ip_range": None, "gateway": None}]}}
+TOP_VOLUME = {"name": None, "external": None, "labels": None, "driver": lambda v: v == "local"}
+
+
+def _empty(v):
+    """What Compose prints for a setting that is not there. false is not
+    empty: a later setting may be one that false makes dangerous."""
+    return v is None or v == "" or v == [] or v == {}
+
+
+def unknown_settings(value, known, path):
+    """The settings under value that known does not accept, by name."""
+    if known is None or _empty(value):
+        return []
+    if callable(known):
+        return [] if isinstance(value, (str, bool)) and known(value) else [f"{path}: {str(value)[:60]}"]
+    if isinstance(known, list):
+        if not isinstance(value, list):
+            return [path]
+        return [x for v in value for x in unknown_settings(v, known[0], path)]
+    if not isinstance(value, dict):
+        return [path]
+    out = []
+    for k, v in sorted(value.items()):
+        rule = known.get(k, known.get("*", False))
+        if rule is not False:
+            out += unknown_settings(v, rule, path if "*" in known else f"{path}.{k}")
+        elif not _empty(v):
+            out.append(f"{path}.{k}")
+    return out
+
+
+def settings_refusals(c, results, excepted=frozenset()):
+    """[(setting, control)]: the settings of a service that are refused, and
+    the control whose exception would excuse each, or None. results is what
+    evaluate() found for the service."""
+    svc = c.get("_compose")
+    if svc is None:
+        return []
+    out = []
+    for key, value in sorted(svc.items()):
+        if key in SETTINGS_PLAIN or key in SETTINGS_CONTROLLED or _empty(value):
+            continue
+        if key in SETTINGS_EXCEPTABLE:
+            control = SETTINGS_EXCEPTABLE[key]
+            if not results[control] and control not in excepted:
+                out.append((key, control))
+        elif key in SETTINGS_NESTED:
+            out += [(p, None) for p in unknown_settings(value, SETTINGS_NESTED[key], key)]
+        else:
+            out.append((key, None))
+    if "no_sensitive_mounts" not in excepted and not results["no_sensitive_mounts"]:
+        out.append(("volumes: a system directory, Docker's socket or Monitor's own folder", "no_sensitive_mounts"))
+    return out
+
+
+def top_level_refusals(cfg):
+    """The settings outside the services that are refused, by name."""
+    out = []
+    for key, value in sorted(cfg.items()):
+        if key in ("name", "services") or key.startswith("x-") or _empty(value):
+            continue
+        if key not in ("networks", "volumes"):
+            out.append(key)
+            continue
+        for name, body in sorted(value.items()):
+            body = dict(body or {})
+            if key == "volumes":
+                opts = body.pop("driver_opts", None)
+                if not _empty(opts):
+                    # Only a bind of a folder of the app: any other mount the
+                    # local driver can make may show the host's files.
+                    device = device_bind_source({**body, "driver_opts": opts})
+                    if set(opts) - {"type", "o", "device"} or opts.get("type", "none") != "none" \
+                            or device is None or device_bind_refused(device):
+                        out.append(f"volumes.{name}.driver_opts")
+            out += unknown_settings(body, TOP_VOLUME if key == "volumes" else TOP_NETWORK, f"{key}.{name}")
+    return out
+
+
+# The names Docker gives the runtime it comes with.
+DEFAULT_RUNTIMES = frozenset({"", "runc", "io.containerd.runc.v2"})
+
+
+# The kernel's capabilities, by their number.
+CAPABILITIES = (
+    "CHOWN DAC_OVERRIDE DAC_READ_SEARCH FOWNER FSETID KILL SETGID SETUID SETPCAP LINUX_IMMUTABLE NET_BIND_SERVICE "
+    "NET_BROADCAST NET_ADMIN NET_RAW IPC_LOCK IPC_OWNER SYS_MODULE SYS_RAWIO SYS_CHROOT SYS_PTRACE SYS_PACCT SYS_ADMIN "
+    "SYS_BOOT SYS_NICE SYS_RESOURCE SYS_TIME SYS_TTY_CONFIG MKNOD LEASE AUDIT_WRITE AUDIT_CONTROL SETFCAP MAC_OVERRIDE "
+    "MAC_ADMIN SYSLOG WAKE_ALARM BLOCK_SUSPEND AUDIT_READ PERFMON BPF CHECKPOINT_RESTORE").split()
+# What Docker gives a container that neither adds nor drops any.
+DEFAULT_CAPABILITIES = frozenset({
+    "CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP", "SETPCAP",
+    "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE",
+})
+
+
+def allowed_capabilities(host):
+    """The capabilities that Docker lets a container have, as the kernel's
+    bit mask."""
+    add, drop = ({str(x).upper().removeprefix("CAP_") for x in host.get(k) or []} for k in ("CapAdd", "CapDrop"))
+    if host.get("Privileged"):
+        return -1
+    if "ALL" in add:
+        return ~sum(1 << CAPABILITIES.index(x) for x in drop if x in CAPABILITIES)
+    own = add | (frozenset() if "ALL" in drop else DEFAULT_CAPABILITIES - drop)
+    return sum(1 << CAPABILITIES.index(x) for x in own if x in CAPABILITIES)
+
+
+def processes_confined(c):
+    """For a running container: no process in it may hold a capability that
+    the container was not given."""
+    if not (c.get("State") or {}).get("Pid"):
+        return True
+
+    def bounding(pid):
+        try:
+            with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as fh:
+                return next(int(line.split()[1], 16) for line in fh if line.startswith("CapBnd:"))
+        except (OSError, StopIteration):
+            return 0  # the process has ended
+    try:
+        pids = docker(["top", (c.get("Name") or "").lstrip("/"), "-eo", "pid"]).split()[1:]
+    except (OSError, subprocess.CalledProcessError):
+        return True  # the container has stopped
+    allowed = allowed_capabilities(c.get("HostConfig") or {})
+    return not any(bounding(p) & ~allowed for p in pids)
+
+
 def evaluate(c):
     host = c.get("HostConfig") or {}
     cfg = c.get("Config") or {}
@@ -1082,7 +1273,7 @@ def evaluate(c):
     granted = relax_granted(c)
     net_mode = str(host.get("NetworkMode") or "")
 
-    return {
+    results = {
         "privileged": not host.get("Privileged", False),
         "cap_drop_all": "ALL" in cap_drop,
         "no_new_privileges": no_new_privileges(sec),
@@ -1112,7 +1303,11 @@ def evaluate(c):
         "networks_own_names": networks_own_names(c),
         "init_extras": not (host.get("GroupAdd") or host.get("VolumesFrom")) and sysctls_minimal(c),
         "init_shape": init_shape_ok(c),
+        "default_runtime": (host.get("Runtime") or "") in DEFAULT_RUNTIMES,
+        "processes_confined": processes_confined(c),
     }
+    results["settings_known"] = not settings_refusals(c, results)
+    return results
 
 
 def is_init_container(c):
@@ -1566,9 +1761,9 @@ def _mem_bytes(value):
 
 def inspected_from_compose(cfg, project):
     """Synthesise `docker inspect` records from `docker compose config
-    --format json`, keyed by the container name Compose would give each
-    service (its container_name, else <project>-<service>-1, which is how the
-    exceptions register names them). Only the fields the controls read are
+    --format json`, keyed by <project>-<service>-1, which is how the exceptions
+    register names them: one record for each service, whatever name a service
+    gives its container. Only the fields the controls read are
     filled in. A service with no `user:` carries an empty User, as a running
     container does when the image's USER applies; evaluate() then asks
     `docker image inspect`, which answers only for an image already present,
@@ -1593,7 +1788,7 @@ def inspected_from_compose(cfg, project):
     top["relays"] = {n: svc for n, svc in services.items() if n.startswith("egress-")}
     for svc_name, svc in sorted(services.items()):
         svc = svc or {}
-        name = svc.get("container_name") or f"{project}-{svc_name}-1"
+        name = f"{project}-{svc_name}-1"
         labels = svc.get("labels") or {}
         if isinstance(labels, list):
             labels = dict(item.split("=", 1) if "=" in item else (item, "") for item in labels)
@@ -1685,6 +1880,219 @@ def inspected_from_compose(cfg, project):
     return out
 
 
+# Characters that YAML readers may treat differently: control characters, the
+# line breaks of Unicode, a byte order mark that is not the first character, and
+# a carriage return on its own.
+ODD_CHARACTER = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufffe\uffff]|(?<!^)\ufeff|\r(?!\n)")
+
+
+def read_compose_file(path):
+    """The documents of a Compose file, with every value as it is written.
+    Raises ValueError for a file that cannot be read as YAML, and for one with
+    a tag, a directive or a character that Compose may read in another way."""
+    import yaml  # python3-yaml, on every server (the host-apply role)
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def plain(loader, node):
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        return loader.construct_scalar(node)
+    # Whatever its type is: a date is of no interest here.
+    Loader.yaml_constructors = {None: plain}
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            text = fh.read()
+        odd = ODD_CHARACTER.search(text)
+        if odd:
+            raise ValueError(f"line {text.count(chr(10), 0, odd.start()) + 1} holds the character "
+                             f"U+{ord(odd.group()):04X}, which is not accepted")
+        for event in yaml.parse(text, Loader=Loader):
+            what = getattr(event, "tag", None) or getattr(event, "tags", None) or getattr(event, "version", None)
+            if what:
+                raise ValueError(f"line {event.start_mark.line + 1} holds a YAML tag or directive, "
+                                 "which is not accepted; write the value without it")
+        return [d for d in yaml.load_all(text, Loader=Loader) if isinstance(d, dict)]  # noqa: S506 - only plain values
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
+        raise ValueError(f"it cannot be read as YAML ({' '.join(str(e).split())[:200]})") from None
+
+
+def _list(value):
+    return value if isinstance(value, list) else [value] if value else []
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _volume_source(mount):
+    """What a mount in its short or its long form names before the first
+    colon, with each variable as a single $."""
+    if isinstance(mount, dict):
+        return str(mount.get("source") or mount.get("src") or "")
+    text, before = str(mount), None
+    while text != before:
+        before, text = text, re.sub(r"\$\{[^{}]*\}", "$", text)
+    return text.split(":", 1)[0]
+
+
+# What a deploy reads by its name, wherever it is.
+READ_BY_NAME = re.compile(r"(docker-)?compose[^/]*\.ya?ml|\.env|deploy\.sh|[^/]*\.caddy")
+
+
+def path_refusals(release, inspected=()):
+    """The paths by which the release's Compose files name other files. Each
+    is written out, passes no link and stays in the folder of the app that names
+    it, or in the release for the files that belong to no app; so the files that
+    are judged are the release's own. No container of inspected may write to
+    them, or put a link in the place of a mount's source, because Compose reads
+    the files, and Docker the sources, again after this check."""
+    root, out, seen, reads = os.path.realpath(release), [], set(), set()
+
+    def link(path):
+        """Whether a part of path below the release is a link, which is then
+        refused. The path is read as it is written, before .. is reduced."""
+        at = "/"
+        for part in path.split("/"):
+            at = os.path.dirname(at) if part == ".." else os.path.join(at, part) if part not in ("", ".") else at
+            if at.startswith(root + os.sep) and os.path.islink(at):
+                out.append(f"'{os.path.relpath(at, root)}' is a link. Name the file or folder itself.")
+                return True
+        return False
+
+    def visit(path, workdir):
+        if (path, workdir) in seen:
+            return
+        seen.add((path, workdir))
+        reads.add(path)
+        rel = os.path.relpath(path, root)
+        if not os.path.isfile(path):
+            out.append(f"{rel}: a Compose file names it, and it is not there")
+            return
+        parts = rel.split(os.sep)
+        folder = os.path.join(*parts[:2]) if parts[0] == "apps" and len(parts) > 2 else "."
+        own = os.path.normpath(os.path.join(root, folder))
+        try:
+            documents = read_compose_file(path)
+        except ValueError as e:
+            out.append(f"{rel}: {e}")
+            return
+
+        def judged(what, value):
+            """The path in full, or None when it is refused."""
+            value = str(value)
+            full = os.path.normpath(os.path.join(workdir, value))
+            if "$" not in value and not os.path.isabs(value) and not value.startswith("~") \
+                    and (full + os.sep).startswith(own + os.sep):
+                if link(os.path.join(workdir, value)):
+                    return None
+                reads.add(full)
+                return full
+            where = "the release" if folder == "." else folder
+            out.append(f"{rel}: the {what} path {value[:120]}, which must be written out and stay in {where}")
+            return None
+
+        for doc in documents:
+            for entry in _list(doc.get("include")):
+                entry = entry if isinstance(entry, dict) else {"path": entry}
+                files = [judged("include", p) for p in _list(entry.get("path"))]
+                for p in _list(entry.get("env_file")):
+                    judged("include env_file", p)
+                base = os.path.dirname(files[0]) if files and files[0] else None
+                if entry.get("project_directory"):
+                    base = judged("include project_directory", entry["project_directory"])
+                if base:
+                    judged(".env", os.path.relpath(os.path.join(base, ".env"), workdir))
+                for f in files:
+                    if f and base:
+                        visit(f, base)
+            for service in _dict(doc.get("services")).values():
+                service = _dict(service)
+                extended = _dict(service.get("extends")).get("file")
+                extended = judged("extends", extended) if extended else None
+                if extended:
+                    visit(extended, os.path.dirname(extended))
+                for key in ("env_file", "label_file"):
+                    for p in _list(service.get(key)):
+                        judged(key, p.get("path") if isinstance(p, dict) else p)
+                for m in _list(service.get("volumes")):
+                    source = _volume_source(m)
+                    if "$" in source:
+                        out.append(f"{rel}: a volume whose source is a variable; write the source out")
+                    elif source.startswith((".", "/")) or _dict(m).get("type") == "bind":
+                        link(os.path.join(workdir, source))
+            for name, volume in _dict(doc.get("volumes")).items():
+                if "$" in json.dumps(_dict(volume).get("driver_opts") or ""):
+                    out.append(f"{rel}: volumes.{name}.driver_opts holds a variable; write the value out")
+                elif device_bind_source(_dict(volume)):
+                    link(os.path.join(workdir, device_bind_source(volume)))
+
+    main_file = next((f for f in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
+                      if os.path.isfile(os.path.join(root, f))), None)
+    if main_file is None:
+        return ["the release has no Compose file"]
+    for name in (".env", main_file):
+        link(os.path.join(root, name))
+    visit(os.path.join(root, main_file), root)
+
+    binds = []
+    for c in dict(inspected).values():
+        for m in c["Mounts"]:
+            if m["Type"] == "bind":
+                inside = os.path.relpath(m["Source"], os.path.abspath(release))
+                source = m["Source"] if inside.startswith("..") else os.path.normpath(os.path.join(root, inside))
+                link(source)
+                binds.append((compose_service(c), source, m["RW"]))
+    for service, own, writable in binds:
+        if not writable:
+            continue
+        named = [os.path.join(d, n) for d, folders, files in os.walk(own) for n in folders + files]
+        read = [p for p in [own, *named, *sorted(reads)] if (p + os.sep).startswith(own + os.sep)
+                and (p in reads or READ_BY_NAME.fullmatch(os.path.basename(p)))]
+        if read:
+            out.append(f"{service} may write to {os.path.relpath(read[0], root)}, which the deploy reads; add read_only to the "
+                       "mount, or mount a folder that holds no such file")
+        # The container could put a link in that source's place, and the
+        # mount would follow it at the next start.
+        for other, source, _ in binds:
+            if source.startswith(own + os.sep):
+                out.append(f"{service} may write to {os.path.relpath(own, root)}, which holds {os.path.relpath(source, root)}, "
+                           f"and {other} mounts that; add read_only to the mount, or keep the two folders apart")
+    return list(dict.fromkeys(out))
+
+
+# Where a control leaves the reason for its refusal.
+REFUSAL_REASONS = {"copy_compose_allowed": "_copy_refusal", "init_shape": "_copy_refusal",
+                   "networks_own_names": "_network_refusal", "volumes_owned": "_volume_refusal"}
+
+
+def report_settings(inspected, stack_refused, exceptions, exception_key):
+    """--only settings: a [REFUSE] line for each setting that is refused, and
+    a [NEED] line with the entry that would excuse the service."""
+    lines, need = [f"[REFUSE] the stack: {s}" for s in stack_refused], {}
+    for name, c in sorted(inspected.items()):
+        ekey = f"{name}@{image_repository(c)}" if exception_key == "image" else name
+        results, excepted = evaluate(c), EXCEPTABLE & set(exceptions.get(ekey, []))
+        refused = settings_refusals(c, results, excepted)
+        named = {control for _, control in refused}
+        # The user is not judged here: when the file names none, only the
+        # image says which it is. The gate's mode governs that one.
+        for label, control in INIT_CONTROLS if is_scaffold_init(c) else CONTROLS:
+            if control in PRIVILEGE_KEYS - {"non_root"} - excepted - named and not results[control]:
+                why = c.get(REFUSAL_REASONS.get(control, ""))
+                refused.append((f"{label} ({control})" + (f": {why}" if why else ""), control))
+        for setting, control in refused:
+            lines.append(f"[REFUSE] {compose_service(c)}: {setting}")
+            if control in EXCEPTABLE and control not in need.setdefault(ekey, []):
+                need[ekey].append(control)
+    lines += [f'[NEED] {json.dumps(k)}: [{", ".join(v)}]' for k, v in need.items() if v]
+    print("\n".join(lines) or "Every Compose setting is known.")
+    return 1 if lines else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--json")
@@ -1711,10 +2119,12 @@ def main():
     )
     ap.add_argument(
         "--only",
-        choices=["privilege"],
-        help="Judge only the controls that stand between a compose file and root on the host "
+        choices=["privilege", "settings"],
+        help="privilege: judge only the controls that stand between a compose file and root on the host "
         "(privileged, capabilities, devices, root user, unconfined profiles, cap_drop ALL). "
-        "The stack gate runs the audit this way before a deploy.",
+        "settings: refuse every Compose setting that this check does not know, every privilege but the root user, and, "
+        "with --release, a path by which its Compose files leave their own folder and a writable mount of a file that the deploy reads or of a folder that holds another mount's source. "
+        "The stack gate runs the audit both ways before a deploy.",
     )
     ap.add_argument(
         "--exception-key",
@@ -1782,8 +2192,16 @@ def main():
                 internal[net] = bool(json.loads(docker(["network", "inspect", net]))[0].get("Internal"))
             except Exception:  # noqa: BLE001 - an unreadable network counts as not internal
                 internal[net] = False
+    if args.only == "settings" and not args.compose_config:
+        ap.error("--only settings needs --compose-config")
+    top_refused = top_level_refusals(cfg) if args.compose_config and args.only != "privilege" else []
+    if args.only == "settings":
+        paths = path_refusals(args.release, inspected) if args.release else []
+        return report_settings(inspected, paths + top_refused, exceptions, args.exception_key)
     report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
-    failed = False
+    failed = bool(top_refused)
+    for setting in top_refused:
+        print(f"[WARN] the stack: the setting {setting}, which this check does not accept")
     need = {}
     proxy_networks = set()
     for c in inspected.values():
@@ -1838,6 +2256,11 @@ def main():
             controls = [(label, key) for label, key in controls if key in PRIVILEGE_KEYS]
         ekey = f"{name}@{image_repository(c)}" if args.exception_key == "image" else name
         excepted = set(exceptions.get(ekey, []))
+        if args.only != "privilege":
+            refused = settings_refusals(c, results, excepted)
+            results["settings_known"] = not refused
+            for setting, _ in refused:
+                print(f"[NOTE] {name}: the setting {setting}, which this check does not accept")
         report["containers"][name] = {}
         for label, key in controls:
             ok = results[key]
@@ -1863,6 +2286,9 @@ def main():
 
     if args.exception_key == "image":
         for ekey, keys in need.items():
+            keys = [k for k in keys if k in EXCEPTABLE or args.only is None]
+            if not keys:
+                continue
             print(f'[NEED] {json.dumps(ekey)}: [{", ".join(keys)}]')
     s = report["summary"]
     print(f"\nSummary: {s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted")
