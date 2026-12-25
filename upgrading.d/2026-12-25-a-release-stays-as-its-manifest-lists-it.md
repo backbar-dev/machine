@@ -12,7 +12,7 @@ differed from its manifest, so:
 - the daily check, `vps-release-verify.service`, failed and sent an alert.
 
 The scripts that Machine runs from a release now write no bytecode, whatever
-starts them, and engine 0.1.20 also asks Python for that. The manifest check is
+starts them, and engine 0.1.21 also asks Python for that. The manifest check is
 as strict as before. A release that already holds such files is cleaned before
 it is used again. `vps-release` removes a bytecode file when a rollback, a
 restore or a deploy is about to use a kept release, and
