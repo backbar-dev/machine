@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for vps-app-restore, with stand-ins for the programs that it starts.
 # Run as root: sudo bash test_vps_app_restore.sh
+# shellcheck disable=SC2016  # The stand-ins expand these, and not this script.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ "$(id -u)" -eq 0 ]] || { echo "run as root" >&2; exit 1; }
