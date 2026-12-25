@@ -89,6 +89,23 @@ def rule_keys(text, path):
     return []
 
 
+# The one form of .sops.yaml that rules() reads completely: path_regex first,
+# then the keys, and no expression that Go and Python read differently.
+FORM = re.compile(r"\s*(---|creation_rules:|- path_regex: *\S.*|(age: *)?([>|]-?)?[\s,\"']*)")
+OTHER_REGEX = re.compile(r"\\[^\WdwsbDWSB]|\[\[:|\(\?")
+
+
+def comparable(text, path):
+    """Whether the rule for this file can be read here."""
+    lines = [re.sub(r"(^|\s)#.*", "", line) for line in text.splitlines()]
+    if not all(FORM.fullmatch(KEY.sub("", line)) for line in lines):
+        return False
+    try:
+        return not any(OTHER_REGEX.search(expr) for expr, _ in rules(text)) and bool(rule_keys(text, path))
+    except (ValueError, re.error):
+        return False
+
+
 def recipients(data):
     return sorted(KEY.findall(data.decode(errors="replace")))
 
@@ -99,11 +116,15 @@ def wrong_recipients(conf, files):
     return [path for path, data in files if recipients(data) != sorted(set(rule_keys(conf, path)))]
 
 
+def update_command(path):
+    return shlex.join(["sops", "updatekeys", *file_type(path), path])
+
+
 def refuse_wrong_recipients(conf):
     wrong = wrong_recipients(conf, encrypted())
     if wrong:
         die(f"these files of the last commit are not encrypted to exactly the keys of their rule in {CONF}: " + ", ".join(wrong)
-            + ". If part of an unfinished run was committed, undo that commit with git revert. Otherwise correct the rule, or run sops updatekeys on the file, and commit. Then push, and run the command again.")
+            + ". If part of an unfinished run was committed, undo that commit with git revert. Otherwise correct the rule, or run this, and commit: " + "; ".join(map(update_command, wrong)) + ". Then push, and run the command again.")
 
 
 def file_type(path):

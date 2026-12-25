@@ -306,7 +306,8 @@ mkdir -p other; echo L=1 > "$work/plain"
 sops --config "$work/more.yaml" --encrypt --input-type dotenv --output-type dotenv --filename-override other/x.env.sops "$work/plain" > other/x.env.sops
 git add -A; git commit -qm "One key too many"; git push -q origin HEAD:main; run
 [[ $rc == 1 && ! -e $wait_dir ]] && grep -q "exactly the keys of their rule in .sops.yaml: other/x.env.sops" <<<"$out" && ok "a file with other keys than its rule is refused before anything changes" || bad "a file with other keys (exit $rc): $out"
-sops updatekeys -y --input-type dotenv other/x.env.sops >/dev/null 2>&1; git commit -qam "Its own keys"; git push -q origin HEAD:main; run; save; stored
+fix="$(grep -o 'sops updatekeys --input-type dotenv other/x.env.sops' <<<"$out")"
+${fix/updatekeys/updatekeys -y} >/dev/null 2>&1; git commit -qam "Its own keys"; git push -q origin HEAD:main; run; save; stored
 opens "$work/server.txt" other/x.env.sops && bad "the server still opens the file" || check "and the way that the message names works" test "$rc" = 0
 git push -q -f origin "$before:main"
 

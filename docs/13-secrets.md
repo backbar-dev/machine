@@ -321,7 +321,10 @@ Docker Hub pulled normally.
   would be rendered over a tracked file, if `secrets/` exists without
   `.sops.yaml`, or if git tracks a plain env file (`.env`, `*.env`, `.env.*`).
   It also warns, without failing, when a file is not encrypted to exactly the
-  keys of its rule. A server repo turns it on with `secrets_sops: true` in its
+  keys of its rule. Run `sops updatekeys --input-type dotenv <file>` for a
+  `.env.sops` file and for `secrets/recovery.sops`, or
+  `sops updatekeys --input-type binary <file>` for any other `.sops` file, and
+  commit the result. A server repo turns it on with `secrets_sops: true` in its
   `.scaffold-server.yml`; the shared CI (docs/14) then runs the check in its
   static checks, so it adds no minutes. The server's `ci.yml` is a canonical
   copy and is not edited directly.
@@ -429,7 +432,10 @@ It never prints the private key.
 If GitHub refuses the push, `main` has moved. Run `git fetch origin` and then
 `git reset --keep origin/main`, delete the new note, and run the command again.
 Do not use `git pull --rebase`, because a secret that another computer pushed
-in the meantime would still open with the old recovery key.
+in the meantime would still open with the old recovery key. If the other
+computer replaced the recovery key too, its key is the valid one and the note
+from this computer is useless: delete the note, and do not run the command
+again.
 
 If several servers share the old recovery key, run the command in each
 server's repository. Each server then has a recovery key of its own, so put

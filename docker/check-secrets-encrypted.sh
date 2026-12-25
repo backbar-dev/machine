@@ -40,7 +40,7 @@ whole_path="^secrets/apps/${name}/(${name}/)+${name}\\.sops\$"
 # in step with FILE_METADATA_ALLOWED in vps-secrets-render. Prints the reason
 # on stdout and exits 1 when the file fails.
 check_whole_file() {
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import json, sys
 allowed = {"age", "mac", "lastmodified", "version", "unencrypted_suffix", "encrypted_suffix",
            "unencrypted_regex", "encrypted_regex", "unencrypted_comment_regex",
@@ -97,17 +97,20 @@ fi
 # A warning only: a server whose files have been like that for a long time must
 # still get its Machine updates, which wait for this check.
 if [[ -d secrets && -f .sops.yaml ]]; then
-  git ls-files -z -- 'secrets/*.sops' | python3 -c '
+  git ls-files -z -- 'secrets/*.sops' | python3 -I -c '
 import os, runpy, sys
 tool = runpy.run_path(sys.argv[1])
 paths = [os.fsdecode(p) for p in sys.stdin.buffer.read().split(b"\0") if p]
 files = [(p, tool["read"](p)) for p in paths if os.path.isfile(p)]
 files = [(p, data) for p, data in files if tool["ARMOUR"].encode() in data]
 conf = open(".sops.yaml", encoding="utf-8").read()
-for path in tool["wrong_recipients"](conf, files):
-    print(f"::warning::check-secrets-encrypted: {path} is not encrypted to exactly the keys of its rule in .sops.yaml. An old key may still open it, or a key of the rule may not. Run sops updatekeys on the file (scaffold/docs/13-secrets.md) and commit it.")
+known = [(p, data) for p, data in files if tool["comparable"](conf, p)]
+for path in tool["wrong_recipients"](conf, known):
+    text = f"{path} is not encrypted to exactly the keys of its rule in .sops.yaml. An old key may still open it, or a key of the rule may not. Run this and commit the file (scaffold/docs/13-secrets.md): " + tool["update_command"](path)
+    print("::warning::check-secrets-encrypted: " + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+sys.exit(len(known) != len(files))
 ' "$(dirname "${BASH_SOURCE[0]}")/../scripts/server/replace-recovery-key.py" \
-    || echo "::warning::check-secrets-encrypted: the keys of the files could not be compared with .sops.yaml."
+    || echo "::warning::check-secrets-encrypted: the keys of some files could not be compared with .sops.yaml, because this check cannot read the rule for them."
 fi
 
 while IFS= read -r -d '' f; do
