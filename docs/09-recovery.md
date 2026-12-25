@@ -490,11 +490,18 @@ until the next patch-window or operator reboot applies it.
 
     cat /proc/cmdline | tr ' ' '\n' | grep -E 'memmap|pstore|log_buf'
     cat /sys/module/ramoops/parameters/mem_address      # decimal; matches crash-record.env
-    cat /sys/module/pstore/parameters/backend           # ramoops
-    journalctl -b -k -g ramoops                         # "using 0x100000@0x..." plus the header verdict
+    cat /sys/module/pstore/parameters/backend           # ramoops, or another store such as efi_pstore
+    journalctl -b -k -g 'ramoops|pstore'                # "Registered ramoops as persistent store backend" plus the header verdict
     sudo ls -la /sys/fs/pstore /var/lib/systemd/pstore  # empty until a panic
 
-The first boot with the reservation can only report that the region is live
+The kernel registers one store only. On a server with UEFI firmware,
+`efi_pstore` can be registered before `ramoops` loads, and the kernel log then
+says `ramoops: registering with pstore failed`. The record goes to the
+firmware's variables instead, `systemd-pstore` archives it in the same way,
+and "Crash record active" names that store. If the kernel registered no store,
+the check sends "Crash record not active after boot" at every boot.
+
+With `ramoops`, the first boot with the reservation can only report that the region is live
 (`vps-crash-record-check` sends "Crash record active" and clears the pending
 marker). Whether the region survives a reboot on this hypervisor is proven at
 the second boot: the module says `found existing empty buffer` when it finds

@@ -393,6 +393,9 @@ stops:
   aws-refused:
     message: "{script} did not finish: {why}"
     action: "Read the message above, and correct the cause in AWS or in the answers. The steps already done are not repeated. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  test-alarm-not-received:
+    message: "AWS accepted the heartbeat alarm, but its test message did not reach the ntfy.sh topic in five minutes. AWS has not refused anything, and the steps already done are kept."
+    action: "Delivery by AWS or ntfy.sh can be delayed. Wait a few minutes, then run new-server again with this command, which sends the test again: {rerun}"
   settings-failed:
     message: "new-server could not write the server's keys or settings: {why}"
     action: "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
@@ -642,11 +645,11 @@ guide:
       not_worked: "new-server prints the reason, a stop code and what to do. To change an answer, run scripts/new-server init again, which offers your earlier answers as defaults, or edit new-server.answers.yaml."
     - title: "Start the first run"
       text:
-        - "Run this command from a terminal, because new-server asks for some passphrases and passwords. Keep the computer connected to power and to the internet until the run has finished, and stop it from going to sleep. On macOS, provision.sh keeps the computer awake with caffeinate."
+        - "Run this command from a terminal, because new-server asks for some passphrases and passwords. Keep the computer connected to power and to the internet until the run has finished, and stop it from going to sleep. Use the first command on macOS, where provision.sh keeps the computer awake with caffeinate. On a Linux desktop or laptop, use the second command."
       commands:
         - "scripts/new-server run"
       after:
-        - "On a Linux desktop or laptop, start this run and every later one with systemd-inhibit, as in this command, and keep the lid open. If the command reports Access denied, prevent the computer from suspending in its power settings, and use the command above."
+        - "On a Linux desktop or laptop, keep the lid open. Each time you resume, put systemd-inhibit --what=sleep:idle before scripts/new-server run and keep any options that new-server prints. If systemd-inhibit reports Access denied, disable suspend in your power settings. Run the same command without systemd-inhibit --what=sleep:idle, keeping any options after run."
       commands_after:
         - "systemd-inhibit --what=sleep:idle scripts/new-server run"
       worked: "The first run creates the recovery key, then stops with the stop code recovery-key-unconfirmed. Go on with the next step, Store the recovery key. If the recovery key is already stored and confirmed, go on with the step after it, Add the DNS records and verify your email address."
@@ -665,10 +668,8 @@ guide:
       where: dns
       after:
         - "If you use Amazon SES, Amazon sends a verification message to your email address. Open the link in that message within 24 hours."
-        - "A public resolver can keep an earlier answer until its TTL ends, which can take from a few minutes to a day or more. If the server is built before every hostname resolves only to the server's IP address, the run ends and lists the hostnames that are not ready. The server then checks every five minutes, and sends an alert to your phone when every hostname answers over HTTPS. After the alert, run new-server again with the command below, which shows the next step."
+        - "A public resolver can keep an earlier answer until its TTL ends, which can take from a few minutes to a day or more. If the server is built before every hostname resolves only to the server's IP address, the run ends and lists the hostnames that are not ready. The server then checks every five minutes, and sends an alert to your phone when every hostname answers over HTTPS. After the alert, repeat the step {step:Start the first run} command for your computer. The message at the end gives the next step."
         - "If a browser shows a certificate warning for one of the server's hostnames, close the page and wait. Never choose to continue past the warning."
-      commands_after:
-        - "scripts/new-server run"
       worked: "provision.sh runs stages 0/11 to 11/11, which takes between half an hour and an hour. If branch protection on main needs a review, the run pauses until the pull request is approved."
       not_worked: "If the alert has not come after an hour, compare the records at your DNS host with the ones that the run listed. The server sends an alert after a day if a hostname still does not resolve only to the server's IP address."
     - title: "Finish"

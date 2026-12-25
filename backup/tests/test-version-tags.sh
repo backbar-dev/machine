@@ -18,7 +18,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKUP="${BACKUP_SCRIPT:-$HERE/../../ansible/roles/backup/files/backup.sh}"
-IMAGE="${VERSION_TAGS_IMAGE:-postgres:17-alpine}"
+IMAGE="${VERSION_TAGS_IMAGE:-postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325}"
 W="$(cd "$(mktemp -d)" && pwd -P)"
 RUN="vtags$$"
 FAILED=0

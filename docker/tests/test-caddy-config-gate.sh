@@ -39,7 +39,8 @@ if [[ "${1:-}" != inside ]]; then
     -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOFLAGS="-mod=readonly -buildvcs=false" \
     "$GO" go build -o /out/vps-deployd ./cmd/vps-deployd
   docker run -d --name "$box" --privileged --cpus 2 -e DOCKER_TLS_CERTDIR= \
-    -v "$tree":/r:ro -v "$REPO/docker/tests":/tests:ro -v "$work/in":/in:ro "$DIND" >/dev/null
+    -v "$tree":/r:ro -v "$REPO/docker/tests":/tests:ro -v "$work/in":/in:ro "$DIND" \
+    ${DOCKER_HUB_MIRROR:+--registry-mirror="$DOCKER_HUB_MIRROR"} >/dev/null
   for _ in $(seq 60); do docker exec "$box" docker info >/dev/null 2>&1 && break; sleep 1; done
   docker exec "$box" docker info >/dev/null || { echo "FAIL: the test's own Docker did not start"; exit 1; }
   docker exec "$box" apk add -q --no-progress bash coreutils curl findutils git grep openssl procps python3 py3-jinja2 py3-yaml sed util-linux
@@ -162,7 +163,9 @@ YML
 done
 cp /in/auth.caddy apps/auth/auth.caddy
 printf 'include:\n  - scaffold/docker/caddy.base.yml\n  - .generated/caddy/networks.yml\n  - apps/auth/docker-compose.yml\n  - apps/notes/docker-compose.yml\n' >docker-compose.yml
-printf '{\n\tlocal_certs\n}\n' >Caddyfile
+# Without this option, certmagic issue 426: the storage cleaning at the start can delete a new
+# certificate's folder, and Caddy tries again only after 60 seconds.
+printf '{\n\tlocal_certs\n\tstorage_clean_interval off\n}\n' >Caddyfile
 # site BODY: the notes site, rendered into the bundle and committed.
 site() {
   printf '%s\n' "$1" >apps/notes/notes.caddy

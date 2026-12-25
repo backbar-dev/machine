@@ -505,7 +505,7 @@ if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/a
   # The server: its port, then its facts once a login exists.
   printf '%s\n' "$good_list" >> ansible/hosts
   out="$(TCP_OPEN_RC=1 PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
-  [[ "$out" == *"cannot reach 192.0.2.10 on SSH port 22 within 6 seconds"* ]] \
+  [[ "$out" == *"cannot reach 192.0.2.10 on SSH port 22, in two tries"* ]] \
     && ok_ "a server whose SSH port is closed is reported" || bad "a closed SSH port is reported"
   mkdir -p "$work/bin2"
   cat > "$work/bin2/ssh" <<'SSHEOF'
@@ -514,7 +514,7 @@ if [[ "$1" == -G ]]; then echo "hostname 192.0.2.10"; exit 0; fi
 case "$*" in
   *sudo*true*) exit 0 ;;
   *MemTotal*) printf '%s\n' "os=${FAKE_OS:-ubuntu 24.04}" "mem_kb=${FAKE_MEM:-2000000}" "disk_kb=${FAKE_DISK:-20000000}"
-              [[ -z "${FAKE_NET_DOWN:-}" ]] || echo "net=no $FAKE_NET_DOWN"; exit 0 ;;
+              [[ -z "${FAKE_NET_DOWN:-}" ]] || echo "net=$FAKE_NET_DOWN"; exit 0 ;;
 esac
 exit 1
 SSHEOF
@@ -523,7 +523,8 @@ SSHEOF
   out="$(srv "FAKE_OS=ubuntu 22.04")"; [[ "$out" == *"the server runs ubuntu 22.04, and Backbar needs Ubuntu 24.04"* ]] && ok_ "an Ubuntu 22.04 server is refused" || bad "an Ubuntu 22.04 server is refused: $out"
   out="$(srv FAKE_MEM=500000)"; [[ "$out" == *"the server has 488 MB of memory"* ]] && ok_ "a server with too little memory is refused" || bad "too little memory is refused"
   out="$(srv FAKE_DISK=3000000)"; [[ "$out" == *"the server has 2 GB of free disk"* ]] && ok_ "a server with too little disk is refused" || bad "too little disk is refused"
-  out="$(srv FAKE_NET_DOWN=github.com)"; [[ "$out" == *"the server cannot reach github.com"* ]] && ok_ "a server that cannot reach GitHub is refused" || bad "an unreachable GitHub is refused"
+  out="$(srv "FAKE_NET_DOWN=dns mirror.example:80 3")"; [[ "$out" == *"the server's DNS gave no address for mirror.example in 3 tries. Check"* ]] && ok_ "a name without an address is refused as a DNS fault" || bad "a name without an address: $out"
+  out="$(srv "FAKE_NET_DOWN=no github.com:443 4 3 6")"; [[ "$out" == *"github.com:443 accepted no connection on any of its 4 address(es), in 3 rounds of up to 6 seconds. Check"* ]] && ok_ "a server that cannot reach GitHub is refused" || bad "an unreachable GitHub is refused"
   out="$(srv)"; [[ "$out" == *"the server is ubuntu 24.04 with 1953 MB of memory"* ]] && ok_ "a suitable server passes the read-only look" || bad "a suitable server passes: $out"
 
   # sops: one file the laptop's key cannot open, one it can.
@@ -569,6 +570,67 @@ out="$(bash -c 'source "$1"; pf_collections' _ "$work/pf-copy.sh" 2>&1)" || true
   && ok_ "a collection at another version than requirements.yml pins is refused" || bad "a collection at another version is refused: $out"
 rm -rf "$repo/scaffold-pf"
 
+# --- the server's network: one address that answers is enough -------------------
+# getent and timeout are stand-ins: an address in 2001:db8:: is silent, one in
+# 192.0.2.0/24 answers, and one in 198.51.100.0/24 answers from the second round.
+net="$work/net"; mkdir -p "$net/bin" "$net/apt/sources.list.d"
+printf 'Types: deb\nURIs: http://some.example/ubuntu/ http://port.example:8080/u\n\nTypes: deb\nEnabled: no\nURIs: http://off.example/u\n' > "$net/apt/sources.list.d/ubuntu.sources"
+printf 'deb [arch=amd64] https://late.example/x noble main\n# deb http://comment.example/x noble main\n' > "$net/apt/sources.list"
+cat > "$net/bin/getent" <<'STUB'
+#!/usr/bin/env bash
+a=()
+case "$2" in
+  some.example) a=(2001:db8::1 2001:db8::2 2001:db8::3 192.0.2.1) ;;
+  late.example) a=(198.51.100.1) ;;
+  silent.example) a=(2001:db8::4 2001:db8::5) ;;
+  none.example) exit 2 ;;
+  *) a=(192.0.2.2) ;;
+esac
+for x in "${a[@]}"; do printf '%s STREAM %s\n%s DGRAM\n' "$x" "$2" "$x"; done
+STUB
+cat > "$net/bin/timeout" <<STUB
+#!/usr/bin/env bash
+case "\$*" in
+  *2001:db8*) sleep "\$1"; exit 124 ;;
+  *198.51.100*) [[ -e "$net/late" ]] || { touch "$net/late"; exit 1; } ;;
+esac
+STUB
+chmod +x "$net/bin/getent" "$net/bin/timeout"
+probe_net() {  # probe_net REGISTRY...
+  bash -c 'source "$1"; shift; all="$*"; registry_hosts() { tr " " "\n" <<< "$all"; }; PF_NET_SECS=1; _pf_probe_cmd' _ "$here/scripts/server/lib/preflight.sh" "$@" > "$net/probe"
+  rm -f "$net/late"
+  PF_APT_DIR="$net/apt" PATH="$net/bin:$PATH" bash "$net/probe" 2>/dev/null | grep '^net=' | LC_ALL=C sort
+}
+[[ "$(probe_net ghcr.io)" == $'net=ok ghcr.io:443\nnet=ok github.com:443\nnet=ok late.example:443\nnet=ok port.example:8080\nnet=ok some.example:80' ]] \
+  && ok_ "the mirrors of the server's apt sources are tried, and silent IPv6 addresses beside one that answers are no fault" || bad "the network probe: $(probe_net ghcr.io)"
+out="$(probe_net silent.example none.example)"
+[[ "$out" == *"net=dns none.example:443 3"* && "$out" == *"net=no silent.example:443 2 3 1"* && "$out" == *"net=ok some.example:80"* ]] \
+  && ok_ "a name with no address, or with none that answers, is reported with what was tried" || bad "an unreachable registry: $out"
+# A finished server has Docker's apt source as well, in the form that the docker role writes.
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' > "$net/apt/sources.list.d/docker.list"
+[[ "$(probe_net ghcr.io)" == $'net=ok download.docker.com:443\nnet=ok ghcr.io:443\nnet=ok github.com:443\nnet=ok late.example:443\nnet=ok port.example:8080\nnet=ok some.example:80' ]] \
+  && ok_ "a run on a finished server tries Docker's mirror too, and passes" || bad "a finished server: $(probe_net ghcr.io)"
+# A source line is text that somebody wrote. None of it runs, and a login in it is not shown.
+mkdir -p "$net/apt/mirrors"
+echo 'https://listed.example/ubuntu/ priority:1' > "$net/apt/mirrors/ubuntu.list"
+{ echo "deb http://cmd.example:80\$(id>$net/ran)/u noble main"; echo "deb http://\$(id>$net/ran).example/u noble main"
+  echo 'deb https://user:s3cret@login.example/u noble main'; echo 'deb http://user:s3cret@login.example:8080/u noble main'
+  echo 'deb http://[2001:470::1]/u noble main'; echo 'deb https://[2001:470::1]:8443/u noble main'
+  echo "deb mirror+file:$net/apt/mirrors/ubuntu.list noble main"; echo 'deb cdrom:[Ubuntu 24.04 _Noble_]/ noble main'; } > "$net/apt/sources.list"
+rm -f "$net/apt/sources.list.d/ubuntu.sources" "$net/apt/sources.list.d/docker.list"
+out="$(probe_net ghcr.io registry.example:5000)"
+[[ "$(grep -c '^net=skipped$' <<< "$out")" == 2 && "$(grep -v '^net=skipped$' <<< "$out")" == $'net=ok [2001:470::1]:80\nnet=ok [2001:470::1]:8443\nnet=ok ghcr.io:443\nnet=ok github.com:443\nnet=ok listed.example:443\nnet=ok login.example:443\nnet=ok login.example:8080\nnet=ok registry.example:5000' && ! -e "$net/ran" ]] \
+  && ok_ "a source line cannot run a command, its login is not shown, and mirror lists, CD-ROM lines and IPv6 addresses are read rightly" || bad "unusual source lines: $out"
+server_says() {  # server_says NET-LINES: what the check of the server says about them
+  bash -c 'source "$1"; lines="$2"; _SSH_OPTS=(); BOX_IP=192.0.2.10; inv_value() { :; }; tcp_open() { :; }; _pf_probe_cmd() { :; }
+    ssh() { printf "os=ubuntu 24.04\nmem_kb=2000000\ndisk_kb=40000000\n%s\n" "$lines"; }; pf_server admin@box' _ "$here/scripts/server/lib/preflight.sh" "$1" 2>&1
+}
+out="$(server_says $'net=skipped\nnet=ok github.com:443')"
+[[ "$out" == *"WARN 1 of the addresses"*"has not checked whether the server reaches them"*"reaches every address that was checked"* && "$out" != *"Ubuntu mirrors"* && "$(server_says 'net=ok github.com:443')" == *"reaches its Ubuntu mirrors, GitHub and the image registries"* ]] \
+  && ok_ "an address that was left out gives a warning, and the server is not said to reach every mirror" || bad "a skipped address: $out"
+rm -rf "$net/apt/sources.list" "$net/apt/mirrors"
+[[ "$(probe_net ghcr.io)" == *"net=ok archive.ubuntu.com:80"* ]] && ok_ "without apt sources to read, the Ubuntu archive is tried" || bad "no apt sources"
+
 if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/ansible-galaxy" ]]; then
 # --- a check that hangs, one that crashes, and Ctrl-C ------------------------------
 # A job that outlives its limit is killed and reported with what it was waiting
@@ -582,10 +644,14 @@ out="$(pf_harness 'pf_crash() { echo "Traceback (most recent call last)"; return
 [[ "$out" == *"the crash check ended without saying whether it passed"* && "$out" == *"the quiet check ended without saying whether it passed"* && "$out" != *"good check"* && "$out" != *"Traceback"* ]] \
   && ok_ "a check that exits without OK, WARN or FAIL is a failure, and its output is not shown" || bad "a silent crash is a failure: $out"
 t0="$(date +%s)"
-out="$(pf_harness 'pf_hang() { sleep 3018; }; _pf_start hang 2 "the signing key is waiting for a touch or a passphrase" pf_hang')"
+out="$(pf_harness 'pf_hang() { sleep 3018; }; _pf_start hang 1 "the signing key may be waiting for a touch or a passphrase" pf_hang')"
 secs=$(($(date +%s) - t0))
-[[ "$out" == *"the signing key is waiting for a touch or a passphrase: the hang check did not finish in 2 seconds"* ]] && ((secs < 15)) \
+[[ "$out" == *"the hang check did not finish in 1 seconds, so it is running once more"*"the hang check did not finish, first in 1 seconds and then in 4, so it has not shown whether anything is wrong."*"the signing key may be waiting for a touch or a passphrase"* ]] && ((secs < 15)) \
   && ok_ "a check that outlives its limit is stopped and named, in $secs seconds" || bad "a hung check is stopped and named ($secs s): $out"
+# A slow computer: the first run reaches its limit with a fault half written, the second one finishes.
+out="$(pf_harness 'pf_slow() { [[ -e "$PF_DIR/again" ]] || { touch "$PF_DIR/again"; echo "FAIL half"; sleep 3018; }; echo "OK $1"; }; _pf_start slow 1 "x" pf_slow "two words"')"
+[[ "$out" == *"the slow check did not finish in 1 seconds, so it is running once more"* && "$out" != *"half"* && "$out" != *"has not shown"* && "$out" != *"ended without"* ]] \
+  && ok_ "a check that finishes in its second, longer run reports only what that run found" || bad "a slow check: $out"
 sleep 0.5; pgrep -f "sleep 3018" >/dev/null && bad "a timed-out check leaves its child running" || ok_ "a timed-out check leaves no child running"
 
 # Through provision.sh: a signing command that sleeps, a limit of 3 seconds, then Ctrl-C (a termination) in the middle.
@@ -600,7 +666,7 @@ git config commit.gpgsign true; git config gpg.format ssh; git config user.signi
 t0="$(date +%s)"
 out="$(PF_JOB_TIMEOUT=3 PATH="$work/hang:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
 secs=$(($(date +%s) - t0))
-[[ "$out" == *"the signing key is waiting for a touch or a passphrase"* ]] && ((secs < 60)) \
+[[ "$out" == *"the signing key may be waiting for a touch or a passphrase"* ]] && ((secs < 60)) \
   && ok_ "a signing command that sleeps is reported as waiting for a touch or a passphrase ($secs seconds)" || bad "a hung signing command is reported ($secs s): $out"
 sleep 0.5; pgrep -f "sleep 3017" >/dev/null && bad "the hung signing command was left running" || ok_ "the hung signing command was killed"
 PATH="$work/hang:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic >/dev/null 2>&1 &

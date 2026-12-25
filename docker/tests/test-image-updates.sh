@@ -51,8 +51,10 @@ printf '# scaffold-egress: ca.example.org -- the test\n# scaffold-egress-enforce
   > "$work/apps/notes/notes.caddy"
 python3 -I "$REPO/docker/render-egress.py" "$work" "$work/.generated/caddy" notes >/dev/null
 relay="$(sed -n 's/^ *listen \(.*\):443;$/\1/p' "$work/.generated/caddy/egress/notes.conf")"
-printf '{\n\tskip_install_trust\n}\nca.example.org {\n\ttls internal\n\tacme_server\n}\n' > "$work/acme/Caddyfile"
-printf '{\n\tacme_ca https://ca.example.org/acme/local/directory\n\tacme_ca_root /acme/caddy/pki/authorities/local/root.crt\n}\n' > "$work/Caddyfile"
+# Without storage_clean_interval off, certmagic issue 426: the storage cleaning at the start can delete a new
+# certificate's folder, and Caddy tries again only after 60 seconds.
+printf '{\n\tskip_install_trust\n\tstorage_clean_interval off\n}\nca.example.org {\n\ttls internal\n\tacme_server\n}\n' > "$work/acme/Caddyfile"
+printf '{\n\tacme_ca https://ca.example.org/acme/local/directory\n\tacme_ca_root /acme/caddy/pki/authorities/local/root.crt\n\tstorage_clean_interval off\n}\n' > "$work/Caddyfile"
 cat > "$work/docker-compose.yml" <<YML
 include:
   - path: [scaffold/docker/caddy.base.yml, override.yml]

@@ -82,6 +82,10 @@ jobs:
           go vet ./...
           go test ./...
 
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
+
       - name: Start the lab
         run: make security-lab
 
@@ -151,6 +155,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # HB-024 and HB-025 (the static build's sandbox) and HB-021 and HB-022
       # (live SQLite snapshots), each with its negative control.

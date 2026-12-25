@@ -47,7 +47,7 @@
 #
 # keep_awake stops a sleeping laptop from ending the run (macOS: caffeinate).
 
-PF_DIR="" PF_ORDER=() PF_PIDS=() PF_LIMITS=() PF_WAITS=() PF_STARTS=()
+PF_DIR="" PF_ORDER=() PF_PIDS=() PF_LIMITS=() PF_WAITS=() PF_STARTS=() PF_JOBS=() PF_AGAIN=()
 # Set by pf_try_root_key, read by stage 1 so a refused root key is tried once.
 PF_ROOT_KEY=""
 
@@ -66,7 +66,10 @@ PF_WARN_DISK_KB=${PF_WARN_DISK_KB:-8000000}
 # floors apply only where the owner key is hybrid.
 PF_MIN_SOPS=3.12 PF_MIN_AGE=1.3
 # Each job has its own limit in seconds (preflight_run). PF_JOB_TIMEOUT
-# replaces every limit; the tests use it.
+# replaces every limit; the tests use it. A check that reaches its limit has
+# found nothing yet, because a busy computer is slow too, so it is run once
+# more with PF_SLOWER times the limit.
+PF_SLOWER=4
 
 # --- keeping the laptop awake -------------------------------------------------
 # keep_awake -- a sleeping laptop drops the SSH connection and ends the run
@@ -92,16 +95,23 @@ keep_awake() {
 }
 
 # --- the jobs -------------------------------------------------------------------
-# _pf_start <name> <seconds> <what it waits for> <function> [args...]
+# _pf_start <name> <seconds> <what it may be waiting for> <function> [args...]
 # The job's input is /dev/null and its prompts are off. _pf_wait polls the
-# jobs, and at a job's limit kills the job and everything it started.
+# jobs. At a job's limit it kills the job and everything it started, and runs
+# the job once more.
 _pf_start() {
   local name="$1" secs="$2" what="$3"; shift 3
   PF_ORDER+=("$name") PF_LIMITS+=("${PF_JOB_TIMEOUT:-$secs}") PF_WAITS+=("$what")
+  PF_JOBS+=("$(printf '%q ' "$@")") PF_AGAIN+=("")
+  _pf_run $((${#PF_ORDER[@]} - 1))
+}
+
+# _pf_run <index> -- start that job, for the first or the second time.
+_pf_run() {
   ( export GIT_TERMINAL_PROMPT=0 SSH_ASKPASS_REQUIRE=never GH_PROMPT_DISABLED=1
-    "$@" > "$PF_DIR/$name" 2>&1 < /dev/null ) &
-  PF_PIDS+=("$!")
-  PF_STARTS+=("$(date +%s)")
+    eval "${PF_JOBS[$1]}" > "$PF_DIR/${PF_ORDER[$1]}" 2>&1 < /dev/null ) &
+  PF_PIDS[$1]="$!"
+  PF_STARTS[$1]="$(date +%s)"
 }
 
 # _pf_kill_tree <pid> -- the process and everything it started.
@@ -132,8 +142,14 @@ _pf_wait() {
         if ((now - PF_STARTS[i] >= PF_LIMITS[i])); then
           _pf_kill_tree "${PF_PIDS[$i]}"
           wait "${PF_PIDS[$i]}" 2>/dev/null || true
-          printf 'FAIL %s: the %s check did not finish in %s seconds, so it was stopped; fix that and run the same command again.\n' \
-            "${PF_WAITS[$i]}" "${PF_ORDER[$i]}" "${PF_LIMITS[$i]}" >> "$PF_DIR/${PF_ORDER[$i]}"
+          if [[ -z "${PF_AGAIN[$i]}" ]]; then
+            PF_AGAIN[i]="${PF_LIMITS[$i]}" PF_LIMITS[i]=$((PF_LIMITS[i] * PF_SLOWER)) alive=1
+            info "the ${PF_ORDER[$i]} check did not finish in ${PF_AGAIN[$i]} seconds, so it is running once more, for up to ${PF_LIMITS[$i]} seconds"
+            _pf_run "$i"
+            continue
+          fi
+          printf 'FAIL the %s check did not finish, first in %s seconds and then in %s, so it has not shown whether anything is wrong. This computer may be too busy, or %s. Close other programs, and run the same command again.\n' \
+            "${PF_ORDER[$i]}" "${PF_AGAIN[$i]}" "${PF_LIMITS[$i]}" "${PF_WAITS[$i]}" >> "$PF_DIR/${PF_ORDER[$i]}"
           PF_PIDS[i]=""
         else
           alive=1
@@ -296,7 +312,7 @@ pf_asserts() {
   args+=(--run "image_verify_mode=full image_verify_findings_reviewed=${IMAGE_REVIEWED:-false}:scaffold/ansible/image-verify.yml,scaffold/ansible/bootstrap.yml")
   args+=(--run "trim_apply=true:scaffold/ansible/prepare-first-run.yml,scaffold/ansible/site-first-run.yml,scaffold/ansible/site-quick.yml")
   python3 -I "$PF_SCRIPT_DIR/preflight-asserts.py" --inventory "${INVENTORY_FILE:-ansible/hosts}" --host "$HOST_ALIAS" \
-    --config scaffold/ansible/ansible.cfg --timeout 40 "${args[@]}"
+    --config scaffold/ansible/ansible.cfg --timeout 600 "${args[@]}"
 }
 
 # --- tools and collections ---------------------------------------------------------------
@@ -497,25 +513,11 @@ pf_github() {
     return 0
   fi
   if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=10" \
-      timeout_run 20 git push --dry-run --no-verify origin "HEAD:refs/heads/$target" >/dev/null 2>&1; then
+      git push --dry-run --no-verify origin "HEAD:refs/heads/$target" >/dev/null 2>&1; then
     echo "OK git can push to origin $target from here (a dry run, nothing sent)"
   else
     printf 'FAIL git push --dry-run origin HEAD:refs/heads/%s failed for %s, so the run could not push the re-key commit. Check the remote, your GitHub access, and that this branch is not behind origin/main (git pull --ff-only).\n' "$target" "$slug"
   fi
-}
-
-# timeout_run <seconds> <cmd...> -- macOS has no timeout(1). Kills the command
-# and everything it started when the time is up.
-timeout_run() {
-  local secs="$1" pid rc=0 i; shift
-  "$@" & pid=$!
-  for ((i = 0; i < secs * 5; i++)); do
-    kill -0 "$pid" 2>/dev/null || { wait "$pid" || rc=$?; return "$rc"; }
-    sleep 0.2
-  done
-  _pf_kill_tree "$pid"
-  wait "$pid" 2>/dev/null || true
-  return 124
 }
 
 # --- SOPS ----------------------------------------------------------------------------------------------------
@@ -549,28 +551,66 @@ registry_hosts() {
     | awk '{ n = split($0, p, "/"); h = (n > 1 && (p[1] ~ /[.:]/ || p[1] == "localhost")) ? p[1] : "registry-1.docker.io"; if (h == "docker.io") h = "registry-1.docker.io"; if (!(h in s)) { s[h] = 1; print h } }'
 }
 
-# tcp_open <host> <port> -- an open TCP connection from this laptop, in 6 s.
+# tcp_open <host> <port> <seconds> -- an open TCP connection from this laptop.
 # (nc's -w is not a connect timeout on macOS, so Python makes the connection.)
 # PF_TCP_OPEN names a replacement command, which the tests use.
 tcp_open() {
-  if [[ -n "${PF_TCP_OPEN:-}" ]]; then "$PF_TCP_OPEN" "$1" "$2"; return; fi
-  python3 -I -c 'import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 6).close()' "$1" "$2" >/dev/null 2>&1
+  if [[ -n "${PF_TCP_OPEN:-}" ]]; then "$PF_TCP_OPEN" "$1" "$2" "$3"; return; fi
+  python3 -I -c 'import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), int(sys.argv[3])).close()' "$1" "$2" "$3" >/dev/null 2>&1
 }
 
 # The read-only look at the server, as one command. It runs as whichever
 # account the run can sign in with, and needs no sudo.
+#
+# The network part asks what the setup needs: the mirrors in the server's own
+# apt sources, GitHub and the image registries. A name can have addresses that
+# do not answer beside others that do, and apt, Docker and git all go on to the
+# next address. So every address is tried at the same time, in up to three
+# rounds, and one that answers is enough.
 _pf_probe_cmd() {
-  local hosts="" h
-  for h in archive.ubuntu.com:80 github.com:443 $(registry_hosts | sed 's/$/:443/'); do hosts+=" $h"; done
-  printf '%s' ". /etc/os-release 2>/dev/null; printf 'os=%s %s\n' \"\${ID:-unknown}\" \"\${VERSION_ID:-unknown}\"; awk '/^MemTotal:/ { print \"mem_kb=\" \$2 }' /proc/meminfo; df -Pk / | awk 'NR == 2 { print \"disk_kb=\" \$4 }'; for hp in$hosts; do ( if timeout 6 bash -c \"exec 3<>/dev/tcp/\${hp%:*}/\${hp#*:}\" 2>/dev/null; then echo \"net=ok \${hp%:*}\"; else echo \"net=no \${hp%:*}\"; fi ) & done; wait"
+  printf 'hosts=%q; tries=%q; wait_secs=%q\n' "github.com:443 $(registry_hosts | sed '/:[0-9]*$/!s/$/:443/' | tr '\n' ' ')" \
+    "${PF_NET_TRIES:-3}" "${PF_NET_SECS:-6}"
+  cat <<'PROBE'
+. /etc/os-release 2>/dev/null
+printf 'os=%s %s\n' "${ID:-unknown}" "${VERSION_ID:-unknown}"
+awk '/^MemTotal:/ { print "mem_kb=" $2 }' /proc/meminfo
+df -Pk / | awk 'NR == 2 { print "disk_kb=" $4 }'
+apt="${PF_APT_DIR:-/etc/apt}"
+mirrors="$({ cat "$apt/sources.list" "$apt"/sources.list.d/*.list "$apt"/mirrors/*
+  for f in "$apt"/sources.list.d/*.sources; do awk 'BEGIN { RS = "" } !/(^|\n)Enabled:[ \t]*no/' "$f"; done; } 2>/dev/null \
+  | sed 's/#.*//' | grep -oE 'https?://[^/[:space:]]+' | sed -E 's#//.*@#//#; s#^http://([^]:]*|\[.*\])$#&:80#; s#^https://([^]:]*|\[.*\])$#&:443#; s#^https?://##' | sort -u)"
+reach() {  # reach HOST:PORT: prints net=ok, net=dns, net=no or net=skipped
+  # The text comes from files: anything that is not a name and a number is
+  # left out and not repeated, because it can hold a login.
+  [[ "$1" =~ ^([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\]):([0-9]+)$ ]] || { echo "net=skipped"; return 0; }
+  local host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}" addrs addr round pids pid n
+  host="${host#[}"; host="${host%]}"
+  for ((round = 1; round <= tries; round++)); do
+    ((round == 1)) || sleep 2
+    addrs="$(getent ahosts "$host" 2>/dev/null | awk '$2 == "STREAM" { print $1 }' | sort -u)"
+    pids=()
+    for addr in $addrs; do
+      timeout "$wait_secs" bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$addr" "$port" 2>/dev/null & pids+=("$!")
+    done
+    for pid in ${pids[@]+"${pids[@]}"}; do
+      if wait "$pid"; then echo "net=ok $1"; return; fi
+    done
+  done
+  n="$(printf '%s' "$addrs" | grep -c .)"
+  if ((n)); then echo "net=no $1 $n $tries $wait_secs"; else echo "net=dns $1 $tries"; fi
+}
+set -f
+for hp in ${mirrors:-archive.ubuntu.com:80} $hosts; do reach "$hp" & done
+wait
+PROBE
 }
 
 # pf_server <ssh target or ''> -- the port, then the facts.
 pf_server() {
-  local target="$1" out line os="" mem="" disk="" down=() port
+  local target="$1" out line os="" mem="" disk="" down=() skipped=0 reaches="its Ubuntu mirrors, GitHub and the image registries" port host n tries secs
   port="$(inv_value ansible_port)"; port="${port:-22}"
-  if ! tcp_open "$BOX_IP" "$port"; then
-    printf 'FAIL this computer cannot reach %s on SSH port %s within 6 seconds; check the address in ansible/hosts, that the server is running, and the provider'"'"'s firewall.\n' "$BOX_IP" "$port"
+  if ! tcp_open "$BOX_IP" "$port" 6 && ! tcp_open "$BOX_IP" "$port" 15; then
+    printf 'FAIL this computer cannot reach %s on SSH port %s, in two tries of up to 6 and 15 seconds; check the address in ansible/hosts, that the server is running, and the provider'"'"'s firewall.\n' "$BOX_IP" "$port"
     return 0
   fi
   echo "OK the server answers on SSH port $port"
@@ -590,7 +630,13 @@ pf_server() {
       os=*) os="${line#os=}" ;;
       mem_kb=*) mem="${line#mem_kb=}" ;;
       disk_kb=*) disk="${line#disk_kb=}" ;;
-      net=no\ *) down+=("${line#net=no }") ;;
+      net=skipped) skipped=$((skipped + 1)) ;;
+      net=no\ *)
+        read -r host n tries secs <<< "${line#net=no }"
+        down+=("$host accepted no connection on any of its $n address(es), in $tries rounds of up to $secs seconds") ;;
+      net=dns\ *)
+        read -r host tries <<< "${line#net=dns }"
+        down+=("the server's DNS gave no address for ${host%:*} in $tries tries") ;;
     esac
   done <<< "$out"
   [[ "$os" == "ubuntu 24.04" ]] || printf 'FAIL the server runs %s, and Backbar needs Ubuntu 24.04; rebuild it from the provider'"'"'s Ubuntu 24.04 LTS image.\n' "${os:-an unknown system}"
@@ -604,10 +650,15 @@ pf_server() {
       printf 'WARN the server has %d GB of free disk; less than %d GB may fill once the images, releases and logs arrive, so a larger plan is safer.\n' "$((disk / 1048576))" "$((PF_WARN_DISK_KB / 1000000))"
     fi
   fi
+  if ((skipped)); then
+    echo "WARN $skipped of the addresses in the server's apt sources or the compose files could not be read as a host name with an optional port, so the setup has not checked whether the server reaches them."
+    reaches="every address that was checked"
+  fi
   if ((${#down[@]})); then
-    printf 'FAIL the server cannot reach %s, which the install needs; check the provider'"'"'s firewall and the server'"'"'s DNS.\n' "${down[*]}"
+    out="$(printf '%s; ' "${down[@]}")"
+    printf 'FAIL the server cannot reach everything that the setup needs: %s. Check the provider'"'"'s firewall and the server'"'"'s DNS.\n' "${out%; }"
   elif [[ -n "$os" ]]; then
-    echo "OK the server is $os with $((mem / 1024)) MB of memory and $((disk / 1048576)) GB free, and reaches the Ubuntu archive, GitHub and the image registries"
+    echo "OK the server is $os with $((mem / 1024)) MB of memory and $((disk / 1048576)) GB free, and reaches $reaches"
   fi
 }
 
@@ -702,7 +753,7 @@ preflight_run() {
     export TMPDIR
   fi
   PF_DIR="$(umask 077 && mktemp -d)"
-  PF_ORDER=() PF_PIDS=() PF_LIMITS=() PF_WAITS=() PF_STARTS=()
+  PF_ORDER=() PF_PIDS=() PF_LIMITS=() PF_WAITS=() PF_STARTS=() PF_JOBS=() PF_AGAIN=()
   # Ctrl-C and a termination end the run through provision.sh's exit trap,
   # which calls preflight_cleanup.
   trap 'exit 130' INT
@@ -717,19 +768,19 @@ preflight_run() {
     [[ "$PF_ROOT_KEY" == yes ]] && target="root@$BOX_IP"
   fi
 
-  _pf_start inventory 45 "Ansible is not answering while it reads the inventory" pf_inventory
-  _pf_start asserts 45 "Ansible is not finishing the plays' own assertions" pf_asserts
-  _pf_start tools 45 "a tool is not answering to its version request" pf_tools
+  _pf_start inventory 45 "Ansible may be unable to read the inventory" pf_inventory
+  _pf_start asserts 45 "Ansible may be held up in the plays' own assertions" pf_asserts
+  _pf_start tools 45 "a tool may not be answering when it is asked for its version" pf_tools
   for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/prepare-first-run.yml scaffold/ansible/site-first-run.yml \
               scaffold/ansible/site-quick.yml ansible/backup.yml; do
     [[ -f "$play" ]] || continue
-    _pf_start "syntax-$(basename "$play" .yml)" 45 "ansible-playbook is not finishing the syntax check of $play" pf_play_syntax "$play"
+    _pf_start "syntax-$(basename "$play" .yml)" 45 "ansible-playbook may be held up in the syntax check of $play" pf_play_syntax "$play"
   done
-  _pf_start local 45 "Ansible is not finishing the task delegated to this computer" pf_local
-  _pf_start signing 20 "the signing key is waiting for a touch or a passphrase" pf_signing
-  _pf_start github 30 "GitHub is not answering (gh or git push --dry-run)" pf_github
-  _pf_start sops 45 "sops is waiting for a passphrase or a hardware key" pf_sops
-  _pf_start server 40 "the server is not answering over SSH" pf_server "$target"
+  _pf_start local 45 "Ansible may be held up in the task that runs on this computer" pf_local
+  _pf_start signing 20 "the signing key may be waiting for a touch or a passphrase" pf_signing
+  _pf_start github 30 "GitHub may not be answering (gh or git push --dry-run)" pf_github
+  _pf_start sops 45 "sops may be waiting for a passphrase or a hardware key" pf_sops
+  _pf_start server 40 "the server may not be answering over SSH" pf_server "$target"
 
   _pf_wait
   _pf_collect

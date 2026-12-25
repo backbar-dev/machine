@@ -99,8 +99,17 @@ fi
 has_gate=0
 [[ -f "$dir/scaffold/docker/render-egress.py" ]] && has_gate=1
 if [[ $has_gate -eq 1 && -f "$dir/scaffold/scripts/server/check-generated-sync.sh" ]]; then
-  out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
-    || refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
+  if ! out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)"; then
+    # The title names the cause. The renderer can also stop before there is
+    # anything to compare: over a permission nobody granted, or another mistake
+    # in the sources. A diff's lines never start with ERROR.
+    if grep -q '^ERROR: \.generated/caddy is out of sync' <<<"$out"; then
+      refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
+    elif grep -q '^ERROR: .*backbar-decisions\.yaml does not grant it' <<<"$out"; then
+      refuse "a permission needs approval" "an app asks for a permission that its backbar-decisions.yaml does not grant" "$out"
+    fi
+    refuse "the renderer stopped" "the release's sources could not be rendered" "$out"
+  fi
 fi
 cfg="$(mktemp)" && every="$(mktemp)" || exit 2
 # Warnings go out last: a caller that joins stderr to stdout reads a refusal

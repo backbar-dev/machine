@@ -5,6 +5,13 @@ If the image comes with `backbar.yaml`, follow
 even if the author built the image outside Backbar. For `handover.json`,
 follow [An older JSON handover](04-server-repo.md#an-older-json-handover).
 
+If the app already runs on this server, use its existing installation
+method. The same image and path inside the container can point to a
+different volume when you switch methods. Check that the backup covers the
+volume mounted by the running app. To switch methods, move and verify the
+data before starting the new container. After a restore, check that you can
+still use data you saved before the backup.
+
 This guide covers a container image supplied on its own, such as Uptime Kuma
 or Gitea. The server owner or an assistant writes a short `handover.yaml`.
 `register-app.py` checks the handover and writes the app's folder with the

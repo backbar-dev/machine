@@ -83,6 +83,10 @@ HOST_KEY_ID = "notify_heartbeat_aws_access_key_id"
 HOST_SECRET = "notify_heartbeat_aws_secret_access_key"
 TEST_REASON = "Backbar commissioning test"
 POLL_SECS = float(os.environ.get("HEARTBEAT_POLL_SECS", "5"))
+PROGRESS_SECS = float(os.environ.get("HEARTBEAT_PROGRESS_SECS", "30"))
+# The exit status when AWS accepted every request, and the test alarm's message
+# did not arrive. new-server stops with its own message for it.
+EXIT_NOT_RECEIVED = 4
 
 JSON_OUT = False
 SCRUB = []  # values that must never reach the terminal
@@ -90,6 +94,10 @@ SCRUB = []  # values that must never reach the terminal
 
 class Refusal(Exception):
     """A stop that needs a person; the message says what to do."""
+
+
+class NotReceived(Exception):
+    """The test alarm's message did not arrive in time."""
 
 
 def scrub(text):
@@ -100,7 +108,7 @@ def scrub(text):
 
 
 def say(msg):
-    print(scrub(f"heartbeat-setup: {msg}"), file=sys.stderr if JSON_OUT else sys.stdout)
+    print(scrub(f"heartbeat-setup: {msg}"), file=sys.stderr if JSON_OUT else sys.stdout, flush=True)
 
 
 def now_iso():
@@ -238,8 +246,8 @@ def enable(args):
     args.proven_is_enough = True
     result = setup(args)
     if not isinstance(result, dict) or result.get("holds") is not True:
-        raise Refusal("the test alarm did not reach the ntfy.sh topic, so the heartbeat is not turned on; run this "
-                      "again in a few minutes")
+        raise NotReceived("the test alarm did not reach the ntfy.sh topic, so the heartbeat is not turned on; run "
+                          "this again in a few minutes")
     changed = enable_in_inventory(root, args.region)
     paths = [p for p in (INV_YML, "secrets/host/vars.env.sops", "secrets/recovery.sops",
                          "commissioning/evidence/heartbeat.json") if os.path.exists(os.path.join(root, p))]
@@ -346,6 +354,7 @@ def ntfy_messages(topic, since):
 
 def wait_for(topic, since, match, wait):
     deadline = time.monotonic() + wait
+    told = time.monotonic()
     while True:
         for m in reversed(ntfy_messages(topic, since)):
             got = match(m)
@@ -353,6 +362,10 @@ def wait_for(topic, since, match, wait):
                 return m, got
         if time.monotonic() >= deadline:
             return None, None
+        if time.monotonic() - told >= PROGRESS_SECS:
+            told = time.monotonic()
+            say(f"still waiting for the message on the ntfy.sh topic, for up to {max(1, round(deadline - told))} "
+                "more seconds.")
         time.sleep(POLL_SECS)
 
 
@@ -406,6 +419,17 @@ def key_state(aws, root, user):
     host = sops_dotenv(root, "secrets/host/vars.env.sops")
     held = host.get(HOST_KEY_ID, "") in ids and bool(SECRET_KEY_RE.match(host.get(HOST_SECRET, "")))
     return ("held" if held else "foreign"), ids
+
+
+def sent_notifications(aws, alarm, topic_arn):
+    """The times at which SNS took a message from the alarm, or None when its history cannot be read."""
+    try:
+        items = aws.run("cloudwatch", "describe-alarm-history", "--alarm-name", alarm,
+                        "--history-item-type", "Action", "--max-items", "50").get("AlarmHistoryItems", [])
+    except Refusal:
+        return None
+    return {i.get("Timestamp") for i in items
+            if i.get("HistorySummary", "") == f"Successfully executed action {topic_arn}"}
 
 
 def status(args):
@@ -566,8 +590,12 @@ def setup(args):
     observations.append({"check": "subscription", "confirmed": True, "authenticated": authenticated,
                          "raw_message_delivery": raw})
 
-    # 5. The proof: a test alarm that reaches the topic.
+    # 5. The proof: a message of this alarm that reaches the topic. The messages
+    # that are there already are left out by their IDs, whatever this computer's
+    # clock says.
     alarm = outputs["AlarmName"]
+    earlier_sent = sent_notifications(aws, alarm, topic_arn)
+    earlier_ids = {m.get("id") for m in ntfy_messages(topic, "1h")}
     current = aws.run("cloudwatch", "describe-alarms", "--alarm-names", alarm).get("MetricAlarms", [])
     if not current:
         raise Refusal(f"the alarm {alarm} was not found")
@@ -591,7 +619,6 @@ def setup(args):
         return earlier
     run_id = secrets.token_hex(4)
     reason = f"{TEST_REASON} {run_id}"
-    since = int(time.time()) - 5
     if current[0].get("StateValue") == "ALARM":
         # An alarm already in ALARM sends nothing when set to ALARM again, and
         # INSUFFICIENT_DATA has no action, so the reset is silent.
@@ -601,15 +628,32 @@ def setup(args):
     aws.run("cloudwatch", "set-alarm-state", "--alarm-name", alarm, "--state-value", "ALARM",
             "--state-reason", reason)
     say("set the alarm to ALARM as a test; waiting for its message on the ntfy.sh topic.")
-    msg, _ = wait_for(topic, since, lambda m: reason in m.get("message", ""), args.wait)
+
+    # CloudWatch also evaluates the new alarm by itself. When it raises the alarm
+    # just before the test does, the state does not change again, and only
+    # CloudWatch's own message is sent. It takes the same way to the topic. Anyone
+    # who knows the topic can write there, so a message without this run's code
+    # counts only when the alarm's history has a notification from after the
+    # start. That entry shows that SNS took the message, not that it reached the
+    # ntfy.sh topic, so a message forged in the same minutes could still pass.
+    # Where the history cannot be read, only the code counts.
+    def from_alarm(m):
+        if m.get("id") in earlier_ids:
+            return False
+        if reason in m.get("message", ""):
+            return True
+        return (earlier_sent is not None and m.get("title") == f"{args.server} has stopped sending its heartbeat"
+                and bool((sent_notifications(aws, alarm, topic_arn) or set()) - earlier_sent))
+    msg, _ = wait_for(topic, "1h", from_alarm, args.wait)
     holds = bool(msg)
     observations.append({"check": "test-alarm", "alarm": alarm, "sent_at": sent_at,
                          "received_at": (datetime.datetime.fromtimestamp(msg["time"], datetime.timezone.utc)
                                          .strftime("%Y-%m-%dT%H:%M:%SZ") if msg and msg.get("time") else None),
-                         "arrived": holds, "title_names_server": bool(msg) and args.server in msg.get("title", "")})
+                         "arrived": holds, "raised_by_test": bool(msg) and reason in msg.get("message", ""),
+                         "title_names_server": bool(msg) and args.server in msg.get("title", "")})
     evidence = {"schema": 1, "step": "heartbeat", "checked_at": now_iso(), "holds": holds,
                 "method": "deployed the heartbeat stack, confirmed the ntfy.sh subscription with "
-                          "--authenticate-on-unsubscribe, set the alarm to ALARM and read the message "
+                          "--authenticate-on-unsubscribe, set the alarm to ALARM and read the alarm's message "
                           "back from the topic",
                 "observations": observations}
     out_dir = os.path.join(root, "commissioning", "evidence")
@@ -682,11 +726,11 @@ def main(argv=None):
             if args.cmd in ("enable", "setup") and not 2 <= args.missed_periods <= 12:
                 raise Refusal("--missed-periods must be between 2 and 12")
         result = {"enable": enable, "setup": setup, "status": status, "qr": show_qr}[args.cmd](args)
-    except Refusal as exc:
+    except (Refusal, NotReceived) as exc:
         if JSON_OUT:
             print(json.dumps({"step": "heartbeat", "error": scrub(str(exc))}))
         print(scrub(f"heartbeat-setup: {exc}"), file=sys.stderr)
-        return 1
+        return EXIT_NOT_RECEIVED if isinstance(exc, NotReceived) else 1
     if args.cmd == "status" and not JSON_OUT:
         say(f"the heartbeat step is {result['state']}.")
         for m in result["missing"]:

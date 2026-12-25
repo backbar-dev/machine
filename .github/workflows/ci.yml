@@ -46,6 +46,9 @@ jobs:
         with:
           # The upgrade-notes check compares a pull request with its merge base.
           fetch-depth: 0
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # CI lists its tests by hand, so a test file nobody listed would never
       # run. This fails when one is neither run here nor named, with a reason,
@@ -765,6 +768,7 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 ansible/roles/notify/files/test_vps_job_freshness.py
           python3 ansible/roles/notify/files/test_vps_intervention.py
+          python3 ansible/roles/notify/files/test_vps_crash_record_check.py
           python3 ansible/roles/notify/files/test_vps_ownership_watch.py
 
       # Monitor's collector role: off by default and inert while off, the
@@ -837,6 +841,9 @@ jobs:
           # and the update test finds the versions pinned before this one.
           fetch-depth: 0
           persist-credentials: false
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # On a pull request, skip the rest when no changed file touches what
       # this job tests (scripts/ci-scope.py); the job still reports success.
@@ -943,6 +950,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
       # The whole repository is mounted, because the parity tests read the
       # shell wrapper, vps-deploy-probes and auto-deploy beside the engine.
       # Python makes the tests' SQLite files, and the engine compares them
@@ -1030,6 +1040,9 @@ jobs:
         with:
           # The merge commit and its first parent, for the scope check.
           fetch-depth: 2
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # On a pull request, skip the rest when no changed file touches what
       # this job tests (scripts/ci-scope.py); the job still reports success.
@@ -1071,6 +1084,9 @@ jobs:
         with:
           # The merge commit and its first parent, for the scope check.
           fetch-depth: 2
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # On a pull request, skip the rest when no changed file touches what
       # this job tests (scripts/ci-scope.py); the job still reports success.
@@ -1112,6 +1128,9 @@ jobs:
         with:
           # The merge commit and its first parent, for the scope check.
           fetch-depth: 2
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # On a pull request, skip the rest when no changed file touches what
       # this job tests (scripts/ci-scope.py); the job still reports success.
@@ -1155,6 +1174,9 @@ jobs:
         with:
           # The merge commit and its first parent, for the scope check.
           fetch-depth: 2
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # On a pull request, skip the rest when no changed file touches what
       # this job tests (scripts/ci-scope.py); the job still reports success.
@@ -1214,6 +1236,9 @@ jobs:
         with:
           # The merge commit and its first parent, for the scope check.
           fetch-depth: 2
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       - name: Check what this pull request changes
         id: scope
@@ -1267,6 +1292,9 @@ jobs:
           # All of it: the scope check reads the merge commit's first parent,
           # and the update test finds the versions pinned before this one.
           fetch-depth: 0
+      # Docker Hub limits the pulls that runners make without an account.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-mirror.sh
 
       # On a pull request, skip the rest when no changed file touches what
       # this job tests (scripts/ci-scope.py); the job still reports success.
@@ -1313,7 +1341,7 @@ jobs:
       - name: Run version record tests
         if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
         run: |
-          docker pull --quiet postgres:17-alpine
+          docker pull --quiet postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
           bash backup/tests/test-version-tags.sh
           bash backup/tests/test-version-tags-stub.sh
 
