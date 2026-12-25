@@ -24,8 +24,9 @@
 # command line or in the log.
 #
 # A server with no gateway, or a gateway built before the smoke session, is
-# skipped with a line in the log and exit 0. Exit 1 means a probe failed or
-# the gateway refused the session.
+# skipped with a line in the log and exit 0. Exit 1 means a probe failed, the
+# gateway refused the session, or the stack includes a gateway that is not
+# running.
 set -euo pipefail
 
 dir="${1:-/opt/deploy}"
@@ -41,6 +42,9 @@ fail() { echo "vps-deploy-smoke: $*" >&2; exit 1; }
 container="$(docker ps -q --filter label=com.docker.compose.project=deploy \
   --filter "label=com.docker.compose.service=$service" --filter status=running | awk 'NR == 1')"
 if [[ -z "$container" ]]; then
+  if grep -qsE "^[[:space:]]*-[[:space:]]*[\"']?(\./)?apps/$service/docker-compose\.ya?ml" "$dir/docker-compose.yml"; then
+    fail "docker-compose.yml includes the $service service, but it is not running."
+  fi
   say "no running $service service, so there is no gateway to test; skipped."
   exit 0
 fi
@@ -73,7 +77,11 @@ print("\x1f".join(str(d.get(k, "")) for k in ("cookie", "value", "expires", "pub
 minted=""
 IFS=$'\x1f' read -r cookie value expires public_url <<<"$fields"
 fields=""
-[[ "$cookie" =~ ^(__Secure-)?vps_auth_session$ ]] || fail "the gateway named an unexpected cookie."
+# The session cookie's name follows the sign-in contract (spec A10.3):
+# __Host-backbar-session, or backbar-session on a gateway without TLS. The
+# domain-wide name of the gateway before the switch, (__Secure-)vps_auth_session,
+# is accepted until every server runs a gateway that issues the new name.
+[[ "$cookie" =~ ^((__Host-)?backbar-session|(__Secure-)?vps_auth_session)$ ]] || fail "the gateway named an unexpected cookie."
 [[ "$value" =~ ^[A-Za-z0-9._~+/=_-]{16,512}$ ]] || fail "the session value is not in the expected form."
 [[ "$public_url" =~ ^(https?)://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:([0-9]{1,5}))?$ ]] \
   || fail "the gateway's public URL is not a plain origin."

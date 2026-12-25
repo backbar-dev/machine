@@ -149,6 +149,7 @@ cat >Caddyfile <<'EOF'
 
 (strip_auth_cookie) {
 	header_up Cookie "(^|;\s*)(__Secure-)?vps_auth_session=[^;]*" ""
+	header_up Cookie "(^|;\s*)(__Host-)?backbar-session=[^;]*" ""
 }
 EOF
 printf 'DOMAIN=e2e.test\n' >.env
