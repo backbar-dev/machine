@@ -647,9 +647,9 @@ check_gateway_keys() {
   ((${#missing[@]} == 0)) \
     || gate_fail "$f has no ${missing[*]}. Run bash scripts/setup.sh gateway-keys, which generates each missing key without showing it, then commit $f signed."
   if ! grep -qx AUTH_SIGNING_KEY <<< "$have"; then
-    gate_fail "$f has no AUTH_SIGNING_KEY, so the apps cannot check which gateway a request came from. The gateway already has its other keys, so gateway-keys does not add this one. Follow \"Signed identity\" in scaffold/docs/07-auth.md."
+    gate_fail "$f has no AUTH_SIGNING_KEY, so no app can check the signed identity that the gateway sends. The gateway already has its other keys, so gateway-keys does not add this one. Follow \"Signed identity\" in scaffold/docs/07-auth.md."
   elif [[ ! -f "$pub" ]] || ! grep -Evq '^[[:space:]]*(#|$)' "$pub"; then
-    gate_fail "$pub is missing or lists no key, so the apps cannot check what this gateway signs. Run bash scripts/setup.sh gateway-keys auth --public-line, which writes the public line of AUTH_SIGNING_KEY, then commit $pub signed."
+    gate_fail "$pub is missing or lists no key, so no app can check the signed identity that the gateway sends. Run bash scripts/setup.sh gateway-keys auth --public-line, which writes the public line of AUTH_SIGNING_KEY, then commit $pub signed."
   fi
 }
 

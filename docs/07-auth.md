@@ -534,8 +534,13 @@ bash scaffold/docker/check-routes.sh --gateway auth-quizbot \
 A gateway that holds a signing key sends each guarded request on with a
 signed `Remote-Assertion` beside the `Remote-*` headers, and an app built on
 Circuit v0.13 or later can check the assertion against the gateway's
-public key set. The platform gives the key set to each app that asks for it,
-so the app's compose file carries no mount of its own.
+public key set. The platform gives the key set to each app whose snippet asks
+for it, so the app's compose file carries no mount of its own.
+
+An app that is declared in `backbar.yaml` cannot ask for the key set in version
+1, so it does not check the assertion. Every such app that is built for Backbar
+takes identity only from the proxy's fixed address, `BACKBAR_PROXY_ADDRESS`
+([the specification](../spec/backbar-yaml/v1/README.md), A3).
 
 The gateway's public key set is `apps/<gateway>/signing-keys.pub` in the
 server repo, committed in the clear: `apps/auth/signing-keys.pub` for the
