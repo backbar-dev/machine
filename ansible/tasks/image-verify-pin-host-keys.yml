@@ -44,6 +44,7 @@
           image_verify_pin_phase | default('retire'),
           item.file]
          + (item.names | map('regex_replace', '^', '--name=') | list)
+         + (item.only | default([]) | map('regex_replace', '^', '--only=') | list)
          + (image_verify_pin_keys | map('regex_replace', '^', '--key=') | list) }}
   loop: "{{ image_verify_known_hosts_places }}"
   loop_control:

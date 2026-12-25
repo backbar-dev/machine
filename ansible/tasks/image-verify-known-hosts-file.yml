@@ -15,7 +15,8 @@
 # The keys are then also pinned under SSH's own lookup name (HostKeyAlias,
 # or [address]:port off port 22). The inventory name is also the server's alias
 # in the ssh_config. When SSH reads another file or lookup name for that alias,
-# and already holds a key there, that is a second place.
+# and one of the keys recorded for the address is there as well, that is a second
+# place. Only those keys are retired in it, because other servers can share it.
 #
 # The resolved file must already hold a key for the lookup name: the play
 # has connected to the server through it, so a file without one is the wrong
@@ -85,7 +86,7 @@
       {{ [{'file': (image_verify_known_hosts if image_verify_known_hosts is defined else _ssh.file) | expanduser,
            'names': ([hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname]
                      + ([] if image_verify_known_hosts is defined else [_ssh.name])) | unique}]
-         + ([{'file': _ssh.alias.file, 'names': [_ssh.alias.name]}]
+         + ([{'file': _ssh.alias.file, 'names': [_ssh.alias.name], 'only': _ssh.alias.shared}]
             if image_verify_known_hosts is not defined and _ssh.alias is defined else []) }}
   vars:
     _ssh: "{{ image_verify_ssh_known_hosts.stdout | default('{}', true) | from_json }}"

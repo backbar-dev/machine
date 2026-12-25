@@ -37,10 +37,13 @@ refused as a changed host key.
 ALIAS is the server's name in the ssh_config, which can name another file, or
 another lookup name, than the address does. first-contact.py has then recorded
 the image's key there as well. When the alias connects to the same address and
-port, and its file holds a key for its lookup name, the answer has both.
+port, and its file holds a key that is also recorded for the address, the answer
+has both. The shared key shows that it is the same server: behind a jump host the
+same address can be another one.
 
 Exit status: 0 with {"file": PATH, "name": LOOKUP NAME} as JSON on standard
-output, and "alias": {"file": PATH, "name": LOOKUP NAME} when there is one; 1, with the reason on standard error, when SSH cannot be run, names
+output, and "alias": {"file": PATH, "name": LOOKUP NAME,
+"shared": KEYS} when there is one; 1, with the reason on standard error, when SSH cannot be run, names
 no file, names none or /dev/null (a connection that keeps no known_hosts
 cannot be pinned), or names no file that holds a key for the host. The play
 then stops rather than guessing.
@@ -65,17 +68,18 @@ def fail(msg):
     return 1
 
 
-def holds_host(path, name):
-    """True when PATH is a file with a key for NAME, as SSH would find it."""
+def keys_for(path, name):
+    """The "TYPE BASE64" of each key that the file PATH holds for NAME, as SSH
+    would find them."""
     if not os.path.isfile(path):
-        return False
+        return set()
     try:
         r = subprocess.run(["ssh-keygen", "-F", name, "-f", path], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=30)
     except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0 and any(
-        line.strip() and not line.startswith("#") for line in r.stdout.splitlines())
+        return set()
+    rows = [line.split() for line in r.stdout.splitlines() if not line.startswith(("#", "@"))]
+    return {" ".join(row[1:3]) for row in rows if len(row) >= 3}
 
 
 def read(ssh, cmd, host):
@@ -112,9 +116,10 @@ def read(ssh, cmd, host):
 
     for n in range(1, len(words) + 1):
         path = os.path.expanduser(" ".join(words[:n]))
-        if holds_host(path, name):
+        keys = keys_for(path, name)
+        if keys:
             server = ((conf.get("hostname") or host).lower(), conf.get("port", "22"))
-            return {"file": path, "name": name, "server": server}
+            return {"file": path, "name": name, "server": server, "keys": keys}
     raise Unknown(f"SSH names {os.path.expanduser(words[0])} as the known_hosts file for {host}, "
                   f"but that file holds no key for {name}, which the connection the play has just "
                   "made would have recorded there, so the resolved file is not the one SSH reads")
@@ -151,8 +156,9 @@ def main(argv):
     if args.alias and args.alias != args.host:
         try:
             alias = read(args.ssh, [args.ssh, "-G", "--", args.alias], args.alias)
-            if alias["server"] == address["server"]:
-                result["alias"] = {"file": alias["file"], "name": alias["name"]}
+            shared = sorted(alias["keys"] & address["keys"])
+            if alias["server"] == address["server"] and shared:
+                result["alias"] = {"file": alias["file"], "name": alias["name"], "shared": shared}
         except Unknown:
             pass
     print(json.dumps(result))

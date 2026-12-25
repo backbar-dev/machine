@@ -26,7 +26,7 @@ ok_()  { printf 'ok: %s\n' "$*"; }
 bad()  { printf 'FAIL: %s\n' "$*" >&2; fails=$((fails + 1)); }
 
 for t in ed25519 ecdsa; do ssh-keygen -q -t "$t" -N '' -C '' -f "$work/new_$t"; done
-ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/old_ed25519"
+for k in old other; do ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/${k}_ed25519"; done
 key() { awk '{ print $1" "$2 }' "$work/$1.pub"; }
 
 mkdir -p "$work/home/.ssh" "$work/bin"
@@ -293,20 +293,26 @@ alias_play() {  # alias_play <host> <phase>
 }
 for host in ownfile ownname; do
   printf '192.0.2.19 %s\nits-own-name %s\n' "$(key old_ed25519)" "$(key old_ed25519)" > "$address"
-  printf '192.0.2.19 %s\n' "$(key old_ed25519)" > "$alias"
+  # A comment that is not UTF-8.
+  printf '# caf\351\n192.0.2.19 %s\n' "$(key old_ed25519)" > "$alias"
   if [[ "$host" == ownfile ]]; then file="$alias" name=192.0.2.19; else file="$address" name=its-own-name; fi
+  # Another server has the same lookup name.
+  printf '%s %s\n' "$name" "$(key other_ed25519)" >> "$file"
   if alias_play "$host" trust && pinned "$file" "$name" old_ed25519 && pinned "$file" "$name" new_ed25519 \
      && alias_play "$host" retire && ! pinned "$file" "$name" old_ed25519 && pinned "$file" "$name" new_ecdsa \
+     && pinned "$file" "$name" other_ed25519 && LC_ALL=C grep -q $'caf\351' "$alias" \
      && pinned "$address" 192.0.2.19 new_ed25519 && ! pinned "$address" 192.0.2.19 old_ed25519; then
     ok_ "$host: the keys are pinned where SSH looks for the alias too"
   else
     bad "$host: the keys are pinned where SSH looks for the alias too"; cat "$work/out" "$address" "$alias" >&2
   fi
 done
-# An alias of another address or port, or with no key recorded, is left alone.
-for host in elsewhere otherport ownfile; do
+# An alias of another address or port, with no key recorded, or with only the
+# keys of another server (behind a jump host, say), is left alone.
+for host in elsewhere otherport ownfile jump; do
   printf '192.0.2.19 %s\n' "$(key old_ed25519)" > "$address"
   printf '192.0.2.20,[192.0.2.19]:2222 %s\n' "$(key old_ed25519)" > "$alias"
+  if [[ "$host" == jump ]]; then host=ownfile; printf '192.0.2.19 %s\n' "$(key other_ed25519)" > "$alias"; fi
   cp "$alias" "$work/alias_before"
   if alias_play "$host" retire && pinned "$address" 192.0.2.19 new_ed25519 && cmp -s "$alias" "$work/alias_before"; then
     ok_ "$host: an alias of another server, or without a key, is left alone"
