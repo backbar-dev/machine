@@ -922,6 +922,27 @@ PY
 sops_dotenv() {  # sops_dotenv <file>  — decrypt one dotenv file to stdout
   sops --decrypt --input-type dotenv --output-type dotenv "$1"
 }
+# signing_key_line: the line for signing-keys.pub, from the seed on stdin. The
+# key's name is its RFC 7638 thumbprint, as Interlock's -gen-signing-key writes
+# it. The seed goes to openssl on stdin, and nothing is printed for one that
+# openssl or this function cannot read.
+signing_key_line() {
+  python3 -I -c '
+import base64, hashlib, re, subprocess, sys
+seed = sys.stdin.read().strip()
+if not re.fullmatch("[0-9a-fA-F]{64}", seed):
+    sys.exit(1)
+der = bytes.fromhex("302e020100300506032b657004220420" + seed)
+out = subprocess.run(["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+                     input=der, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+if len(out) != 44:
+    sys.exit(1)
+b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+x = b64(out[12:])
+print(b64(hashlib.sha256(("{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"" + x + "\"}").encode()).digest()), x)
+'
+}
+
 # sops_file_type <file> — the sops store a secrets file uses (docs/13): an
 # env file (*.env.sops) and recovery.sops are dotenv; any other file is a
 # whole file, encrypted with sops' binary type. sops cannot tell from the
@@ -1129,7 +1150,8 @@ NEW_SERVER_FILES=(.sops.yaml ansible/inventory.yml secrets/.env.sops secrets/hos
   secrets/apps/ntfy/.env.sops secrets/apps/auth/.env.sops secrets/backup/config.env.sops
   secrets/backup/services/ntfy.env.sops secrets/backup/services/auth.env.sops
   secrets/recovery.sops commissioning/evidence/heartbeat.json
-  apps/auth/docker-compose.yml .generated/caddy/egress.yml .generated/caddy/egress/auth.conf
+  apps/auth/docker-compose.yml apps/auth/signing-keys.pub
+  .generated/caddy/egress.yml .generated/caddy/egress/auth.conf
   .generated/caddy/egress-subnets.tsv)
 
 # _only_egress_marker <sha> <path>: true when the file is there before and
@@ -1140,6 +1162,17 @@ _only_egress_marker() {
   [[ -n "$before" && "${before%% *}" == "${after%% *}" ]] || return 1
   cmp -s <(git show "$1^:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$') \
     <(git show "$1:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$')
+}
+
+# _only_own_signing_key <sha> <path>: true when the only key that the commit adds
+# to the file is the public line of its own AUTH_SIGNING_KEY, and none is gone.
+_only_own_signing_key() {
+  local line
+  line="$(git show "$1:secrets/apps/auth/.env.sops" 2>/dev/null \
+    | sops --decrypt --input-type dotenv --output-type dotenv /dev/stdin 2>/dev/null \
+    | sed -n 's/^AUTH_SIGNING_KEY=//p' | signing_key_line)" || return 1
+  cmp -s <(git show "$1^:$2" 2>/dev/null | grep -vE '^[[:space:]]*(#|$)'; printf '%s\n' "$line") \
+    <(git show "$1:$2" 2>/dev/null | grep -vE '^[[:space:]]*(#|$)')
 }
 
 # _egress_hosts <sha> <path>: each host its scaffold-egress markers name.
@@ -1223,6 +1256,9 @@ _run_commit_problem() {
     # names the mail relay may change in it.
     if [[ "$f" == apps/auth/docker-compose.yml ]] && ! _only_egress_marker "$c" "$f"; then
       echo "changes more of $f than its scaffold-egress marker"; return
+    fi
+    if [[ "$f" == apps/auth/signing-keys.pub ]] && ! _only_own_signing_key "$c" "$f"; then
+      echo "changes $f in another way than adding the public line of its own AUTH_SIGNING_KEY"; return
     fi
     # A gitlink is allowed only where the re-key names one (restore's scaffold).
     case "$mode" in

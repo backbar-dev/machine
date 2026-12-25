@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The automatic rollback drill (docs/15, "The health wait, the watch and the
-# limits"). It runs on a drill test box, as root, with Docker installed:
+# The automatic rollback drill (docs/15-release-tree.md, "The health wait, the
+# watch and the limits (owner decision, 2026-12-10)"). It runs on a drill test box, as root, with Docker installed:
 #
 #   scripts/drillbox/drillbox test . --need docker -- \
 #     bash scripts/drillbox/rollback-drill.sh SCAFFOLD_COMMIT

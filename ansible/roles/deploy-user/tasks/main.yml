@@ -642,7 +642,7 @@
 # this scaffold commit's deployd/SHA256SUMS: the release download is only the
 # transport, and a reviewed, signed commit is the trust.
 # The engine's smoke hook, read before the engine block: the role installs
-# its own hook (docs/deploy-engine.md, "Verification") and must know whether
+# its own hook (docs/deploy-engine.md, section 6, "Verification") and must know whether
 # the file there is one it installed, which carries its marker line.
 - name: Look at the engine's smoke hook
   ansible.builtin.stat:
@@ -677,7 +677,7 @@
       ansible.builtin.assert:
         that:
           - deploy_engine_smoke in ['gateway', 'none']
-        fail_msg: "deploy_engine_smoke must be gateway or none (docs/deploy-engine.md, \"Verification\")."
+        fail_msg: "deploy_engine_smoke must be gateway or none (docs/deploy-engine.md, section 6, \"Verification\")."
 
     - name: Read the engine's version and checksum
       ansible.builtin.set_fact:
@@ -873,7 +873,8 @@
           when: not ansible_check_mode or deploy_engine_staged.stat.exists
 
     # A deploy the engine did not finish is finished at boot, once Docker is
-    # up, rather than at the next push (docs/deploy-engine.md, "The journal and reconcile").
+    # up, rather than at the next push (docs/deploy-engine.md, section 3, "The
+    # journal and reconcile").
     - name: Install the boot-time finish of an interrupted deploy
       ansible.builtin.copy:
         dest: /etc/systemd/system/vps-deploy-resume.service
@@ -942,7 +943,7 @@
           /etc/vps-scaffold/deploy-smoke is a smoke hook this role did not
           install. Set deploy_engine_smoke: none to keep it, or move it aside
           so that the play installs the gateway smoke test
-          (docs/deploy-engine.md, "Verification").
+          (docs/deploy-engine.md, section 6, "Verification").
       when: deploy_engine_smoke == 'gateway'
 
     - name: Install the gateway smoke test as the engine's smoke hook

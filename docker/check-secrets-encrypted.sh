@@ -23,7 +23,12 @@
 set -euo pipefail
 
 fail=0
-say() { echo "check-secrets-encrypted: $*" >&2; fail=1; }
+# A line break in a file name must not start a line, which GitHub could read as
+# a command.
+say() {
+  local m="check-secrets-encrypted: $*"
+  m="${m//$'\r'/%0D}"; printf '%s\n' "${m//$'\n'/%0A}" >&2; fail=1
+}
 
 # Keep in step with ALLOWED_METADATA in ansible/roles/deploy-user/files/vps-secrets-render.
 meta='sops_(age__list_[0-9]+__map_(recipient|enc)|mac|lastmodified|version|unencrypted_suffix|encrypted_suffix|unencrypted_regex|encrypted_regex|unencrypted_comment_regex|encrypted_comment_regex|mac_only_encrypted|shamir_threshold)='

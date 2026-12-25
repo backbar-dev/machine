@@ -25,5 +25,17 @@ printf 'services:\n  a:\n    image: example/a:1  # @sha256:not-really\n' > "$TMP
 printf '#!/bin/sh\n' > "$TMP/apps/a/deploy.sh"
 if run; then bad "a digest in a trailing comment does not count"; else ok "a digest in a trailing comment does not count"; fi
 
+# The gateway's digest beside the one Machine was tested with: a warning only.
+pin="$(sed -n 's/.*"image_digest": "\(.*\)".*/\1/p' "$REPO/pins/interlock.json")"
+mkdir -p "$TMP/apps/auth"; printf 'include:\n  - apps/auth/docker-compose.yml\n' > "$TMP/docker-compose.yml"
+printf 'services:\n  a:\n    image: example/a:1@sha256:%064d\n' 0 > "$TMP/apps/a/docker-compose.yml"
+gateway() { printf 'services:\n  cache:\n    image: example/cache:1@sha256:%064d\n  auth:\n    image: ghcr.io/backbar-dev/interlock:latest@%s\n' 0 "$1" > "$TMP/apps/auth/docker-compose.yml"; }
+gateway "$pin"
+if run && [[ "$out" != *::warning* ]]; then ok "the tested gateway gives no warning"; else bad "the tested gateway: $out"; fi
+gateway "sha256:$(printf '%064d' 7)"
+if run && [[ "$(grep -c '^::warning file=apps/auth/docker-compose.yml::' <<<"$out")" == 1 && "$out" == *"$pin"* && "$(tail -n1 <<<"$out")" == "Image pin checks passed"* ]]; then ok "another gateway gives one warning, and the check passes"; else bad "another gateway: $out"; fi
+printf 'include:\n  - apps/a/docker-compose.yml\n  # - apps/auth/docker-compose.yml\n' > "$TMP/docker-compose.yml"
+if run && [[ "$out" != *::warning* ]]; then ok "a gateway that is switched off gives no warning"; else bad "a gateway that is switched off: $out"; fi
+
 (( fails == 0 )) || { echo "$fails failure(s)"; exit 1; }
 echo "all image pin tests passed"

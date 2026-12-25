@@ -193,6 +193,13 @@ git -C "$d" add -A; out="$(cd "$d" && bash "$check" 2>&1)" || out="exit $?: $out
 if [[ "$out" == *"::warning::"*"50%25%0D%0A::error::x.env.sops is not"* ]] && ! grep -q '^::error' <<<"$out"; then echo "ok: a file name with a line break stays on its line"
 else echo "FAIL: a file name with a line break: $out"; failures=$((failures + 1)); fi
 
+# The messages of a failure keep a file name on their line as well.
+d="$(case_repo)"; mkdir -p "$d/secrets/apps/x"; touch "$d/.sops.yaml"
+printf 'A=plain\n' | tee "$d/secrets/a"$'\n'"::error::one" "$d/secrets/apps/x/b"$'\n'"::error::two.env.sops" "$d/c"$'\r\n'"::error::three.env" >/dev/null
+git -C "$d" add -A -f; out="$(cd "$d" && bash "$check" 2>&1)" && out="passed: $out"; rm -rf "$d"
+if [[ "$out" != passed* && "$(grep -c '%0A::error::' <<<"$out")" -ge 3 ]] && ! grep -q '^::error' <<<"$out"; then echo "ok: a failure's message stays on its line"
+else echo "FAIL: a failure's message: $out"; failures=$((failures + 1)); fi
+
 if [[ $failures -ne 0 ]]; then
   echo "$failures case(s) failed"
   exit 1

@@ -498,8 +498,9 @@ written, before the server exists.
    so that nobody sees it:
    `openssl rand -hex 32 | bash scripts/set-app-secret.sh auth SESSION_SECRET`.
    For the sign-in gateway, `bash scripts/setup.sh gateway-keys` does this for
-   `SESSION_SECRET` and `DATA_ENCRYPTION_KEY`, each from its own draw, and
-   leaves a key that is already set unchanged, because a new
+   `SESSION_SECRET` and `DATA_ENCRYPTION_KEY`, each from its own draw, and for
+   `AUTH_SIGNING_KEY` on a new gateway
+   ([07-auth.md](07-auth.md#signed-identity)). It leaves a key that is already set unchanged, because a new
    `DATA_ENCRYPTION_KEY` makes the gateway's stored secrets unreadable.
    The AWS setup scripts write their keys into `secrets/` the same way.
 4. **The server's key.** `provision.sh` reads the server's public key after

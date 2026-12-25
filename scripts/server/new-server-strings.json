@@ -567,9 +567,9 @@
    "title": "Test alert from your new server"
   },
   "settings": {
-   "done": "The domain, ntfy's admin password and alert token, and the sign-in gateway's keys are encrypted with SOPS in secrets/.",
+   "done": "The domain, ntfy's admin password and alert token, and the sign-in gateway's keys are encrypted with SOPS in secrets/. The public half of the gateway's signing key is in apps/auth/signing-keys.pub.",
    "sign_in_off": "The sign-in gateway, apps/auth, is switched off in docker-compose.yml, so nobody can sign in to this server. The gateway's settings are ready for when you switch it on.",
-   "would": "A real run writes the domain into secrets/.env.sops, generates ntfy's admin password and alert token and the sign-in gateway's keys, and encrypts them with SOPS without showing them."
+   "would": "A real run writes the domain into secrets/.env.sops, generates ntfy's admin password and alert token and the sign-in gateway's keys, and encrypts them with SOPS without showing them. It writes the public half of the gateway's signing key into apps/auth/signing-keys.pub."
   },
   "signing": {
    "done": "Commits in this repository are signed with {key}.",

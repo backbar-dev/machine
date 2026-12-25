@@ -78,20 +78,17 @@ do_signing() {
 # already set is never replaced, because a new DATA_ENCRYPTION_KEY makes what
 # the gateway has stored unreadable. Each value goes from openssl to
 # set-app-secret.sh through a pipe: it is never printed, logged or put on a
-# command line.
+# command line. A gateway that has never run also gets AUTH_SIGNING_KEY, the
+# Ed25519 seed that signs Remote-Assertion for the apps, and its public line in
+# signing-keys.pub.
 GATEWAY_KEYS=(SESSION_SECRET DATA_ENCRYPTION_KEY)
 
-# gateway_keys_set <file>: print the names of the gateway keys that hold a
+# settings_with_values <file>: print the name of every setting that holds a
 # value in <file>, one per line (nothing when the file does not exist yet).
 # Fails when the file cannot be decrypted. Only names leave the pipe.
-gateway_keys_set() {
-  local f="$1" names k
-  [[ -f "$f" ]] || return 0
-  names="$(sops_dotenv "$f" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || return 1
-  for k in "${GATEWAY_KEYS[@]}"; do
-    grep -qx "$k" <<< "$names" && printf '%s\n' "$k"
-  done
-  return 0
+settings_with_values() {
+  [[ -f "$1" ]] || return 0
+  sops_dotenv "$1" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p'
 }
 
 # write_generated FILE KEY...: a new value for each KEY, all in one rename, so
@@ -114,11 +111,51 @@ write_generated() {
   mv "$new" "$f"
 }
 
+# signing_key_file SECRETS-FILE APP HOW: the public line of AUTH_SIGNING_KEY in
+# apps/APP/signing-keys.pub. HOW is write, which adds a missing line, or check,
+# which only reports it. No other line of that file is changed.
+signing_key_file() {
+  local f="$1" app="$2" how="$3" pub="apps/$2/signing-keys.pub" line keys="" why
+  if ! line="$(sops_dotenv "$f" | sed -n 's/^AUTH_SIGNING_KEY=//p' | signing_key_line)"; then
+    why="Either this computer's openssl cannot make Ed25519 keys (macOS: brew install openssl@4), or AUTH_SIGNING_KEY in $f is not 64 hex characters, or $f could not be decrypted."
+    [[ "$how" == check ]] || die "gateway-keys could not make the public line of AUTH_SIGNING_KEY, so $pub is unchanged. $why"
+    warn "gateway-keys could not check whether $pub lists the public line of AUTH_SIGNING_KEY. $why"
+    return 0
+  fi
+  if [[ -L "$pub" || ( -e "$pub" && ! -f "$pub" ) ]]; then
+    die "$pub is not an ordinary file. Remove it, and run this command again."
+  fi
+  if [[ -f "$pub" ]]; then
+    keys="$(tr -d '\r' < "$pub" | awk '!/^[[:space:]]*(#|$)/ { print $1, $2 }')" || die "$pub could not be read."
+  fi
+  if grep -qxF -- "$line" <<< "$keys"; then
+    :
+  elif [[ "$how" == check ]]; then
+    warn "$f has an AUTH_SIGNING_KEY, but $pub does not list its public line, so the apps cannot check what this gateway signs. Run bash scripts/setup.sh gateway-keys $app --public-line, which adds the line, then commit $pub signed."
+  else
+    if ! {
+      if [[ -f "$pub" ]]; then
+        awk 1 "$pub"  # ends the last line, if it has no line break
+      else
+        echo "# The public keys of this gateway's Remote-Assertion (scaffold/docs/07-auth.md, \"Signed identity\")."
+      fi
+      printf '%s\n' "$line"
+    } > "$pub.new" || ! mv "$pub.new" "$pub"; then
+      die "$pub could not be written."
+    fi
+    ok "The public line of AUTH_SIGNING_KEY has been written to $pub"
+  fi
+  if grep -vxF -- "$line" <<< "$keys" | grep -q .; then
+    warn "$pub also lists a key other than this gateway's AUTH_SIGNING_KEY, and the apps accept what any listed key signs. If this repository was copied from another server, remove the other server's line and commit $pub signed. If you are changing this gateway's key, keep the line until the change is finished."
+  fi
+}
+
 do_gateway_keys() {
-  local app=auth new_gateway=0 f have key
+  local app=auth new_gateway=0 public_line=0 f held have key
   while (($#)); do
     case "$1" in
       --new-gateway) new_gateway=1 ;;
+      --public-line) public_line=1 ;;
       -*) die "gateway-keys: unknown option $1" ;;
       *) app="$1" ;;
     esac
@@ -130,8 +167,16 @@ do_gateway_keys() {
   command -v openssl >/dev/null || die "gateway-keys: openssl is not installed."
   command -v sops >/dev/null || die "gateway-keys: sops is not installed (macOS: brew install sops age)."
   f="secrets/apps/$app/.env.sops"
-  have="$(gateway_keys_set "$f")" \
+  # Every answer below to "is it already set?" comes from this one reading, so
+  # that a decryption that fails later is never read as a missing value.
+  held="$(settings_with_values "$f")" \
     || die "$f could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+  if ((public_line)); then
+    grep -qx AUTH_SIGNING_KEY <<< "$held" || die "gateway-keys: $f has no AUTH_SIGNING_KEY, so there is no public line to write."
+    signing_key_file "$f" "$app" write
+    return
+  fi
+  have="$(grep -xF -e SESSION_SECRET -e DATA_ENCRYPTION_KEY <<< "$held" || true)"
   # A gateway that has already run with SESSION_SECRET alone stored its
   # secrets under a key derived from SESSION_SECRET. A new key would leave
   # them unreadable, so a person must say that this gateway has never run.
@@ -149,8 +194,17 @@ do_gateway_keys() {
   # A gateway that has never run also needs a code for its first
   # administrator's authenticator. Interlock stops accepting the code once any
   # administrator has one, so a gateway that already had its keys gets none.
-  if { [[ -z "$have" ]] || ((new_gateway)); } && ! sops_dotenv "$f" | grep -q '^TOTP_SETUP_CODE=..*'; then
+  if { [[ -z "$have" ]] || ((new_gateway)); } && ! grep -qx TOTP_SETUP_CODE <<< "$held"; then
     new_keys+=(TOTP_SETUP_CODE)
+  fi
+  # A gateway without any key has never signed for an app, so it gets the key
+  # that signs Remote-Assertion too. RFC 8037's example shows first that this
+  # openssl can make the public line.
+  if [[ -z "$have" ]] && ! grep -qx AUTH_SIGNING_KEY <<< "$held"; then
+    [[ "$(printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' | signing_key_line)" \
+       == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" ]] \
+      || die "gateway-keys: the openssl on this computer cannot make Ed25519 keys, so nothing was written. Install OpenSSL 1.1.1 or later (macOS: brew install openssl@4)."
+    new_keys+=(AUTH_SIGNING_KEY)
   fi
   if ((${#new_keys[@]})); then
     write_generated "$f" "${new_keys[@]}" || die "gateway-keys could not write ${new_keys[*]} to $f, so $f is unchanged; see the message above."
@@ -162,7 +216,12 @@ do_gateway_keys() {
       fi
     done
   fi
-  info "Commit $f signed and push. The next deploy gives the keys to the gateway."
+  # After the seed, so that new-server's next run finishes a run that stopped
+  # between the two. The files of a server that already runs are only checked.
+  if [[ " ${new_keys[*]-} " == *" AUTH_SIGNING_KEY "* ]] || grep -qx AUTH_SIGNING_KEY <<< "$held"; then
+    if [[ -z "$have" ]] || ((new_gateway)); then signing_key_file "$f" "$app" write; else signing_key_file "$f" "$app" check; fi
+  fi
+  info "Commit $f and any change in apps/$app/ signed, and push. The next deploy gives the keys to the gateway."
 }
 
 # --- setup.sh ntfy-password --------------------------------------------------
@@ -575,7 +634,7 @@ check_email() {
 
 check_gateway_keys() {
   local f=secrets/apps/auth/.env.sops have k missing=()
-  if ! have="$(gateway_keys_set "$f" 2>/dev/null)"; then
+  if ! have="$(settings_with_values "$f" 2>/dev/null)"; then
     gate_fail "$f could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
     return
   fi
