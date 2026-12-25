@@ -115,9 +115,13 @@ write_generated() {
 # apps/APP/signing-keys.pub. HOW is write, which adds a missing line, or check,
 # which only reports it. No other line of that file is changed.
 signing_key_file() {
-  local f="$1" app="$2" how="$3" pub="apps/$2/signing-keys.pub" line keys=""
-  line="$(sops_dotenv "$f" | sed -n 's/^AUTH_SIGNING_KEY=//p' | signing_key_line)" \
-    || die "gateway-keys could not make the public line of AUTH_SIGNING_KEY, so $pub is unchanged. Either $f could not be decrypted, or AUTH_SIGNING_KEY in it is not 64 hex characters."
+  local f="$1" app="$2" how="$3" pub="apps/$2/signing-keys.pub" line keys="" why
+  if ! line="$(sops_dotenv "$f" | sed -n 's/^AUTH_SIGNING_KEY=//p' | signing_key_line)"; then
+    why="Either this computer's openssl cannot make Ed25519 keys (macOS: brew install openssl@4), or AUTH_SIGNING_KEY in $f is not 64 hex characters, or $f could not be decrypted."
+    [[ "$how" == check ]] || die "gateway-keys could not make the public line of AUTH_SIGNING_KEY, so $pub is unchanged. $why"
+    warn "gateway-keys could not check whether $pub lists the public line of AUTH_SIGNING_KEY. $why"
+    return 0
+  fi
   if [[ -L "$pub" || ( -e "$pub" && ! -f "$pub" ) ]]; then
     die "$pub is not an ordinary file. Remove it, and run this command again."
   fi

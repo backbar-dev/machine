@@ -135,6 +135,15 @@ EOF
 chmod +x "$work/old/openssl"
 out="$(PATH="$work/old:$PATH" keys)" && bad "an openssl without Ed25519 was accepted"
 [[ "$out" == *"cannot make Ed25519 keys"* && ! -e "$repo/$f" && ! -e "$pubfile" ]] && ok "an openssl without Ed25519 stops it, and nothing is written" || bad "an openssl without Ed25519: $out"
+# With every key set there is nothing to write, so the same openssl, or a
+# signing key of another form, gives a warning and the command goes on.
+keys >/dev/null; before="$(cat "$repo/$f" "$pubfile")"
+out="$(PATH="$work/old:$PATH" keys)" && [[ "$out" == *"could not check"*"openssl cannot make Ed25519 keys"* && "$(cat "$repo/$f" "$pubfile")" == "$before" ]] \
+  && ok "a check with an openssl without Ed25519 warns and goes on" || bad "a check without Ed25519: $out"
+printf 'another form' | bash "$here/scripts/server/set-app-secret.sh" auth AUTH_SIGNING_KEY >/dev/null
+out="$(keys)" && [[ "$out" == *"could not check"* && "$(value AUTH_SIGNING_KEY)" == "another form" ]] \
+  && ok "a check of a signing key of another form warns and goes on" || bad "a signing key of another form: $out"
+rm "$repo/$f" "$pubfile"
 keys >/dev/null; session="$(value SESSION_SECRET)" dek="$(value DATA_ENCRYPTION_KEY)" seed="$(value AUTH_SIGNING_KEY)"
 
 # A re-run changes nothing.
