@@ -320,7 +320,8 @@ Docker Hub pulled normally.
   document sops writes, sits anywhere but below an app's subdirectory, or
   would be rendered over a tracked file, if `secrets/` exists without
   `.sops.yaml`, or if git tracks a plain env file (`.env`, `*.env`, `.env.*`).
-  A server repo turns it on with `secrets_sops: true` in its
+  It also warns, without failing, when a file is not encrypted to exactly the
+  keys of its rule. A server repo turns it on with `secrets_sops: true` in its
   `.scaffold-server.yml`; the shared CI (docs/14) then runs the check in its
   static checks, so it adds no minutes. The server's `ci.yml` is a canonical
   copy and is not edited directly.
@@ -410,9 +411,10 @@ files that have to be encrypted again.
 2. Copy the key with the command that is shown, and save the whole of it as a
    secure note in your password manager.
 3. At the prompt, type the last eight characters of the public key in the note.
-   That confirms that the note holds this key. If you stopped at the prompt, or
-   an assistant ran the command, run the command that it printed, which ends in
-   `--recovery-key-stored` and the same eight characters.
+   The command goes on only when they belong to the key that is waiting. If you
+   stopped at the prompt, or an assistant ran the command, run
+   `bash scripts/setup.sh replace-recovery-key --recovery-key-stored` with the
+   same eight characters after it.
 4. Push the commit with `git push origin HEAD:main`.
 
 The third step puts the new public key in place of the old one in `.sops.yaml`.
@@ -424,11 +426,10 @@ the key file. It lists any other file that still names the old key, such as an
 encrypted file that git ignores. If the command is interrupted, run it again.
 It never prints the private key.
 
-If GitHub refuses the push, run `git fetch origin` and look at the newest
-commits with `git log origin/main`. If another computer has already replaced
-the recovery key, the key that you saved opens nothing on `main`: run
-`git reset --keep origin/main`, and delete your note. If the new commits are
-about something else, run `git pull --rebase` and push again.
+If GitHub refuses the push, `main` has moved. Run `git fetch origin` and then
+`git reset --keep origin/main`, delete the new note, and run the command again.
+Do not use `git pull --rebase`, because a secret that another computer pushed
+in the meantime would still open with the old recovery key.
 
 If several servers share the old recovery key, run the command in each
 server's repository. Each server then has a recovery key of its own, so put

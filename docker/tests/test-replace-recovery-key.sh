@@ -129,10 +129,11 @@ run
 check "the first run makes a key, says where it is and changes no file" \
   test "$rc" = 3 -a -f $wait_dir/recovery-key.txt -a "$(git rev-parse HEAD)" = "$before" -a -z "$(git status --porcelain)"
 check "only its owner can read the key file" test "$(stat -c %a $wait_dir/recovery-key.txt 2>/dev/null || stat -f %Lp $wait_dir/recovery-key.txt)" = 600
-check "it shows the public key and the command that confirms this key" \
-  test "$(grep -c "$(age-keygen -y $wait_dir/recovery-key.txt)" <<<"$out")" = 1 -a "$(grep -c -- "--recovery-key-stored $(age-keygen -y $wait_dir/recovery-key.txt | tail -c 9)$" <<<"$out")" = 1
+check "it shows the public key once, and not in the command that goes on" \
+  test "$(grep -c "$(age-keygen -y $wait_dir/recovery-key.txt)" <<<"$out")" = 1 -a "$(grep -o "$(age-keygen -y $wait_dir/recovery-key.txt | tail -c 9)" <<<"$out" | wc -l | tr -d ' ')" = 1
 save; run
 check "a second run without the flag keeps the same key" cmp -s $wait_dir/recovery-key.txt "$work/saved.txt"
+[[ "$out" != *"$(ending)"* ]] && ok "and shows no part of the public key" || bad "a later run shows the public key: $out"
 printf 'OLD=1\n' > "$work/plain"; echo "secrets/ignored.env.sops" >> .git/info/exclude
 sops --encrypt --input-type dotenv --output-type dotenv --filename-override secrets/ignored.env.sops "$work/plain" > secrets/ignored.env.sops
 stored
@@ -191,6 +192,10 @@ stored
 [[ $rc == 1 && -f $wait_dir/recovery-key.txt ]] && grep -q "git revert" <<<"$out" && ok "a commit of only a part is refused, and the message says how to go on" || bad "a part committed by hand (exit $rc): $out"
 git revert --no-edit HEAD >/dev/null; git push -q origin HEAD:main; stored
 check "and that way works" finished
+git push -q -f origin "$before:main"
+fresh m; run; save; sops updatekeys -y --input-type dotenv secrets/.env.sops >/dev/null 2>&1
+sops rotate -i --input-type dotenv --output-type dotenv --rm-age "$recovery" secrets/.env.sops; git commit -qam "a file alone"; stored
+[[ $rc == 1 && -f $wait_dir/recovery-key.txt ]] && grep -q "secrets/.env.sops. If part.*git revert" <<<"$out" && ok "a part without .sops.yaml has the same message" || bad "a part without .sops.yaml (exit $rc): $out"
 git push -q -f origin "$before:main"
 
 # --- What the checks of the new files are for --------------------------------------------
@@ -293,13 +298,24 @@ git checkout -q main
 git pull -q --ff-only origin main; stored
 check "and works after git pull" finished
 
-# A file that a rule would give to one more key than it has now.
+# A file, on whichever rule, that has not exactly the keys of its rule.
 fresh n
-printf 'creation_rules:\n  - path_regex: .\n    age: %s,%s\n' "$(pub owner)" "$recovery" > "$work/fewer.yaml"
-mkdir -p secrets/apps/z; echo L=1 > "$work/plain"
-sops --config "$work/fewer.yaml" --encrypt --input-type dotenv --output-type dotenv --filename-override secrets/apps/z/.env.sops "$work/plain" > secrets/apps/z/.env.sops
-git add -A; git commit -qm "Without the server"; git push -q origin HEAD:main; run; save; stored
-[[ $rc == 1 && -z "$(git status --porcelain)" ]] && grep -q "secrets/apps/z/.env.sops is not encrypted to exactly" <<<"$out" && ok "a file is not given to the server unasked" || bad "a file without the server's key (exit $rc): $out"
+printf '  - path_regex: ^other/\n    age: %s\n' "$(pub owner)" >> .sops.yaml
+printf 'creation_rules:\n  - path_regex: .\n    age: %s,%s\n' "$(pub owner)" "$server" > "$work/more.yaml"
+mkdir -p other; echo L=1 > "$work/plain"
+sops --config "$work/more.yaml" --encrypt --input-type dotenv --output-type dotenv --filename-override other/x.env.sops "$work/plain" > other/x.env.sops
+git add -A; git commit -qm "One key too many"; git push -q origin HEAD:main; run
+[[ $rc == 1 && ! -e $wait_dir ]] && grep -q "exactly the keys of their rule in .sops.yaml: other/x.env.sops" <<<"$out" && ok "a file with other keys than its rule is refused before anything changes" || bad "a file with other keys (exit $rc): $out"
+sops updatekeys -y --input-type dotenv other/x.env.sops >/dev/null 2>&1; git commit -qam "Its own keys"; git push -q origin HEAD:main; run; save; stored
+opens "$work/server.txt" other/x.env.sops && bad "the server still opens the file" || check "and the way that the message names works" test "$rc" = 0
+git push -q -f origin "$before:main"
+
+# Another computer pushes a secret before this one pushes the new key.
+fresh p; run; save; stored
+( fresh q; echo N=1 | encrypt secrets/apps/new/.env.sops dotenv; git add -A; git commit -qm "A new secret"; git push -q origin HEAD:main )
+git push -q origin HEAD:main 2>/dev/null && bad "the push was to be refused"
+git fetch -q origin; git reset -q --keep origin/main; run; save; stored
+check "after a refused push, the way in docs/13 leaves no file for the old key" finished
 
 if grep -qE 'AGE-SECRET-KEY|made-up-value' "$work/all-output"; then bad "a private key or a value was printed"; else ok "no private key and no value is ever printed"; fi
 ((failures == 0)) && echo "all replace-recovery-key checks passed" || { echo "$failures failed"; exit 1; }

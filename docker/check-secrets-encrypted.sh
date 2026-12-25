@@ -16,6 +16,10 @@
 #     below a subdirectory of an app; or git tracks the file it would be
 #     rendered to, which the render would silently replace;
 #   - git tracks a plain env file (.env, *.env, .env.*) other than an *.example.
+#
+# Warns, without failing, when a file under secrets/ is not encrypted to
+# exactly the keys of its rule in .sops.yaml. The public keys stand in the
+# file, so no private key is needed.
 set -euo pipefail
 
 fail=0
@@ -88,6 +92,22 @@ if [[ -d secrets ]]; then
       say "$f has lines that are neither encrypted nor SOPS metadata (line ${bad}); values are not shown"
     fi
   done < <(git ls-files -z secrets)
+fi
+
+# A warning only: a server whose files have been like that for a long time must
+# still get its Machine updates, which wait for this check.
+if [[ -d secrets && -f .sops.yaml ]]; then
+  git ls-files -z -- 'secrets/*.sops' | python3 -c '
+import os, runpy, sys
+tool = runpy.run_path(sys.argv[1])
+paths = [os.fsdecode(p) for p in sys.stdin.buffer.read().split(b"\0") if p]
+files = [(p, tool["read"](p)) for p in paths if os.path.isfile(p)]
+files = [(p, data) for p, data in files if tool["ARMOUR"].encode() in data]
+conf = open(".sops.yaml", encoding="utf-8").read()
+for path in tool["wrong_recipients"](conf, files):
+    print(f"::warning::check-secrets-encrypted: {path} is not encrypted to exactly the keys of its rule in .sops.yaml. An old key may still open it, or a key of the rule may not. Run sops updatekeys on the file (scaffold/docs/13-secrets.md) and commit it.")
+' "$(dirname "${BASH_SOURCE[0]}")/../scripts/server/replace-recovery-key.py" \
+    || echo "::warning::check-secrets-encrypted: the keys of the files could not be compared with .sops.yaml."
 fi
 
 while IFS= read -r -d '' f; do

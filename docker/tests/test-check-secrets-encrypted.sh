@@ -138,6 +138,23 @@ expect fail "a tracked backup service env" "$d"
 d="$(case_repo)"; mkdir -p "$d/apps/x"; printf 'SECRET=\n' > "$d/apps/x/.env.example"
 expect pass "an env example" "$d"
 
+# The keys of a file against its rule: made-up public keys, and a warning only.
+key() { printf 'age1%058d' 0 | tr 0 "$1"; }
+keys_repo() {  # keys_repo KEY...: a file for these keys, on a rule that names a and c
+  d="$(case_repo)"; mkdir -p "$d/secrets"
+  printf 'creation_rules:\n  - path_regex: ^secrets/.*\\.sops$\n    age: %s,%s\n' "$(key a)" "$(key c)" > "$d/.sops.yaml"
+  { printf '%s\n%s\n' "$enc_line" "$meta"; for k in "$@"; do printf 'sops_age__list_0__map_recipient=%s\nsops_age__list_0__map_enc=-----BEGIN AGE ENCRYPTED FILE-----\n' "$(key "$k")"; done; } > "$d/secrets/.env.sops"
+  git -C "$d" add -A; out="$(cd "$d" && bash "$check" 2>&1)" || out="exit $?: $out"; rm -rf "$d"
+}
+for keys in "a c" "c a" "a" "a c d" "a d"; do
+  # shellcheck disable=SC2086  # one word for each key
+  keys_repo $keys
+  warned=no; [[ "$out" != *"::warning::"*"secrets/.env.sops is not encrypted to exactly"* ]] || warned=yes
+  want=yes; [[ "$keys" != "a c" && "$keys" != "c a" ]] || want=no
+  if [[ "$warned" == "$want" && "$out" == *"check-secrets-encrypted: OK" ]]; then echo "ok: keys '$keys' on a rule for a and c, warning: $want"
+  else echo "FAIL: keys '$keys' (warning $warned, not $want): $out"; failures=$((failures + 1)); fi
+done
+
 if [[ $failures -ne 0 ]]; then
   echo "$failures case(s) failed"
   exit 1

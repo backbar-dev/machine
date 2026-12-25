@@ -93,6 +93,19 @@ def recipients(data):
     return sorted(KEY.findall(data.decode(errors="replace")))
 
 
+def wrong_recipients(conf, files):
+    """The files that are not encrypted to exactly the keys of their rule.
+    docker/check-secrets-encrypted.sh uses this as well."""
+    return [path for path, data in files if recipients(data) != sorted(set(rule_keys(conf, path)))]
+
+
+def refuse_wrong_recipients(conf):
+    wrong = wrong_recipients(conf, encrypted())
+    if wrong:
+        die(f"these files of the last commit are not encrypted to exactly the keys of their rule in {CONF}: " + ", ".join(wrong)
+            + ". If part of an unfinished run was committed, undo that commit with git revert. Otherwise correct the rule, or run sops updatekeys on the file, and commit. Then push, and run the command again.")
+
+
 def file_type(path):
     """As sops_file_type in lib/orchestrate.sh for a .sops file. sops knows
     the type of any other file from its name."""
@@ -205,12 +218,8 @@ def prepare(work, text, old, new, owner_file, new_file):
     with tempfile.TemporaryDirectory() as empty:
         new_env = sops_env(new_file, home=empty)
         for path, data in encrypted():
-            keys = rule_keys(text, path)
-            if old not in keys and old not in recipients(data):
+            if old not in recipients(data):
                 continue
-            # updatekeys would otherwise give a key access that it lacks now.
-            if recipients(data) != sorted(set(keys)):
-                die(f"{path} is not encrypted to exactly the keys of its rule in {CONF}. Correct the rule or the file and commit it, and then run the command again. Nothing has been changed.")
             target = os.path.join(make, path)
             write(target, data)
             before = opened(path, make, owner_env)
@@ -250,19 +259,21 @@ def make_key(key_file):
     os.remove(part)
 
 
-def confirmed(key_file, new, ending):
+def confirmed(key_file, new, ending, made_now):
     """Whether a person has saved this very key."""
     if ending is None:
         show = f"pbcopy < {shlex.quote(key_file)}" if platform.system() == "Darwin" else f"cat {shlex.quote(key_file)}"
-        say(f"The new recovery key is in {key_file}. Its public key is {new}")
+        say(f"The new recovery key is in {key_file}.")
         say(f"Copy the key with this command, and save the whole of it as a secure note in your password manager straight away: {show}")
+        if made_now:
+            say(f"The note must hold the private key, and this public key: {new}")
         if sys.stdin.isatty() and sys.stdout.isatty():
             try:
                 ending = input("Once the note is saved, type the last 8 characters of the public key in the note, or press Enter to stop here: ").strip()
             except EOFError:
                 pass
         if not ending:
-            say(f"No file of the repository has changed. Once the note is saved, run this command, which finishes the replacement and deletes the key file: {RERUN} --recovery-key-stored {new[-8:]}")
+            say(f"No file of the repository has changed. Once the note is saved, run this command, which finishes the replacement and deletes the key file: {RERUN} --recovery-key-stored '<the last 8 characters of the public key in the note>'")
             return False
     if ending != new[-8:]:
         die(f"the public key of the key that waits in {key_file} does not end in {ending}, so nothing has been changed. If the note holds another key, save the waiting one. To see it, run: {RERUN}")
@@ -327,21 +338,20 @@ def main(argv):
     if not done:
         undo_unfinished(os.path.join(work, "ready"))
         old_recovery_key(text, owner)
+        # updatekeys would otherwise give a key access that it lacks now.
+        refuse_wrong_recipients(text)
         at_newest_main()
         refuse_changes(CONF, "secrets")
-    if not new:
+    made_now = not new
+    if made_now:
         os.makedirs(work, 0o700, exist_ok=True)
         make_key(key_file)
         new = public_keys(key_file)[0]
-    if not confirmed(key_file, new, ending):
+    if not confirmed(key_file, new, ending, made_now):
         return 3
     if not done:
         replace(work, text, new, owner, owner_file, key_file)
-    conf = git("cat-file", "blob", f"HEAD:{CONF}").decode()
-    for path, data in encrypted():
-        keys = rule_keys(conf, path)
-        if keys and recipients(data) != sorted(set(keys)):
-            die(f"the last commit does not encrypt {path} to exactly the keys of its rule in {CONF}, so the new recovery key is kept in {key_file}. If only part of an unfinished run was committed, undo that commit with git revert, push, and then run the command again.")
+    refuse_wrong_recipients(git("cat-file", "blob", f"HEAD:{CONF}").decode())
     # The commit names the new key, and a person has saved it.
     shutil.rmtree(work)
     say("The new recovery key is in place and committed, and the key file has been deleted from this computer.")
