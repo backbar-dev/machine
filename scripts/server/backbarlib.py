@@ -283,6 +283,8 @@ def ecma_pattern(pattern: str) -> re.Pattern:
 
 # Nobody's promise decides whether an update is safe for the data.
 REMOVED_MIGRATION = "Remove deploy.migration from backbar.yaml and delete deploy if it is empty."
+DEPLOY_IN_APP = ("Remove the deploy block from backbar.yaml. "
+                 "The server owner chooses deploy.strategy in backbar-decisions.yaml.")
 
 
 class Validator:
@@ -328,7 +330,10 @@ class Validator:
                 rest = {k: v for k, v in instance.items() if k != "deploy"}
                 left = {k: v for k, v in deploy.items() if k != "migration"}
                 return [REMOVED_MIGRATION] + self.validate({**rest, "deploy": left} if left else rest, kind)
-        return self.errors(instance, schema, schema["$id"])
+        errors = self.errors(instance, schema, schema["$id"])
+        if kind == "backbar":
+            return [DEPLOY_IN_APP if e == "$: unknown key 'deploy'" else e for e in errors]
+        return errors
 
     def resolve(self, ref, base):
         target, _, fragment = ref.partition("#")
