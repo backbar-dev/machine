@@ -127,7 +127,10 @@ if [[ -z "${VPS_DEPLOY_DELAYS_RESTART:-}" ]] && command -v systemd-inhibit >/dev
   delay=(systemd-inhibit --what=shutdown --mode=delay --who=vps-deploy --why="a deploy is running")
   if "${delay[@]}" true >/dev/null 2>&1; then
     export VPS_DEPLOY_DELAYS_RESTART=1
-    exec "${delay[@]}" /usr/local/sbin/vps-deploy "$@"
+    # systemd-inhibit turns a program that a signal killed into exit 1, which
+    # would read as a failed deploy. This shell hands on 128 plus the signal.
+    # shellcheck disable=SC2016  # the inner shell expands these
+    exec "${delay[@]}" /bin/bash -c 'trap : TERM INT HUP; /usr/local/sbin/vps-deploy "$@"; exit $?' vps-deploy "$@"
   fi
 fi
 

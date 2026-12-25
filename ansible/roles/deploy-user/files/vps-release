@@ -155,6 +155,7 @@ rgit_command() {  # sets RGIT, which net_git runs under its limit
       GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
       GIT_SSH_COMMAND="ssh -F /dev/null -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4" \
     git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null \
+        -c gc.auto=0 -c maintenance.auto=false \
         -c transfer.fsckObjects=true -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
         -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always \
         -c gpg.program=/usr/bin/gpg -c gpg.openpgp.program=/usr/bin/gpg \
@@ -172,9 +173,9 @@ rgit() {
 
 # clear_unfinished DIR removes what a git that was killed left in a mirror: a
 # lock file, which would block the next fetch, and a pack that was still being
-# received. The release lock is held, and every git started under it keeps it
-# open, so no other git is writing here. No ref can have a name that ends in
-# .lock.
+# received. The release lock is held, and no git goes on in the background
+# after its command (gc.auto=0 below), so no other git is writing here. No ref
+# can have a name that ends in .lock.
 clear_unfinished() {
   [[ -d "$1" ]] || return 0
   find "$1" -type f -name '*.lock' -delete 2>/dev/null || true
@@ -978,6 +979,13 @@ do_prune() {
   if [[ -f "$HISTORY" ]]; then
     tail -n 50 "$HISTORY" >"$HISTORY.tmp" && mv -f "$HISTORY.tmp" "$HISTORY"
   fi
+  # The mirrors are packed here, in the foreground and under the release lock.
+  # A fetch starts no such work, because its time limit could cut it off.
+  for d in "$MIRROR" "$SCAFFOLD_MIRROR"; do
+    [[ -d "$d" ]] || continue
+    rgit_command
+    timeout -k 5 600 "${RGIT[@]}" --git-dir="$d" -c gc.auto=6700 -c gc.autoDetach=false gc --auto --quiet || true
+  done
 }
 
 do_scaffold_behind() {

@@ -175,13 +175,20 @@ tell_failed() {
   tell "$1" failed "$2" "Auto-deploy failed for commit ${1:0:7}" \
 "auto-deploy.service failed while it deployed commit ${1:0:7}, and its own alert could not be sent at that time.
 
-sudo journalctl -u auto-deploy.service shows what went wrong. The server does not try this commit again by itself. A new commit on the branch is deployed as usual."
+sudo journalctl -u auto-deploy.service shows what went wrong. The check that runs every five minutes does not start this commit again, but the daily automatic deploy tries it once more. A new commit on the branch is deployed as usual."
 }
 tell_cut() {
+  # The hold keeps the daily deploy from this commit too. Without it nothing
+  # is final, so the next poll sets it and then sends the alert.
+  if ! "$RELEASE" hold "$1"; then
+    record "$1" cut-untold "$2" || true
+    log "${1:0:7} could not be held; the next poll tries again"
+    return 1
+  fi
   tell "$1" cut "$2" "The deploy of commit ${1:0:7} was interrupted ${MAX_CUT} times" \
 "The server started to deploy commit ${1:0:7} ${MAX_CUT} times. Each time the run ended without a result, because the server restarted or the run was stopped.
 
-The server does not try this commit again by itself. sudo journalctl -u auto-deploy.service shows how far each run came. Once the cause is corrected, sudo vps-deploy deploys the commit."
+The server now holds this commit back, so no automatic deploy starts it again. sudo journalctl -u auto-deploy.service shows how far each run came. Once the cause is corrected, sudo vps-release unhold releases the commit and sudo vps-deploy deploys it. A new commit on the branch is deployed as usual."
 }
 # interrupted SHA ATTEMPTS counts a run without a result. It fails at the last one allowed.
 interrupted() {

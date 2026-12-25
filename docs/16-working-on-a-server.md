@@ -81,7 +81,9 @@ unit alerts, or the next poll does when that alert did not go out), and a new
 commit on the branch is judged afresh. A run that a restart, a power cut or a
 signal ended is no verdict: the next poll takes the commit again, after a
 deploy that was cut off has been finished. After three such runs of one commit
-the poll gives up on it and sends an alert. The
+the server holds it back and sends an alert; `sudo vps-release unhold` releases
+it. The daily automatic deploy tries a failed commit once more, but not one that
+is held. The
 scheduled auto-deploy timer still runs as before. The poll waits only ten seconds for the release lock, and a check that times out or finds the lock busy is asked again at the next poll, with no alert; only the signature check's own refusal counts. If neither the state file nor its copy in `/run` can be written, the poll stops before it starts or alerts anything. When a repository cannot be read, whether by the poll or by the deploy that it started, nothing changes and the next poll tries again. After six such polls in a row (about thirty minutes) it sends one alert for that outage, and `sudo vps-release status` shows when each repository last answered. Under the release
 tree the deploy renders the secrets into the new release, switches the
 `/opt/deploy` link to that release, and only then runs `docker compose up`. A

@@ -656,6 +656,10 @@ and is finished after the boot. While a restart is waiting, no automatic deploy
 starts. A restart with `--force`, or one from the provider's panel, does not
 wait.
 
+The limit is systemd-logind's own (`InhibitDelayMaxSec`), so it applies to every
+program that delays a restart, not only to a deploy. While the server waits, it
+may refuse a new SSH login to every account except root's.
+
 ## The conformance check
 
 `vps-conformance` compares the server with `ansible/host-expectations.tsv`

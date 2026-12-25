@@ -1036,6 +1036,25 @@ printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
 echo egress-good >>/srv/work/docker-compose.yml && commit "rt-egress-good"
 run >/tmp/out.log 2>&1 || fail "a deploy the egress gate passes failed: $(cat /tmp/out.log)"
 [[ "$(live)" == "$(tip)" ]] || fail "a deploy the egress gate passes is not live"
+# A deploy that a signal kills under systemd-inhibit, which itself reports 1
+# for that, ends with 128 and the signal: no verdict on the commit.
+cat >/usr/local/bin/systemd-inhibit <<'INHIBIT'
+#!/usr/bin/python3
+import subprocess, sys
+args = sys.argv[1:]
+while args and args[0].startswith("--"):
+    args.pop(0)
+rc = subprocess.run(args).returncode
+sys.exit(1 if rc < 0 else rc)
+INHIBIT
+chmod 0755 /usr/local/bin/systemd-inhibit
+mv /usr/local/sbin/vps-git-heal /tmp/heal.stub
+# shellcheck disable=SC2016  # the stub expands these
+printf '#!/bin/bash\necho "delays=$VPS_DEPLOY_DELAYS_RESTART" >/tmp/delays\nkill -KILL "$PPID"\n' >/usr/local/sbin/vps-git-heal; chmod 0755 /usr/local/sbin/vps-git-heal
+rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
+mv /tmp/heal.stub /usr/local/sbin/vps-git-heal; rm -f /usr/local/bin/systemd-inhibit
+[[ "$rc" == 137 && "$(cat /tmp/delays)" == delays=1 ]] || fail "a killed deploy ended with $rc, not 137: $(cat /tmp/out.log)"
+ok "a deploy that a signal kills while it delays a restart is not read as a failed one"
 # A committed .generated that a fresh render does not reproduce is refused
 # before the verifier runs, since the verifier trusts it.
 : >/tmp/notify.log

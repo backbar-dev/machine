@@ -24,6 +24,7 @@ case "\$1" in
                [ -e "$TMP/net-down" ] && { echo "ssh: connect to host example port 22: Connection timed out" >&2; exit 1; }; f remote ;;
   current) f live ;;
   held) f held ;;
+  hold) [ ! -e "$TMP/hold-fails" ] || exit 75; echo "\$2" > "$TMP/held" ;;
   no-contact) f offline ;;
   fetch) [ -e "$TMP/fetch-down" ] && { echo "vps-release: the server repository could not be read in two tries: no answer within 300 seconds. Nothing has changed." >&2; exit 69; }; f remote ;;
   check-commit) [ -e "$TMP/check-rc" ] && exit "\$(cat "$TMP/check-rc")"
@@ -66,7 +67,7 @@ STUB
 chmod +x "$B"/*
 touch "$TMP/release.env"
 
-reset() { rm -f "$TMP"/{remote,live,held,offline,fetch-down,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-cut,no-notice,notify-dies,result,told-at,last,start-moves,start-finishes,status,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
+reset() { rm -f "$TMP"/{remote,live,held,offline,fetch-down,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-cut,hold-fails,no-notice,notify-dies,result,told-at,last,start-moves,start-finishes,status,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
 poll() {
   env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_NOTIFY="$B/vps-notify" \
     VPS_DEPLOY_POLL_STATE="$TMP/s/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/s/run-state" VPS_DEPLOY_POLL_FAILS="$TMP/s/fails" VPS_DEPLOY_POLL_LOCK="$TMP/lock" VPS_DEPLOY_POLL_CONF="$TMP/release.env" \
@@ -165,7 +166,10 @@ poll
 grep -q "interrupted" "$TMP/s/state" && [ "$(alerts)" -eq 0 ] && ok "an interrupted run is recorded as that, quietly" || bad "state: $(cat "$TMP/s/state")"
 poll
 [ "$(starts)" -eq 2 ] && [ "$(alerts)" -eq 0 ] && ok "the next poll starts the commit again" || bad "starts $(starts), alerts $(alerts)"
-poll; poll; poll
+: > "$TMP/hold-fails"; poll
+[ "$(starts)" -eq 3 ] && [ "$(alerts)" -eq 0 ] && [ ! -s "$TMP/held" ] && ok "a commit that could not be held is not called final" || bad "alerts $(alerts)"
+rm "$TMP/hold-fails"; poll; poll
+[ "$(cat "$TMP/held")" = "$Bc" ] && ok "the third interruption holds the commit, so the daily deploy skips it too" || bad "held: $(cat "$TMP/held")"
 [ "$(starts)" -eq 3 ] && [ "$(alerts)" -eq 1 ] && grep -q 'was interrupted 3 times' "$TMP/sent" && ok "after the third the commit counts as failed, with one alert" || bad "starts $(starts): $(cat "$TMP/sent")"
 rm -f "$TMP/start-cut"; echo "$Cc" > "$TMP/remote"; : > "$TMP/start-moves"; poll
 [ "$(starts)" -eq 4 ] && ok "a new commit after that is started" || bad "a new commit was not started"
