@@ -458,8 +458,10 @@ if [[ -f "$here/../theatre/SETTING-UP.md" ]]; then
     && ok "Theatre's SETTING-UP.md is the guide new-server prints" || bad "Theatre's SETTING-UP.md differs from new-server guide"
 fi
 # init shows a where line under each question that needs something from outside.
+# SERVER_ROOT keeps out the folder that holds this checkout: when that is a
+# server repository, init asks for the settings which that repository lacks.
 mkdir -p "$work/initrepo"
-python3 - "$here/scripts/server/new-server" "$work/initrepo/answers.yaml" > "$work/init.out" 2>&1 <<'PY' || true
+SERVER_ROOT="$work/initrepo" python3 - "$here/scripts/server/new-server" "$work/initrepo/answers.yaml" > "$work/init.out" 2>&1 <<'PY' || true
 import os, pty, subprocess, sys, time
 m, sl = pty.openpty()
 answers = [
@@ -499,7 +501,7 @@ flat="$(tr -s ' \r\n' '   ' < "$work/init.out")"
   && ok "init writes manual DNS and keeps the monitor answer when the AWS profile is blank" \
   || bad "init manual DNS or monitor answer with a blank AWS profile"
 
-python3 - "$here/scripts/server/new-server" "$work/initrepo/health.yaml" <<'PY' && ok "health asks for an existing server's address and hosting confirmation" || bad "health server choice"
+SERVER_ROOT="$work/initrepo" python3 - "$here/scripts/server/new-server" "$work/initrepo/health.yaml" <<'PY' && ok "health asks for an existing server's address and hosting confirmation" || bad "health server choice"
 import runpy, sys, yaml
 from unittest.mock import patch
 
