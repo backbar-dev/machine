@@ -2,7 +2,7 @@ module github.com/backbar-dev/machine/deployd/e2e/recordsapp
 
 go 1.26.0
 
-require github.com/backbar-dev/circuit v0.40.0
+require github.com/backbar-dev/circuit v0.43.3
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
