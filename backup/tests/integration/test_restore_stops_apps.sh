@@ -78,7 +78,8 @@ restic init -q -r "$REPO"
 # act: the script $WORK/hook runs before the files are moved into place, and
 # $WORK/after after it. $WORK/kill holds a signal and a number: restore.sh gets
 # the signal when that many files and folders have been moved. $WORK/stuck
-# names a container that Docker does not stop, and $WORK/listed one that Docker
+# names a container that Docker does not stop, $WORK/silent makes the first
+# docker ps after a stop fail, and $WORK/listed names a container that Docker
 # lists as running once more after it has stopped. restore.sh sees only this
 # test's containers, so that it stops no other on this computer.
 real_restic="$(command -v restic)" real_docker="$(command -v docker)"
@@ -126,6 +127,10 @@ SH
 cat > "$WORK/bin/docker" <<SH
 #!/bin/bash
 [[ "\$1" != stop || ! -e "$WORK/listed" ]] || mv "$WORK/listed" "$WORK/listed-once-more"
+[[ "\$1" != stop || ! -e "$WORK/silent" ]] || mv "$WORK/silent" "$WORK/silent-once"
+if [[ "\$*" == "ps --quiet --no-trunc" && -e "$WORK/silent-once" ]]; then
+  rm "$WORK/silent-once"; echo "Cannot connect to the Docker daemon" >&2; exit 1
+fi
 if [[ "\$*" == "ps --quiet --no-trunc" && -e "$WORK/listed-once-more" ]]; then
   "$real_docker" "\$@" --filter label=bbrs
   "$real_docker" inspect -f '{{.Id}}' "\$(cat "$WORK/listed-once-more")"
@@ -230,6 +235,14 @@ echo bbrs-inside > "$WORK/listed"
 restore photos
 check "the restore succeeds" same "$rc $(cat "$DATA/note.txt")" "0 saved"
 check "Docker listed the container once more" no ls "$WORK"/listed*
+check "every container is running again" all_running "${KEPT[@]}"
+
+echo "--- Docker does not answer once after the stop, and then still lists the container"
+echo bbrs-inside > "$WORK/listed"
+touch "$WORK/silent"
+restore photos
+check "the restore succeeds" same "$rc $(cat "$DATA/note.txt")" "0 saved"
+check "Docker failed once and listed the container once more" no ls "$WORK"/listed* "$WORK"/silent*
 check "every container is running again" all_running "${KEPT[@]}"
 
 echo "--- A container that is started during the restore"

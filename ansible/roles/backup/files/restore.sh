@@ -1340,7 +1340,8 @@ apps_using() {
     events="$(docker events --since "$3" --until "$(utc_now)" --filter event=start --filter event=mount --format '{{json .}}')" || return 1
   fi
   for _ in 1 2 3; do
-    ids="$(docker ps ${all[@]+"${all[@]}"} --quiet --no-trunc)" || return 1
+    # Docker may not answer once, on a server that is busy.
+    ids="$(docker ps ${all[@]+"${all[@]}"} --quiet --no-trunc)" || { sleep 1; continue; }
     [[ -n "$ids$events" ]] || return 0
     # shellcheck disable=SC2086  # one argument for each container
     if found="$([[ -z "$ids" ]] || docker inspect --type container --format '[{{json .Id}},{{json .Name}},{{json .HostConfig.AutoRemove}},{{json .Config.Labels}},{{json .Mounts}},{{json .State.StartedAt}}]' -- $ids 2> /dev/null)"; then
