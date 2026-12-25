@@ -623,6 +623,8 @@
     path: /usr/local/lib/vps-scaffold/compose-bin/docker
     src: ../vps-compose-project
     state: link
+    # The dry run before a play has not installed the launcher or the directory.
+    force: true
     owner: root
     group: root
 
