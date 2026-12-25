@@ -528,7 +528,7 @@ case "\$1" in
     for f in "\$@"; do case "\$f" in
       git) make git "git version 2.50.0" ;;
       openssh) make ssh x; make ssh-keygen x; make ssh-keyscan x ;;
-      openssl@3) make openssl "OpenSSL 3.5.0" ;;
+      openssl@4) make openssl "OpenSSL 3.5.0" ;;
       sops) make sops "sops 3.12.1" ;;
       age) make age-keygen "v1.3.1" ;;
       ansible) make ansible-playbook x; make ansible-galaxy x ;;
@@ -554,7 +554,7 @@ ln -s "$work/brew" "$iso/brew"
 rc=0; NEW_SERVER_TEST_PLATFORM=darwin laptop --json > "$work/laptop1.jsonl" 2>&1 || rc=$?
 python3 "$work/validate.py" "$work/events.schema.json" "$work/laptop1.jsonl" \
   && [[ $rc == 0 && "$(tail -1 "$work/laptop1.jsonl")" == *'"outcome": "done"'* ]] \
-  && grep -Eq '^brew install git openssh openssl@3 sops age ansible gh awscli curl docker-compose( httpd)? qrencode$' "$work/brew.log" \
+  && grep -Eq '^brew install git openssh openssl@4 sops age ansible gh awscli curl docker-compose( httpd)? qrencode$' "$work/brew.log" \
   && ok "setup-laptop installs every missing tool with one brew install, and its lines match the events schema" || bad "setup-laptop installs the tools (rc $rc): $(tail -2 "$work/laptop1.jsonl")"
 : > "$work/brew.log"
 printf '#!/bin/sh\necho "sops 3.11.0"\n' > "$iso/sops"
@@ -572,7 +572,7 @@ exec(compile(open(p).read(), p, "exec"), {"__name__": "__main__", "__file__": p}
 : > "$work/brew.log"
 printf '#!/bin/sh\necho "LibreSSL 3.3.6"\n' > "$iso/openssl"
 rc=0; out="$(NEW_SERVER_TEST_PLATFORM=darwin laptop 2>&1)" || rc=$?
-[[ $rc == 0 ]] && grep -qx 'brew install openssl@3' "$work/brew.log" \
+[[ $rc == 0 ]] && grep -qx 'brew install openssl@4' "$work/brew.log" \
   && ok "the openssl that macOS has is replaced by an install, because Homebrew has nothing to upgrade" || bad "setup-laptop with LibreSSL: $(cat "$work/brew.log") $out"
 : > "$work/brew.log"
 printf '#!/bin/sh\necho "something unexpected"\n' > "$iso/aws"

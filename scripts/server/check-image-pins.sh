@@ -100,7 +100,7 @@ done
 # the right one, for example just after a gateway update.
 pin="$(sed -n 's/.*"image_digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../../pins/interlock.json" 2>/dev/null || true)"
 if [[ -n "$pin" && -f apps/auth/docker-compose.yml ]] && grep -qE '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose\.yml' docker-compose.yml 2>/dev/null; then
-  used="$(sed -nE 's/^[[:space:]]*image:[^#]*@(sha256:[0-9a-f]{64}).*/\1/p' apps/auth/docker-compose.yml | head -1)"
+  used="$(sed -nE 's/^[[:space:]]*image:[^#]*\/interlock(:[^@]*)?@(sha256:[0-9a-f]{64}).*/\2/p' apps/auth/docker-compose.yml | head -1)"
   if [[ -n "$used" && "$used" != "$pin" ]]; then
     echo "::warning file=apps/auth/docker-compose.yml::The sign-in gateway in apps/auth/docker-compose.yml is $used, and this version of Machine was tested with $pin. The checks that Machine makes after a deploy are tested only with that gateway, so they could refuse a deploy that works. Update Machine first, if there is a newer version. Otherwise put the tested digest into apps/auth/docker-compose.yml, together with that gateway's auth.caddy."
   fi

@@ -547,8 +547,13 @@ For a gateway that has none of its keys yet, `bash scripts/setup.sh
 gateway-keys` generates the seed and writes the public line, and
 `scripts/new-server run` does the same and commits both. Neither command
 replaces a signing key that is already set, or adds one to a gateway that has
-its other keys. For such a gateway, follow the gateway's README, which says
-how to generate the key pair.
+its other keys. When a gateway has the key and `signing-keys.pub` lacks its
+public line, `bash scripts/setup.sh gateway-keys auth --public-line` adds it.
+A repository that was copied from another server can also list that server's
+key. Remove that line, because the apps accept what any listed key signs.
+
+To give a first signing key to a gateway that already runs, follow the
+gateway's README, which says how to generate the key pair.
 
 The gateway checks its key against `signing-keys.pub` as it starts only when
 its compose file mounts that file and sets `AUTH_SIGNING_KEYS_FILE`.

@@ -1886,6 +1886,14 @@ class NewServerSetup(unittest.TestCase):
         self.assertEqual((self.ns.sops_settings("secrets/apps/auth/.env.sops")["AUTH_SIGNING_KEY"], pub.read_text()), (seed, text))
         self.assertIn("apps/auth/signing-keys.pub", self.ns.NS_FILES)
 
+    def test_a_key_from_another_server_is_reported(self):
+        self.fresh_settings()
+        (self.repo / "apps/auth/signing-keys.pub").write_text("kid other\n")
+        r = run_for(self.ns, self.dir / "state")
+        events = self.events(r.settings)
+        self.assertEqual([e["state"] for e in events], ["warn", "done"])
+        self.assertIn("remove the other server's line", events[0]["message"])
+
     def test_the_openssl_of_macos_counts_as_old(self):
         tool = next(t for t in self.ns.LAPTOP_TOOLS if t[0] == "openssl")
         for says, want in (("LibreSSL 3.3.6", "old"), ("OpenSSL 1.0.2k  26 Jan 2017", "old"), ("OpenSSL 1.1.1w  11 Sep 2023", None),

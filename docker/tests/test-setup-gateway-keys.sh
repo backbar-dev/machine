@@ -82,9 +82,16 @@ grep -qF "$seed" "$pubfile" "$repo/$f" && bad "the signing key is in a file in t
 kept="$(cksum "$pubfile")"
 keys >/dev/null; keys --new-gateway >/dev/null
 [[ "$(value AUTH_SIGNING_KEY)" == "$seed" && "$(cksum "$pubfile")" == "$kept" ]] && ok "a re-run keeps the signing key and its public line" || bad "a re-run changed the signing key"
-rm "$pubfile"; keys >/dev/null
-[[ ! -e "$pubfile" ]] && ok "the gateway of a running server is left as it is" || bad "a running server got a public line"
-printf '# ours\nkid other' > "$pubfile"; keys --new-gateway >/dev/null
+[[ "$(keys)" != *" ! "* ]] && ok "a key with its public line gives no warning" || bad "a warning without a cause"
+rm "$pubfile"; out="$(keys)"
+[[ ! -e "$pubfile" && "$out" == *"setup.sh gateway-keys auth --public-line"* ]] \
+  && ok "a missing public line of a running server is reported with its command, and nothing is written" || bad "a missing public line: $out"
+before="$(plain "$f")"; keys auth --public-line >/dev/null
+[[ "$(published)" == "$(printf '%s' "$seed" | line_of)" && "$(plain "$f")" == "$before" ]] && ok "that command adds the line, and changes no secret" || bad "--public-line: $(published)"
+awk '{ printf "%s\r\n", $0 }' "$pubfile" > "$work/crlf"; cp "$work/crlf" "$pubfile"; out="$(keys --new-gateway)"
+cmp -s "$work/crlf" "$pubfile" && [[ "$out" != *" ! "* ]] && ok "a file with Windows line endings already lists the key" || bad "Windows line endings: $out"
+printf '# ours\nkid other' > "$pubfile"; out="$(keys --new-gateway)"
+[[ "$out" == *"also lists a key other than"* && "$(keys)" == *"also lists a key other than"* ]] && ok "another server's key in the file is reported" || bad "another key: $out"
 [[ "$(cat "$pubfile")" == "# ours"$'\n'"kid other"$'\n'"$(printf '%s' "$seed" | line_of)" ]] \
   && ok "a run that stopped before the public line is finished, and other lines stay" || bad "the finished file: $(cat "$pubfile")"
 rm "$pubfile" "$repo/$f"
@@ -92,6 +99,27 @@ printf '%s' "$(printf 'ab%.0s' {1..32})" | bash "$here/scripts/server/set-app-se
 keys >/dev/null
 [[ "$(value AUTH_SIGNING_KEY)" == "$(printf 'ab%.0s' {1..32})" && "$(published)" == "$(value AUTH_SIGNING_KEY | line_of)" ]] \
   && ok "a signing key that somebody set is kept, and its public line is published" || bad "a signing key that somebody set"
+# One decryption that fails, at any call, never replaces a value that is set.
+mkdir "$work/fail"
+cat > "$work/fail/sops" <<EOF
+#!/usr/bin/env bash
+case "\$1" in --decrypt)
+  n=\$((\$(cat "$work/n") - 1)); echo \$n > "$work/n"
+  ((n != 0)) || exit 1 ;;
+esac
+exec "$real_sops" "\$@"
+EOF
+chmod +x "$work/fail/sops"
+hand="$(printf 'ab%.0s' {1..32})" reached=0 kept=1
+for at in 1 2 3 4 5; do
+  rm -f "$repo/$f" "$pubfile"
+  for k in AUTH_SIGNING_KEY TOTP_SETUP_CODE; do printf '%s' "$hand" | bash "$here/scripts/server/set-app-secret.sh" auth $k >/dev/null; done
+  echo "$at" > "$work/n"; rc=0
+  (cd "$repo" && PATH="$work/fail:$PATH" bash "$here/scripts/server/setup.sh" gateway-keys --new-gateway) >/dev/null 2>&1 || rc=$?
+  if (($(cat "$work/n") <= 0)); then reached=$((reached + 1)); ((rc != 0)) || bad "a failed decryption at call $at exits 0"; fi
+  [[ "$(value AUTH_SIGNING_KEY)" == "$hand" && "$(value TOTP_SETUP_CODE)" == "$hand" ]] || { kept=0; bad "a failed decryption at call $at replaced a value"; }
+done
+((reached >= 2 && kept)) && ok "a decryption that fails stops the command, and a value that is set stays" || bad "the failed decryptions ($reached reached)"
 # A server without one, whose gateway already has its other keys, gets none.
 rm "$pubfile" "$repo/$f"
 for k in SESSION_SECRET DATA_ENCRYPTION_KEY; do openssl rand -hex 32 | bash "$here/scripts/server/set-app-secret.sh" auth $k >/dev/null; done
@@ -99,7 +127,12 @@ keys >/dev/null; keys --new-gateway >/dev/null
 [[ -z "$(value AUTH_SIGNING_KEY)" && ! -e "$pubfile" ]] && ok "an existing gateway without a signing key gets none" || bad "an existing gateway got a signing key"
 # An openssl that knows no Ed25519, as macOS has, stops it before a file changes.
 rm "$repo/$f"; mkdir "$work/old"
-printf '#!/bin/sh\n[ "$1" != pkey ] || exit 1\nexec %s "$@"\n' "$(command -v openssl)" > "$work/old/openssl"; chmod +x "$work/old/openssl"
+cat > "$work/old/openssl" <<EOF
+#!/bin/sh
+[ "\$1" != pkey ] || exit 1
+exec "$(command -v openssl)" "\$@"
+EOF
+chmod +x "$work/old/openssl"
 out="$(PATH="$work/old:$PATH" keys)" && bad "an openssl without Ed25519 was accepted"
 [[ "$out" == *"cannot make Ed25519 keys"* && ! -e "$repo/$f" && ! -e "$pubfile" ]] && ok "an openssl without Ed25519 stops it, and nothing is written" || bad "an openssl without Ed25519: $out"
 keys >/dev/null; session="$(value SESSION_SECRET)" dek="$(value DATA_ENCRYPTION_KEY)" seed="$(value AUTH_SIGNING_KEY)"
