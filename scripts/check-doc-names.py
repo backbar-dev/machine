@@ -10,8 +10,13 @@ rewritten. The numbered docs that existed when the rule began keep their
 numbers, so no link to them breaks; they are listed in NUMBERED below, and the
 list only ever shrinks. docs/maintainers/parallel-agents.md gives the reason.
 
+The files in REFERRING tell a person which section of a doc to follow, so each
+section that they name must exist. Write such a reference as
+'Section' in docs/file.md, or as docs/file.md, "Section".
+
 Exits 1 and names each file when a numbered file under docs/ is not in the
-list, at any depth. ROOT defaults to the repository root.
+list, at any depth, or when a named doc or section does not exist. ROOT
+defaults to the repository root.
 """
 
 from __future__ import annotations
@@ -68,6 +73,40 @@ def refused(root: str) -> list[str]:
     return [p for p in numbered_files(root) if p not in NUMBERED]
 
 
+REFERRING = ("docs/13-secrets.md", "scripts/server/new-server-strings.yaml")
+DOC = r"(?<![\w/.])(?:scaffold/)?(docs/(?:[\w/.-]*\w)?)"
+SECTION = r"""["']([A-Z][^"'\n]{3,80})["']"""
+REFERENCES = (re.compile(SECTION + r",? in " + DOC), re.compile(DOC + r",?\s+" + SECTION))
+
+
+def missing_sections(root: str) -> list[str]:
+    """Every reference in REFERRING to a doc or section that does not exist."""
+    docs = {}
+    for dirpath, _dirs, files in os.walk(os.path.join(root, "docs")):
+        for name in files:
+            if name.endswith(".md"):
+                path = os.path.join(dirpath, name)
+                with open(path, encoding="utf-8") as f:
+                    headings = {h.replace("`", "").strip() for h in re.findall(r"(?m)^#+ (.+)$", f.read())}
+                docs[os.path.relpath(path, root).replace(os.sep, "/")] = headings
+    found = []
+    for path in REFERRING:
+        if not os.path.exists(os.path.join(root, path)):
+            continue
+        with open(os.path.join(root, path), encoding="utf-8") as f:
+            text = re.sub(r"\n[ #]*", " ", f.read())
+        # A doc may be named by its number alone, such as docs/13.
+        named = {d: next((h for p, h in docs.items() if p == d or p.startswith(d + "-") and d[-1].isdigit()), None)
+                 for d in re.findall(DOC, text)}
+        found += [f"{path}: {d} does not exist" for d, h in named.items() if h is None and not os.path.exists(os.path.join(root, d))]
+        for i, pattern in enumerate(REFERENCES):
+            for m in pattern.finditer(text):
+                section, doc = (m[1], m[2]) if i == 0 else (m[2], m[1])
+                if named[doc] is not None and section.rstrip(",.") not in named[doc]:
+                    found.append(f"{path}: {doc} has no section '{section}'")
+    return found
+
+
 def main(argv: list[str]) -> int:
     root = argv[1] if len(argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
     bad = refused(root)
@@ -79,7 +118,10 @@ def main(argv: list[str]) -> int:
             "(docs/maintainers/parallel-agents.md, \"Docs by topic\").",
             file=sys.stderr,
         )
-    return 1 if bad else 0
+    missing = missing_sections(root)
+    for line in missing:
+        print(line, file=sys.stderr)
+    return 1 if bad or missing else 0
 
 
 if __name__ == "__main__":

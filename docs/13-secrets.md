@@ -320,7 +320,11 @@ Docker Hub pulled normally.
   document sops writes, sits anywhere but below an app's subdirectory, or
   would be rendered over a tracked file, if `secrets/` exists without
   `.sops.yaml`, or if git tracks a plain env file (`.env`, `*.env`, `.env.*`).
-  A server repo turns it on with `secrets_sops: true` in its
+  It also warns, without failing, when a file is not encrypted to exactly the
+  keys of its rule. Run `sops updatekeys --input-type dotenv <file>` for a
+  `.env.sops` file and for `secrets/recovery.sops`, or
+  `sops updatekeys --input-type binary <file>` for any other `.sops` file, and
+  commit the result. A server repo turns it on with `secrets_sops: true` in its
   `.scaffold-server.yml`; the shared CI (docs/14) then runs the check in its
   static checks, so it adds no minutes. The server's `ci.yml` is a canonical
   copy and is not edited directly.
@@ -397,6 +401,80 @@ by breaking the classical one. An existing key is never replaced by a play or
 a script: moving a server to hybrid keys is a re-key of every file and a
 rotation of every secret, because the old ciphertexts remain in git history
 ([post-quantum-plan.md](post-quantum-plan.md)).
+
+## Replacing the recovery key
+
+A recovery key is replaced when nobody can find it, or when another person may
+have it. The owner's key must still be on your computer, because it opens the
+files that have to be encrypted again.
+
+1. In a clean, up-to-date checkout of the server's repository, run
+   `bash scripts/setup.sh replace-recovery-key`. The command makes the new key
+   and shows where the key file is.
+2. Copy the key with the command that is shown, and save the whole of it as a
+   secure note in your password manager.
+3. At the prompt, type the last eight characters of the public key in the note.
+   The command goes on only when they belong to the key that is waiting. If you
+   stopped at the prompt, or an assistant ran the command, run
+   `bash scripts/setup.sh replace-recovery-key --recovery-key-stored` with the
+   same eight characters after it.
+4. Push the commit with `git push origin HEAD:main`.
+
+The third step puts the new public key in place of the old one in `.sops.yaml`.
+It encrypts every file that the old key could open again, under a new data key.
+Before it changes the checkout, it checks that the new recovery key and the
+owner's key each open every one of those files, and that each file is encrypted
+to exactly the keys of its rule. It then makes one signed commit and deletes
+the key file. It lists any other file that still names the old key, such as an
+encrypted file that git ignores. If the command is interrupted, run it again.
+It never prints the private key.
+
+If GitHub refuses the push, `main` has moved. Run `git fetch origin` and then
+`git reset --keep origin/main`, delete the new note, and run the command again.
+Do not use `git pull --rebase`, because a secret that another computer pushed
+in the meantime would still open with the old recovery key. If the other
+computer replaced the recovery key too, its key is the valid one and the note
+from this computer is useless: delete the note, and do not run the command
+again.
+
+If several servers share the old recovery key, run the command in each
+server's repository. Each server then has a recovery key of its own, so put
+the server's domain in the name of the note.
+
+### A lost recovery key
+
+If the key file was deleted before anybody saved it, nobody has the old key,
+and it can open nothing for anybody. The steps above are enough, and no secret
+has to change. Until they are done, only the owner's key can open every file,
+so losing your computer would lose the inventory in `secrets/recovery.sops`.
+If the old key was saved but cannot be found, somebody else might find it, so
+treat it as exposed.
+
+### An exposed recovery key
+
+If another person may have the old key, also replace every secret that it could
+open. The old versions of the files stay in git history, and the old key still
+opens them there. Follow the steps above first, so that the new values are
+encrypted under data keys that the old key cannot open. Then replace every
+value under `secrets/` where it was issued, such as at the mail service, and
+in the file. `set-app-secret.sh` writes one setting of an env file. A whole
+file, such as `oidc.pem.sops`, is replaced with
+`sops --input-type binary --output-type binary <file>`. Commit the changes
+signed, and push them.
+[11-incident-response.md](11-incident-response.md) gives the order of the work
+after an incident.
+
+Two values need more, because existing data is encrypted with them:
+
+- When you set a new `DATA_ENCRYPTION_KEY` for the sign-in gateway, keep the
+  earlier value in `DATA_ENCRYPTION_KEY_PREVIOUS`
+  ([post-quantum-plan.md](post-quantum-plan.md)).
+- The restic password opens the backup repository's master key, and
+  `restic key passwd` does not change that master key. Anybody who had the
+  password and could read the repository can still open its backups, so treat
+  the existing backups as exposed too. The full remedy is a new restic
+  repository with a new password. Keep the old repository until the new one
+  holds the backups that you need, and then delete it.
 
 ## A new server
 

@@ -143,11 +143,44 @@ answers "https://enquiries.example.org/|200|" \
         "https://enquiries.example.org/scaffold-route-check-elsewhere|302|$login" \
         "https://enquiries.example.org/static|302|$login" \
         "https://enquiries.example.org/enquiry|302|$login"
-if ! run && grep -q "FAIL enquiries.example.org/admin/scaffold-route-check (enquiries, admin): answered 302 -> https://enquiries.example.org/login?next=/admin/ without sign-in; expected a redirect to the gateway's /login page on auth.example.org" "$work/out.log" \
+if ! run && grep -q "FAIL enquiries.example.org/admin/scaffold-route-check (enquiries, admin): answered 302 -> https://enquiries.example.org/login?next=/admin/ without sign-in; expected a redirect to /_backbar/start on the same host or to the gateway's /login page on auth.example.org" "$work/out.log" \
    && grep -q '1 of 6 path(s) did not answer' "$work/out.log"; then
   pass "a redirect to the app's own /login is not the gateway's sign-in"
 else
   fail "a redirect to the app's own /login was accepted: $(cat "$work/out.log")"
+fi
+# 4c. The sign-in contract's redirect, /_backbar/start, counts on the app's own
+#     host with the scheme that was asked, and nowhere else.
+start='https://enquiries.example.org/_backbar/start?rd=x'
+starts() {
+  answers "https://enquiries.example.org/|200|" \
+          "https://enquiries.example.org/static/scaffold-route-check|404|" \
+          "https://enquiries.example.org/admin/scaffold-route-check|302|$start" \
+          "https://enquiries.example.org/scaffold-route-check-elsewhere|302|$start" \
+          "https://enquiries.example.org/static|302|$start" \
+          "https://enquiries.example.org/enquiry|302|$1"
+}
+starts "$start"
+if run && grep -q '6 path(s) answered as the manifest declares' "$work/out.log"; then
+  pass "a redirect to /_backbar/start on the app's own host is the gateway's sign-in"
+else
+  fail "a redirect to /_backbar/start on the app's own host was refused: $(cat "$work/out.log")"
+fi
+for bad in 'https://auth.example.org/_backbar/start?rd=x' 'http://enquiries.example.org/_backbar/start?rd=x' \
+           'https://enquiries.example.org/_backbar/started' 'http://auth.example.org/login?rd=x'; do
+  starts "$bad"
+  if ! run && grep -q '1 of 6 path(s) did not answer' "$work/out.log"; then
+    pass "a redirect to $bad does not count"
+  else
+    fail "a redirect to $bad was accepted: $(cat "$work/out.log")"
+  fi
+done
+starts "$start"
+sed -i.bak "s#^\(https://enquiries.example.org/\)\t200\t#\1\t302\t$start#" "$CURL_TABLE"
+if ! run && grep -q 'an open path was sent to sign in' "$work/out.log"; then
+  pass "an open path that starts a sign-in fails"
+else
+  fail "an open path that starts a sign-in passed: $(cat "$work/out.log")"
 fi
 other='https://AUTH.other.example/login?rd=x'
 answers "https://enquiries.example.org/|200|" \

@@ -209,22 +209,51 @@ ok "the caller's outcome is used, an empty notifier sends nothing, and the faili
 #    a signed-out request to the gateway's /login page, forged header or not,
 #    and a 200 fails it. With an open path beside the guard it is mixed.
 cat >"$table" <<'EOF'
+auth.{$DOMAIN}	public	the sign-in service itself
 cases.{$DOMAIN}	roles	cases user
 cases.{$DOMAIN}	roles	cases admin
 enquiries.{$DOMAIN}	roles	enquiries user
 enquiries.{$DOMAIN}	public	/ /faq: read before a person signs in
 EOF
-answers 'cases.example.org|-|302|https://auth.example.org/login?rd=x' \
+answers 'auth.example.org|-|200|' \
+        'cases.example.org|-|302|https://auth.example.org/login?rd=x' \
         'cases.example.org|Remote-Email: forged@example.invalid|302|https://auth.example.org/login?rd=x' \
         'enquiries.example.org|-|200|'
 run || fail "a healthy role-guarded estate failed: $(cat "$work/out.log")"
 grep -q 'curl cases.example.org Remote-Email' "$CURL_LOG" || fail "a role-guarded site got no forged-identity probe"
-answers 'cases.example.org|-|200|' \
+answers 'auth.example.org|-|200|' \
+        'cases.example.org|-|200|' \
         'cases.example.org|Remote-Email: forged@example.invalid|200|' \
         'enquiries.example.org|-|200|'
 if run; then fail "a role-guarded site answering 200 signed out passed"; fi
 grep -q 'FAIL cases.example.org: answered 200' "$work/out.log" || fail "the open role-guarded site was not reported: $(cat "$work/out.log")"
 ok "a role-guarded site is probed as a gate, and as mixed beside an open path"
+
+# 7b. Where the sign-in contract starts a sign-in: /_backbar/start on the
+#     site's own https address, and nowhere else. /login counts only on a site
+#     of this server without a gate.
+cat >"$table" <<'EOF'
+auth.{$DOMAIN}	public	the sign-in service itself
+cases.{$DOMAIN}	roles	cases user
+docs.{$DOMAIN}	roles	docs user
+EOF
+site() { answers 'auth.example.org|-|200|' "cases.example.org|-|$1" "cases.example.org|Remote-Email: forged@example.invalid|$2" \
+  'docs.example.org|-|302|https://docs.example.org/_backbar/start' 'docs.example.org|Remote-Email: forged@example.invalid|302|https://docs.example.org/_backbar/start'; }
+start='302|https://cases.example.org/_backbar/start?rd=%2F'
+site "$start" "$start"
+run || fail "a site that starts the sign-in on its own address failed: $(cat "$work/out.log")"
+site "$start" '200|'
+if run; then fail "an app that answered a forged identity passed"; fi
+for bad in 'https://docs.example.org/_backbar/start?rd=%2F' 'https://cases.example.org.evil.example/_backbar/start' \
+           'http://cases.example.org/_backbar/start?rd=%2F' 'https://cases.example.org/_backbar/started' \
+           'https://cases.example.org/_backbar/start/x' 'https://cases.example.org/x/_backbar/start' \
+           'https://cases.example.org/login?rd=x' 'https://docs.example.org/login?rd=x' \
+           'https://auth.other.example/login?rd=x' 'http://auth.example.org/login?rd=x' ''; do
+  site "302|$bad" "302|$bad"
+  if run; then fail "a gated site that redirected to '$bad' passed"; fi
+  grep -q 'FAIL cases.example.org: answered 302' "$work/out.log" || fail "the redirect to '$bad' was not reported"
+done
+ok "a gated site starts the sign-in on its own address, or on the gateway's /login page, and nowhere else"
 
 # 8. No access table means nothing to probe, and a clean exit.
 rm -f "$table"

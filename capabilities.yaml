@@ -97,6 +97,7 @@ capabilities:
       - ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
       - docker/tests/test-caddy-config-gate.sh
       - ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
+      - docker/tests/test-gateway-answers.sh
 
   - id: machine.deploy-engine
     name: Blue/green deploy engine
@@ -559,6 +560,7 @@ capabilities:
     aka: [setup.sh, provision, first server, cloud server, route 53, dns]
     code:
       - scripts/server/setup.sh
+      - scripts/server/replace-recovery-key.py
       - scripts/server/provision.sh
       - scripts/server/cloud-server
       - scripts/server/dns-route53.py
@@ -570,6 +572,7 @@ capabilities:
       - docker/tests/test-provision-preflight.sh
       - docker/tests/test-setup-json.sh
       - docker/tests/test-setup-age-keys.sh
+      - docker/tests/test-replace-recovery-key.sh
       - scripts/tests/test_dns_route53.py
       - scripts/tests/test_new_server_setup.py
     docs: [docs/03-provisioning-a-server.md]
