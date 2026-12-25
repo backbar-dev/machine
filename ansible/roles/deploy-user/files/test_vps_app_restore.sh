@@ -68,6 +68,12 @@ check "a server that cannot delay a restart restores too" "$rc $(grep -c 'vps-de
 run $'notes\n' notes abc
 check "the unit" "$(sed "s|$tmp/run/vps-app-restore\.[^ ]*|OWN|" "$tmp/unit")" "--quiet --collect --unit=vps-app-restore.service --service-type=exec --description=Restore the data of notes --property=KillMode=control-group --property=OnFailure=vps-deploy-resume.service --property=SuccessExitStatus=1 5 8 75 -- $tmp/sbin/vps-app-restore --in-unit notes abc OWN"
 check "nothing is left of the run" "$(ls "$tmp/run")" ""
+printf '#!/bin/bash\n[[ "$*" != *PreparingForShutdown ]] || cat "%s/restarting" 2>/dev/null\n' "$tmp" > "$tmp/sbin/busctl"; chmod 755 "$tmp/sbin/busctl"
+echo "b true" > "$tmp/restarting"; run $'notes\n' notes abc
+check "a restart is waiting: exit" "$rc" 75; check "a restart is waiting: nothing is asked or started" "$calls" "vps-restore-gate "
+: > "$tmp/calls"; VPS_APP_RESTORE_SBIN="$tmp/sbin" bash "$tmp/vps-app-restore" --with-lock notes abc > /dev/null 2>&1
+check "a restart that came while the restore waited for the lock" "$? $(cat "$tmp/calls")" "75 "
+echo "b false" > "$tmp/restarting"
 for typed in "" $'\n' $'y\n' $'Notes\n'; do
   run "$typed" notes abc
   check "another answer: exit" "$rc" 1
