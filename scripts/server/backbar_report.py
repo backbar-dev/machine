@@ -824,12 +824,12 @@ def memory_ceilings(d, x):
     default = lib.memory_bytes(lib.DEFAULT_MEMORY)
     out = {"web": lib.memory_bytes(d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY))}
     for sv in d.get("services", []):
-        out[sv["name"]] = lib.memory_bytes(sv.get("memory", lib.DEFAULT_MEMORY))
+        out[f"service:{sv['name']}"] = lib.memory_bytes(sv.get("memory", lib.DEFAULT_MEMORY))
     res = (x or {}).get("grants", {}).get("resources", {})
     if "memory" in res:
         out["grant:web"] = lib.memory_bytes(res["memory"])
     for name, size in res.get("services", {}).items():
-        out[f"grant:{name}"] = lib.memory_bytes(size)
+        out[f"grant:service:{name}"] = lib.memory_bytes(size)
     return default, out
 
 
@@ -882,7 +882,10 @@ def pair_parts(name, new, old):
     moved = set()
     if raised:
         parts.append("a raised memory ceiling")
-        moved.add("memory")
+        # One raise need not account for the whole grant. Keep reductions
+        # and removals visible, even when a different limit increased.
+        if not any(k.startswith("grant:") and ceilings.get(k, 0) < v for k, v in old_ceilings.items()):
+            moved.add("memory")
     if caps_added:
         parts.append(f"added capabilities: {join(f'{c} of {n}' for n, c in caps_added)}")
     added = [k for k in new_items if k not in old_items]
@@ -900,7 +903,7 @@ def pair_parts(name, new, old):
         web = dd.get("resources", {})
         services = [without(sv, "capabilities") for sv in dd.get("services", [])]
         for sv in services:
-            if sv["name"] in raised:
+            if f"service:{sv['name']}" in raised:
                 sv.pop("memory", None)
         return (without(dd, "routes", "capabilities", "resources", "services"),
                 without(web, "memory") if "web" in raised else web, services)
