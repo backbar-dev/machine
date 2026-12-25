@@ -421,6 +421,17 @@ def key_state(aws, root, user):
     return ("held" if held else "foreign"), ids
 
 
+def sent_notifications(aws, alarm, topic_arn):
+    """The times at which the alarm sent a message to the topic, or None when its history cannot be read."""
+    try:
+        items = aws.run("cloudwatch", "describe-alarm-history", "--alarm-name", alarm,
+                        "--history-item-type", "Action", "--max-items", "50").get("AlarmHistoryItems", [])
+    except Refusal:
+        return None
+    return {i.get("Timestamp") for i in items
+            if i.get("HistorySummary", "") == f"Successfully executed action {topic_arn}"}
+
+
 def status(args):
     root = server_root()
     aws = Aws(args.region, args.profile)
@@ -583,6 +594,7 @@ def setup(args):
     # that are there already are left out by their IDs, whatever this computer's
     # clock says.
     alarm = outputs["AlarmName"]
+    earlier_sent = sent_notifications(aws, alarm, topic_arn)
     earlier_ids = {m.get("id") for m in ntfy_messages(topic, "1h")}
     current = aws.run("cloudwatch", "describe-alarms", "--alarm-names", alarm).get("MetricAlarms", [])
     if not current:
@@ -619,10 +631,17 @@ def setup(args):
 
     # CloudWatch also evaluates the new alarm by itself. When it raises the alarm
     # just before the test does, the state does not change again, and only
-    # CloudWatch's own message is sent. It takes the same way to the topic.
+    # CloudWatch's own message is sent. It takes the same way to the topic. Anyone
+    # who knows the topic can write there, so a message without this run's code
+    # counts only when the alarm's history has a notification from after the
+    # start. Where the history cannot be read, only the code counts.
     def from_alarm(m):
-        return m.get("id") not in earlier_ids and (
-            reason in m.get("message", "") or m.get("title") == f"{args.server} has stopped sending its heartbeat")
+        if m.get("id") in earlier_ids:
+            return False
+        if reason in m.get("message", ""):
+            return True
+        return (earlier_sent is not None and m.get("title") == f"{args.server} has stopped sending its heartbeat"
+                and bool((sent_notifications(aws, alarm, topic_arn) or set()) - earlier_sent))
     msg, _ = wait_for(topic, "1h", from_alarm, args.wait)
     holds = bool(msg)
     observations.append({"check": "test-alarm", "alarm": alarm, "sent_at": sent_at,

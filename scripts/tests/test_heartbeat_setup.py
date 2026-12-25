@@ -98,11 +98,19 @@ if (svc, op) == ("sns", "get-subscription-attributes"):
                                      "RawMessageDelivery": "true"}})); sys.exit(0)
 if (svc, op) == ("cloudwatch", "describe-alarms"):
     print(json.dumps({"MetricAlarms": [{"AlarmName": opt("--alarm-names"), "StateValue": state["alarm"]}]})); sys.exit(0)
+if (svc, op) == ("cloudwatch", "describe-alarm-history"):
+    if state.get("history_refused"):
+        print("An error occurred (AccessDenied): not authorized", file=sys.stderr); sys.exit(254)
+    assert opt("--history-item-type") == "Action"
+    print(json.dumps({"AlarmHistoryItems": [
+        {"Timestamp": t, "HistorySummary": "Successfully executed action " + arn} for t in state.get("history", [])]})); sys.exit(0)
 if (svc, op) == ("cloudwatch", "set-alarm-state"):
     new = opt("--state-value")
     if new == "ALARM" and state.get("raises_first") and state["alarm"] != "ALARM":
         # CloudWatch's own evaluation comes first, so the test changes nothing.
         state["alarm"] = "ALARM"
+        if state["raises_first"] != "forged":
+            state.setdefault("history", []).append("2026-12-25T01:00:0%dZ" % len(state.get("history", [])))
         post(state["topic"], state["server"] + " has stopped sending its heartbeat",
              "CloudWatch recorded this reason: no datapoints were received")
     changed = new != state["alarm"]
@@ -397,6 +405,22 @@ class Setup(unittest.TestCase):
         self.state(deliver=False, raises_first=False)
         p = self.run_cmd("setup", "--server", "club-prod", "--retest")
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_a_message_that_the_alarm_did_not_send_is_no_proof(self):
+        for name, state in (("the history shows nothing sent", {"raises_first": "forged"}),
+                            ("the history cannot be read", {"raises_first": True, "history_refused": True})):
+            with self.subTest(name):
+                self.tearDown(); self.setUp()
+                self.state(**state)
+                p = self.run_cmd("setup", "--server", "club-prod")
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                ev = json.loads(read(os.path.join(self.repo, "commissioning", "evidence", "heartbeat.json")))
+                self.assertFalse(ev["holds"])
+        # This run's own code is enough where the history cannot be read.
+        self.tearDown(); self.setUp()
+        self.state(history_refused=True)
+        p = self.run_cmd("setup", "--server", "club-prod")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_missing_confirmation_stops_for_a_person(self):
         self.state(send_confirmation=False)

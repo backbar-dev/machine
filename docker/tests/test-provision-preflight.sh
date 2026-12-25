@@ -609,7 +609,18 @@ out="$(probe_net silent.example none.example)"
 echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' > "$net/apt/sources.list.d/docker.list"
 [[ "$(probe_net ghcr.io)" == $'net=ok download.docker.com:443\nnet=ok ghcr.io:443\nnet=ok github.com:443\nnet=ok late.example:443\nnet=ok port.example:8080\nnet=ok some.example:80' ]] \
   && ok_ "a run on a finished server tries Docker's mirror too, and passes" || bad "a finished server: $(probe_net ghcr.io)"
-rm -f "$net/apt/sources.list" "$net/apt/sources.list.d/ubuntu.sources" "$net/apt/sources.list.d/docker.list"
+# A source line is text that somebody wrote. None of it runs, and a login in it is not shown.
+mkdir -p "$net/apt/mirrors"
+echo 'https://listed.example/ubuntu/ priority:1' > "$net/apt/mirrors/ubuntu.list"
+{ echo "deb http://cmd.example:80\$(id>$net/ran)/u noble main"; echo "deb http://\$(id>$net/ran).example/u noble main"
+  echo 'deb https://user:s3cret@login.example/u noble main'; echo 'deb http://user:s3cret@login.example:8080/u noble main'
+  echo 'deb http://[2001:470::1]/u noble main'; echo 'deb https://[2001:470::1]:8443/u noble main'
+  echo "deb mirror+file:$net/apt/mirrors/ubuntu.list noble main"; echo 'deb cdrom:[Ubuntu 24.04 _Noble_]/ noble main'; } > "$net/apt/sources.list"
+rm -f "$net/apt/sources.list.d/ubuntu.sources" "$net/apt/sources.list.d/docker.list"
+out="$(probe_net ghcr.io registry.example:5000)"
+[[ "$out" == $'net=ok [2001:470::1]:80\nnet=ok [2001:470::1]:8443\nnet=ok ghcr.io:443\nnet=ok github.com:443\nnet=ok listed.example:443\nnet=ok login.example:443\nnet=ok login.example:8080\nnet=ok registry.example:5000' && ! -e "$net/ran" ]] \
+  && ok_ "a source line cannot run a command, its login is not shown, and mirror lists, CD-ROM lines and IPv6 addresses are read rightly" || bad "unusual source lines: $out"
+rm -rf "$net/apt/sources.list" "$net/apt/mirrors"
 [[ "$(probe_net ghcr.io)" == *"net=ok archive.ubuntu.com:80"* ]] && ok_ "without apt sources to read, the Ubuntu archive is tried" || bad "no apt sources"
 
 if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/ansible-galaxy" ]]; then

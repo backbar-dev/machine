@@ -568,7 +568,7 @@ tcp_open() {
 # next address. So every address is tried at the same time, in up to three
 # rounds, and one that answers is enough.
 _pf_probe_cmd() {
-  printf 'hosts=%q; tries=%q; wait_secs=%q\n' "github.com:443 $(registry_hosts | sed 's/$/:443/' | tr '\n' ' ')" \
+  printf 'hosts=%q; tries=%q; wait_secs=%q\n' "github.com:443 $(registry_hosts | sed '/:[0-9]*$/!s/$/:443/' | tr '\n' ' ')" \
     "${PF_NET_TRIES:-3}" "${PF_NET_SECS:-6}"
   cat <<'PROBE'
 . /etc/os-release 2>/dev/null
@@ -578,16 +578,18 @@ df -Pk / | awk 'NR == 2 { print "disk_kb=" $4 }'
 apt="${PF_APT_DIR:-/etc/apt}"
 mirrors="$({ cat "$apt/sources.list" "$apt"/sources.list.d/*.list "$apt"/mirrors/*
   for f in "$apt"/sources.list.d/*.sources; do awk 'BEGIN { RS = "" } !/(^|\n)Enabled:[ \t]*no/' "$f"; done; } 2>/dev/null \
-  | sed 's/#.*//' | grep -oE 'https?://[^/[:space:]]+' | sort -u \
-  | sed -E 's#^http://([^:]*)$#\1:80#; s#^https://([^:]*)$#\1:443#; s#^https?://##')"
+  | sed 's/#.*//' | grep -oE 'https?://[^/[:space:]]+' | sed -E 's#//.*@#//#; s#^http://([^]:]*|\[.*\])$#&:80#; s#^https://([^]:]*|\[.*\])$#&:443#; s#^https?://##' | sort -u)"
 reach() {  # reach HOST:PORT: prints net=ok, net=dns or net=no
-  local host="${1%:*}" port="${1##*:}" addrs addr round pids pid n
+  # The text comes from files: anything that is not a name and a number is left out.
+  [[ "$1" =~ ^([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\]):([0-9]+)$ ]] || return 0
+  local host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}" addrs addr round pids pid n
+  host="${host#[}"; host="${host%]}"
   for ((round = 1; round <= tries; round++)); do
     ((round == 1)) || sleep 2
     addrs="$(getent ahosts "$host" 2>/dev/null | awk '$2 == "STREAM" { print $1 }' | sort -u)"
     pids=()
     for addr in $addrs; do
-      timeout "$wait_secs" bash -c "exec 3<>/dev/tcp/$addr/$port" 2>/dev/null & pids+=("$!")
+      timeout "$wait_secs" bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$addr" "$port" 2>/dev/null & pids+=("$!")
     done
     for pid in ${pids[@]+"${pids[@]}"}; do
       if wait "$pid"; then echo "net=ok $1"; return; fi
@@ -596,6 +598,7 @@ reach() {  # reach HOST:PORT: prints net=ok, net=dns or net=no
   n="$(printf '%s' "$addrs" | grep -c .)"
   if ((n)); then echo "net=no $1 $n $tries $wait_secs"; else echo "net=dns $1 $tries"; fi
 }
+set -f
 for hp in ${mirrors:-archive.ubuntu.com:80} $hosts; do reach "$hp" & done
 wait
 PROBE

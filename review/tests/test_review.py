@@ -204,7 +204,7 @@ def git_out(*args, cwd):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-IMAGE = os.environ.get("REVIEW_TEST_IMAGE", "python:3.13-alpine")
+IMAGE = os.environ.get("REVIEW_TEST_IMAGE", "python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e")
 TOKEN = "sk-ant-oat-fake"
 
 

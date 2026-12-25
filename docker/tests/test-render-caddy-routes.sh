@@ -2482,9 +2482,9 @@ fi
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   net="bbtest-fixed-$$"
   if docker network create --subnet 10.232.250.0/24 --ip-range 10.232.250.128/25 "$net" >/dev/null 2>"$work/fixed-net.err"; then
-    docker run -d --rm --name "$net-caddy" --network "$net" --ip 10.232.250.2 busybox:1.36 sleep 60 >/dev/null
-    other="$(docker run --rm --network "$net" busybox:1.36 sh -c "ip -4 -o addr show eth0 | awk '{print \$4}'")"
-    if docker run --rm --network "$net" --ip 10.232.250.2 busybox:1.36 true >/dev/null 2>&1; then
+    docker run -d --rm --name "$net-caddy" --network "$net" --ip 10.232.250.2 busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 sleep 60 >/dev/null
+    other="$(docker run --rm --network "$net" busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 sh -c "ip -4 -o addr show eth0 | awk '{print \$4}'")"
+    if docker run --rm --network "$net" --ip 10.232.250.2 busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 true >/dev/null 2>&1; then
       fail "fixed proxy address: a second container was given Caddy's address"
     elif [[ "$other" == 10.232.250.1[2-9][0-9]/24 || "$other" == 10.232.250.2[0-5][0-9]/24 ]]; then
       pass "fixed proxy address: another container is given $other, and a request for .2 is refused"

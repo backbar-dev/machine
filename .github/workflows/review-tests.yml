@@ -31,7 +31,7 @@ jobs:
       - name: Pull Docker Hub images through a mirror
         run: bash scripts/ci-docker-mirror.sh
       - name: Pull the small image the container tests use
-        run: docker pull --quiet python:3.13-alpine
+        run: docker pull --quiet python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
       - name: Unit tests
         run: python3 review/tests/test_review.py
       - name: The app manifest is valid JSON

@@ -69,7 +69,7 @@ PG_PORT=15432
 PG_DB=testapp
 PG_USER=testapp
 PG_PASSWORD=testpass
-PG_IMAGE="postgres:17-alpine"
+PG_IMAGE="postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
 
 RESTIC_REPO_DIR=""  # set in setup()
 CONFIG_DIR=""       # set in setup()
