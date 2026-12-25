@@ -262,8 +262,9 @@ report([v for v in ("1.30.9-alpine-slim", "1.31.2-alpine-slim", "1.32.0-alpine-s
 # The jobs that test a server's scripts stay on the servers' Ubuntu.
 ci = (ROOT / ".github/workflows/ci.yml").read_text()
 images = re.findall(r"\bubuntu:(\S+?)@", ci)
-report(images == ["24.04"] * 6 and ci.count("runs-on: ubuntu-24.04") == 5,
-       "CI tests the servers' scripts on Ubuntu 24.04", f"{images}, {ci.count('runs-on: ubuntu-24.04')} runners")
+runners = re.findall(r"runs-on: ubuntu-(\d\S*)", ci)
+report(set(images) == {"24.04"} and len(images) >= 6 and set(runners) == {"24.04"} and len(runners) >= 5,
+       "CI tests the servers' scripts on Ubuntu 24.04", f"images {images}, runners {runners}")
 for manager, source in (("github-actions", "github-runners"), ("custom.regex", "docker")):
     for now, held in (("24.04", True), ("26.04", False)):
         e = applied(config, "ubuntu", manager, "major", source, ".github/workflows/ci.yml", now)
