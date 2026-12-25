@@ -618,8 +618,15 @@ echo 'https://listed.example/ubuntu/ priority:1' > "$net/apt/mirrors/ubuntu.list
   echo "deb mirror+file:$net/apt/mirrors/ubuntu.list noble main"; echo 'deb cdrom:[Ubuntu 24.04 _Noble_]/ noble main'; } > "$net/apt/sources.list"
 rm -f "$net/apt/sources.list.d/ubuntu.sources" "$net/apt/sources.list.d/docker.list"
 out="$(probe_net ghcr.io registry.example:5000)"
-[[ "$out" == $'net=ok [2001:470::1]:80\nnet=ok [2001:470::1]:8443\nnet=ok ghcr.io:443\nnet=ok github.com:443\nnet=ok listed.example:443\nnet=ok login.example:443\nnet=ok login.example:8080\nnet=ok registry.example:5000' && ! -e "$net/ran" ]] \
+[[ "$(grep -c '^net=skipped$' <<< "$out")" == 2 && "$(grep -v '^net=skipped$' <<< "$out")" == $'net=ok [2001:470::1]:80\nnet=ok [2001:470::1]:8443\nnet=ok ghcr.io:443\nnet=ok github.com:443\nnet=ok listed.example:443\nnet=ok login.example:443\nnet=ok login.example:8080\nnet=ok registry.example:5000' && ! -e "$net/ran" ]] \
   && ok_ "a source line cannot run a command, its login is not shown, and mirror lists, CD-ROM lines and IPv6 addresses are read rightly" || bad "unusual source lines: $out"
+server_says() {  # server_says NET-LINES: what the check of the server says about them
+  bash -c 'source "$1"; lines="$2"; _SSH_OPTS=(); BOX_IP=192.0.2.10; inv_value() { :; }; tcp_open() { :; }; _pf_probe_cmd() { :; }
+    ssh() { printf "os=ubuntu 24.04\nmem_kb=2000000\ndisk_kb=40000000\n%s\n" "$lines"; }; pf_server admin@box' _ "$here/scripts/server/lib/preflight.sh" "$1" 2>&1
+}
+out="$(server_says $'net=skipped\nnet=ok github.com:443')"
+[[ "$out" == *"WARN 1 of the addresses"*"has not checked whether the server reaches them"*"reaches every address that was checked"* && "$out" != *"Ubuntu mirrors"* && "$(server_says 'net=ok github.com:443')" == *"reaches its Ubuntu mirrors, GitHub and the image registries"* ]] \
+  && ok_ "an address that was left out gives a warning, and the server is not said to reach every mirror" || bad "a skipped address: $out"
 rm -rf "$net/apt/sources.list" "$net/apt/mirrors"
 [[ "$(probe_net ghcr.io)" == *"net=ok archive.ubuntu.com:80"* ]] && ok_ "without apt sources to read, the Ubuntu archive is tried" || bad "no apt sources"
 

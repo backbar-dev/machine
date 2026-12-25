@@ -422,7 +422,7 @@ def key_state(aws, root, user):
 
 
 def sent_notifications(aws, alarm, topic_arn):
-    """The times at which the alarm sent a message to the topic, or None when its history cannot be read."""
+    """The times at which SNS took a message from the alarm, or None when its history cannot be read."""
     try:
         items = aws.run("cloudwatch", "describe-alarm-history", "--alarm-name", alarm,
                         "--history-item-type", "Action", "--max-items", "50").get("AlarmHistoryItems", [])
@@ -634,7 +634,9 @@ def setup(args):
     # CloudWatch's own message is sent. It takes the same way to the topic. Anyone
     # who knows the topic can write there, so a message without this run's code
     # counts only when the alarm's history has a notification from after the
-    # start. Where the history cannot be read, only the code counts.
+    # start. That entry shows that SNS took the message, not that it reached the
+    # ntfy.sh topic, so a message forged in the same minutes could still pass.
+    # Where the history cannot be read, only the code counts.
     def from_alarm(m):
         if m.get("id") in earlier_ids:
             return False

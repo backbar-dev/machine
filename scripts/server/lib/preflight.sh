@@ -579,9 +579,10 @@ apt="${PF_APT_DIR:-/etc/apt}"
 mirrors="$({ cat "$apt/sources.list" "$apt"/sources.list.d/*.list "$apt"/mirrors/*
   for f in "$apt"/sources.list.d/*.sources; do awk 'BEGIN { RS = "" } !/(^|\n)Enabled:[ \t]*no/' "$f"; done; } 2>/dev/null \
   | sed 's/#.*//' | grep -oE 'https?://[^/[:space:]]+' | sed -E 's#//.*@#//#; s#^http://([^]:]*|\[.*\])$#&:80#; s#^https://([^]:]*|\[.*\])$#&:443#; s#^https?://##' | sort -u)"
-reach() {  # reach HOST:PORT: prints net=ok, net=dns or net=no
-  # The text comes from files: anything that is not a name and a number is left out.
-  [[ "$1" =~ ^([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\]):([0-9]+)$ ]] || return 0
+reach() {  # reach HOST:PORT: prints net=ok, net=dns, net=no or net=skipped
+  # The text comes from files: anything that is not a name and a number is
+  # left out and not repeated, because it can hold a login.
+  [[ "$1" =~ ^([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\]):([0-9]+)$ ]] || { echo "net=skipped"; return 0; }
   local host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}" addrs addr round pids pid n
   host="${host#[}"; host="${host%]}"
   for ((round = 1; round <= tries; round++)); do
@@ -606,7 +607,7 @@ PROBE
 
 # pf_server <ssh target or ''> -- the port, then the facts.
 pf_server() {
-  local target="$1" out line os="" mem="" disk="" down=() port host n tries secs
+  local target="$1" out line os="" mem="" disk="" down=() skipped=0 reaches="its Ubuntu mirrors, GitHub and the image registries" port host n tries secs
   port="$(inv_value ansible_port)"; port="${port:-22}"
   if ! tcp_open "$BOX_IP" "$port" 6 && ! tcp_open "$BOX_IP" "$port" 15; then
     printf 'FAIL this computer cannot reach %s on SSH port %s, in two tries of up to 6 and 15 seconds; check the address in ansible/hosts, that the server is running, and the provider'"'"'s firewall.\n' "$BOX_IP" "$port"
@@ -629,6 +630,7 @@ pf_server() {
       os=*) os="${line#os=}" ;;
       mem_kb=*) mem="${line#mem_kb=}" ;;
       disk_kb=*) disk="${line#disk_kb=}" ;;
+      net=skipped) skipped=$((skipped + 1)) ;;
       net=no\ *)
         read -r host n tries secs <<< "${line#net=no }"
         down+=("$host accepted no connection on any of its $n address(es), in $tries rounds of up to $secs seconds") ;;
@@ -648,11 +650,15 @@ pf_server() {
       printf 'WARN the server has %d GB of free disk; less than %d GB may fill once the images, releases and logs arrive, so a larger plan is safer.\n' "$((disk / 1048576))" "$((PF_WARN_DISK_KB / 1000000))"
     fi
   fi
+  if ((skipped)); then
+    echo "WARN $skipped of the addresses in the server's apt sources or the compose files could not be read as a host name with an optional port, so the setup has not checked whether the server reaches them."
+    reaches="every address that was checked"
+  fi
   if ((${#down[@]})); then
     out="$(printf '%s; ' "${down[@]}")"
     printf 'FAIL the server cannot reach everything that the setup needs: %s. Check the provider'"'"'s firewall and the server'"'"'s DNS.\n' "${out%; }"
   elif [[ -n "$os" ]]; then
-    echo "OK the server is $os with $((mem / 1024)) MB of memory and $((disk / 1048576)) GB free, and reaches its Ubuntu mirrors, GitHub and the image registries"
+    echo "OK the server is $os with $((mem / 1024)) MB of memory and $((disk / 1048576)) GB free, and reaches $reaches"
   fi
 }
 
