@@ -15,6 +15,11 @@
 # checkout. The inventory sets deploy_release_tree and deploy_repo_url, and
 # may set restricted mode from the start (the plays then connect as admin).
 #
+# The first site play runs on the server itself, from the commit on main that
+# root fetched and verified (docs/12, "The first site play"). Once stage 6 has
+# started it, this computer may sleep or lose its connection: run the same
+# command again to follow the play and finish the later stages.
+#
 # Prompts: the root credential (bootstrap, only when the provider gave a root
 # password). After bootstrap the run re-encrypts the secrets to the server's
 # new age key, commits, and pushes the commit to main itself (a fast-forward
@@ -25,7 +30,9 @@
 # not signed in as a repository administrator (the preflight says so).
 #
 # Manual bookend (out of scope by design): create the VPS. DNS must point
-# at it before the run: the preflight checks every site host.
+# at it before the run: the preflight checks every site host. With
+# --skip-dns-check the run finishes without DNS, and the server gets its
+# certificates by itself once the records arrive (vps-dns-arrival).
 # scripts/setup.sh walks through everything that comes before this script.
 #
 # Usage:
@@ -33,11 +40,16 @@
 #     --dry-run                 preview every stage and list every failed gate;
 #                               mutates nothing (read-only ssh checks still run)
 #     --ask-pass                force root-password bootstrap (else auto-detected)
+#     --no-ask-pass             stop if root refuses the key, and ask for no password
 #     --aws-backup-bucket NAME  --aws-backup-user NAME   set up the restic bucket
 #     --aws-logs-bucket NAME    --aws-logs-user NAME     set up the log-export bucket
 #     --aws-profile NAME        --aws-region NAME        (for the AWS steps)
-#     --skip-dns-check          do not require DNS to point at the box yet (a
-#                               migration whose DNS still points at the old one)
+#     --skip-dns-check          do not require DNS to point at the box yet
+#     --provider-account NAME   the account the provider set up for signing in
+#                               (ubuntu, say). root must already accept your key.
+#                               It is deleted, with its files, once admin's
+#                               sign-in is proved
+#     --retry-first-run         start the first site play again after one failed
 #     --image-findings-reviewed carry on after reading the image verification
 #                               report's findings (stage 1 stops on them)
 #   HOST_ALIAS defaults to the first host in ansible/hosts.
@@ -56,10 +68,12 @@ usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'
 
 DRY_RUN=0
 FORCE_ASK_PASS=0
+NO_ASK_PASS=0
 AWS_BACKUP_BUCKET="" AWS_BACKUP_USER="" AWS_LOGS_BUCKET="" AWS_LOGS_USER=""
 AWS_PROFILE="" AWS_REGION=""
 SKIP_DNS=0
 IMAGE_REVIEWED=false
+export RETRY_FIRST_RUN=0   # read by first_run_stage (orchestrate.sh)
 HOST_ARG=""
 
 while [[ $# -gt 0 ]]; do
@@ -67,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) usage; exit 0 ;;
     --dry-run) DRY_RUN=1 ;;
     --ask-pass) FORCE_ASK_PASS=1 ;;
+    --no-ask-pass) NO_ASK_PASS=1 ;;
     --aws-backup-bucket) AWS_BACKUP_BUCKET="$2"; shift ;;
     --aws-backup-user) AWS_BACKUP_USER="$2"; shift ;;
     --aws-logs-bucket) AWS_LOGS_BUCKET="$2"; shift ;;
@@ -74,6 +89,10 @@ while [[ $# -gt 0 ]]; do
     --aws-profile) AWS_PROFILE="$2"; shift ;;
     --aws-region) AWS_REGION="$2"; shift ;;
     --skip-dns-check) SKIP_DNS=1 ;;
+    --provider-account)
+      [[ "${2:-}" =~ ^[a-z_][a-z0-9_-]{0,31}$ && ! "$2" =~ ^(root|admin|deploy)$ ]] || die "--provider-account needs the name of the provider's own account, such as ubuntu"
+      export PROVIDER_ACCOUNT="$2"; shift ;;
+    --retry-first-run) RETRY_FIRST_RUN=1 ;;
     --image-findings-reviewed) IMAGE_REVIEWED=true ;;
     --skip-bundle|--force-bundle) die "$1 is retired: provision.sh keeps the recovery set in SOPS (secrets/recovery.sops); there is no bundle." ;;
     --*) die "unknown option: $1 (see --help)" ;;
@@ -113,6 +132,7 @@ require_cmd ansible-playbook ansible-galaxy ssh scp git python3 openssl sops age
 ensure_galaxy
 HOST_ALIAS="${HOST_ARG:-$(inv_host_alias)}"
 [[ -n "$HOST_ALIAS" ]] || die "no host found in ansible/hosts"
+check_ssh_settings
 # The ssh checks connect as the plays do: the inventory's ansible_user (admin
 # in restricted mode) at the alias's address, with the inventory's key.
 use_inventory_identity
@@ -128,6 +148,9 @@ problem="$(release_tree_problem)"
 [[ -z "$problem" ]] || gate_fail "$problem"
 DEPLOY_URL="$(inv_value deploy_repo_url)"
 [[ -n "$problem" ]] || check_github_cli "$DEPLOY_URL"
+if [[ ! -f ansible/inventory.yml ]] && ! { deploy_reachable && [[ "$(first_run_state)" == finished ]]; }; then
+  gate_fail "there is no ansible/inventory.yml. The first site play runs on the server and reads its settings from that file on main, so write it from scaffold/ansible/inventory/inventory.example.yml (docs/05, \"Where the inventory lives\"), commit it signed and push."
+fi
 check_signing
 check_sops_ready
 check_root_settings
@@ -143,11 +166,11 @@ preflight_run
 # A private image needs a login in secrets/registry/ before the first deploy.
 if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 if [[ "$SKIP_DNS" == "1" ]]; then
-  warn "--skip-dns-check: DNS is not checked; Caddy cannot obtain certificates until every site host points at $BOX_IP"
+  warn "--skip-dns-check: DNS is not checked. Caddy requests the TLS certificates once every hostname resolves only to $BOX_IP"
 elif [[ -n "$DOMAIN_VALUE" ]]; then
   ip6=""
   if deploy_reachable; then
-    ip6="$(ssh_box "ip -6 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -1" 2>/dev/null || true)"
+    ip6="$(box_ipv6)"
   fi
   check_dns "$DOMAIN_VALUE" "$BOX_IP" "$ip6"
 fi
@@ -167,6 +190,7 @@ stage "1/11 Verify the image, then bootstrap (users, deploy helper, server age k
 if deploy_reachable; then
   skip "$(connect_user) reachable with sudo — the image was verified and bootstrap done on the first run"
 else
+  refuse_second_bootstrap
   askpass=()
   if [[ "$FORCE_ASK_PASS" == "1" ]]; then
     askpass=(--ask-pass)
@@ -181,14 +205,15 @@ else
     # first run.
     if [[ "$PF_ROOT_KEY" == yes ]]; then
       :
-    elif [[ "$PF_ROOT_KEY" == no ]] || ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
-        ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>/dev/null; then
+    elif [[ "$PF_ROOT_KEY" == no ]] || ! root_key_works; then
+      [[ "$NO_ASK_PASS" == 0 ]] || die "$(root_key_problem) This run may not ask for a password (--no-ask-pass). Correct the cause, then run the same command again."
       askpass=(--ask-pass)
       info "root key login unavailable — will prompt for the root password"
     fi
   fi
   ans_as_root scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml \
-    -e image_verify_mode=full -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" ${askpass[@]+"${askpass[@]}"}
+    -e image_verify_mode=full -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" \
+    ${PROVIDER_ACCOUNT:+-e "{\"image_verify_expected_users\": [\"$PROVIDER_ACCOUNT\"]}"} ${askpass[@]+"${askpass[@]}"}
   deploy_reachable_reset
   # From here this clone never tries root's key on this server again.
   bootstrap_record
@@ -264,6 +289,11 @@ else
   if [[ "$DRY_RUN" == "1" ]]; then
     info "[dry-run] would push this run's commits to main (a fast-forward only), or open a pull request if main is protected"
   elif secrets_on_main "$SERVER_AGE_PUB"; then
+    # The preceding check fetched main. If a person merged a stopped
+    # review, start the later inventory seal from that exact squash.
+    if ! git merge-base --is-ancestor origin/main HEAD; then
+      rekey_adopt_squash "$(github_repo_slug "$DEPLOY_URL")" "$(git rev-parse HEAD)" || _not_fast_forward
+    fi
     ok "origin/main carries .sops.yaml and every secrets file encrypted to the server key"
   else
     push_rekey_commit "$(github_repo_slug "$DEPLOY_URL")"
@@ -275,8 +305,8 @@ fi
 
 # --- 5/11 the read-only deploy key -------------------------------------------
 # The release tree fetches with a read-only deploy key, which bootstrap makes
-# and the first site play copies to /etc/vps-scaffold/deploy-key, so the key
-# is registered before that play. The run registers it with gh and
+# and stage 6 copies to /etc/vps-scaffold/deploy-key, so the key
+# is registered before that stage. The run registers it with gh and
 # confirms through GitHub's API that it is read-only, every time, so a key
 # someone gave write access is caught on any re-run.
 stage "5/11 Read-only deploy key"
@@ -291,15 +321,11 @@ stage "6/11 Site hardening"
 # A run of this script that was killed during a site play left the lock held.
 deploy_reachable && site_lock_release_stale
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would run site-first-run.yml -e trim_apply=true (box not yet bootstrapped)"
-elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
-  info "AIDE DB present — applying site-quick.yml"
-  ans scaffold/ansible/site-quick.yml -e trim_apply=true
+  info "[dry-run] would run prepare-first-run.yml, then have the server run site-first-run.yml -e trim_apply=true itself (box not yet bootstrapped)"
 else
-  # A new server is trimmed directly (the trim role); later plays follow the
-  # inventory's trim_apply, which defaults to a report only.
-  info "first run — applying site-first-run.yml (safe apt upgrade, the trim, AIDE init)"
-  ans scaffold/ansible/site-first-run.yml -e trim_apply=true
+  first_run_stage
+  # A play that this run did not start: the account may still be there.
+  remove_provider_account
 fi
 
 # --- 7/11 backups ----------------------------------------------------------
@@ -312,7 +338,27 @@ fi
 
 # --- 8/11 deploy the stack -------------------------------------------------
 stage "8/11 First deploy from the release tree (sudo vps-deploy renders secrets/ on the box)"
+# Caddy requests no certificate until every hostname resolves to this server. The server
+# decides that by itself: when the records are there already, the check below
+# starts Caddy without the hold and waits for the certificates.
+NAMES="done"
+if [[ "$DRY_RUN" == "1" ]]; then
+  info "[dry-run] would deploy without requesting TLS certificates, and have the server check its DNS records every five minutes"
+else
+  hold_names
+fi
 run_box 'sudo -n vps-deploy'
+if [[ "$DRY_RUN" != "1" ]]; then
+  ssh_box 'sudo -n /usr/local/sbin/vps-dns-arrival check' || true
+  NAMES="$(ssh_box 'sudo -n /usr/local/sbin/vps-dns-arrival status' 2>/dev/null)" || NAMES=unknown
+  case "$NAMES" in
+    done) ok "every hostname has its TLS certificate" ;;
+    fault) warn "every hostname has its TLS certificate, but a site did not pass the deploy's probes. The server has sent an alert that names the hostname" ;;
+    failing) warn "the server's check of its hostnames is failing, and it tries again every five minutes" ;;
+    waiting) warn "waiting for DNS: some hostnames do not resolve only to $BOX_IP yet" ;;
+    *) NAMES=certificates; warn "waiting for the TLS certificates of some hostnames" ;;
+  esac
+fi
 
 # --- 9/11 ntfy token ---------------------------------------------------------
 # The token is made on the laptop before the run (setup.sh ntfy-password), is
@@ -345,7 +391,7 @@ fi
 # --- 10/11 recovery set ----------------------------------------------------
 stage "10/11 Recovery set (inventory sealed into secrets/recovery.sops)"
 seal_inventory
-info "The recovery set is this repository plus the recovery age key: confirm the recovery key is in the password manager and not on this laptop."
+info "The recovery set is this repository plus the recovery age key: confirm the recovery key is in the password manager and not on this computer."
 
 # --- 11/11 verify ----------------------------------------------------------
 stage "11/11 Verify (smoke --strict)"
@@ -360,5 +406,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
   ok "dry run complete"
 else
   ok "$HOST_ALIAS provisioned on the release tree. Push any commits the run made (the recovery set)."
+  [[ "$NAMES" == "done" ]] || info "Not every site is ready yet. The server checks again every five minutes, and sends an alert when every site answers. If a browser shows a certificate warning, close the page and wait."
+  # new-server reads this line.
+  names_ip6="$(box_ipv6)"
+  info "names: $NAMES${names_ip6:+ $names_ip6}"
   inv_on_by_default deploy_restricted_mode || info "The deploy account still has sudo under the declared unrestricted-deploy exception (docs/08, Declared access exceptions)."
 fi

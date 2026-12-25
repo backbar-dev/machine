@@ -1,5 +1,5 @@
 # check: schema
-# breaks: A2.3, a webhook grant's check is { header: <name> } or app.
+# breaks: A2.3, a webhook grant requires check: app.
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
 grants:

@@ -1,0 +1,80 @@
+---
+# What sends an alert: the scripts, the OnFailure handler, the settings and the
+# timer that sends again what could not be delivered. main.yml imports this, and
+# prepare-first-run.yml runs it alone before a new server's first site play.
+- name: Create vps-scaffold config directory
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install notification scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - vps-notify
+    - vps-notify-unit
+    - vps-notify-retry
+
+# An alert may come from a sandboxed unit, which can write here only when the
+# directory exists.
+- name: Create the spool for alerts that go to a phone
+  ansible.builtin.file:
+    path: /var/spool/vps-notify
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: notify_phone_titles | bool
+
+- name: Install notify@ systemd template (OnFailure handler)
+  ansible.builtin.copy:
+    src: notify@.service
+    dest: /etc/systemd/system/notify@.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install notification config (ntfy)
+  ansible.builtin.template:
+    src: notify.env.j2
+    dest: /etc/vps-scaffold/notify.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true  # renders NTFY_TOKEN / DEADMAN_TOKEN — never echo under --diff
+  notify: Re-apply panic guard settings
+
+- name: Install the units that send an undelivered alert again
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps-notify-retry.service
+    - vps-notify-retry.timer
+  notify: Reload systemd
+
+- name: Send undelivered alerts again on a timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-notify-retry.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest

@@ -14,6 +14,20 @@ set -euo pipefail
 # verify` finds the cache files as additions to its manifest.
 export PYTHONDONTWRITEBYTECODE=1
 
+# A new server whose first site play has not finished takes no automatic deploy
+# (docs/12, "The first site play"). A person can still deploy by hand.
+GATE=/usr/local/sbin/vps-first-play-gate
+if [[ -x "$GATE" ]] && ! "$GATE"; then
+  echo "auto-deploy: the first site play has not finished, so nothing is deployed (sudo vps-host-apply --follow says how it stands)"
+  exit 0
+fi
+
+# A restore that did not finish holds every deploy, and the gate sends the alert.
+RESTORE_GATE=/usr/local/sbin/vps-restore-gate
+if [[ -x "$RESTORE_GATE" ]] && ! "$RESTORE_GATE" --alert; then
+  exit 0
+fi
+
 REPO=/opt/deploy
 # vps-deploy keeps a ledger of deploys a person starts; this one is not.
 export VPS_DEPLOY_BY=auto-deploy
@@ -90,15 +104,48 @@ To see which run holds the lock, run sudo lslocks | grep vps-release.lock on the
   # The live release is the commit last brought up, however it got there, so
   # a retry recorded for an earlier pair is spent.
   if [[ -n "$last_deployed" && "$local_head" == "$last_deployed" ]]; then rm -f "$retry_stamp"; fi
-  [[ "$local_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
   # After `vps-deploy --rollback`, the commit rolled back from is held until a
   # new commit reaches the branch; the rollback message said so.
   release_read held_head held
-  [[ "$held_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
+  waiting=0
+  if [[ "$local_head" == "$remote_head" || "$held_head" == "$remote_head" ]]; then waiting=1; fi
+  # Once a day, and after each deploy, the running containers' mounted files
+  # are compared with the live release. When one differs, the live release is
+  # brought up again, which recreates it, also while the newest commit is held.
+  # The record holds what was found, so a difference that a deploy leaves on
+  # purpose (an app held back) is acted on once. It is written only after the
+  # deploy has run. An answer that does not end in "end" is not complete: what
+  # it found is still acted on, and one alert is sent until a check succeeds.
+  mount_stamp=/var/lib/vps-deploy/mounts-checked; mount_state=""
+  mounts_unread=/var/lib/vps-deploy/mounts-unread
+  if [[ $unfinished == 0 && $waiting == 1 && "$local_head" == "$last_deployed" ]] \
+     && ! { [[ "$(head -n1 "$mount_stamp" 2>/dev/null || true)" == "$local_head" ]] && [[ -n "$(find "$mount_stamp" -mmin -1380 2>/dev/null)" ]]; }; then
+    stale="$(timeout -k 10 "${VPS_DEPLOY_MOUNTS_LIMIT:-300}" /usr/local/sbin/vps-deploy-stale-mounts "$REPO")" || true
+    if [[ "${stale##*$'\n'}" == end ]]; then
+      rm -f "$mounts_unread"
+    elif [[ ! -e "$mounts_unread" ]]; then
+      (umask 077; echo "$local_head" >"$mounts_unread")
+      /usr/local/bin/vps-notify "Mounted files could not be checked" \
+"auto-deploy could not compare the mounted files of every running container with the live release, so a container may still have the files of an earlier one. The journal of auto-deploy.service says what went wrong, and a host play installs the check again. No further alert is sent until a check succeeds." \
+        default warning || true
+    fi
+    stale="$(grep $'\t' <<<"$stale" || true)"
+    mount_state="$local_head"$'\n'"$stale"
+    if [[ -n "$stale" && "$(cat "$mount_stamp" 2>/dev/null || true)" != "$mount_state" ]]; then
+      echo "auto-deploy: these containers run with files that differ from the live release, so it is brought up again: $(cut -f1 <<<"$stale" | sort -u | tr '\n' ' ')"
+      unfinished=1
+    else
+      (umask 077; printf '%s\n' "$mount_state" >"$mount_stamp.tmp") && mv -f "$mount_stamp.tmp" "$mount_stamp"
+    fi
+  fi
+  [[ $waiting == 1 && $unfinished == 0 ]] && exit 0
   rc=0; /usr/local/sbin/vps-deploy --auto || rc=$?
   # The retry is spent once a deploy has run; a wait for the lock (75) is not one.
   if [[ -n "$retry_pair" && $rc -ne 75 ]]; then
     (umask 077; printf '%s\n' "$retry_pair" >"$retry_stamp.tmp") && mv -f "$retry_stamp.tmp" "$retry_stamp"
+  fi
+  if [[ -n "$mount_state" && $rc -ne 75 ]]; then
+    (umask 077; printf '%s\n' "$mount_state" >"$mount_stamp.tmp") && mv -f "$mount_stamp.tmp" "$mount_stamp"
   fi
   [[ $rc -eq 3 ]] && exit 0
   # 75: the deploy waited for the heavy-operation lock and changed nothing;
@@ -125,8 +172,8 @@ A check after the deploy failed, and the deploy is live, as the earlier alert sa
   # so the unit does not fail into a second.
   [[ $rc -eq 8 ]] && exit 0
   [[ $rc -eq 0 ]] || exit "$rc"
-  # Nothing new reached the branch: this run finished an interrupted deploy.
-  [[ "$local_head" == "$remote_head" ]] && exit 0
+  # No new commit was deployed: this run brought the live release up again.
+  [[ $waiting == 1 ]] && exit 0
   mgit() {
     env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       git --git-dir=/var/lib/vps-deploy/repo.git -c core.hooksPath=/dev/null "$@"

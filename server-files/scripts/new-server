@@ -3,4 +3,19 @@
 # Do not edit here; see scaffold/docs/14-server-tooling.md.
 SERVER_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export SERVER_ROOT
+# Everything after this line is Python, so only this file can say that Python is
+# missing or too old. scripts/tests/test_setup_tools.py runs with NEEDED in CI.
+NEEDED=3.9
+found="$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)" || found=""
+IFS=. read -r major minor _ <<<"$found"
+if [[ -z "$found" ]] || ((major < 3 || (major == 3 && minor < ${NEEDED#3.}))); then
+  if [[ -n "$found" ]]; then why="python3 on this computer is version $found"; else why="python3 does not run on this computer"; fi
+  if [[ "$(uname -s)" == Darwin ]]; then
+    how="Install Python with this command: brew install python"
+  else
+    how="Install Python $NEEDED or later with your package manager. On Ubuntu and Debian, use this command: sudo apt-get update && sudo apt-get install -y python3"
+  fi
+  printf 'new-server needs Python %s or later, but %s.\n%s\nThen run the same new-server command again.\n' "$NEEDED" "$why" "$how" >&2
+  exit 3
+fi
 exec python3 "$SERVER_ROOT/scaffold/scripts/server/new-server" "$@"

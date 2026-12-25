@@ -23,6 +23,7 @@
     "managerFilePatterns": [
       "/(^|/)(?:docker-)?compose[^/]*\\.ya?ml$/",
       "/^docker/caddy\\.base\\.yml$/",
+      "/^docker/egress-proxy\\.yml$/",
     ],
   },
   "github-actions": {
@@ -40,6 +41,16 @@
     ],
   },
   "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The restic, SOPS and age releases in pins/host-tools.yml, and the Compose release in pins/setup-tools.yml. The datasource finds the pinned checksum among the old release's files and takes the same file's checksum from the new release, so no command runs. CI then refuses a checksum in pins/host-tools.yml that the publisher did not sign (scripts/host-tools.py check). The publisher of Compose signs no checksum, so a person merges every change to pins/setup-tools.yml (the last rule)",
+      "managerFilePatterns": ["/^pins/(host|setup)-tools\\.yml$/"],
+      "matchStrings": [
+        "version: (?<currentValue>v[0-9.]+), sha256: (?<currentDigest>[a-f0-9]{64})\\}  # (?<depName>[A-Za-z0-9/]+)",
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver",
+    },
     {
       "customType": "regex",
       "description": "Digest-pinned images outside compose files: Ansible vars (Trivy scanner), Molecule test images and docker-run lines in workflows, the canonical server copies included — keeps A6-class pins fresh",
@@ -67,6 +78,14 @@
   ],
   "packageRules": [
     {
+      // Servers run Ubuntu 24.04, and so do the jobs that test their scripts,
+      // the audited OS and the host benchmark. A person moves them together.
+      "description": "Ubuntu 24.04, as a runner or an image, stays at the servers' release",
+      "matchDepNames": ["ubuntu"],
+      "matchCurrentValue": "24.04",
+      "allowedVersions": "/^24[.]04$/",
+    },
+    {
       // The canonical server callers name the scaffold as SCAFFOLD_REPO at
       // SCAFFOLD_COMMIT; check-server-files.sh fills both in on each server,
       // so there is nothing here for Renovate to look up.
@@ -74,8 +93,19 @@
       "enabled": false,
     },
     {
+      // The lab's module moves with the rest of the Interlock pin
+      // (pins/interlock.json), in one pull request:
+      // scripts/coverage/check.py fails while they differ.
+      "description": "The security lab's Interlock module follows Machine's Interlock pin, by hand",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["scripts/security-lab/labctl/go.mod"],
+      "matchPackageNames": ["github.com/backbar-dev/interlock"],
+      "enabled": false,
+    },
+    {
       // ansible/requirements.yml pins the collections the box runs, which
-      // host-apply's defaults pin by checksum; the two move together by hand
+      // host-apply's defaults pin by checksum; scripts/move-collection-pin.py
+      // moves both, with the archive
       // (check-scaffold-invariants.py fails while they differ).
       "description": "Ansible collection pins follow the box's pins, by hand",
       "matchManagers": ["ansible-galaxy"],
@@ -139,6 +169,35 @@
       "automerge": true,
     },
     {
+      // Minor and patch versions of what a server runs merge by themselves
+      // (owner's decision, 2026-12-22). The wait needs a release date, and a
+      // release without one is never proposed: Docker Hub and GitHub give
+      // one, and these are the only two sources here. CI tests each step from
+      // the version pinned before (scripts/host-tools.py,
+      // docker/tests/test-image-updates.sh). A major version has no rule, so
+      // it opens a pull request that a person merges.
+      "description": "Caddy, nginx, restic, SOPS and age: minor and patch versions wait 3 days, then automerge",
+      "matchFileNames": ["docker/caddy.base.yml", "docker/egress-proxy.yml", "pins/host-tools.yml"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-required",
+      "automerge": true,
+    },
+    {
+      // Each tool has a line for each architecture, and the two move together.
+      "description": "One pull request for each host tool, both architectures in it",
+      "matchFileNames": ["pins/host-tools.yml", "pins/setup-tools.yml"],
+      "groupName": "{{depName}}",
+    },
+    {
+      // nginx's odd minor versions are its mainline branch. The proxy stays
+      // on the stable one, whose minor version is even.
+      "description": "nginx stays on its stable branch",
+      "matchFileNames": ["docker/egress-proxy.yml"],
+      "matchPackageNames": ["nginx"],
+      "allowedVersions": "/^\\d+\\.\\d*[02468]\\./",
+    },
+    {
       // GitHub Actions run with the workflows' tokens and the repository's
       // secrets, and the server-files copies reach every server, so action
       // updates are staged (owner's decision, 2026-12-07). A new release
@@ -175,6 +234,13 @@
       "matchUpdateTypes": ["digest"],
       "addLabels": ["moved-tag"],
       "dependencyDashboardApproval": false,
+    },
+    {
+      // The last rule, so that no rule above merges it. CI compares these
+      // checksums with nothing, because Compose's release carries no signature.
+      "description": "The Compose program for a person's computer: a person merges every change",
+      "matchFileNames": ["pins/setup-tools.yml"],
+      "automerge": false,
     },
   ],
 }

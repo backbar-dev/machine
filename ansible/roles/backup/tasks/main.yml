@@ -136,6 +136,17 @@
 # A restic older than the floor restores a crafted snapshot outside its target
 # (restic #22180, fixed in 0.20.0), and the monthly drill restores as root, so
 # an inventory may not pin restic below it.
+- name: Refuse a pin that is not a release version and checksum
+  ansible.builtin.assert:
+    that:
+      - item.version is regex('\\Av[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - item.version == backup_restic_pins.amd64.version
+      - item.sha256 is regex('\\A[0-9a-f]{64}\\Z')
+      - backup_restic_version is regex('\\A[0-9]+[.][0-9]+[.][0-9]+\\Z')
+    fail_msg: "The restic pin ({{ item | to_json }}, version {{ backup_restic_version }}) is not a release version and checksum."
+    quiet: true
+  loop: "{{ [backup_restic_pins.amd64, backup_restic_pins.arm64] }}"
+
 - name: Refuse a restic pin below the floor
   ansible.builtin.assert:
     that:
@@ -181,6 +192,16 @@
         dest: /tmp/restic.bz2
         mode: "0644"
         checksum: "{{ backup_restic_checksum }}"
+        timeout: 30
+      register: backup_restic_fetch
+      retries: 2
+      delay: 3
+      # Match the SOPS and age downloads. Stop once get_url has a file to check.
+      until: >-
+        backup_restic_fetch is succeeded or
+        backup_restic_fetch.elapsed is not defined or
+        backup_restic_fetch.checksum_src is defined or
+        (backup_restic_fetch.status_code | default(-1)) not in [-1, 408, 429, 500, 502, 503, 504]
 
     - name: Decompress restic
       ansible.builtin.shell: bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic.tmp
@@ -218,6 +239,14 @@
     group: root
     mode: "0750"
 
+- name: Install the helper that limits a command's time
+  ansible.builtin.copy:
+    src: with-limit
+    dest: "{{ backup_scripts_dest }}/with-limit"
+    owner: root
+    group: root
+    mode: "0750"
+
 - name: Install backup.sh
   ansible.builtin.copy:
     src: backup.sh
@@ -230,6 +259,14 @@
   ansible.builtin.copy:
     src: sqlite-snapshot.py
     dest: "{{ backup_scripts_dest }}/sqlite-snapshot.py"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the helper that puts restored files in place
+  ansible.builtin.copy:
+    src: restore-files.py
+    dest: "{{ backup_scripts_dest }}/restore-files.py"
     owner: root
     group: root
     mode: "0750"

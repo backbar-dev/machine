@@ -46,7 +46,7 @@ def example(name):
     dp = EXAMPLES / f"{name}.backbar-decisions.yaml"
     x = L.read_file(dp) if dp.exists() else None
     if x is None:
-        hooks = [{"path": r["path"], "methods": r["methods"], "check": {"header": "X-Hook-Token"}, "why": "w"}
+        hooks = [{"path": r["path"], "methods": r["methods"], "check": "app", "why": "w"}
                  for r in d["routes"] if r["who"] == "webhook"]
         x = {"grants": {"webhooks": hooks}} if hooks else None
     return d, x
@@ -54,7 +54,7 @@ def example(name):
 
 def render(d, x, copy="copy"):
     assert not L.route_rules(d, x), L.route_rules(d, x)
-    return P.site(L, copy, d, x, copy)[0]
+    return P.site(L, copy, d, x, copy)
 
 
 class Site:
@@ -68,11 +68,11 @@ class Site:
 
     def _owners(self):
         lines = self.lines
-        start = next(i for i, l in enumerate(lines) if l.startswith("\t\t@backbar_reserved "))
+        start = next(i for i, l in enumerate(lines) if l.startswith("\t\t@bbcopy_reserved "))
         i = lines.index("\t\troute {", start) + 1
         owners = []
         while lines[i] != "\t\t}":
-            m = re.match(r"^\t\t@o(\d+) expression `(.*)`$", lines[i])
+            m = re.match(r"^\t\t@bbcopy_o(\d+) expression `(.*)`$", lines[i])
             assert m, lines[i]
             exprs = CEL.findall(m.group(2))
             assert exprs and " || ".join(P.cel(e) for e in exprs) == m.group(2), m.group(2)
@@ -110,7 +110,7 @@ class Site:
     def _groups(self):
         out = {}
         for i, l in enumerate(self.lines):
-            m = re.match(r"^\t\t@bb_(g\d+) vars bb_g g\d+$", l)
+            m = re.match(r"^\t\t@bbcopy_(g\d+) vars bb_g g\d+$", l)
             if m:
                 body = []
                 for l2 in self.lines[i + 2:]:
@@ -125,19 +125,17 @@ class Site:
         b = self.groups[g]
         if "\n\t\t\t\trespond 403\n" in b + "\n" and "reverse_proxy" not in b:
             return "platform"
-        if "unsigned" in b:
-            return "webhook"
         m = re.search(r'header_up X-Auth-Role "([^"]+)"', b)
         if m:
             readers = re.search(r'header_up X-Auth-Readers "([^"]+)"', b).group(1)
             return m.group(1) + ("" if readers == "person" else f" [{readers}]")
         assert "import strip_public" in b
-        return "public"
+        return "public" if "respond @bbcopy_cross_site 403" in b else "webhook"
 
     def answer(self, target, method):
         """What the site does with a request: 400 at the path rule, 404 for a
         webhook's other spellings, 405, the fallback, or the who of the route."""
-        for name in ("backbar_path", "backbar_override"):
+        for name in ("bbcopy_path", "bbcopy_override"):
             line = next(l for l in self.lines if l.startswith(f"\t\t@{name} expression"))
             refused = False
             for part in re.findall(r'(!?)\{http\.request\.orig_uri\}\.matches\("((?:[^"\\]|\\.)*)"\)', line):
@@ -176,8 +174,8 @@ class Dispatch(unittest.TestCase):
             d, x = example(name)
             text = render(d, x)
             lines = text.split("\n")
-            first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@o1 "))
-            for rule in ("respond @backbar_path 400", "respond @backbar_override 400"):
+            first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@bbcopy_o1 "))
+            for rule in ("respond @bbcopy_path 400", "respond @bbcopy_override 400"):
                 self.assertLess(lines.index("\t\t" + rule), first_owner, name)
             self.assertIn("\t\trequest_header -X-HTTP-Method-Override", lines[:first_owner])
             # Every owner and route is matched by a case-sensitive expression on
@@ -293,7 +291,7 @@ class Dispatch(unittest.TestCase):
                   {"path": "/", "methods": ["GET"], "who": "user"}]
         app = P.app_of(L, "c", {"routes": routes, "roles": [{"name": "admin", "label": "A"}], "site": {}},
                        {"grants": {"webhooks": [{"path": "/hooks/mail", "methods": ["POST"],
-                                                 "check": {"header": "X-Hook-Token"}, "why": "w"}]}}, "c")
+                                                 "check": "app", "why": "w"}]}}, "c")
         order = [(p, k) for p, k, _ in P.dispatch(L, app["routes"])]
         self.assertEqual(order, [("/a/b/report", "routes"), ("/hooks/mail", "routes"), ("/", "routes"),
                                  ("/hooks/mail", "shadow"), ("/a/b/**", "routes"), ("/a/**", "routes")])
@@ -314,7 +312,7 @@ class Dispatch(unittest.TestCase):
         x["grants"]["browser"] = {"framable": {"copies": ["frontdesk"], "why": "w"}}
         self.assertEqual(P.app_of(L, "pf", d, x, "pf")["framable_by"], [])
         self.assertEqual(P.app_of(L, "pf", d, x, "pf", framable_by=["frontdesk"])["framable_by"], [])
-        text = P.site(L, "pf", d, x, "pf")[0]
+        text = P.site(L, "pf", d, x, "pf")
         self.assertNotIn("# scaffold-framable", text)
         self.assertNotIn("header_down -X-Frame-Options", text)
         # The proxy's own error answers for a product carry DENY too (A2.5, A9).
@@ -323,53 +321,20 @@ class Dispatch(unittest.TestCase):
 
 
 class Webhooks(unittest.TestCase):
-    def test_each_copy_and_path_has_a_secret_variable_of_its_own(self):
-        pairs = [("a-b", "/c"), ("a", "/b/c"), ("a", "/b-c"), ("a", "/b_c"), ("a", "/b.c"), ("a", "/b~c"),
-                 ("requests", "/hooks/a-b"), ("requests", "/hooks/a_b"), ("requests", "/hooks/a.b"),
-                 ("requests", "/hooks/a~b"), ("requests", "/hooks/a/b"), ("requests-hooks", "/a"),
-                 ("requests", "/hooks-a"), ("requests", "/hooks/A"), ("requests", "/hooks/a"),
-                 ("requests", "/hooks/_CA"), ("requests", "/Hooks/a"), ("requests", "/hooks/CA")]
-        names = [P.hook_variable(c, p) for c, p in pairs]
-        self.assertEqual(len(set(names)), len(names), names)
-        for n in names:
-            self.assertRegex(n, r"^BACKBAR_WEBHOOK_[A-Z0-9_]+$")
-        self.assertEqual(P.hook_variable("requests", "/hooks/mail"), "BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL")
-
-    def test_changing_only_a_capital_does_not_reuse_the_old_webhook_secret(self):
+    def test_only_the_app_checks_the_sender(self):
         d, x = example("webhooks")
-        before = render(d, x, "pager")
-        old = "BACKBAR_WEBHOOK_PAGER_SHOOKS_SRECEIPTS"
-        new = "BACKBAR_WEBHOOK_PAGER_SHOOKS_S_CRECEIPTS"
-        self.assertIn(old, before)
-        self.assertNotIn(new, before)
-        d["routes"][1]["path"] = x["grants"]["webhooks"][0]["path"] = "/hooks/Receipts"
-        self.assertEqual(L.check_pair(d, x), [])
-        after = render(d, x, "pager")
-        self.assertIn(new, after)
-        self.assertNotIn(old, after)
-
-    def test_a_variable_longer_than_vps_secrets_render_accepts_is_refused(self):
-        name = P.hook_variable("requests", "/" + "a" * (P.HOOK_VARIABLE_MAX - 32))
-        self.assertLessEqual(len(name), P.HOOK_VARIABLE_MAX)
-        with self.assertRaisesRegex(ValueError, "longer than 128 characters"):
-            P.hook_variable("requests", "/hooks/" + "a" * P.HOOK_VARIABLE_MAX)
-
-    def test_two_webhooks_that_would_share_a_variable_are_refused(self):
-        d, x = example("webhook-checks")
-        saved = P.hook_variable
-        P.hook_variable = lambda copy, path: "BACKBAR_WEBHOOK_SAME"
-        try:
-            hooks = [r for r in d["routes"] if r["who"] == "webhook"]
-            if len(hooks) < 2:
-                self.skipTest("the example has one webhook")
-            with self.assertRaisesRegex(ValueError, "share one secret variable"):
-                P.site(L, "copy", d, x, "copy")
-        finally:
-            P.hook_variable = saved
+        site = render(d, x)
+        self.assertNotIn("BACKBAR_WEBHOOK_", site)
+        self.assertNotIn("scaffold-log-delete", site)
+        grant, *rest = x["grants"]["webhooks"]
+        for change in ({"check": {"header": "X-Hook-Token"}}, {"methods": ["GET"]}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "check: app"):
+                decisions = {"grants": {"webhooks": [{**grant, **change}, *rest]}}
+                P.site(L, "copy", d, decisions, "copy")
 
     def test_a_clients_identity_headers_are_removed_before_any_route(self):
         lines = render(*example("webhooks")).split("\n")
-        first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@o1 "))
+        first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@bbcopy_o1 "))
         self.assertIn("\t\trequest_header -Remote-*", lines[:first_owner])
         # A9: every name holding _ or ., which CGI, WSGI and PHP read as Remote-User.
         self.assertIn("\t\trequest_header -*_*", lines[:first_owner])
@@ -411,7 +376,7 @@ class Directory(unittest.TestCase):
             "site": {}}
 
     def marker_rows(self, decisions):
-        text, _ = P.site(L, "board", self.DECL, decisions, "board")
+        text = P.site(L, "board", self.DECL, decisions, "board")
         return [r for r in text.splitlines() if "scaffold-members" in r]
 
     def test_the_granted_groups_are_written_in_order(self):
@@ -492,10 +457,8 @@ class Bundle(unittest.TestCase):
         bundle = (self.root / ".generated/caddy/apps.caddy").read_text()
         # The cookie rename is defined once for both copies.
         self.assertEqual(bundle.count("(backbar_cookies_rename) {"), 1)
-        # The webhook's check header is left out of its site's access log.
         site = bundle[bundle.index("requests-north.{$DOMAIN} {"):]
         site = site[:site.index("\n}\n")]
-        self.assertIn("request>headers>X-Hook-Token delete", site)
         # frame-ancestors alone decides for a copy that another copy may frame
         # (A2.5): no X-Frame-Options default there, and DENY on every other copy.
         self.assertIn("# scaffold-framable", (self.root / "apps/requests/requests.caddy").read_text())

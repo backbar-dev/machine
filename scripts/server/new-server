@@ -19,14 +19,16 @@ An answer comes from its flag first, then from the answers file, then from the
 question's default. run with every answer supplied never prompts. With an
 answer missing, run asks that one question at a terminal; with no terminal,
 or with --json, it stops at once with the code answer-missing. No secret is
-ever a question, a flag or an argument: the Hetzner token is read from a file.
+ever a question, a flag or an argument: the Hetzner token is read from a file,
+and the password for a mail service is typed unseen during run.
 
 run generates every key and secret through the existing steps (setup.sh
 age-keys, ntfy-password and gateway-keys, set-app-secret.sh), creates the
 server when asked, records its host key, writes and checks the tracked
 inventory, writes the SSH alias, commits signed, pushes its own commits, and
 then runs provision.sh, which stays the one path below it. A rerun continues
-where the last one stopped. With --json it prints one JSON event per line and
+where the last one stopped. Missing DNS records are shown and do not hold the
+run up before the first deploy. With --json it prints one JSON event per line and
 ends with a result object. Each stop has a stable code, one sentence and one
 action (new-server-strings.yaml). Exit status: 0 done, 3 stopped, 2 usage,
 1 an unexpected fault.
@@ -35,20 +37,25 @@ Every string a person sees is in new-server-strings.yaml, beside this file.
 """
 import argparse
 import base64
+import contextlib
+import fcntl
 import hashlib
 import ipaddress
 import json
 import os
 import re
+import runpy
 import secrets
 import shlex
 import shutil
-import socket
+import smtplib
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -91,14 +98,25 @@ def S(_key, **kw):
 # when: the question applies only when each named answer has the given value;
 # "*" means any non-empty value. An answer to a question that does not apply is
 # ignored, so one answers file can carry every field.
+# derived: new-server finds the answer by itself. init does not ask the
+# question, and run asks it only when what it found does not settle it.
 DOMAIN_RE = r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
 EMAIL_RE = r"^[^@\s<>]+@([a-z0-9-]+\.)+[a-z]{2,63}$"
 IPV4_RE = r"^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$"
 PATH_RE = r"^[~/.A-Za-z0-9_][^\s]*$"
+# The mail records that Amazon SES asks for, whole. A record that names another
+# service beside Amazon is in use for something else.
+SES_RECORDS = {"MX": r"[0-9]+ feedback-smtp\.[a-z0-9-]+\.amazonses\.com", "TXT": r"v=spf1 include:amazonses\.com [~?-]all"}
+# admin and deploy are the accounts that the setup itself makes.
+ACCOUNT_RE = r"^(?!(admin|deploy)$)[a-z_][a-z0-9_-]{0,31}$"
 FP_RE = r"^(SHA256:[A-Za-z0-9+/]{43}=?)?$"
 PROFILE_RE = r"^([A-Za-z0-9._-]{1,64})?$"
 REGION_RE = r"^[a-z]{2}(-gov)?-[a-z]+-[0-9]$"
 URL_RE = r"^(https://[^\s]+)?$"
+# A mail server's name. The server's firewall lets email out on port 587 only
+# (ansible/roles/firewall/defaults/main.yml), so no other port is offered: it
+# would work from the laptop and then fail on the server.
+SMTP_RE = r"^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(:587)?)?$"
 HETZNER_LOCATIONS = ["hel1", "fsn1", "nbg1", "ash", "hil"]
 HETZNER_TYPES = ["cpx12", "cpx22", "cx23", "cax11"]
 TOKEN_FILE_DEFAULT = "~/.config/backbar/hcloud-token"
@@ -107,22 +125,31 @@ QUESTIONS = [
     {"id": "domain", "kind": "text", "required": True, "pattern": DOMAIN_RE, "why": "domain"},
     {"id": "owner_email", "kind": "text", "required": True, "pattern": EMAIL_RE, "why": "email"},
     {"id": "data_class", "kind": "choice", "choices": ["public", "personal", "health"], "default": "public"},
+    {"id": "australian_health_rules", "kind": "boolean", "required": True, "when": {"data_class": "health"}},
+    {"id": "health_hosting_confirmed", "kind": "boolean", "required": True,
+     "when": {"data_class": "health", "australian_health_rules": True}},
+    {"id": "health_rules_checked", "kind": "boolean", "required": True,
+     "when": {"data_class": "health", "australian_health_rules": False}},
     {"id": "server", "kind": "choice", "choices": ["hetzner", "existing"], "required": True},
     {"id": "ip", "kind": "text", "required": True, "pattern": IPV4_RE, "why": "ipv4", "when": {"server": "existing"}},
-    {"id": "root_login", "kind": "choice", "choices": ["key", "password"], "default": "key",
+    {"id": "login_account", "kind": "text", "default": "root", "pattern": ACCOUNT_RE, "why": "login_account",
      "when": {"server": "existing"}},
-    {"id": "root_key_file", "kind": "text", "default": "~/.ssh/id_ed25519", "pattern": PATH_RE, "why": "path",
-     "when": {"server": "existing", "root_login": "key"}},
+    {"id": "root_login", "kind": "choice", "choices": ["auto", "key", "password"], "default": "auto", "derived": True,
+     "when": {"server": "existing"}},
+    {"id": "root_key_file", "kind": "text", "default": "", "pattern": f"^$|{PATH_RE}", "why": "path", "derived": True,
+     "when": {"server": "existing"}},
     {"id": "host_key_fingerprint", "kind": "text", "default": "", "pattern": FP_RE, "why": "fingerprint",
      "when": {"server": "existing"}},
     {"id": "location", "kind": "choice", "choices": HETZNER_LOCATIONS, "default": "hel1", "when": {"server": "hetzner"}},
     {"id": "type", "kind": "choice", "choices": HETZNER_TYPES, "default": "cpx12", "when": {"server": "hetzner"}},
     {"id": "hetzner_token_file", "kind": "text", "default": TOKEN_FILE_DEFAULT, "pattern": PATH_RE, "why": "path",
      "when": {"server": "hetzner"}},
-    {"id": "health_hosting_confirmed", "kind": "boolean", "required": True, "when": {"data_class": "health"}},
     {"id": "aws_profile", "kind": "text", "default": "", "pattern": PROFILE_RE, "why": "aws_profile"},
-    {"id": "aws_region", "kind": "text", "default": "ap-southeast-2", "pattern": REGION_RE, "why": "aws_region",
+    {"id": "aws_region", "kind": "text", "required": True, "pattern": REGION_RE, "why": "aws_region",
      "when": {"aws_profile": "*"}},
+    {"id": "smtp_host", "kind": "text", "default": "", "pattern": SMTP_RE, "why": "smtp_host"},
+    {"id": "email_from", "kind": "text", "default": "", "pattern": f"^$|{EMAIL_RE}", "why": "email", "derived": True,
+     "when": {"smtp_host": "*"}},
     {"id": "dns", "kind": "choice", "choices": ["manual", "route53"], "default": "manual"},
     {"id": "deadman_url", "kind": "text", "default": "", "pattern": URL_RE, "why": "url", "when": {"aws_profile": ""}},
 ]
@@ -140,6 +167,8 @@ def applies(q, values):
         have = values.get(k)
         if have is None:
             have = default_of(QBYID[k])
+        if isinstance(want, bool) and have is not None:
+            have = as_bool(have)
         if want == "*":
             if not have:
                 return False
@@ -151,7 +180,7 @@ def applies(q, values):
 def when_text(q):
     parts = []
     for k, v in (q.get("when") or {}).items():
-        parts.append(f"{k} is set" if v == "*" else (f"{k} is empty" if v == "" else f"{k} is {v}"))
+        parts.append(f"{k} is set" if v == "*" else (f"{k} is empty" if v == "" else f"{k} is {yaml_scalar(v) if isinstance(v, bool) else v}"))
     return " and ".join(parts)
 
 
@@ -219,6 +248,31 @@ def public_ipv4(v):
     return a.is_global
 
 
+def configured(value):
+    # Same examples that provision treats as unset in is_placeholder.
+    return bool(value) and not str(value).startswith("<") and not re.search(r"REPLACE|YOUR_", str(value))
+
+
+def outside_monitor(url, domain):
+    """The strict installation check requires a named receiver.
+    A later live check still needs to confirm delivery.
+    """
+    try:
+        dst = urllib.parse.urlsplit(str(url))
+        host = (dst.hostname or "").rstrip(".")
+        if dst.scheme != "https" or dst.username or dst.password or dst.port == 0:
+            return False
+    except ValueError:
+        return False
+    return (configured(url) and re.fullmatch(DOMAIN_RE, host) is not None
+            and not host.endswith(".localhost")
+            and host not in {h.lower().rstrip(".") for h in site_hosts(domain)})
+
+
+def on(value):
+    return str(value).strip().lower() in ("true", "yes", "1", "on")
+
+
 def as_bool(v):
     return v if isinstance(v, bool) else str(v).strip().lower() in ("yes", "true")
 
@@ -260,12 +314,17 @@ def resolve(file_answers, flag_answers):
     if values.get("data_class") == "health":
         if values.get("server") == "hetzner":
             problems.append(("server", S("check.health_hetzner")))
-        if "health_hosting_confirmed" in values and not values["health_hosting_confirmed"]:
+        if values.get("health_hosting_confirmed") is False:
             problems.append(("health_hosting_confirmed", S("check.health_unconfirmed")))
-        if values.get("aws_profile") and values.get("aws_region") not in ("ap-southeast-2", "ap-southeast-4"):
+        if values.get("health_rules_checked") is False:
+            problems.append(("health_rules_checked", S("check.health_rules_unchecked")))
+        if values.get("australian_health_rules") and values.get("aws_region") and values.get("aws_region") not in ("ap-southeast-2", "ap-southeast-4"):
             problems.append(("aws_region", S("check.health_region")))
     if values.get("dns") == "route53" and not values.get("aws_profile"):
         problems.append(("dns", S("check.route53_needs_aws")))
+    # Every first sign-in needs an emailed code, so a mail service is required.
+    if values.get("smtp_host") == "" and not values.get("aws_profile"):
+        problems.append(("smtp_host", S("check.email_needs_service")))
     # The longest AWS name is "<alias>-log-writer" (an IAM user, 64 at most),
     # and the buckets "<alias>-backups" and "<alias>-logs" (63 at most).
     if values.get("aws_profile") and values.get("domain") and len(alias_for(values["domain"])) > MAX_AWS_ALIAS:
@@ -391,8 +450,14 @@ def answers_schema():
                     cond["required"].append(k)
             all_of.append({"if": cond, "then": {"required": [q["id"]]}})
     all_of.append({"if": {"properties": {"data_class": {"const": "health"}}, "required": ["data_class"]},
-                   "then": {"properties": {"server": {"const": "existing"},
-                                           "health_hosting_confirmed": {"const": True}}}})
+                   "then": {"properties": {"server": {"const": "existing"}}}})
+    for rules, confirmed in ((True, "health_hosting_confirmed"), (False, "health_rules_checked")):
+        all_of.append({"if": {"properties": {"data_class": {"const": "health"},
+                                             "australian_health_rules": {"const": rules}},
+                              "required": ["data_class", "australian_health_rules"]},
+                       "then": {"properties": {confirmed: {"const": True}}}})
+    none = {"properties": {"aws_profile": {"const": ""}}}
+    all_of.append({"if": none, "then": {"required": ["smtp_host"], "properties": {"smtp_host": {"minLength": 1}}}})
     all_of.append({"if": {"properties": {"dns": {"const": "route53"}}, "required": ["dns"]},
                    "then": {"required": ["aws_profile"], "properties": {"aws_profile": {"minLength": 1}}}})
     return {
@@ -409,8 +474,16 @@ def answers_schema():
 
 STOP_CODES = [k for k in STRINGS["stops"]]
 STEP_IDS = ["answers", "repo", "tools", "github", "signing", "age-key", "recovery-key", "ssh-keys", "server",
-            "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "check-inventory", "hosts",
-            "commit", "dns", "push", "provision", "laptop"]
+            "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "email", "mail-relay", "backup",
+            "check-inventory", "hosts",
+            "commit", "dns", "push", "provision", "laptop", "sign-in", "sites", "server-alert", "unfinished"]
+
+
+# The DNS records a person still has to add, as an assistant reads them.
+DNS_RECORDS_SCHEMA = {"type": "array", "items": {
+    "type": "object", "additionalProperties": False, "required": ["type", "name", "value"],
+    "properties": {"type": {"enum": ["A", "CNAME", "MX", "TXT"]}, "name": {"type": "string"},
+                   "value": {"type": "string"}}}}
 
 
 def events_schema():
@@ -425,7 +498,7 @@ def events_schema():
             {"type": "object", "additionalProperties": False, "required": ["event", "step", "state", "message"],
              "properties": {"event": {"const": "step"}, "step": {"enum": STEP_IDS},
                             "state": {"enum": ["start", "done", "skip", "would", "warn"]},
-                            "message": {"type": "string"}}},
+                            "message": {"type": "string"}, "records": DNS_RECORDS_SCHEMA}},
             {"type": "object", "additionalProperties": False, "required": ["event", "stage"],
              "properties": {"event": {"const": "stage"}, "stage": {"type": "string"}}},
             {"type": "object", "additionalProperties": False, "required": ["event", "outcome", "dry_run"],
@@ -434,7 +507,7 @@ def events_schema():
                             "server": {"type": "object", "additionalProperties": False,
                                        "properties": {"alias": {"type": "string"}, "ip": {"type": "string"},
                                                       "domain": {"type": "string"}}},
-                            "log": {"type": "string"}}},
+                            "dns_pending": DNS_RECORDS_SCHEMA, "log": {"type": "string"}}},
         ],
     }
 
@@ -450,7 +523,8 @@ def cmd_check(args):
     if err:
         problems.append(("file", err))
     else:
-        _, missing, problems = resolve(data, {})
+        values, missing, problems = resolve(data, {})
+        problems += repo_answer_problems(values)
     msgs = [S("check.required", id=m) for m in missing] + [p for _, p in problems]
     if args.json:
         print(json.dumps({"ok": not msgs, "missing": missing,
@@ -478,9 +552,8 @@ def ask(q, current=None):
             print(line)
         node = STRINGS["questions"][q["id"]]
         linux = laptop_platform() != "darwin" and node.get("where_linux_commands")
-        if linux:
-            for line in wrap(node["where_linux"], prefix="    "):
-                print(line)
+        for line in wrap(node.get("where_linux" if linux else "where_macos") or "", prefix="    "):
+            print(line)
         for c in node.get("where_linux_commands" if linux else "where_commands") or []:
             print("\n        " + c)
         print()
@@ -548,6 +621,11 @@ def cmd_init(args):
         return EXIT_USAGE
     path = args.answers or os.path.join(ROOT, DEFAULT_ANSWERS)
     current = {}
+    print(S("init.ready"))
+    for b in STRINGS["guide"]["before"]:
+        for i, line in enumerate(wrap(re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", b), prefix="    ")):
+            print("  - " + line[4:] if i == 0 else line)
+    print()
     print(S("init.intro", path=path))
     if os.path.exists(path):
         data, err = load_answers(path)
@@ -559,8 +637,24 @@ def cmd_init(args):
     for q in QUESTIONS:
         if not applies(q, values):
             continue
-        values[q["id"]] = ask(q, current.get(q["id"]))
+        answer = current.get(q["id"])
+        if q["id"] == "server" and values.get("data_class") == "health" and answer in (None, "", "existing"):
+            # The health hosting rule already rules out a Hetzner purchase.
+            values["server"] = "existing"
+            print(S("questions.server.prompt"), values["server"])
+        elif q["id"] == "dns" and answer in (None, "", q["default"]) and not route53_serves(values):
+            # The records can only be shown: this AWS sign-in does not serve them.
+            values["dns"] = q["default"]
+        elif q.get("derived") and answer in (None, "", q["default"]):
+            values[q["id"]] = q["default"]
+        else:
+            values[q["id"]] = ask(q, answer)
+        # A blank answer that run would refuse is asked again at once.
+        while (blank_problem := blank_answer_problem(q["id"], values)):
+            print(S("init.retry", problem=blank_problem))
+            values[q["id"]] = ask(q)
     _, missing, problems = resolve(values, {})
+    problems += repo_answer_problems(values)
     for _, p in problems:
         print(S("init.retry", problem=p))
     write_answers(path, values)
@@ -645,12 +739,20 @@ class Out:
         sys.stdout.write(json.dumps(obj) + "\n")
         sys.stdout.flush()
 
-    def step(self, step, state, message):
+    def step(self, step, state, message, records=None):
         if self.json:
-            self.emit({"event": "step", "step": step, "state": state, "message": message})
+            self.emit({"event": "step", "step": step, "state": state, "message": message,
+                       **({"records": records} if records else {})})
             return
         mark = {"start": "*", "done": "✓", "skip": "-", "would": "~", "warn": "!"}[state]
         print(f"  {mark} {message}", file=sys.stderr if state == "warn" else sys.stdout, flush=True)
+
+    def records(self, rows):
+        """DNS records for a person to copy, each value on a line of its own."""
+        for r in rows if not self.json else ():
+            print(f"\n      {S('steps.dns.type')} {r['type']}\n      {S('steps.dns.name')} {r['name']}\n"
+                  f"      {S('steps.dns.value')} {r['value']}", flush=True)
+        self.say("")
 
     def stage(self, name):
         if self.json:
@@ -661,11 +763,17 @@ class Out:
             print(text, flush=True)
 
 
+# The lock file of each clone that this process works in, and its descriptor.
+# Every program that new-server starts holds the lock too, so that a script that
+# goes on after new-server was killed still keeps a second run out.
+LOCKS = {}
+
+
 def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=False, pass_fds=()):
     """Run a command; its arguments never hold a secret. Values go on stdin."""
     e = dict(os.environ)
     e.update(env or {})
-    kw = {"cwd": cwd or ROOT, "env": e, "text": True, "pass_fds": pass_fds}
+    kw = {"cwd": cwd or ROOT, "env": e, "text": True, "pass_fds": (*pass_fds, *LOCKS.values())}
     if capture:
         kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if input_text is not None:
@@ -693,8 +801,64 @@ def last_line(p):
     return re.sub(r"\x1b\[[0-9;]*m", "", lines[-1]).strip() if lines else "no reason was given"
 
 
+def error_lines(p):
+    """Every line of a failed command's own error output, on one line. A script
+    often gives the cause first and what it means for the whole last."""
+    lines = [re.sub(r"\x1b\[[0-9;]*m", "", ln).strip() for ln in (p.stderr or "").splitlines()]
+    lines = [ln for ln in lines if ln and "warning:" not in ln.lower()]
+    return " ".join(ln if ln.endswith((".", "!", "?", ":", ",", ";")) else ln + "." for ln in lines[-6:]) or last_line(p)
+
+
 def ssh_dir():
     return os.path.abspath(os.path.expanduser(os.environ.get("NEW_SERVER_SSH_DIR") or "~/.ssh"))
+
+
+SSH_CONF_MARK = "# Written by scripts/new-server"
+
+
+def ssh_knows_keychain():
+    """Whether every ssh on this computer accepts UseKeychain. ssh reads the
+    whole of its settings for every host, so one option that it does not know,
+    in any Host block, ends every connection. Only Apple's ssh knows this one;
+    Linux's and Homebrew's do not. IgnoreUnknown is no way out: inside a Host
+    block it covers that host only, and outside one it replaces the person's own."""
+    if laptop_platform() != "darwin":
+        return False
+    every = {p for p in ("/usr/bin/ssh", shutil.which("ssh")) if p and os.access(p, os.X_OK)}
+    return bool(every) and all(run_cmd([p, "-F", "/dev/null", "-G", "-o", "UseKeychain=yes", "backbar.invalid"]).returncode == 0
+                               for p in sorted(every))
+
+
+def repair_ssh_conf():
+    """Take UseKeychain out of the files that an earlier release wrote, where
+    ssh does not know it. Only files that carry new-server's first line."""
+    d = os.path.join(ssh_dir(), "backbar")
+    if not os.path.isdir(d) or ssh_knows_keychain():
+        return
+    for name in sorted(os.listdir(d)):
+        path = os.path.join(d, name)
+        if not name.endswith(".conf") or not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:  # another program's file may not be UTF-8
+            old = f.read()
+        new = re.sub(r"(?m)^  (IgnoreUnknown UseKeychain|UseKeychain yes)\n", "", old)
+        if old.startswith(SSH_CONF_MARK) and new != old:
+            write_whole(path, new)
+
+
+def write_whole(path, text, mode=0o644):
+    """Replace a file in one step, so that a run that is killed leaves the old
+    file or the new one, and never half of it. A link stays a link, and an
+    existing file keeps its mode."""
+    path = os.path.realpath(path)
+    tmp = f"{path}.new-server.tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    if os.path.exists(path):
+        shutil.copymode(path, tmp)
+    os.replace(tmp, path)
 
 
 def expand(p):
@@ -708,6 +872,7 @@ def tilde(p):
 
 class State:
     """What earlier runs did, in this clone's git directory (never committed)."""
+    read_only = False  # true for a dry run beside another run
 
     def __init__(self):
         d = git_out("rev-parse", "--git-path", "backbar-new-server") or ".git/backbar-new-server"
@@ -718,23 +883,126 @@ class State:
                 self.data = json.load(f)
         except (OSError, ValueError):
             self.data = {}
+        self.saved = self.data  # what the file holds; a dry run works on a copy
+
+    # What is true of one server only. A run for another domain or another
+    # address starts without it, so no step is skipped on the new server.
+    SERVER_KEYS = ("server_ip", "first_host_key", "root_access", "root_login", "bootstrapped", "provisioned",
+                   "deploy_started", "sites_pending", "answers_id", "login_account", "ipv6", "host_key_confirmed", "dns_checked", "dmarc_kept", "mail_records",
+                   "server_alert")
+
+    def other_name(self, alias, domain):
+        """Whether what earlier runs recorded is about another domain. Two
+        domains can have one alias, such as north-wing.x and north.wing.x, so
+        only a state that holds no domain goes by its alias."""
+        d = self.data
+        return d["domain"] != domain if d.get("domain") else d.get("alias", alias) != alias
+
+    def recall(self, earlier, save=True):
+        """A published release recorded no domain. earlier is the one that this
+        repository's settings were made for, or None. While nobody can say
+        which domain was set up, its hostnames have to be looked up again."""
+        if not save:
+            self.data = dict(self.data)
+        d = self.data
+        if earlier and d.get("alias") in (None, alias_for(earlier)):
+            d["domain"] = earlier
+        elif d.get("bootstrapped"):
+            d["dns_checked"] = False
+
+    def made_for(self, alias, domain, save=True):
+        """The server's own label says that it was made for this domain. Whether
+        that run looked up the hostnames is not known."""
+        if not save:
+            self.data = dict(self.data)
+        self.data.update(alias=alias, domain=domain, dns_checked=False)
+
+    def bind(self, alias, ip, domain, save=True):
+        """Keep what earlier runs recorded only while it is about this server."""
+        if not save:
+            self.data = dict(self.data)
+        d = self.data
+        if self.other_name(alias, domain):
+            # The progress and a corrected sender belong to the domain. They are
+            # set aside under it, and come back if the answers name it again.
+            left = {k: d.pop(k) for k in self.SERVER_KEYS + ("address", "email_from", "email_from_refused") if k in d}
+            if left:
+                left["dns_checked"] = False  # the records may have changed by then
+            if d.get("alias") and d["alias"] != alias:
+                d["aliases"] = sorted({*(d.get("aliases") or []), d["alias"]})
+            aside = {**(d.get("set_aside") or {}), **({d["domain"]: left} if d.get("domain") and left else {})}
+            d.update(aside.pop(domain, {}))
+            d["set_aside"] = aside
+        if (ip and d.get("address") and d["address"] != ip):
+            for k in self.SERVER_KEYS + ("address",):
+                d.pop(k, None)
+        d.update(alias=alias, domain=domain, **({"address": ip} if ip else {}))
+        if save:
+            self.set()
+
+    def forget_server(self):
+        """Before a server is bought: nothing recorded so far is about it."""
+        for k in self.SERVER_KEYS + ("address", "server_id"):
+            if k not in ("dns_checked", "dmarc_kept"):  # about the domain, and found just before
+                self.data.pop(k, None)
+        self.set()
 
     def get(self, k, d=None):
         return self.data.get(k, d)
 
+    def lock(self):
+        """One run at a time in this clone: whether this run may write. The
+        system frees the lock when the last program that holds it ends,
+        whatever ended it."""
+        path = os.path.join(self.dir, "lock")
+        if path in LOCKS:
+            return True
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        LOCKS[path] = fd
+        # Git's background programs outlive the command that starts them, and
+        # would keep the lock. The setting reaches git in every script as well.
+        n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+        for i, key in enumerate(("core.fsmonitor", "gc.autoDetach", "maintenance.autoDetach"), n):
+            os.environ[f"GIT_CONFIG_KEY_{i}"], os.environ[f"GIT_CONFIG_VALUE_{i}"] = key, "false"
+        os.environ["GIT_CONFIG_COUNT"] = str(n + 3)
+        return True
+
     def set(self, **kw):
         self.data.update(kw)
+        if self.read_only:
+            return
+        self.saved.update(kw)
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         tmp = self.path + ".tmp"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=2, sort_keys=True)
+            json.dump(self.saved, f, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.path)
 
 
 # The files new-server writes, and the only ones its commit may carry.
 NS_FILES = (".sops.yaml", "ansible/inventory.yml", "secrets/.env.sops", "secrets/host/vars.env.sops",
             "secrets/apps/ntfy/.env.sops", "secrets/apps/auth/.env.sops", "secrets/backup/config.env.sops",
-            "secrets/recovery.sops", "commissioning/evidence/heartbeat.json")
+            "secrets/backup/services/ntfy.env.sops", "secrets/backup/services/auth.env.sops",
+            "secrets/recovery.sops", "commissioning/evidence/heartbeat.json",
+            "apps/auth/docker-compose.yml", ".generated/caddy/egress.yml", ".generated/caddy/egress/auth.conf",
+            ".generated/caddy/egress-subnets.tsv")
+# The template's apps that hold data. Each has its backup settings, without a
+# secret, in backup/services/<app>.env.example.
+BACKUP_APPS = ("ntfy", "auth")
+# Shows the first administrator's setup code to the person who runs it.
+# new-server names the command and never runs it.
+SETUP_CODE_COMMAND = ("sops --decrypt --input-type dotenv --extract '[\"TOTP_SETUP_CODE\"]' "
+                      "secrets/apps/auth/.env.sops")
+# The private keys that ssh itself offers when none is named.
+DEFAULT_KEYS = ("~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa")
 
 
 def file_hash(rel):
@@ -763,29 +1031,20 @@ def owner_age_key_file():
     return None
 
 
-def sops_names(rel, lower=False):
-    """The names that hold a value in a SOPS dotenv file; values never leave."""
+def sops_settings(rel, *, check_read=False):
+    """Read a dotenv once. An empty setting still owns its name.
+    Never include values in a stop, log or command.
+    """
     path = os.path.join(ROOT, rel)
     if not os.path.isfile(path):
-        return set()
+        return {}
     p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
     if p.returncode != 0:
-        return set()
-    rx = r"^([a-z][a-z0-9_]*)=." if lower else r"^([A-Z][A-Z0-9_]*)=."
-    return {m.group(1) for m in (re.match(rx, ln) for ln in p.stdout.splitlines()) if m}
-
-
-def sops_value(rel, name):
-    path = os.path.join(ROOT, rel)
-    if not os.path.isfile(path):
-        return None
-    p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
-    if p.returncode != 0:
-        return None
-    for ln in p.stdout.splitlines():
-        if ln.startswith(name + "="):
-            return ln.split("=", 1)[1]
-    return None
+        if check_read:
+            raise Stop("inventory-invalid", problems=rel)
+        return {}
+    return dict(ln.split("=", 1) for ln in p.stdout.splitlines()
+                if "=" in ln and not ln.startswith("#"))
 
 
 def site_hosts(domain):
@@ -804,16 +1063,129 @@ def site_hosts(domain):
     return sorted(hosts)
 
 
-def dns_problems(hosts, ip):
-    probs = []
+def dns_hosts(domain):
+    """The hostnames that must resolve to this server. A hostname listed in
+    deploy-probes.skip is served elsewhere on purpose (docs/05)."""
+    elsewhere = set()
+    with contextlib.suppress(OSError), open(os.path.join(ROOT, "deploy-probes.skip"), encoding="utf-8") as f:
+        elsewhere = {ln.split()[0].replace("{$DOMAIN}", domain).removeprefix("https://").lower()
+                     for ln in f if ln.split() and not ln.lstrip().startswith("#")}
+    return [h for h in site_hosts(domain) if h not in elsewhere]
+
+
+def dns_tool():
+    """scripts/server/dns-route53.py, whose resolver code this file shares."""
+    return runpy.run_path(os.path.join(HERE, "dns-route53.py"))
+
+
+def public_answers(tool, name, rtype):
+    """What 1.1.1.1 and 8.8.8.8 say, together. This computer's own resolver can
+    hold an old answer or a hosts file. A name that does not exist has no
+    records, which is an answer. Raises Refused when one cannot say."""
+    found = set()
+    for server in tool["resolvers"]():
+        try:
+            try:
+                found.update(tool["resolve"](server, name, rtype, strict=True))
+            except tool["Unreachable"]:
+                if server not in tool["PUBLIC_HTTPS"]:
+                    raise
+                found.update(tool["_resolve_https"](server, name, rtype))
+        except tool["NoSuchName"]:
+            continue
+    return sorted(found)
+
+
+def route53_serves(values):
+    """Whether the AWS sign-in holds the zone that the internet uses for the
+    domain, so that new-server could set its records. It only reads."""
+    prof, domain = values.get("aws_profile"), values.get("domain")
+    if not prof or not domain or not shutil.which("aws"):
+        return False
+    try:
+        def aws(*a):
+            p = run_cmd(["aws", "route53", *a, "--profile", prof, "--output", "json"])
+            return json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+        zones = [z["Id"] for z in aws("list-hosted-zones-by-name", "--dns-name", domain + ".").get("HostedZones", [])
+                 if z["Name"].rstrip(".").lower() == domain and not (z.get("Config") or {}).get("PrivateZone")]
+        if len(zones) != 1:
+            return False
+        servers = aws("get-hosted-zone", "--id", zones[0]).get("DelegationSet", {}).get("NameServers", [])
+        tool = dns_tool()
+        return bool(servers) and public_answers(tool, domain, "NS") == sorted(s.lower().rstrip(".") for s in servers)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    except Exception as e:  # the resolver code's own Refused, from another module
+        if type(e).__name__ in ("Refused", "Unreachable"):
+            return False
+        raise
+
+
+def dns_problems(hosts, ip, ip6=None):
+    """Each hostname that does not resolve only to the server, with what it has.
+    An AAAA record counts, because a visitor or Let's Encrypt may use it."""
+    probs, tool = [], dns_tool()
     for h in hosts:
         try:
-            a = sorted({x[4][0] for x in socket.getaddrinfo(h, None, socket.AF_INET, socket.SOCK_STREAM)})
-        except socket.gaierror:
-            a = []
-        if a != [ip]:
-            probs.append(f"{h} ({', '.join(a) if a else 'no A record'})")
+            a, aaaa = public_answers(tool, h, "A"), public_answers(tool, h, "AAAA")
+        except tool["Refused"]:
+            probs.append(S("why.dns_unknown", hostname=h))
+            continue
+        if a != [ip] or aaaa not in ([], [ip6]):
+            probs.append(f"{h} ({', '.join([f'A {v}' for v in a] or ['no A record'])}"
+                         f"{''.join(f', AAAA {v}' for v in aaaa)})")
     return probs
+
+
+def in_server_repo():
+    return all(os.path.exists(os.path.join(ROOT, p)) for p in ("scaffold", "docker-compose.yml", ".sops.yaml"))
+
+
+def hosting_record_missing(values):
+    return values.get("data_class") == "health" and not os.path.exists(
+        os.path.join(ROOT, "compliance", "hosting-jurisdiction-record.md"))
+
+
+def missing_without_aws(values):
+    """The settings that a run without an AWS profile needs this repository to
+    hold already, by the same check that run makes. Empty outside a server
+    repository, and while the domain has no usable answer."""
+    if values.get("aws_profile") != "" or not values.get("domain") or not in_server_repo():
+        return ""
+    r = Run(argparse.Namespace(dry_run=True, json=True), Out(True))
+    r.v, r.alias = values, alias_for(values["domain"])
+    try:
+        r.check_existing_settings()
+    except Stop as s:
+        return s.kw.get("problems", "")
+    return ""
+
+
+def blank_answer_problem(qid, values):
+    """Why a blank answer cannot be used here, or None."""
+    if values.get(qid) != "":
+        return None
+    if qid == "aws_profile":
+        # The monitor's address is a later question.
+        missing = missing_without_aws({**values, "deadman_url": "https://monitor.invalid.example/ping"})
+        return S("check.aws_needed", settings=missing) if missing else None
+    if qid == "smtp_host" and not values.get("aws_profile"):
+        return S("check.email_needs_service")
+    if qid == "deadman_url":
+        missing = missing_without_aws(values)
+        return S("check.monitor_needed") if "notify_deadman_url" in missing else None
+    return None
+
+
+def repo_answer_problems(values):
+    """Answers that this repository cannot carry out, found before anything is made."""
+    problems = []
+    if in_server_repo() and hosting_record_missing(values):
+        problems.append(("data_class", S("check.hosting_record")))
+    missing = missing_without_aws(values)
+    if missing:
+        problems.append(("aws_profile", S("check.aws_needed", settings=missing)))
+    return problems
 
 
 # --- Hetzner ------------------------------------------------------------------------
@@ -846,7 +1218,7 @@ class Hetzner:
         if not os.path.isfile(path):
             raise Stop("hetzner-token", why=S("why.token_missing", path=path), path=path)
         if os.stat(path).st_mode & 0o077:
-            raise Stop("hetzner-token", why=S("why.token_mode", path=path), path=path)
+            raise Stop("hetzner-token", why=S("why.token_mode", path=path, mode=f"{os.stat(path).st_mode & 0o777:03o}"), path=path)
         with open(path, encoding="utf-8") as f:
             tok = f.read().strip()
         if not re.fullmatch(r"[A-Za-z0-9]{32,256}", tok):
@@ -895,10 +1267,16 @@ class Run:
         self.alias = ""
         self.ip = ""
         self.log = ""
+        self.answers_id = ""
+        self.locked = False
+        self.buying = False  # while the request that creates the server is on its way
+        self.pending = []  # the sites that are not ready, at the end
+        self.faulty = False  # one of them has its DNS and no certificate problem
+        self.dns_late = True
 
     # helpers
-    def step(self, sid, state, msg):
-        self.out.step(sid, state, msg)
+    def step(self, sid, state, msg, records=None):
+        self.out.step(sid, state, msg, records)
 
     def scaffold(self, *p):
         return os.path.join(HERE, *p)
@@ -915,7 +1293,10 @@ class Run:
             file_answers = data
         flags = flag_values(self.args)
         values, missing, problems = resolve(file_answers, flags)
-        problems += self.repo_answer_problems(values)
+        if not problems and not missing and hosting_record_missing(values):
+            raise Stop("hosting-record-missing")
+        if hosting_record_missing(values):
+            problems.append(("data_class", S("check.hosting_record")))
         if problems:
             # Every invalid and every missing answer, in one stop.
             msgs = [p for _, p in problems] + [S("check.required", id=m) for m in missing]
@@ -927,24 +1308,24 @@ class Run:
             q = QBYID[missing[0]]
             flags[q["id"]] = ask(q)
             values, missing, problems = resolve(file_answers, flags)
-            problems += self.repo_answer_problems(values)
             if problems:
                 raise Stop("answer-invalid", count=len(problems), problems=" ".join(p for _, p in problems))
+        if hosting_record_missing(values):
+            raise Stop("hosting-record-missing")
         self.v = values
+        self.answers_id = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
         self.alias = alias_for(values["domain"])
 
-    @staticmethod
-    def repo_answer_problems(values):
-        """Answers that this repository cannot carry out, found before anything is made."""
-        if values.get("data_class") == "health" and not os.path.exists(
-                os.path.join(ROOT, "compliance", "hosting-jurisdiction-record.md")):
-            return [("data_class", S("check.hosting_record"))]
-        return []
-
     def repo(self):
-        if not all(os.path.exists(os.path.join(ROOT, p)) for p in ("scaffold", "scripts", "docker-compose.yml", ".sops.yaml")):
+        if not all(os.path.exists(os.path.join(ROOT, p)) for p in ("scaffold", "scripts", "apps/auth", "docker-compose.yml", ".sops.yaml")):
             raise Stop("repo-not-ready", why=S("why.not_server_repo"), fix=S("why.fix_server_repo"))
         self.state = State()
+        # A dry run goes on beside another run, and leaves that run's state alone.
+        self.locked = self.state.lock()
+        if not self.locked and not self.dry:
+            raise Stop("another-run")
+        self.state = State()  # as the run that held the lock before left it
+        self.state.read_only = not self.locked
         url = git_out("config", "--get", "remote.origin.url")
         self.slug = github_slug(url)
         if not self.slug:
@@ -953,13 +1334,19 @@ class Run:
         if git_out("symbolic-ref", "--short", "HEAD") != "main":
             raise Stop("repo-not-ready", why=S("why.not_on_main"), fix=S("why.fix_not_on_main"))
         # Changes to the files new-server writes must be its own, from an
-        # earlier run that stopped before committing them.
+        # earlier run that stopped before committing them. A run that ended
+        # while it was writing (a closed terminal, a power failure) left the
+        # mark that writes() makes, and what it wrote is taken over.
         mine = self.state.get("uncommitted") or {}
         foreign = [f for f in self.dirty_files() if mine.get(f) != file_hash(f)]
-        if foreign:
-            raise Stop("repo-not-ready", why=S("why.dirty_paths", paths=", ".join(foreign)),
-                       fix=S("why.fix_dirty_paths"))
+        if foreign and self.state.get("writing"):
+            self.step("repo", "warn", S("steps.repo_taken_over", paths=", ".join(foreign)))
+        elif foreign:
+            files = " ".join(shlex.quote(f) for f in foreign)
+            raise Stop("repo-not-ready", why=S("why.dirty_paths", paths=", ".join(foreign)), fix=S("why.fix_dirty_paths"),
+                       command=f"git add -- {files} && git commit -S -m 'Settings of this server' -- {files} && git push origin main")
         self.repo_checked = True
+        self.record_uncommitted()
         self.step("repo", "done", S("steps.repo", slug=self.slug))
 
     def dirty_files(self):
@@ -968,26 +1355,47 @@ class Run:
 
     def record_uncommitted(self):
         """Note the hash of each file new-server has written and not committed."""
-        if self.state is not None and self.repo_checked:
-            self.state.set(uncommitted={f: file_hash(f) for f in self.dirty_files()})
+        if self.state is not None and self.repo_checked and self.locked:
+            self.state.set(uncommitted={f: file_hash(f) for f in self.dirty_files()}, writing=False)
+
+    @contextlib.contextmanager
+    def writes(self):
+        """Around every step that changes one of NS_FILES. The mark is on disk
+        before the first change, and the hashes replace it after the last, so
+        a run that is killed anywhere leaves files that the next one knows."""
+        if self.state is None or not self.repo_checked or not self.locked:
+            yield
+            return
+        self.state.set(writing=True)
+        try:
+            yield
+        finally:
+            self.record_uncommitted()
 
     def tools(self):
-        need = ["git", "ssh", "ssh-keygen", "ssh-keyscan", "python3", "sops", "age-keygen", "openssl",
-                "ansible-playbook", "ansible-galaxy", "gh"]
-        if self.v.get("aws_profile"):
-            need.append("aws")
-        missing = [t for t in need if not shutil.which(t)]
+        missing = []
+        for tool in LAPTOP_TOOLS:
+            name, _, minimum, *_ = tool
+            if name in OPTIONAL_TOOLS:
+                continue
+            if name == "aws":
+                # setup-laptop supports aws login. A configured profile can
+                # also work with earlier versions of the CLI.
+                if self.v.get("aws_profile") and not shutil.which(name):
+                    missing.append(name)
+                continue
+            problem = tool_problem(tool)
+            if problem:
+                missing.append(f"{name} {minimum} or later" if problem == "old" else name)
+        if not shutil.which("python3"):
+            missing.append("python3")
+        if self.v.get("aws_profile") and not importable(sys.executable, "boto3"):
+            missing.append("boto3")
         if missing:
-            if self.dry:
-                self.step("tools", "warn", S("steps.tools.dry_run_missing", tools=", ".join(missing)))
-                return
-            brew = " ".join(sorted({{"ssh": "openssh", "ssh-keygen": "openssh", "ssh-keyscan": "openssh",
-                                     "age-keygen": "age", "ansible-playbook": "ansible", "ansible-galaxy": "ansible",
-                                     "aws": "awscli"}.get(t, t) for t in missing}))
-            raise Stop("tools-missing", tools=", ".join(missing), brew=brew)
+            raise Stop("tools-missing", tools=", ".join(missing))  # in a dry run too
         self.step("tools", "done", S("steps.tools.done"))
 
-    def github(self):
+    def github(self, trust_merges):
         if self.dry and not shutil.which("gh"):
             return
         p = run_cmd(["gh", "api", f"repos/{self.slug}", "--jq", ".permissions.admin"])
@@ -1002,9 +1410,9 @@ class Run:
                 return
             raise Stop("github-refused", why=S("why.gh_not_admin", slug=self.slug),
                        fix=S("why.fix_gh_not_admin", slug=self.slug))
-        # Before anything is bought: GitHub must accept a push to main, and
-        # main must not need a review, which nobody gives an unattended run.
-        problem = self.main_problem()
+        # Before purchase, check the same destination as provision. A
+        # protected branch keeps its required checks and approvals.
+        problem = self.main_problem(trust_merges)
         if problem:
             if self.dry:
                 self.step("github", "warn", problem[0])
@@ -1012,31 +1420,232 @@ class Run:
             raise Stop("github-refused", why=problem[0], fix=problem[1])
         self.step("github", "done", S("steps.github", slug=self.slug))
 
-    def main_problem(self):
-        p = git("push", "--dry-run", "--no-verify", "-q", "origin", "HEAD:refs/heads/main")
-        if p.returncode != 0:
-            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run")
-        reviews = 0
-        p = run_cmd(["gh", "api", f"repos/{self.slug}/branches/main/protection"])
-        if p.returncode == 0:
-            try:
-                rules = json.loads(p.stdout or "{}").get("required_pull_request_reviews") or {}
-            except ValueError:
-                rules = {}
-            reviews = max(reviews, int(rules.get("required_approving_review_count") or 0))
-        elif "404" not in (p.stderr + p.stdout) and "not protected" not in (p.stderr + p.stdout).lower():
+    def main_problem(self, trust):
+        value = trust if isinstance(trust, str) else yaml_scalar(trust)
+        p = run_cmd(["bash", self.scaffold("new-server-push.sh"), "--target", self.alias, self.slug],
+                    input_text=f"deploy_trust_github_merges={shlex.quote(value)}\n", env={"SERVER_ROOT": ROOT})
+        if p.returncode == 2:
+            return last_line(p), S("why.fix_merge_signing_policy")
+        if p.returncode != 0 or not p.stdout.strip():
             return S("why.protection_unreadable", detail=last_line(p)), S("why.fix_gh_not_admin", slug=self.slug)
-        p = run_cmd(["gh", "api", f"repos/{self.slug}/rules/branches/main"])
-        if p.returncode == 0:
-            try:
-                for r in json.loads(p.stdout or "[]"):
-                    if r.get("type") == "pull_request":
-                        reviews = max(reviews, int((r.get("parameters") or {}).get("required_approving_review_count") or 0))
-            except (ValueError, AttributeError):
-                pass
-        if reviews > 0:
-            return S("why.main_needs_review", slug=self.slug), S("why.fix_main_needs_review")
+        target = p.stdout.strip()
+        # A dry push to a new review branch can succeed with a stale main.
+        if target != "main" and not self.dry:
+            self.fetch_main()
+            if git("merge-base", "--is-ancestor", "origin/main", "HEAD").returncode != 0:
+                # A person may have finished this run's review while setup was stopped.
+                saved = self.state.get("commit")
+                if not saved or git("merge-base", "--is-ancestor", saved, "HEAD").returncode != 0:
+                    return S("why.behind_main"), S("why.fix_behind_main")
+                p = run_cmd(["bash", self.scaffold("new-server-push.sh"), "--adopt", self.alias, self.slug],
+                            env={"SERVER_ROOT": ROOT})
+                if p.returncode != 0:
+                    return S("why.behind_main"), S("why.fix_behind_main")
+                self.state.set(commit=git_out("rev-parse", "HEAD"))
+        p = git("push", "--dry-run", "--no-verify", "-q", "origin", f"HEAD:refs/heads/{target}")
+        if p.returncode != 0:
+            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run", target=target)
         return None
+
+    def aws_profile_ready(self):
+        """Prove the AWS sign-in, the region and Amazon SES by reading only, so
+        that a server is never bought for a run that AWS then stops."""
+        prof = self.v.get("aws_profile")
+        if not prof or (self.dry and not shutil.which("aws")):
+            return  # tools() has already named a missing aws
+        region = self.v["aws_region"]
+        p = run_cmd(["aws", "configure", "export-credentials", "--profile", prof, "--format", "process"])
+        try:
+            key_id = json.loads(p.stdout or "{}").get("AccessKeyId", "") if p.returncode == 0 else ""
+        except (ValueError, AttributeError):
+            key_id = ""
+        if not str(key_id).startswith("ASIA"):
+            raise Stop("aws-signin", profile=prof)
+        common = ["--profile", prof, "--region", region, "--output", "json"]
+        p = run_cmd(["aws", "sts", "get-caller-identity", *common])
+        if p.returncode != 0:
+            raise Stop("aws-refused", script="aws sts get-caller-identity", why=last_line(p))
+        if not self.v["smtp_host"]:
+            p = run_cmd(["aws", "sesv2", "get-account", *common])
+            if p.returncode != 0:
+                raise Stop("aws-refused", script="aws sesv2 get-account", why=last_line(p))
+        left, todo = self.aws_leftovers(common)
+        if left:
+            raise Stop("aws-leftovers", alias=self.alias, found=" ".join(left), todo=" ".join(todo))
+        self.step("aws", "done", S("steps.aws.ready", profile=prof, region=region))
+
+    def aws_leftovers(self, common):
+        """What an earlier server for this domain left in the AWS account, that
+        this one cannot use: an access key whose secret this repository does
+        not hold, and backups under a password that it does not hold. Without
+        this check the run would find out after the server was bought."""
+        def aws(*a):
+            p = run_cmd(["aws", *a, *common])
+            if p.returncode == 0:
+                return json.loads(p.stdout or "{}") or {}
+            if re.search(r"\((NoSuchEntity|NoSuchBucket|404)\)", p.stderr or ""):
+                return {}
+            raise Stop("aws-refused", script=" ".join(["aws", *a[:2]]), why=last_line(p))
+        users = [("backup", "secrets/backup/config.env.sops", "AWS_SECRET_ACCESS_KEY"),
+                 ("log-writer", "secrets/host/vars.env.sops", "log_export_aws_secret_access_key")]
+        if not self.v["smtp_host"]:
+            users.append(("ses-smtp", "secrets/apps/auth/.env.sops", "SMTP_PASSWORD"))
+        users = [(f"{self.alias}-{suffix}", rel, key) for suffix, rel, key in users]
+        # heartbeat-setup.py's own user, by the name in cloudformation/heartbeat.yaml.
+        users.append((f"backbar-heartbeat-{self.alias}", "secrets/host/vars.env.sops", "notify_heartbeat_aws_secret_access_key"))
+        found, todo = [], []
+        for user, rel, key in users:
+            if not sops_settings(rel).get(key) and aws("iam", "list-access-keys", "--user-name", user).get("AccessKeyMetadata"):
+                found.append(S("why.left_key", user=user))
+                todo = todo or [S("why.fix_left_key")]
+        for app in self.backup_apps():
+            if not sops_settings(f"secrets/backup/services/{app}.env.sops").get("RESTIC_PASSWORD") \
+                    and aws("s3api", "list-objects-v2", "--bucket", f"{self.alias}-backups", "--prefix", f"backups/{app}/",
+                            "--max-keys", "1").get("Contents"):
+                found.append(S("why.left_backup", bucket=f"{self.alias}-backups", folder=f"backups/{app}"))
+                if S("why.fix_left_backup") not in todo:
+                    todo.append(S("why.fix_left_backup"))
+        return found, todo
+
+    def sign_in_has_an_app(self):
+        """Interlock refuses to start while no app declares its roles, and a
+        first deploy would find that out after the server was bought."""
+        if not self.compose_has("auth"):
+            return
+        try:
+            with open(os.path.join(ROOT, ".generated", "caddy", "app-roles.tsv"), encoding="utf-8") as f:
+                rows = [ln for ln in f if ln.strip() and not ln.startswith(("#", "@"))]
+        except OSError:
+            rows = []
+        if not rows:
+            raise Stop("sign-in-no-app")
+
+    def same_server(self):
+        """A server that new-server made for one name is never left running
+        while a corrected domain buys another."""
+        guessed = bool(self.state.data and not self.state.get("domain"))
+        if guessed:
+            self.state.recall(sops_settings("secrets/.env.sops", check_read=True).get("DOMAIN"), save=not self.dry)
+        sid, old = self.state.get("server_id"), self.state.get("alias")
+        other = self.state.other_name(self.alias, self.v["domain"])
+        # Nothing about the domain is saved before the server's label is read.
+        if sid and (other or guessed and self.v["server"] == "hetzner"):
+            gone, srv, earlier = False, {}, self.state.get("domain")
+            try:
+                srv = Hetzner(self.v.get("hetzner_token_file") or default_of(QBYID["hetzner_token_file"])).call(
+                    "GET", f"/servers/{sid}").get("server") or {}
+            except Stop as s:
+                gone = " answered 404 " in s.kw.get("why", "")
+                if guessed and not gone:
+                    # Only the server's label can say whose it is, and a wrong
+                    # answer would advise deleting the right server.
+                    s.kw["alias"] = s.kw.get("alias") or self.alias
+                    raise
+            label = self.label_of(srv)
+            if gone:
+                if not self.dry:
+                    self.state.forget_server()
+            elif guessed and not label:
+                raise self.unlabelled(sid)
+            elif label == self.alias and not other:
+                pass  # the state already has the server under this domain
+            elif label == self.alias and (not earlier or alias_for(earlier) != self.alias):
+                # The server is this domain's, whatever the settings or an
+                # earlier stop left in the state.
+                self.state.made_for(self.alias, self.v["domain"], save=not self.dry)
+            else:
+                if label and label != (alias_for(earlier) if earlier else old):
+                    earlier, old = None, label
+                raise Stop("server-has-another-name", id=sid, ip=self.state.get("server_ip") or self.address_of(srv),
+                           old=earlier or S("why.domain_of_alias", alias=old), new=self.v["domain"])
+        ip = self.v["ip"] if self.v["server"] == "existing" else self.state.get("server_ip")
+        self.state.bind(self.alias, ip, self.v["domain"], save=not self.dry)
+        # The setup removes the account it used, with its files, and no other.
+        used = self.state.get("login_account")
+        if self.v["server"] == "existing" and used and used != self.v["login_account"]:
+            raise Stop("login-account-changed", ip=self.ip or ip, old=used, new=self.v["login_account"])
+
+    def names_in_use(self):
+        """(the hostnames that already have a record, each with what it has;
+        the hostnames that could not be looked up; whether the domain has a
+        DMARC policy, or None when that could not be). Only reads public DNS."""
+        tool, found, unknown = dns_tool(), [], []
+        ours = {self.v.get("ip") or self.state.get("server_ip")}
+
+        def has(name, rtype):
+            return public_answers(tool, name, rtype)
+        domain = self.v["domain"]
+        checks = [(h, ("CNAME", "A", "AAAA")) for h in dns_hosts(domain)]
+        if not self.v["smtp_host"]:
+            checks.append((f"mail.{domain}", ("CNAME", "MX", "TXT")))  # where Amazon SES asks for records
+        for name, types in checks:
+            try:
+                for t in types:
+                    got = [v for v in has(name, t) if v not in ours and not (t in SES_RECORDS and re.fullmatch(SES_RECORDS[t], v, re.I))]
+                    if got:
+                        found.append(f"{name} ({t} {', '.join(got)})")
+                        if t == "CNAME":
+                            break  # any address comes from the hostname it is an alias of
+            except tool["Refused"]:
+                unknown.append(name)
+        return found, unknown, self.dmarc_policy()
+
+    def dmarc_policy(self):
+        tool = dns_tool()
+        try:
+            return any(v.lower().startswith("v=dmarc1") for v in public_answers(tool, f"_dmarc.{self.v['domain']}", "TXT"))
+        except tool["Refused"]:
+            return None
+
+    def names_free(self):
+        """Before a server is bought: a hostname that already has a record may
+        carry a website or email that people use, and only the owner knows."""
+        if self.state.get("dns_checked", self.state.get("bootstrapped")):
+            return
+        found, unknown, dmarc = self.names_in_use()
+        hostnames = "; ".join(found + [S("why.dns_unknown", hostname=h) for h in unknown])
+        if hostnames and self.dry:
+            if found:
+                self.step("dns", "warn", S("steps.dns.in_use_dry_run", hostnames="; ".join(found)))
+            if unknown:
+                self.step("dns", "warn", S("steps.dns.unknown", hostnames=", ".join(unknown)))
+            return
+        code = "dns-names-in-use" if found else "dns-names-unknown"
+        if hostnames and not self.args.dns_names_not_in_use:
+            if not self.interactive:
+                raise Stop(code, hostnames=hostnames, rerun_flag="--dns-names-not-in-use")
+            if found:
+                self.out.say(S("steps.dns.in_use", hostnames="; ".join(found)))
+            if unknown:
+                self.out.say(S("steps.dns.unknown", hostnames=", ".join(unknown)))
+            if not yes_no(S("steps.dns.in_use_question" if found else "steps.dns.unknown_question")):  # no answer is a no
+                raise Stop(code, hostnames=hostnames, rerun_flag="--dns-names-not-in-use")
+        if not self.dry:
+            self.state.set(dns_checked=True, dmarc_kept=dmarc)
+        self.step("dns", "done", S("steps.dns.not_in_use" if found else "steps.dns.not_in_use_unknown" if unknown else "steps.dns.free"))
+        if dmarc:
+            self.step("dns", "done", S("steps.dns.dmarc_kept", domain=self.v["domain"]))
+
+    def hetzner_ready(self):
+        """The token file and Hetzner's answer to it, before anything is made."""
+        if self.v["server"] != "hetzner":
+            return
+        try:
+            api = Hetzner(self.v["hetzner_token_file"])
+            api.call("GET", self.by_alias(self.alias))
+            self.no_earlier_server(api)
+        except Stop as s:
+            if not s.kw.get("alias"):
+                s.kw["alias"] = self.alias
+            raise
+        self.step("server", "done", S("steps.server.token"))
+
+    def backups_ready(self):
+        """provision.sh ends by requiring a backup, so one must be possible."""
+        covered = self.backup_apps() + self.backup_services()
+        missing = [f"backup/services/{a}.env.example" for a in BACKUP_APPS if self.compose_has(a) and a not in covered]
+        if missing or not covered:
+            raise Stop("inventory-invalid", problems=", ".join(missing or ["backup/services/ntfy.env.example"]))
 
     def signing_key(self):
         if git_out("config", "--get", "commit.gpgsign") != "true" or git_out("config", "--get", "gpg.format") != "ssh":
@@ -1115,18 +1724,22 @@ class Run:
         made_now = False
         if "<recovery public key>" in text:
             made_now = True
-            # setup.sh makes the key in a new temporary folder and says where.
-            p = run_cmd(["bash", self.scaffold("setup.sh"), "age-keys", "--recovery"], env={"SERVER_ROOT": ROOT})
-            made = re.search(r"written to (\S+/recovery-key\.txt)", re.sub(r"\x1b\[[0-9;]*m", "", p.stdout or ""))
-            if p.returncode != 0 or not made or not os.path.isfile(made.group(1)):
-                raise Stop("settings-failed", why=last_line(p))
-            pending = made.group(1)
+            if not (pending and os.path.isfile(pending)):
+                # setup.sh makes the key in a new folder and says where. The
+                # folder is in the git directory, because a temporary one can
+                # be emptied by a restart before the person has saved the key.
+                os.makedirs(self.state.dir, mode=0o700, exist_ok=True)
+                p = run_cmd(["bash", self.scaffold("setup.sh"), "age-keys", "--recovery"],
+                            env={"SERVER_ROOT": ROOT, "RECOVERY_KEY_DIR": self.state.dir})
+                made = re.search(r"written to (/.+/recovery-key\.txt)", re.sub(r"\x1b\[[0-9;]*m", "", p.stdout or ""))
+                if p.returncode != 0 or not made or not os.path.isfile(made.group(1)):
+                    raise Stop("settings-failed", why=last_line(p))
+                pending = made.group(1)
             pub = run_cmd(["age-keygen", "-y", pending]).stdout.strip().splitlines()[0]
             text = text.replace("<recovery public key>", pub)
             self.state.set(recovery_file=pending, recovery_confirmed=False)
             self.step("recovery-key", "done", S("steps.recovery_key.made", path=pending))
-        with open(sops_path, "w", encoding="utf-8") as f:
-            f.write(text)
+        write_whole(sops_path, text)
         if pending and os.path.exists(pending):
             # The run that makes the key always stops, so the only copy is
             # never deleted before a person has seen where it is. A later run
@@ -1145,6 +1758,95 @@ class Run:
                 pass
             self.step("recovery-key", "done", S("steps.recovery_key.confirmed"))
         self.state.set(recovery_file=None, recovery_confirmed=True)
+
+    def mail_account(self):
+        """Another mail service's settings, with the password typed unseen into
+        set-app-secret.sh. Runs before a server is bought, and signs in to the
+        mail service once to prove the password. No email is sent."""
+        if not self.v["smtp_host"]:
+            return
+        if self.dry:
+            self.step("email", "would", S("steps.email.would_smtp", host=self.v["smtp_host"]))
+            return
+        host = self.v["smtp_host"].partition(":")[0]
+        rel = "secrets/apps/auth/.env.sops"
+        # The server's name comes last: it says that the username and the
+        # password beside it are the ones typed for that mail service.
+        want = {"EMAIL_BACKEND": "smtp", "EMAIL_FROM": f"Login <{self.sender()}>", "SMTP_PORT": "587", "SMTP_HOST": host}
+        have = sops_settings(rel)
+        same = have.get("SMTP_USERNAME") and have.get("SMTP_PASSWORD") and have.get("SMTP_HOST") == host
+        if not same or self.state.get("mail_refused"):
+            if not self.interactive:
+                raise Stop("email-password", host=host)
+            self.out.say(S("steps.email.password", host=host))
+            # For some services the username is itself a secret, so both are
+            # typed unseen. Neither is an answer, a flag or an argument.
+            self.state.set(mail_refused=True)  # until both are in, and accepted
+            for key in ("SMTP_USERNAME", "SMTP_PASSWORD"):
+                p = run_cmd(["bash", self.scaffold("set-app-secret.sh"), "--prompt", "auth", key],
+                            env={"SERVER_ROOT": ROOT}, capture=False, tty=True)
+                if p.returncode != 0:
+                    raise Stop("email-password", host=host)
+            have = sops_settings(rel)
+            self.state.set(mail_refused=False)
+        for k, v in want.items():
+            if have.get(k) != v:
+                self.set_secret(["auth"], k, v)
+        if self.state.get("bootstrapped"):
+            return
+        while True:
+            why, refused = self.mail_sign_in(host, int(want["SMTP_PORT"]), have.get("SMTP_USERNAME", ""),
+                                             sops_settings(rel).get("SMTP_PASSWORD", ""), self.sender(), self.v["owner_email"])
+            if refused != "sender":
+                break
+            if not self.interactive:
+                raise Stop("email-sender", host=host, address=self.sender(), recipient=self.v["owner_email"])
+            self.out.say(S("steps.email.sender", host=host, address=self.sender(), recipient=self.v["owner_email"]))
+            other = ask(QBYID["email_from"])
+            self.state.set(email_from=other, email_from_refused=self.v.get("email_from") or "")
+            self.set_secret(["auth"], "EMAIL_FROM", f"Login <{self.sender()}>")
+        self.state.set(mail_refused=refused == "password")
+        if refused:
+            raise Stop("email-refused", host=host, why=why)
+        if why:
+            self.step("email", "warn", S("steps.email.unchecked", host=host, why=why))
+        else:
+            self.step("email", "done", S("steps.email.smtp", host=host))
+
+    def sender(self):
+        """The address codes come from: the answer, else auth@ the domain,
+        which Amazon SES also gets. Once the mail service refuses either, the
+        address the person then gave replaces it. email_from_refused holds the
+        answer in force at the refusal, not a refused correction, so a second
+        refusal does not bring that answer back, and a new answer still wins."""
+        answer = self.v.get("email_from")
+        if answer and answer != self.state.get("email_from_refused"):
+            return answer
+        return self.state.get("email_from") or f"auth@{self.v['domain']}"
+
+    @staticmethod
+    def mail_sign_in(host, port, username, password, sender, to):
+        """(why, refused). refused is "password" or "sender" when the service
+        was reached and said no, and "" otherwise; some networks block mail
+        ports. The conversation names a sender and a recipient, which is where
+        a service refuses a sender, and ends before any message."""
+        ctx = ssl.create_default_context()
+        try:
+            with smtplib.SMTP(host, port, timeout=15) as c:
+                c.starttls(context=ctx)
+                c.login(username, password)
+                for code, _ in (c.mail(sender), c.rcpt(to)):
+                    if code >= 500:
+                        return "", "sender"
+                c.rset()
+            return "", ""
+        except smtplib.SMTPAuthenticationError:
+            return S("why.mail_password"), "password"
+        except (smtplib.SMTPNotSupportedError, ssl.SSLCertVerificationError):
+            return S("why.mail_encryption"), "password"
+        except (smtplib.SMTPException, OSError, UnicodeError) as e:
+            # The name only: an error's text could quote what was sent.
+            return type(e).__name__, ""
 
     def key_path(self, role):
         return os.path.join(ssh_dir(), f"{self.alias}-{role}")
@@ -1182,7 +1884,7 @@ class Run:
             self.step("ssh-keys", "done", S("steps.ssh_keys.done"))
 
     def make_admin_key(self, path):
-        """The admin key reaches root, so it has a passphrase. On a Mac the
+        """The admin key reaches root, so it has a passphrase. On macOS the
         passphrase is random and kept only in the login keychain, so later runs
         need no person. Elsewhere the person types one at a terminal (init asks);
         a run without a terminal makes the key without one and says so."""
@@ -1264,12 +1966,17 @@ class Run:
                 s.kw["alias"] = self.alias
             raise
         self.ip = srv["public_net"]["ipv4"]["ip"]
+        self.state.bind(self.alias, self.ip, self.v["domain"])
         self.state.set(server_id=srv["id"], server_ip=self.ip)
         self.step("server", "done", S("steps.server.found" if found else "steps.server.created",
                                        id=srv["id"], alias=self.alias, ip=self.ip))
 
     def hetzner_create(self, api, typ, loc):
         self.step("server", "start", S("steps.server.creating", type=typ, location=loc))
+        self.state.forget_server()
+        # Hetzner's answer can be lost after the server is made, so the alias
+        # is on record first, and a run for another domain looks for it.
+        self.state.set(aliases=sorted({*(self.state.get("aliases") or []), self.alias}))
         admin = self.pub_of("admin")
         keys = api.call("GET", "/ssh_keys?fingerprint=" + md5_fingerprint(admin)).get("ssh_keys") or []
         if keys:
@@ -1296,6 +2003,7 @@ class Run:
                 "ssh_deletekeys": True, "ssh_genkeytypes": [],
                 "ssh_keys": {"ed25519_private": priv, "ed25519_public": pub}}, default_flow_style=False)
             self.state.set(first_host_key=pub)
+            self.buying = True
             srv = api.call("POST", "/servers", {
                 "name": self.alias, "server_type": typ, "location": loc, "image": "ubuntu-24.04",
                 "ssh_keys": [key_id], "user_data": user_data, "start_after_create": True,
@@ -1307,6 +2015,7 @@ class Run:
                 if os.path.exists(f):
                     os.remove(f)
         self.state.set(server_id=srv["id"])
+        self.buying = False
         return srv
 
     def hetzner_wait(self, api, sid):
@@ -1314,7 +2023,9 @@ class Run:
         poll = float(os.environ.get("NEW_SERVER_POLL_SECS", "5"))
         while True:
             srv = api.call("GET", f"/servers/{sid}")["server"]
-            if srv.get("status") == "running" and (srv.get("public_net", {}).get("ipv4") or {}).get("ip"):
+            if srv.get("status") == "running":
+                if not ((srv.get("public_net") or {}).get("ipv4") or {}).get("ip"):
+                    raise Stop("server-without-ipv4", id=sid)
                 return srv
             if time.time() > deadline:
                 raise Stop("hetzner-refused", why=f"server {sid} was not running after the wait", alias=self.alias)
@@ -1346,6 +2057,15 @@ class Run:
                 raise Stop("host-key-mismatch", ip=self.ip, path=tilde(kh),
                            why=S("why.host_key_stale", ip=self.ip, path=tilde(kh), expected=want,
                                  found=", ".join(have_fps)))
+            if not want and not self.state.get("bootstrapped") and not self.state.get("root_access"):
+                # A rented server that was installed again has new keys at the
+                # same address. The old entry would make every sign-in fail.
+                shown = [" ".join(ln.split()[1:3]) for ln in run_cmd(["ssh-keyscan", "-T", "5", "-t", "ed25519,ecdsa,rsa", self.ip]).stdout.splitlines()
+                         if ln and not ln.startswith("#") and len(ln.split()) >= 3]
+                if shown and not set(shown) & set(have_keys):
+                    raise Stop("host-key-mismatch", ip=self.ip, path=tilde(kh),
+                               why=S("why.host_key_changed", ip=self.ip, path=tilde(kh), found=", ".join(have_fps),
+                                     shown=", ".join(sorted({sha256_fingerprint(k) for k in shown}))))
             self.step("host-key", "done", S("steps.host_key.done", path=tilde(kh)))
             return
         self.step("host-key", "start", S("steps.server.waiting"))
@@ -1381,10 +2101,79 @@ class Run:
                 f.write(f"{self.ip} {k}\n")
         self.step("host-key", "done", S("steps.host_key.pinned", path=tilde(kh)))
 
-    def ssh_root(self, key, cmd, stdin_text=None):
+    def confirm_host_key(self):
+        """Before a password is sent, prove which server receives it: by the
+        fingerprint in the answers, which host_key() has compared, or by a
+        person who has compared it with the provider's."""
+        if self.v.get("host_key_fingerprint"):
+            return
+        kh = self.known_hosts_file()
+        have = run_cmd(["ssh-keygen", "-F", self.ip, "-f", kh]).stdout
+        keys = sorted({" ".join(ln.split()[1:3]) for ln in have.splitlines() if ln and not ln.startswith("#")},
+                      key=lambda k: not k.startswith("ssh-ed25519 "))
+        if not keys:
+            raise Stop("host-key-unconfirmed", ip=self.ip)
+        fp = sha256_fingerprint(keys[0])
+        if self.state.get("host_key_confirmed") != fp:
+            if not self.interactive:
+                raise Stop("host-key-unconfirmed", ip=self.ip)
+            kind = {"ssh-ed25519": "ed25519", "ssh-rsa": "rsa"}.get(keys[0].split()[0], "ecdsa")
+            self.out.say(S("steps.host_key.compare", ip=self.ip, fingerprint=fp,
+                           command=f"ssh-keygen -lf /etc/ssh/ssh_host_{kind}_key.pub"))
+            typed = ""
+            with contextlib.suppress(EOFError):
+                typed = input(S("steps.host_key.compare_question") + " ")
+            if typed.strip().lower() != "same":
+                raise Stop("host-key-unconfirmed", ip=self.ip)
+        if len(keys) > 1:
+            # Only the key that was compared may answer from now on.
+            p = run_cmd(["ssh-keygen", "-R", self.ip, "-f", kh])
+            if p.returncode != 0:
+                raise Stop("settings-failed", why=last_line(p))
+            with open(kh, "a", encoding="utf-8") as f:
+                f.write(f"{self.ip} {keys[0]}\n")
+        self.state.set(host_key_confirmed=fp)
+        self.step("host-key", "done", S("steps.host_key.confirmed"))
+
+    def ssh_root(self, key, cmd, stdin_text=None, user="root"):
         return run_cmd(["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
                         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts_file()}",
-                        "-o", "ConnectTimeout=10", f"root@{self.ip}", cmd], input_text=stdin_text)
+                        "-o", "ConnectTimeout=10", f"{user}@{self.ip}", cmd], input_text=stdin_text)
+
+    def ssh_why(self, p, user, key):
+        """Why a sign-in failed, with ssh's own last line. Only "Permission
+        denied" is a refusal; anything else ended before the server answered."""
+        said = next((ln.strip() for ln in reversed((p.stderr or "").splitlines()) if ln.strip()), S("why.ssh_silent", status=p.returncode))
+        return S("why.root_refused" if "Permission denied" in said else "why.ssh_failed", ip=self.ip, user=user, key=tilde(key), said=said)
+
+    def root_key(self):
+        """The key that signs in as root, or None for a password. The server
+        says what it accepts, and at most one key is ever tried, because a
+        server can ban an address after a few refused ones."""
+        login, key, user = self.v["root_login"], self.v["root_key_file"], self.v["login_account"]
+        if login == "password" or (login == "auto" and self.state.get("root_login") == "password"):
+            return None
+        keys = [key] if key else [k for k in DEFAULT_KEYS if os.path.exists(expand(k))]
+        offered = {"publickey"}
+        if login == "auto" and not key:
+            p = run_cmd(["ssh", "-F", "/dev/null", "-o", "PreferredAuthentications=none", "-o", "BatchMode=yes",
+                         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts_file()}",
+                         "-o", "ConnectTimeout=10", f"{user}@{self.ip}", "true"])
+            m = re.search(r"Permission denied \(([^)]*)\)", p.stderr or "")
+            offered = set(m.group(1).split(",")) if m else offered
+        password = bool(offered & {"password", "keyboard-interactive"})
+        if password and ("publickey" not in offered or not keys):
+            return None
+        if len(keys) != 1:
+            if not self.interactive:
+                raise Stop("root-login-unclear")
+            self.out.say(S("steps.root_access.unclear"))
+            if password and ask(QBYID["root_login"]) == "password":
+                return None
+            keys = [ask(QBYID["root_key_file"]) or "~/.ssh/id_ed25519"]
+        if password and self.ssh_root(expand(keys[0]), "true", user=user).returncode != 0:
+            return None  # the one key is not on the server, and a password is accepted
+        return expand(keys[0])
 
     def root_access(self):
         if self.dry:
@@ -1396,28 +2185,62 @@ class Run:
         if self.state.get("root_access"):
             self.step("root-access", "done", S("steps.root_access.done"))
             return
-        if self.v["server"] == "existing" and self.v.get("root_login") == "password":
+        admin = self.key_path("admin")
+        if self.v["server"] == "hetzner":
+            p = self.ssh_root(admin, "true")
+            if p.returncode != 0:
+                raise Stop("server-unreachable", why=self.ssh_why(p, "root", admin), fix=S("why.fix_ssh_timeout"))
+            self.state.set(root_access=True)
+            self.step("root-access", "done", S("steps.root_access.done"))
+            return
+        rk = self.root_key()
+        if self.v["login_account"] != "root":
+            self.provider_access(rk, admin)
+            return
+        if rk is None:
+            self.state.set(root_login="password")
+            self.confirm_host_key()
             if not self.interactive:
                 raise Stop("root-password")
             self.step("root-access", "skip", S("steps.root_access.password"))
             return
-        admin = self.key_path("admin")
-        if self.ssh_root(admin, "true").returncode == 0:
-            self.state.set(root_access=True)
-            self.step("root-access", "done", S("steps.root_access.done"))
-            return
-        if self.v["server"] == "hetzner":
-            raise Stop("server-unreachable", why=S("why.root_refused", ip=self.ip, key=tilde(admin)),
-                       fix=S("why.fix_ssh_timeout"))
-        rk = expand(self.v["root_key_file"])
         install = ("umask 077; mkdir -p ~/.ssh; IFS= read -r k; "
                    "grep -qxF \"$k\" ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' \"$k\" >> ~/.ssh/authorized_keys")
-        p = self.ssh_root(rk, install, stdin_text=self.pub_of("admin") + "\n")
-        if p.returncode != 0 or self.ssh_root(admin, "true").returncode != 0:
-            raise Stop("server-unreachable", why=S("why.root_refused", ip=self.ip, key=tilde(rk)),
-                       fix=S("why.fix_root_refused"))
-        self.state.set(root_access=True)
+        used, p = rk, self.ssh_root(rk, install, stdin_text=self.pub_of("admin") + "\n")
+        if p.returncode == 0:
+            used, p = admin, self.ssh_root(admin, "true")
+        if p.returncode != 0:
+            raise Stop("server-unreachable", why=self.ssh_why(p, "root", used), fix=S("why.fix_root_refused"))
+        self.state.set(root_access=True, login_account="root")
         self.step("root-access", "done", S("steps.root_access.installed", key=tilde(rk)))
+
+    def provider_access(self, key, admin):
+        """The provider set up an account such as ubuntu in place of root. It
+        puts the administrator key on root, once, and provision.sh removes the
+        account when the administrator's own sign-in is proved (stage 6)."""
+        user = self.v["login_account"]
+        install = ("umask 077; mkdir -p /root/.ssh; "
+                   "grep -qxF \"$1\" /root/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' \"$1\" >> /root/.ssh/authorized_keys")
+        cmd = f"sh -c {shlex.quote(install)} _ {shlex.quote(self.pub_of('admin'))}"
+        if key is None or self.ssh_root(key, "sudo -n " + cmd, user=user).returncode != 0:
+            # The account needs a password, to sign in or for sudo. ssh and sudo
+            # ask for it at the terminal themselves; new-server never sees it.
+            self.state.set(root_login="key" if key else "password")
+            self.confirm_host_key()
+            if not self.interactive:
+                raise Stop("root-password")
+            self.out.say(S("steps.root_access.account_password", account=user))
+            how = ["-i", key, "-o", "IdentitiesOnly=yes"] if key else \
+                ["-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=keyboard-interactive,password"]
+            run_cmd(["ssh", "-F", "/dev/null", "-t", *how, "-o", "StrictHostKeyChecking=yes",
+                     "-o", f"UserKnownHostsFile={self.known_hosts_file()}", "-o", "ConnectTimeout=10",
+                     f"{user}@{self.ip}", "sudo " + cmd], capture=False, tty=True)
+        p = self.ssh_root(admin, "true")
+        if p.returncode != 0:
+            raise Stop("server-unreachable", fix=S("why.fix_account_refused", account=user),
+                       why=S("why.account_refused", ip=self.ip, account=user) + " " + self.ssh_why(p, "root", admin))
+        self.state.set(root_access=True, login_account=user)
+        self.step("root-access", "done", S("steps.root_access.account", account=user))
 
     def ssh_alias(self):
         d = os.path.join(ssh_dir(), "backbar")
@@ -1425,32 +2248,72 @@ class Run:
         if self.dry:
             self.step("ssh-alias", "would", S("steps.ssh_alias.would", alias=self.alias, path=tilde(conf)))
             return
-        body = (f"# Written by scripts/new-server for {self.v['domain']}; it rewrites this file on each run.\n"
+        body = (f"{SSH_CONF_MARK} for {self.v['domain']}; it rewrites this file on each run.\n"
                 f"Host {self.alias}\n  HostName {self.ip}\n  User admin\n"
                 f"  IdentityFile {self.key_path('admin')}\n  IdentitiesOnly yes\n"
-                f"  AddKeysToAgent yes\n  IgnoreUnknown UseKeychain\n  UseKeychain yes\n")
+                f"  AddKeysToAgent yes\n" + ("  UseKeychain yes\n" if ssh_knows_keychain() else ""))
         os.makedirs(d, mode=0o700, exist_ok=True)
-        with open(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            f.write(body)
+        write_whole(conf, body, 0o600)
         cfg = os.path.join(ssh_dir(), "config")
         include = f"Include {d}/*.conf"
         current = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
         if include not in current.splitlines():
             # At the top: an Include after a Host line would belong to that Host.
-            with open(os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-                f.write(f"# Backbar servers, written by scripts/new-server.\n{include}\n\n{current}")
+            write_whole(cfg, f"# Backbar servers, written by scripts/new-server.\n{include}\n\n{current}", 0o600)
         self.step("ssh-alias", "done", S("steps.ssh_alias.done", alias=self.alias, path=tilde(conf)))
+
+    @staticmethod
+    def by_alias(alias):
+        return "/servers?label_selector=" + urllib.request.quote(f"backbar-server=1,backbar-alias={alias}")
+
+    @staticmethod
+    def label_of(srv):
+        """The alias that the server was made for, or None without both labels,
+        which are what the search before a purchase goes by."""
+        labels = srv.get("labels") or {}
+        return labels.get("backbar-alias") if labels.get("backbar-server") == "1" else None
+
+    @staticmethod
+    def address_of(srv):
+        return ((srv.get("public_net") or {}).get("ipv4") or {}).get("ip") or S("why.no_address")
+
+    def unlabelled(self, sid):
+        return Stop("server-without-labels", id=sid, alias=self.alias, domain=self.v["domain"])
+
+    def no_earlier_server(self, api):
+        """A server that this repository already had created is found by its
+        labels, whatever the domain is now and whatever the state holds: by the
+        recorded id, or by another alias that the inventory or the state holds."""
+        found = []
+        if self.state.get("server_id"):
+            try:
+                srv = api.call("GET", f"/servers/{self.state.get('server_id')}")["server"]
+                if not self.label_of(srv):
+                    raise self.unlabelled(srv["id"])
+                found = [srv]
+            except Stop as s:
+                if " answered 404 " not in s.kw.get("why", ""):
+                    raise
+        for alias in sorted({*self.inventory_hosts(), *(self.state.get("aliases") or [])}):
+            if alias != self.alias:
+                found += api.call("GET", self.by_alias(alias)).get("servers") or []
+        for srv in found:
+            alias = self.label_of(srv)
+            if alias != self.alias:
+                raise Stop("server-has-another-name", id=srv["id"], ip=self.address_of(srv),
+                           old=S("why.domain_of_alias", alias=alias), new=self.v["domain"])
 
     # the repository's settings ---------------------------------------------------
     def compose_has(self, app):
         try:
-            text = open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8").read()
+            with open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8") as f:
+                text = f.read()
         except OSError:
             return False
         return re.search(rf"^\s*-\s*apps/{app}/docker-compose\.yml", text, re.M) is not None
 
-    def set_secret(self, where, key, value):
-        p = run_cmd(["bash", self.scaffold("set-app-secret.sh"), *where, key], input_text=value,
+    def set_secret(self, where, key, value, *service):
+        p = run_cmd(["bash", self.scaffold("set-app-secret.sh"), *where, *service, key], input_text=value,
                     env={"SERVER_ROOT": ROOT})
         if p.returncode != 0:
             raise Stop("settings-failed", why=last_line(p))
@@ -1459,25 +2322,61 @@ class Run:
         if self.dry:
             self.step("settings", "would", S("steps.settings.would"))
             return
-        if sops_value("secrets/.env.sops", "DOMAIN") != self.v["domain"]:
-            self.set_secret(["--root"], "DOMAIN", self.v["domain"])
+        # DOMAIN says which domain the settings below were made for. A corrected
+        # domain replaces it last. Until then the state lists every domain that
+        # a value below may have come from, however many corrections there were.
+        domain, old = self.v["domain"], sops_settings("secrets/.env.sops", check_read=True).get("DOMAIN")
+        if not old:
+            self.set_secret(["--root"], "DOMAIN", domain)
+        earlier = set(self.state.get("settings_domains") or []) | ({old} if old else set())
+        if earlier - {domain}:
+            self.state.set(settings_domains=sorted(earlier | {domain}))
         env = {"SERVER_ROOT": ROOT}
         if self.compose_has("ntfy"):
             p = run_cmd(["bash", self.scaffold("setup.sh"), "ntfy-password"], env=env)
             if p.returncode != 0:
                 raise Stop("settings-failed", why=last_line(p))
-        if self.compose_has("auth"):
-            p = run_cmd(["bash", self.scaffold("setup.sh"), "gateway-keys"], env=env)
-            if p.returncode != 0:
-                raise Stop("settings-failed", why=last_line(p))
-            if sops_value("secrets/apps/auth/.env.sops", "ADMIN_EMAILS") is None:
-                self.set_secret(["auth"], "ADMIN_EMAILS", self.v["owner_email"])
+        # A gateway that no deploy of this run has started has never run here.
+        # Its keys are made afresh only when this repository held none before
+        # new-server's first run; the setup code is added whenever it is missing.
+        have = sops_settings("secrets/apps/auth/.env.sops", check_read=True)
+        if not have.get("SESSION_SECRET") and not have.get("DATA_ENCRYPTION_KEY"):
+            self.state.set(gateway_new=True)
+        never_run = not self.state.get("deploy_started") and (self.state.get("gateway_new") or have.get("DATA_ENCRYPTION_KEY"))
+        p = run_cmd(["bash", self.scaffold("setup.sh"), "gateway-keys", *(["--new-gateway"] if never_run else [])], env=env)
+        if p.returncode != 0:
+            raise Stop("settings-failed", why=last_line(p))
+        if not sops_settings("secrets/apps/auth/.env.sops").get("ADMIN_EMAILS"):
+            self.set_secret(["auth"], "ADMIN_EMAILS", self.v["owner_email"])
+        # The sign-in service refuses to start without these. One that is
+        # already there is the owner's, unless it is exactly what an earlier run
+        # made from the domain that has since been corrected.
+        have = sops_settings("secrets/apps/auth/.env.sops", check_read=True)
+        for k, form in (("AUTH_PUBLIC_URL", "https://auth.{}"), ("DEFAULT_REDIRECT", "https://{}"),
+                        ("TOTP_ENABLED", "true"), ("TOTP_ISSUER", "{}")):
+            v = form.format(domain)
+            if not have.get(k) or (have[k] != v and have[k] in {form.format(d) for d in earlier}):
+                self.set_secret(["auth"], k, v)
+        if old and old != domain:
+            self.set_secret(["--root"], "DOMAIN", domain)
+        if self.state.get("settings_domains"):
+            self.state.set(settings_domains=[])
         self.step("settings", "done", S("steps.settings.done"))
 
     OWNED = ("ansible_host", "provision_data_class", "ansible_user", "ansible_ssh_private_key_file",
              "ansible_python_interpreter", "deploy_user_public_key", "deploy_admin_public_key", "deploy_repo_url",
-             "deploy_allowed_signers", "deploy_auto_update", "notify_ntfy_url", "log_export_accept_none",
-             "notify_deadman_url", "notify_deadman_accept_none")
+             "deploy_allowed_signers", "deploy_auto_update", "notify_ntfy_url")
+    OMIT = ("log_export_accept_none", "notify_deadman_accept_none")
+    # What belongs to one server, and is wrong for a server with another alias:
+    # its CloudWatch alarm, its check at a monitoring service, addresses under
+    # its domain, what an outside monitor calls it, the removal of packages that
+    # a person allowed after its own report, and its use for a drill. Everything else is a
+    # choice about how this repository's server runs. log_export_s3_uri stays,
+    # because the log bucket's access key in secrets/ goes with it.
+    ALARM = ("notify_heartbeat_cloudwatch", "notify_heartbeat_region", "notify_heartbeat_server")
+    ONE_SERVER = ALARM + ("notify_deadman_url", "notify_gateway_ntfy_url", "deploy_push_trigger", "deploy_push_trigger_url",
+                          "trim_apply", "vps_drill_box")
+    ONE_SERVER_ROLES = ("availability_fetch_", "monitor_collector_")
 
     def signer_line(self):
         email = git_out("config", "--get", "user.email") or self.v["owner_email"]
@@ -1502,26 +2401,96 @@ class Run:
             "deploy_auto_update": True,
             "notify_ntfy_url": "http://127.0.0.1:8080/alerts",
         }
-        if not self.v.get("aws_profile"):
-            hv["log_export_accept_none"] = True
-            if self.v.get("deadman_url"):
-                hv["notify_deadman_url"] = self.v["deadman_url"]
-            else:
-                hv["notify_deadman_accept_none"] = True
         return hv
 
-    def inventory(self):
+    @staticmethod
+    def inventory_hosts(text=None):
+        """The inventory's servers, by alias."""
+        try:
+            if text is None:
+                with open(os.path.join(ROOT, "ansible", "inventory.yml"), encoding="utf-8") as f:
+                    text = f.read()
+            return (yaml.safe_load(text) or {}).get("all", {}).get("children", {}).get("servers", {}).get("hosts", {}) or {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeError, yaml.YAMLError, AttributeError):
+            raise Stop("inventory-invalid", problems="ansible/inventory.yml") from None
+
+    def inventory_source(self):
         path = os.path.join(ROOT, "ansible", "inventory.yml")
-        keep = {}
-        old_text = ""
-        if os.path.exists(path):
-            old_text = open(path, encoding="utf-8").read()
-            try:
-                hosts = (((yaml.safe_load(old_text) or {}).get("all") or {}).get("children") or {}) \
-                    .get("servers", {}).get("hosts") or {}
-                keep = {k: v for k, v in (hosts.get(self.alias) or {}).items() if k not in self.OWNED}
-            except (yaml.YAMLError, AttributeError):
-                keep = {}
+        text = ""
+        try:
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            hosts = self.inventory_hosts(text)
+            # A corrected domain gives another alias. The one entry still holds
+            # this repository's choices, so those stay.
+            known = self.alias in hosts or len(hosts) == 1
+            entry = hosts.get(self.alias) if self.alias in hosts or not known else next(iter(hosts.values()))
+            keep = {k: v for k, v in (entry or {}).items() if k not in self.OWNED + self.OMIT}
+            # A new server gets the Go engine, and sends its alerts to a phone. One that
+            # has an entry, or that this clone has bootstrapped, stays as it is.
+            if not known and not (self.state and self.state.get("bootstrapped")):
+                keep["deploy_engine"] = "deployd"
+                keep["notify_phone_titles"] = True
+            left = [] if self.alias in hosts else [k for k in keep if k in self.ONE_SERVER or k.startswith(self.ONE_SERVER_ROLES)]
+            for k in left:
+                del keep[k]
+            self.not_carried = sorted(set(left) - set(self.ALARM))
+        except (OSError, UnicodeError, yaml.YAMLError, AttributeError):
+            raise Stop("inventory-invalid", problems="ansible/inventory.yml") from None
+        if not self.v.get("aws_profile") and self.v.get("deadman_url"):
+            keep["notify_deadman_url"] = self.v["deadman_url"]
+        # The server must send its heartbeat to the region that holds the alarm.
+        # An alarm that is already on keeps the region it was made in.
+        if self.v.get("aws_profile") and not on(keep.get("notify_heartbeat_cloudwatch")):
+            keep["notify_heartbeat_region"] = self.v["aws_region"]
+        return path, text, keep
+
+    def check_existing_settings(self):
+        """Check both sources used by inventory-to-ini before buying a server."""
+        _, _, keep = self.inventory_source()
+        settings = sops_settings("secrets/host/vars.env.sops", check_read=True)
+        # check-inventory.sh rejects a duplicate even if its value is
+        # empty or the tracked value is one we are about to generate.
+        conflicts = settings.keys() & (keep.keys() | set(self.OWNED))
+        if conflicts:
+            raise Stop("inventory-invalid", problems=", ".join(sorted(conflicts)))
+
+        def setting(name, default=None):
+            return settings.get(name, keep.get(name, default))
+
+        # A profile provides log export and monitoring, never merge policy.
+        trust = setting("deploy_trust_github_merges", True)
+        if self.v.get("aws_profile"):
+            return trust
+
+        missing = []
+        if not on(setting("log_export_enabled", True)):
+            missing.append("log_export_enabled")
+        uri = setting("log_export_s3_uri")
+        if not configured(uri) or not re.fullmatch(r"s3://[^/\s]+(?:/\S*)?", str(uri)):
+            missing.append("log_export_s3_uri")
+        required = ["log_export_aws_access_key_id", "log_export_aws_secret_access_key"]
+        cloudwatch = on(keep.get("notify_heartbeat_cloudwatch"))
+        if cloudwatch:
+            required.extend(["notify_heartbeat_aws_access_key_id", "notify_heartbeat_aws_secret_access_key"])
+        monitor = setting("notify_deadman_url")
+        if (monitor or not cloudwatch) and not outside_monitor(monitor, self.v["domain"]):
+            missing.append("notify_deadman_url")
+        missing.extend(k for k in required if not settings.get(k, "").strip())
+        if not os.path.exists(os.path.join(ROOT, "secrets", "backup", "config.env.sops")):
+            missing.append("secrets/backup/config.env.sops")
+        held = self.backup_services()
+        need = [a for a in BACKUP_APPS if self.compose_has(a) and a not in held] or ([] if held else ["ntfy"])
+        missing.extend(f"secrets/backup/services/{a}.env.sops" for a in need)
+        if missing:
+            raise Stop("inventory-invalid", problems=", ".join(missing))
+        return trust
+
+    def inventory(self):
+        path, old_text, keep = self.inventory_source()
         hv = self.inventory_vars()
         lines = [
             "# This server's inventory, written by scripts/new-server from its answers.",
@@ -1549,41 +2518,237 @@ class Run:
         text = "\n".join(lines) + "\n"
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if text != old_text:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
+            write_whole(path, text)
+        if self.not_carried:
+            self.step("settings", "warn", S("steps.inventory.not_carried", settings=", ".join(self.not_carried)))
         self.inventory_changed = getattr(self, "inventory_changed", False) or text != old_text
 
     def aws(self):
         prof = self.v.get("aws_profile")
         if not prof:
             self.step("aws", "skip", S("steps.aws.none"))
+            if not sops_settings("secrets/host/vars.env.sops").get("notify_fallback_url"):
+                self.step("aws", "warn", S("steps.aws.no_early_alerts"))
             return
         if self.dry:
             self.step("aws", "would", S("steps.aws.would", profile=prof))
             return
-        p = run_cmd(["aws", "configure", "export-credentials", "--profile", prof, "--format", "process"])
-        try:
-            creds = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
-        except ValueError:
-            creds = {}
-        if not str(creds.get("AccessKeyId", "")).startswith("ASIA"):
-            raise Stop("aws-signin", profile=prof)
-        creds = {}
-        region = self.v["aws_region"]
-        common = ["--profile", prof, "--region", region]
+        common = ["--profile", prof, "--region", self.v["aws_region"]]
+        self.step("aws", "start", S("steps.aws.start"))
 
         def script(name, *a):
             q = run_cmd([sys.executable, self.scaffold(name), *a], env={"SERVER_ROOT": ROOT})
             if q.returncode != 0:
                 raise Stop("aws-refused", script=name, why=last_line(q))
-        if "AWS_SECRET_ACCESS_KEY" not in sops_names("secrets/backup/config.env.sops"):
+        if not sops_settings("secrets/backup/config.env.sops").get("AWS_SECRET_ACCESS_KEY"):
             script("aws-backup-setup.py", "--bucket", f"{self.alias}-backups", "--iam-user", f"{self.alias}-backup", *common)
-        if "log_export_aws_access_key_id" not in sops_names("secrets/host/vars.env.sops", lower=True):
+        if not sops_settings("secrets/host/vars.env.sops").get("log_export_aws_access_key_id"):
             script("aws-logs-setup.py", "--bucket", f"{self.alias}-logs", "--iam-user", f"{self.alias}-log-writer", *common)
         inv = open(os.path.join(ROOT, "ansible", "inventory.yml"), encoding="utf-8").read()
         if not re.search(r"^\s*notify_heartbeat_cloudwatch:\s*true", inv, re.M):
             script("heartbeat-setup.py", "enable", "--server", self.alias, "--no-commit", *common)
         self.step("aws", "done", S("steps.aws.done"))
+        self.early_alerts()
+        if not self.v["smtp_host"]:
+            self.amazon_ses(script, common)
+
+    def early_alerts(self):
+        """The server's own ntfy needs the first deploy and the domain. Until
+        they are ready, an alert's title goes to the heartbeat's ntfy.sh topic,
+        which needs neither."""
+        topic = sops_settings("secrets/recovery.sops").get("HEARTBEAT_NTFY_URL")
+        have = sops_settings("secrets/host/vars.env.sops", check_read=True).get("notify_fallback_url")
+        if topic and not have:
+            self.set_secret(["--host"], "notify_fallback_url", topic)
+        if not (topic or have):
+            self.step("aws", "warn", S("steps.aws.no_early_alerts"))
+            return
+        self.step("aws", "done", S("steps.aws.phone_alerts" if self.phone_titles() else "steps.aws.early_alerts"))
+        if self.state.get("alert_seen"):
+            return
+        if not topic or not self.interactive:
+            self.step("aws", "warn", S("steps.aws.alert_unproved"))
+            return
+        # The person's phone is the only proof that an alert arrives.
+        self.out.say(S("steps.aws.alert_scan" if shutil.which("qrencode") else "steps.aws.alert_type"))
+        self.out.say(S("steps.aws.alert_earlier", alias=self.alias))
+        run_cmd([sys.executable, self.scaffold("heartbeat-setup.py"), "qr", "--address-only"], env={"SERVER_ROOT": ROOT}, capture=False, tty=True)
+        input(S("steps.aws.alert_ready") + " ")
+        while True:
+            sent = self.send_test_alert(topic)
+            answer = input(S("steps.aws.alert_question" if sent else "steps.aws.alert_not_sent") + " ").strip().lower()
+            if sent and answer in ("yes", "y"):
+                self.state.set(alert_seen=True)
+                self.step("aws", "done", S("steps.aws.alert_seen"))
+                return
+            if answer == "skip":
+                self.step("aws", "warn", S("steps.aws.alert_unproved"))
+                return
+
+    def phone_titles(self):
+        return on((self.inventory_hosts().get(self.alias) or {}).get("notify_phone_titles"))
+
+    def server_alert(self):
+        """Once the server is finished: a real alert, sent by the server in the
+        way of every other, and read back from ntfy.sh."""
+        if self.pending or self.state.get("server_alert") or not self.phone_titles():
+            return
+        topic = sops_settings("secrets/host/vars.env.sops").get("notify_fallback_url")
+        if not topic:
+            return
+        title, since = S("steps.server_alert.title"), int(time.time()) - 60
+
+        def arrived():
+            try:
+                with urllib.request.urlopen(f"{topic}/json?poll=1&since={since}", timeout=20) as r:
+                    got = [json.loads(ln) for ln in r.read().decode().splitlines() if ln.strip()]
+            except (OSError, ValueError):
+                return set()
+            return {m.get("id") for m in got if str(m.get("title", "")).endswith("] " + title)}
+
+        before = arrived()
+        p = run_cmd(["ssh", "-o", "BatchMode=yes", self.alias, "sudo -n /usr/local/bin/vps-notify "
+                     + " ".join(shlex.quote(x) for x in (title, S("steps.server_alert.body"), "default", "white_check_mark"))])
+        for _ in range(12 if p.returncode == 0 else 0):
+            if arrived() - before:
+                self.state.set(server_alert=True)
+                self.step("server-alert", "done", S("steps.server_alert.done"))
+                return
+            time.sleep(5)
+        self.step("server-alert", "warn", S("steps.server_alert.missing", alias=self.alias))
+
+    def send_test_alert(self, topic):
+        req = urllib.request.Request(topic, data=S("steps.aws.alert_body").encode(), method="POST",
+                                     headers={"Title": f"[{self.alias}] " + S("steps.aws.alert_title")})
+        try:
+            with urllib.request.urlopen(req, timeout=20):
+                return True
+        except (OSError, ValueError):
+            return False
+
+    def amazon_ses(self, script, common):
+        """Email through Amazon SES. The bounce alerts are left out, because
+        they need a public ntfy address that a new server does not have."""
+        rel, host = "secrets/apps/auth/.env.sops", f"email-smtp.{self.v['aws_region']}.amazonaws.com"
+        os.makedirs(self.state.dir, mode=0o700, exist_ok=True)
+        report = os.path.join(self.state.dir, "ses-report.json")
+        script("aws-ses-setup.py", "--domain", self.v["domain"], "--no-bounce-alerts",
+               "--verify-address", self.v["owner_email"], "--report-json", report, *common)
+        have = sops_settings(rel)
+        if have.get("SMTP_HOST") != host or not have.get("SMTP_PASSWORD") \
+                or not have.get("SMTP_USERNAME", "").startswith("AKIA"):
+            raise Stop("aws-refused", script="aws-ses-setup.py",
+                       why=S("why.ses_key_unknown", user=f"{self.alias}-ses-smtp"))
+        with open(report, encoding="utf-8") as f:
+            r = json.load(f)
+        self.state.set(mail_records=[] if r["domain_verified"] else r["records"])
+        if r["address_verified"]:
+            self.step("email", "done", S("steps.email.ses"))
+        else:
+            self.step("email", "warn", S("steps.email.verify", email=self.v["owner_email"]))
+        if not r["production_access"]:
+            self.step("email", "warn", S("steps.email.sandbox", region=self.v["aws_region"]))
+
+    def mail_relay(self):
+        """Name the mail server in the sign-in service's outbound marker and
+        render it. Outbound access is limited on a new server, and
+        apps/auth/deploy.sh stops the whole first deploy, Caddy and ntfy too,
+        while the marker does not name the relay. Runs before a server is
+        bought."""
+        if not self.compose_has("auth"):
+            return
+        host = self.v["smtp_host"].partition(":")[0] or f"email-smtp.{self.v['aws_region']}.amazonaws.com"
+        want = f"{host}:587"
+        if self.dry:
+            self.step("mail-relay", "would", S("steps.mail_relay.would", host=host))
+            return
+        path = os.path.join(ROOT, "apps", "auth", "docker-compose.yml")
+        with open(path, encoding="utf-8") as f:
+            old = f.read()
+        # A mail server that an earlier answer named goes; other hosts stay.
+        keep, other = [], []
+        for ln in old.splitlines(keepends=True):
+            m = re.match(r"^\s*#\s*scaffold-egress:\s*(.*?)\s+--\s", ln)
+            if m:
+                words = m.group(1).split()
+                rest = [w for w in words if not w.endswith((":587", ":465"))]
+                if len(rest) != len(words):
+                    other += rest
+                    continue
+            keep.append(ln)
+        marker = f"# scaffold-egress: {' '.join([want] + other)} -- the gateway sends sign-in codes by email\n"
+        new = marker + "".join(keep)
+        if new != old:
+            write_whole(path, new)
+        env = {"SERVER_ROOT": ROOT}
+        p = run_cmd(["bash", os.path.join(ROOT, "scaffold", "docker", "render-caddy-routes.sh"), ROOT], env=env)
+        if p.returncode != 0:
+            raise Stop("render-failed", why=error_lines(p))
+        stray = [e[3:] for e in (git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".generated").stdout or "").split("\0")
+                 if len(e) > 3 and e[3:] not in NS_FILES]
+        if stray:
+            raise Stop("repo-not-ready", why=S("why.stale_render", paths=", ".join(stray)), fix=S("why.fix_stale_render"))
+        # The question that apps/auth/deploy.sh asks on the server.
+        p = run_cmd([sys.executable, "-I", "-B", os.path.join(ROOT, "scaffold", "docker", "render-egress.py"), "--status", ROOT])
+        line = next((ln for ln in (p.stdout or "").splitlines() if ln.startswith("auth: ")), "")
+        if p.returncode != 0 or f" {want} " not in f"{line} ":
+            raise Stop("mail-relay-refused", host=host, why=line or last_line(p))
+        self.step("mail-relay", "done", S("steps.mail_relay.done", host=host))
+
+    def sign_in_ready(self):
+        """Never hand over a sign-in service that would refuse to start."""
+        if self.dry:
+            return
+        if not self.compose_has("auth"):
+            self.step("settings", "warn", S("steps.settings.sign_in_off"))
+            return
+        have = sops_settings("secrets/apps/auth/.env.sops", check_read=True)
+        need = ["AUTH_PUBLIC_URL", "ADMIN_EMAILS", "SESSION_SECRET", "DATA_ENCRYPTION_KEY", "TOTP_ENABLED",
+                "EMAIL_BACKEND", "EMAIL_FROM"]
+        need += ["RESEND_API_KEY"] if have.get("EMAIL_BACKEND") == "resend" else ["SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"]
+        if not self.state.get("deploy_started"):
+            need.append("TOTP_SETUP_CODE")  # the first administrator cannot get in without it
+        missing = [k for k in need if not have.get(k)]
+        if missing:
+            raise Stop("sign-in-incomplete", settings=", ".join(missing))
+
+    def backup_services(self):
+        """The backup services this repository already holds."""
+        try:
+            names = os.listdir(os.path.join(ROOT, "secrets", "backup", "services"))
+        except OSError:
+            return []
+        return sorted(n[:-len(".env.sops")] for n in names if n.endswith(".env.sops"))
+
+    def backup_apps(self):
+        """The enabled template apps that ship an example of their backup settings."""
+        return [a for a in BACKUP_APPS if self.compose_has(a)
+                and os.path.isfile(os.path.join(ROOT, "backup", "services", f"{a}.env.example"))]
+
+    def backups(self):
+        """Each enabled app's backup settings, from its example. A setting that
+        is already there is kept, so a repository password never changes."""
+        if not self.v.get("aws_profile"):
+            return
+        apps = self.backup_apps()
+        if self.dry:
+            self.step("backup", "would", S("steps.backup.would", apps=", ".join(apps)))
+            return
+        for app in apps:
+            want = {}
+            with open(os.path.join(ROOT, "backup", "services", f"{app}.env.example"), encoding="utf-8") as f:
+                for ln in f:
+                    m = re.match(r"^([A-Z][A-Z0-9_]*)=(.*)$", ln.strip())
+                    if m and m.group(2):
+                        want[m.group(1)] = m.group(2)
+            want["RESTIC_REPOSITORY"] = f"s3:s3.amazonaws.com/{self.alias}-backups/backups/{app}"
+            have = sops_settings(f"secrets/backup/services/{app}.env.sops", check_read=True)
+            for k, v in want.items():
+                if not have.get(k):
+                    self.set_secret(["--backup"], k, v, app)
+            if not have.get("RESTIC_PASSWORD"):
+                self.set_secret(["--backup"], "RESTIC_PASSWORD", secrets.token_urlsafe(32), app)
+        self.step("backup", "done", S("steps.backup.done", apps=", ".join(apps)))
 
     def check_inventory(self):
         if self.dry and self.v.get("aws_profile"):
@@ -1661,34 +2826,106 @@ class Run:
         if p.returncode != 0:
             raise Stop("repo-not-ready", why=S("why.commit_unverified", sha=sha[:12]), fix=S("why.fix_commit_unverified"))
 
+    def dns_records(self):
+        """Every record the server needs: each site name, and email's own."""
+        rows = [{"type": "A", "name": h, "value": self.ip} for h in dns_hosts(self.v["domain"])]
+        mail = [] if self.v["smtp_host"] else list(self.state.get("mail_records") or [])
+        # A DMARC policy that the domain already has is the owner's.
+        return rows + [r for r in mail if not (self.state.get("dmarc_kept") and r["name"].startswith("_dmarc."))]
+
+    def dns_waiting(self):
+        if TESTING and os.environ.get("NEW_SERVER_TEST_DNS_OK") == "1":
+            return []
+        return dns_problems(dns_hosts(self.v["domain"]), self.ip, self.state.get("ipv6"))
+
+    def sites_waiting(self):
+        """The sites that are not ready, each with its reason: the hostname does
+        not resolve only to this server, the site has no certificate that this
+        computer trusts, or the HTTPS request failed or returned a 5xx status."""
+        waiting = self.dns_waiting()
+        self.dns_late, self.faulty = bool(waiting), False
+        if waiting:
+            return waiting
+        for h in dns_hosts(self.v["domain"]):
+            # -q leaves out ~/.curlrc, which could switch the checking off.
+            p = run_cmd(["curl", "-q", "-sS", "-o", os.devnull, "-w", "%{http_code}", "--noproxy", "*", "--max-time", "15",
+                         "--resolve", f"{h}:443:{self.ip}", f"https://{h}/"])
+            status = (p.stdout or "").strip()
+            if p.returncode in (35, 51, 60):  # the handshake, or a certificate that is not trusted
+                waiting.append(S("why.no_certificate", hostname=h, status=p.returncode))
+            elif p.returncode != 0:
+                self.faulty = True
+                waiting.append(S("why.no_answer", hostname=h, status=p.returncode))
+            elif not re.fullmatch(r"[1-4][0-9][0-9]", status):
+                self.faulty = True
+                waiting.append(S("why.site_fault", hostname=h, status=status))
+        return waiting
+
+    def finished_earlier(self):
+        """A server that was only waiting for its names needs no second run of
+        every stage: look again, and either finish or wait on. go() records
+        that only after its last push, and other answers need a whole run."""
+        if self.dry or not self.state.get("sites_pending") or self.state.get("answers_id") != self.answers_id:
+            return False
+        self.ip = self.state.get("address")
+        self.pending = self.sites_waiting()
+        self.state.set(sites_pending=bool(self.pending))
+        self.server_alert()
+        return True
+
     def dns(self):
-        hosts = site_hosts(self.v["domain"])
+        """Set or show the records. Nothing here stops the run."""
         if self.dry:
             self.step("dns", "would", S("steps.dns.would"))
             return
-        if TESTING and os.environ.get("NEW_SERVER_TEST_DNS_OK") == "1":
-            self.step("dns", "done", S("steps.dns.done", ip=self.ip))
-            return
+        if self.state.get("mail_records"):
+            kept = self.dmarc_policy()  # the owner may have changed it since the purchase
+            if kept is not None:
+                self.state.set(dmarc_kept=kept)
+            elif self.state.get("dmarc_kept") is None:
+                self.step("dns", "warn", S("steps.dns.dmarc_unknown", domain=self.v["domain"]))
+        rows, set_by_us = self.dns_records(), False
         if self.v.get("dns") == "route53":
-            p = run_cmd([sys.executable, self.scaffold("dns-route53.py"), "records", "--domain", self.v["domain"],
-                         "--ipv4", self.ip, "--profile", self.v["aws_profile"]], env={"SERVER_ROOT": ROOT})
-            if p.returncode != 0:
-                raise Stop("aws-refused", script="dns-route53.py", why=last_line(p))
-            self.step("dns", "done", S("steps.dns.route53"))
-        probs = dns_problems(hosts, self.ip)
-        if probs:
-            raise Stop("dns-not-pointing", problems="; ".join(probs), hosts=", ".join(hosts), ip=self.ip)
-        self.step("dns", "done", S("steps.dns.done", ip=self.ip))
+            args = ["records", "--domain", self.v["domain"], "--ipv4", self.ip, "--profile", self.v["aws_profile"]]
+            if self.state.get("mail_records") and not self.v["smtp_host"]:
+                args += ["--email-records", os.path.join(self.state.dir, "ses-report.json")]
+            p = run_cmd([sys.executable, self.scaffold("dns-route53.py"), *args], env={"SERVER_ROOT": ROOT})
+            set_by_us = p.returncode == 0
+            if set_by_us:
+                self.step("dns", "done", S("steps.dns.route53"))
+            else:
+                self.step("dns", "warn", S("steps.dns.route53_refused", why=last_line(p)))
+        waiting = self.dns_waiting()
+        if not waiting:
+            self.step("dns", "done", S("steps.dns.done", ip=self.ip))
+        elif set_by_us:
+            self.step("dns", "warn", S("steps.dns.spreading", ip=self.ip, hostnames="; ".join(waiting)))
+        else:
+            self.step("dns", "warn", S("steps.dns.waiting", ip=self.ip, hostnames="; ".join(waiting)), records=rows)
+            self.out.records(rows)
+        mail = [r for r in rows if r["type"] != "A"]
+        if mail and not waiting and not set_by_us:
+            # This laptop does not check email's records; Amazon does.
+            self.step("dns", "warn", S("steps.dns.mail"), records=mail)
+            self.out.records(mail)
+
+    def fetch_main(self):
+        p = git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        if p.returncode != 0:
+            raise Stop("github-refused", why=S("why.push_refused", detail=last_line(p)), fix=S("why.fix_push_refused"))
 
     def push(self):
         if self.dry:
             self.step("push", "would", S("steps.push.would"))
             return
         sha = self.state.get("commit")
-        f = git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
-        if f.returncode != 0:
-            raise Stop("github-refused", why=S("why.push_refused", detail=last_line(f)), fix=S("why.fix_push_refused"))
-        if not git_out("rev-list", "origin/main..HEAD"):
+        self.fetch_main()
+        head = git_out("rev-parse", "HEAD")
+        if head and head == git_out("rev-parse", "origin/main"):
+            # The previous run may have stopped between moving main and
+            # updating its local record. Subsequent seals start at main.
+            if sha and sha != head:
+                self.state.set(commit=head)
             self.step("push", "skip", S("steps.push.nothing"))
             return
         if not sha or git("merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
@@ -1702,9 +2939,15 @@ class Run:
                         for ln in reversed(text.splitlines()) if "ERROR:" in ln or "CHECKPOINT" in ln),
                        last_line(p))
             if "not one this run writes" in why or "does not change" in why or "not signed" in why \
-                    or "not by this clone" in why or "merge commit" in why or "does not verify" in why:
+                    or "not by this clone" in why or "merge commit" in why or "does not verify" in why \
+                    or "only the commits it made itself" in why:
                 raise Stop("repo-not-ready", why=why, fix=S("why.fix_stray_commits"))
             raise Stop("github-refused", why=why, fix=S("why.fix_push_refused"))
+        # The guarded squash path checks identical trees and moves main
+        # onto GitHub's commit. Later seals descend from that commit.
+        head = git_out("rev-parse", "HEAD")
+        if head and head != sha and head == git_out("rev-parse", "origin/main"):
+            self.state.set(commit=head)
         self.step("push", "done", S("steps.push.done"))
 
     def provision_args(self):
@@ -1713,10 +2956,24 @@ class Run:
             a += ["--aws-profile", self.v["aws_profile"], "--aws-region", self.v["aws_region"],
                   "--aws-backup-bucket", f"{self.alias}-backups", "--aws-backup-user", f"{self.alias}-backup",
                   "--aws-logs-bucket", f"{self.alias}-logs", "--aws-logs-user", f"{self.alias}-log-writer"]
-        if self.v["server"] == "existing" and self.v.get("root_login") == "password" and not self.state.get("bootstrapped"):
+        if self.v["server"] == "existing" and "password" in (self.v["root_login"], self.state.get("root_login")) \
+                and not self.state.get("root_access") and not self.state.get("bootstrapped"):
             a.append("--ask-pass")
+        else:
+            # Nobody has compared the server's fingerprint, so no password may
+            # be typed, even if the server now refuses the key.
+            a.append("--no-ask-pass")
+        if self.v["server"] == "existing":
+            used = self.v["login_account"] if self.dry else self.state.get("login_account")
+            if used not in (None, "root"):
+                a += ["--provider-account", used]
         if self.args.image_findings_reviewed:
             a.append("--image-findings-reviewed")
+        if getattr(self.args, "retry_first_run", False):
+            a.append("--retry-first-run")
+        # new-server has looked at the records itself, and waiting for them must
+        # not stop provision's preflight.
+        a.append("--skip-dns-check")
         return a
 
     def provision(self):
@@ -1724,23 +2981,29 @@ class Run:
         if self.dry:
             self.step("provision", "would", S("steps.provision.would", args=" ".join(args)))
             return
-        if self.v["data_class"] == "health" and not os.path.exists(
-                os.path.join(ROOT, "compliance", "hosting-jurisdiction-record.md")):
-            raise Stop("hosting-record-missing")
         self.step("provision", "start", S("steps.provision.start"))
         reports = os.path.join(ROOT, "reports")
         os.makedirs(reports, mode=0o700, exist_ok=True)
         self.log = os.path.join(reports, f"new-server-{self.alias}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.log")
-        stage, tail = "", []
+        stage, tail, unsaved, failed = "", [], [], []
         env = dict(os.environ, SERVER_ROOT=ROOT)
         with open(os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as log:
-            proc = subprocess.Popen(["bash", self.scaffold("provision.sh"), *args], cwd=ROOT, env=env,
+            proc = subprocess.Popen(["bash", self.scaffold("provision.sh"), *args], cwd=ROOT, env=env, pass_fds=tuple(LOCKS.values()),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
             for line in proc.stdout:
                 log.write(line)
                 log.flush()
                 plain = re.sub(r"\x1b\[[0-9;]*m", "", line.rstrip("\n"))
                 tail = (tail + [plain])[-80:]
+                m = re.match(r"^\[FAIL\] (.* backed up yet)", plain)
+                if m:
+                    unsaved.append(m.group(1) + ".")
+                m = re.match(r"^\[FAIL\] The server could not make a backup of (\S+)\.", plain)
+                if m:
+                    failed.append(m.group(1))
+                m = re.search(r"\bnames: (waiting|failing|certificates|fault|done)(?: ([0-9a-f:]+))?$", plain)
+                if m:
+                    self.state.set(ipv6=m.group(2))
                 m = re.match(r"^== (.+) ==$", plain.strip())
                 if m:
                     stage = m.group(1)
@@ -1748,12 +3011,23 @@ class Run:
                     n = re.match(r"^(\d+)/\d+", stage)
                     if n and int(n.group(1)) >= 2:
                         self.state.set(bootstrapped=True)
+                    if n and int(n.group(1)) >= 8:
+                        self.state.set(deploy_started=True)
                 if not self.out.json:
                     print(line, end="", flush=True)
             rc = proc.wait()
         if rc == 0:
+            # Neither the server's word nor the laptop's alone says that a
+            # person can open the sites.
+            self.pending = self.sites_waiting()
             self.state.set(provisioned=True)
             return
+        if unsaved:
+            raise Stop("not-backed-up", what=" ".join(unsaved), log=tilde(self.log),
+                       command="scripts/new-server run --aws-profile " + (self.v.get("aws_profile") or "NAME"))
+        if failed:
+            raise Stop("backup-failed", what=", ".join(failed), log=tilde(self.log),
+                       command=f"ssh {self.alias} sudo journalctl -u backup.service -n 40 --no-pager")
         text = "\n".join(tail)
         if "The image has findings" in text:
             m = re.search(r"(\S*reports/image-verify-[^\s/]+/report\.txt)", text)
@@ -1766,10 +3040,16 @@ class Run:
                        log=tilde(self.log))
         if "GitHub refused" in text or rc == 2:
             why = next((ln.strip() for ln in reversed(tail) if "GitHub" in ln), "GitHub refused a step")
+            if rc == 2 and stage.startswith("4/"):
+                checkpoint = "CHECKPOINT (a person): "
+                why = next((ln[len(checkpoint):].strip() for ln in reversed(tail) if ln.startswith(checkpoint)), why)
             raise Stop("github-refused", why=why, fix=S("stops.provision-failed.action", log=self.log))
         why = next((ln.replace("ERROR:", "").strip() for ln in reversed(tail) if "ERROR:" in ln or "✗" in ln),
                    "the last lines of the log say why")
-        raise Stop("provision-failed", stage=stage or "the preflight", why=why, log=tilde(self.log))
+        # A first site play that failed on the server is started again only when
+        # a person has read why (provision.sh --retry-first-run).
+        flag = {"rerun_flag": "--retry-first-run"} if "--retry-first-run" in text else {}
+        raise Stop("provision-failed", stage=stage or "the preflight", why=why, log=tilde(self.log), **flag)
 
     def go(self):
         self.answers()
@@ -1777,29 +3057,58 @@ class Run:
         if self.dry:
             self.out.say(S("run.dry_run"))
         self.step("answers", "done", S("steps.answers"))
+        if not self.dry:
+            repair_ssh_conf()
         self.repo()
+        self.same_server()
+        if self.finished_earlier():
+            return
+        if not self.dry:
+            # From here until its end, no other run may take the shortcut.
+            self.state.set(sites_pending=False)
         self.tools()
-        self.github()
+        trust_merges = self.check_existing_settings()
+        self.sign_in_has_an_app()
+        self.backups_ready()
+        self.aws_profile_ready()
+        self.hetzner_ready()
+        self.names_free()
+        self.github(trust_merges)
         self.signing()
         self.age_key()
-        self.recovery_key()
+        with self.writes():
+            self.recovery_key()
+        with self.writes():
+            self.mail_account()
+        with self.writes():
+            self.mail_relay()
         self.ssh_keys()
         self.server()
         self.host_key()
         self.root_access()
         self.ssh_alias()
-        self.settings()
-        self.inventory()
-        self.aws()
-        self.inventory()
+        with self.writes():
+            self.settings()
+        with self.writes():
+            self.inventory()
+        with self.writes():
+            self.aws()
+        with self.writes():
+            self.backups()
+        self.sign_in_ready()
+        with self.writes():
+            self.inventory()
         self.check_inventory()
         self.hosts()
         self.commit()
         self.dns()
         self.push()
-        self.provision()
+        with self.writes():  # stage 4 adds the server's key to .sops.yaml and re-encrypts
+            self.provision()
         if not self.dry:
             self.push()
+            self.state.set(sites_pending=bool(self.pending), answers_id=self.answers_id)
+            self.server_alert()
 
 
 def rerun_command(args):
@@ -1816,6 +3125,8 @@ def rerun_command(args):
         v = getattr(args, q["id"], None)
         if v is not None:
             a += ["--" + q["id"].replace("_", "-"), str(v)]
+    if args.dry_run:
+        a.append("--dry-run")
     return " ".join(shlex.quote(x) for x in a)
 
 
@@ -1853,7 +3164,9 @@ def stop_text(s, rerun, block=False):
                 kw[k] = "\n\n    " + kw[k] + "\n\n"
     out = []
     for k in ("message", "action"):
-        t = node[k].format_map(kw).replace("{rerun}", kw["rerun"])
+        t = node[k].format_map(kw)
+        for c in COMMAND_KEYS:  # a {fix} brings its own
+            t = t.replace("{" + c + "}", kw[c]) if c in kw else t
         if block:
             t = re.sub(r"[ \t]+\n", "\n", t)          # no space before a line break
             t = re.sub(r"\n{3,}", "\n\n", t)
@@ -1861,6 +3174,24 @@ def stop_text(s, rerun, block=False):
             t = t.strip()
         out.append(t)
     return tuple(out)
+
+
+def left_undone(r):
+    """What the closing message must not let a person overlook."""
+    out = []
+    if not r.compose_has("auth"):
+        out.append(S("run.sign_in_off"))
+    if not r.state.get("alert_seen"):
+        out.append(S("run.alert_unproved" if r.v.get("aws_profile") else "run.monitor_unproved"))
+    return out
+
+
+def waiting_text(r, args):
+    """The end of a run whose sites cannot be opened yet. It never says that a
+    site answers, and never mentions the setup code."""
+    text = S("run.done_waiting", alias=r.alias, ip=r.ip, hostnames="; ".join(r.pending),
+             rerun=rerun_command(args))
+    return f"{text}\n\n{S('run.site_fault', command=f'ssh {r.alias} sudo docker ps')}" if r.faulty else text
 
 
 def cmd_run(args):
@@ -1871,10 +3202,12 @@ def cmd_run(args):
             r.go()
         finally:
             r.record_uncommitted()
-    except KeyboardInterrupt:
-        raise
-    except Exception as e:  # noqa: BLE001 — an agent is promised a result line
-        if isinstance(e, Stop):
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 — an agent is promised a result line
+        if isinstance(e, KeyboardInterrupt):
+            bought = r.state is not None and r.state.get("server_id")
+            s = Stop("interrupted", why=S("why.server_kept", ip=r.ip or r.state.get("server_ip") or S("why.no_address")) if bought
+                     else S("why.server_perhaps", alias=r.alias) if r.buying else "")
+        elif isinstance(e, Stop):
             s = e
         else:
             s = Stop("internal-error", why=f"{type(e).__name__}: {e}"[:400])
@@ -1897,21 +3230,43 @@ def cmd_run(args):
             if r.log:
                 print(S("run.log", path=r.log), file=sys.stderr)
         return EXIT_FAULT if s.code == "internal-error" else EXIT_STOP
+    pending = [] if args.dry_run else r.pending
     if args.json:
         res = {"event": "result", "outcome": "done", "dry_run": bool(args.dry_run),
                "server": {"alias": r.alias, "ip": r.ip, "domain": r.v["domain"]}}
         if r.log:
             res["log"] = r.log
+        if pending:
+            if r.dns_late:
+                res["dns_pending"] = r.dns_records()
+            r.step("sites", "warn", waiting_text(r, args))
+        elif not args.dry_run and r.compose_has("auth"):
+            # The command only: an assistant passes it on, and never the code.
+            r.step("sign-in", "done", S("run.first_sign_in", domain=r.v["domain"], email=r.v["owner_email"],
+                                        command=SETUP_CODE_COMMAND))
+        for text in () if args.dry_run else left_undone(r):
+            r.step("unfinished", "warn", text)
         out.emit(res)
     else:
         print()
-        print(S("run.dry_run_done") if args.dry_run else S("run.done", alias=r.alias, domain=r.v["domain"]))
+        if pending:
+            if r.dns_late:
+                r.out.records(r.dns_records())
+            print(waiting_text(r, args))
+        else:
+            print(S("run.dry_run_done") if args.dry_run else S("run.done", alias=r.alias, domain=r.v["domain"]))
+        if not args.dry_run and not pending and r.compose_has("auth"):
+            print()
+            print(S("run.first_sign_in", domain=r.v["domain"], email=r.v["owner_email"], command=SETUP_CODE_COMMAND))
+        for text in () if args.dry_run else left_undone(r):
+            print("\n" + text)
     return EXIT_DONE
 
 
 # --- setup-laptop -------------------------------------------------------------------
 HOMEBREW_INSTALL = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
 # (command, Homebrew formula, minimum version, version command, version pattern)
+COMPOSE_TOOL = runpy.run_path(os.path.join(HERE, "..", "..", "docker", "compose_tool.py"))
 LAPTOP_TOOLS = [
     ("git", "git", None, None, None),
     ("ssh", "openssh", None, None, None),
@@ -1924,7 +3279,16 @@ LAPTOP_TOOLS = [
     ("ansible-galaxy", "ansible", None, None, None),
     ("gh", "gh", None, None, None),
     ("aws", "awscli", "2.32", ["aws", "--version"], r"^aws-cli/(\d[\d.]*)"),
+    ("curl", "curl", None, None, None),
+    # Compose reads the gateway's compose file while the routes are rendered.
+    # Docker itself is not needed.
+    ("docker-compose", "docker-compose", COMPOSE_TOOL["NEEDED"], None, None),
+    # Hashes ntfy's admin password; Python's bcrypt module does as well.
+    ("htpasswd", "httpd", None, None, None),
+    # Shows the ntfy topic as a QR code. Everything else works without it.
+    ("qrencode", "qrencode", None, None, None),
 ]
+OPTIONAL_TOOLS = {"qrencode"}
 
 
 def laptop_platform():
@@ -1940,6 +3304,11 @@ def version_tuple(v):
 def tool_problem(tool):
     """None when the tool is installed and new enough, else "missing" or "old"."""
     name, _formula, need, vcmd, pat = tool
+    if name == "docker-compose":
+        found, version = COMPOSE_TOOL["find"]()
+        return None if found else "old" if version else "missing"
+    if name == "htpasswd" and importable("python3", "bcrypt"):
+        return None
     if not shutil.which(name):
         return "missing"
     if need:
@@ -1951,8 +3320,18 @@ def tool_problem(tool):
     return None
 
 
-def yaml_importable(python):
-    return run_cmd([python, "-c", "import yaml"]).returncode == 0
+def install_compose():
+    """On Linux, put the pinned Compose program in ~/.local/bin, where pipx puts
+    Ansible. Distributions offer Compose only together with Docker."""
+    tool = runpy.run_path(os.path.join(HERE, "..", "host-tools.py"))
+    try:
+        tool["install_compose"](os.path.expanduser("~/.local/bin"))
+    except (tool["Refused"], OSError) as e:
+        raise Stop("install-failed", installer="new-server", formulas="docker-compose", why=str(e))
+
+
+def importable(python, module):
+    return run_cmd([python, "-c", f"import {module}"]).returncode == 0
 
 
 def setup_mac(out):
@@ -1971,7 +3350,8 @@ def setup_mac(out):
     missing, old = [], []
     for tool in LAPTOP_TOOLS:
         problem = tool_problem(tool)
-        if problem == "missing" and tool[1] not in missing:
+        # Homebrew may not be where the old Compose came from.
+        if (problem == "missing" or problem and tool[0] == "docker-compose") and tool[1] not in missing:
             missing.append(tool[1])
         elif problem == "old" and tool[1] not in old:
             old.append(tool[1])
@@ -1981,33 +3361,44 @@ def setup_mac(out):
         out.step("laptop", "start", S("setup.installing", formulas=", ".join(missing)))
         p = run_cmd(["brew", "install", *missing], capture=not stream)
         if p.returncode != 0:
-            raise Stop("install-failed", formulas=", ".join(missing), why=last_line(p) if not stream else "see above")
+            raise Stop("install-failed", installer="Homebrew", formulas=", ".join(missing), why=last_line(p) if not stream else "see above")
     for formula in old:
         need = next(t[2] for t in LAPTOP_TOOLS if t[1] == formula)
         out.step("laptop", "start", S("setup.upgrading", formula=formula, need=need))
         p = run_cmd(["brew", "upgrade", formula], capture=not stream)
         if p.returncode != 0:
-            raise Stop("install-failed", formulas=formula, why=last_line(p) if not stream else "see above")
+            raise Stop("install-failed", installer="Homebrew", formulas=formula, why=last_line(p) if not stream else "see above")
     still = sorted({t[0] for t in LAPTOP_TOOLS if tool_problem(t)})
     if still:
-        raise Stop("install-failed", formulas=", ".join(still), why="still missing or too old after the install")
-    if not yaml_importable(sys.executable):
-        out.step("laptop", "start", S("setup.pyyaml", python=sys.executable))
-        if prefix and os.path.realpath(sys.executable).startswith(os.path.realpath(prefix) + os.sep):
-            p = run_cmd(["brew", "install", "pyyaml"], capture=not stream)
+        raise Stop("install-failed", installer="Homebrew", formulas=", ".join(still), why="still missing or too old after the install")
+    brewed = prefix and os.path.realpath(sys.executable).startswith(os.path.realpath(prefix) + os.sep)
+    for module, package in (("yaml", "pyyaml"), ("boto3", "boto3")):
+        if importable(sys.executable, module):
+            continue
+        out.step("laptop", "start", S("setup.python_module", module=package, python=sys.executable))
+        if brewed and package == "pyyaml":
+            argv = ["brew", "install", "pyyaml"]
         else:
-            p = run_cmd([sys.executable, "-m", "pip", "install", "--user", "pyyaml"], capture=not stream)
-        if p.returncode != 0 or not yaml_importable(sys.executable):
-            raise Stop("install-failed", formulas="pyyaml", why=last_line(p) if not stream else "see above")
+            # Homebrew has no boto3 formula, and its Python refuses pip without
+            # the last flag. --user keeps the module out of Homebrew's folders.
+            argv = [sys.executable, "-m", "pip", "install", "--user", package]
+            argv += ["--break-system-packages"] if brewed else []
+        p = run_cmd(argv, capture=not stream)
+        if p.returncode != 0 or not importable(sys.executable, module):
+            raise Stop("install-failed", installer="Homebrew", formulas=package, why=last_line(p) if not stream else "see above")
     if run_cmd(["gh", "auth", "status"]).returncode != 0:
         out.step("laptop", "warn", S("setup.gh_signed_out"))
     out.step("laptop", "done", S("setup.done"))
 
 
 def setup_linux(out):
+    compose = next(t for t in LAPTOP_TOOLS if t[0] == "docker-compose")
+    if tool_problem(compose) and shutil.which("curl"):
+        out.step("laptop", "start", S("setup.compose"))
+        install_compose()
     missing = sorted({t[0] for t in LAPTOP_TOOLS if tool_problem(t)})
-    if not yaml_importable(sys.executable):
-        missing.append("python3-yaml")
+    missing += [pkg for mod, pkg in (("yaml", "python3-yaml"), ("boto3", "python3-boto3"))
+                if not importable(sys.executable, mod)]
     if not missing:
         out.step("laptop", "done", S("setup.done"))
         return
@@ -2015,6 +3406,7 @@ def setup_linux(out):
     for c in STRINGS["setup"]["linux_commands"]:
         out.say("    " + c)
     out.say(S("setup.linux_release"))
+    out.say(S("setup.linux_path"))
     raise Stop("tools-linux", tools=", ".join(missing))
 
 
@@ -2069,7 +3461,9 @@ def cmd_guide(_args):
         part(st.get("text"), st.get("commands"))
         if st.get("where"):
             q = STRINGS["questions"][st["where"]]
-            part([f"{S('init.where')} {q['where']}"], q.get("where_commands"))
+            part([f"{S('init.where')} {q['where']}"], None)
+            part([q["where_macos"]] if q.get("where_macos") else [], q.get("where_commands"))
+            part([q["where_linux"]] if q.get("where_linux") else [], q.get("where_linux_commands"))
         part(st.get("after"), st.get("commands_after"))
         for m in st.get("more", []):
             part(m.get("text"), m.get("commands"))
@@ -2116,6 +3510,8 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--recovery-key-stored", action="store_true")
     p.add_argument("--image-findings-reviewed", action="store_true")
+    p.add_argument("--dns-names-not-in-use", action="store_true")
+    p.add_argument("--retry-first-run", action="store_true")
     add_answer_flags(p)
     p = sub.add_parser("setup-laptop")
     p.add_argument("--json", action="store_true")

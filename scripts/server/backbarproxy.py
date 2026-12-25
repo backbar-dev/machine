@@ -33,6 +33,11 @@ handlers). The dispatch is the part the proof depends on:
   - Routes with the same rule share one handler: the owner's step records
     the group in a variable, and the group's handler runs the gate once.
 
+Every matcher name the site defines begins bbcopy_. The site imports snippets
+from the sign-in gateway's catalogue, and Caddy refuses a name defined twice,
+so the catalogue may use no name that begins this way
+(docker/tests/test-check-caddy-adapt.sh).
+
 The module needs only the standard library. It is given backbarlib, already
 loaded, for A3's patterns and its one definition of an opening.
 """
@@ -141,10 +146,6 @@ def form(p: str, exact: bool) -> str:
     return "^" + out + "/?" + q
 
 
-def _literals(p: str) -> int:
-    return len(p.replace("*", ""))
-
-
 def cel(rx: str) -> str:
     return f'{{http.request.orig_uri}}.matches("{rx}")'
 
@@ -152,7 +153,7 @@ def cel(rx: str) -> str:
 class Route:
     """One route as the proxy renders it."""
 
-    def __init__(self, r, check, card_readers):
+    def __init__(self, r, card_readers):
         self.path = r["path"]
         self.methods = list(r["methods"])
         self.who = r["who"]
@@ -160,7 +161,6 @@ class Route:
         if card_readers and "card" not in readers:
             readers = sorted(set(readers or ["person"]) | {"card"})
         self.readers = readers
-        self.check = check            # None, "app", or (header, environment variable)
         self.max_body = r.get("max_body")
         self.websocket = bool(r.get("websocket"))
         self.download = bool(r.get("download"))
@@ -235,7 +235,7 @@ def owners(lib, routes):
     by = {}
     for r in routes:
         by.setdefault(r.path, []).append(r)
-    exacts = sorted([p for p in by if kind(lib, p) == "address"], key=lambda p: (-_literals(p), p))
+    exacts = sorted([p for p in by if kind(lib, p) == "address"], key=lib.address_order)
     folders = sorted([p for p in by if kind(lib, p) == "folder"], key=lambda p: (-len(_segs(p)), p))
     shadows = [p for p in exacts if p != p.lower() or any(r.who == "webhook" for r in by[p])]
     return [(p, by[p]) for p in exacts] + [(p, None) for p in shadows] + [(p, by[p]) for p in folders]
@@ -315,7 +315,7 @@ def gate(name, role, readers, out, ind):
     if kinds == ["person"]:
         w("\theader_up X-Auth-Require person")
     for label, renew in (("renewed", True), ("allowed", False)):
-        w(f"\t@{label} {{")
+        w(f"\t@bbcopy_{label} {{")
         w("\t\tstatus 2xx")
         if renew:
             for n in RENEW_NAMES:
@@ -323,19 +323,19 @@ def gate(name, role, readers, out, ind):
         for k in kinds:
             w(f"\t\theader Remote-Reader {k}")
         w("\t}")
-        w(f"\thandle_response @{label} {{")
+        w(f"\thandle_response @bbcopy_{label} {{")
         for h in GATE_COPIES:
             w(f"\t\trequest_header {h} {{http.reverse_proxy.header.{h.replace('ML-DSA-87', 'Ml-Dsa-87')}}}")
         if renew:
             w("\t\theader +Set-Cookie {http.reverse_proxy.header.Set-Cookie}")
         w("\t}")
-    w("\t@unlisted status 2xx")
-    w("\thandle_response @unlisted {")
+    w("\t@bbcopy_unlisted status 2xx")
+    w("\thandle_response @bbcopy_unlisted {")
     w("\t\trespond 403")
     w("\t}")
     w("}")
     for k, h in enumerate(GATE_COPIES):
-        w(f"request_header @backbar_unset{k} -{h}")
+        w(f"request_header @bbcopy_unset{k} -{h}")
     w('header ?Cache-Control "private, no-store"')
 
 
@@ -343,38 +343,39 @@ def refuse(who, out, ind):
     """A9: a webhook is exempt from the cross-site refusal, and a public
     route from the embedded and framed refusals."""
     if who != "webhook":
-        out.append(ind + "respond @backbar_cross_site 403")
+        out.append(ind + "respond @bbcopy_cross_site 403")
     if who != "public":
         for nm in ("embedded", "framed_x", "framed_s"):
-            out.append(ind + f"respond @backbar_{nm} 403")
+            out.append(ind + f"respond @bbcopy_{nm} 403")
 
 
-def upstream(app, public, out, ind, hide=None):
+def upstream(app, public, out, ind):
     out.append(ind + f"reverse_proxy {app['upstream']} {{")
     out.append(ind + "\timport " + ("strip_public" if public else "strip_auth_cookie"))
-    if hide:
-        out.append(ind + f"\theader_up -{hide}")
     out.append(ind + "\timport backbar_cookies_rename")
     if not app["third_party"]:
-        for h in ("Content-Security-Policy", "Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints",
-                  "NEL", "X-Frame-Options"):
+        # A9. Keep each app policy alongside the platform policy. A semicolon
+        # separates directives and a comma separates policies, so keep the
+        # separator and remove only the reporting directive that follows it.
+        out.append(ind + "\t" + r'header_down Content-Security-Policy `(?i)(^|[;,])[[:space:]]*report-(uri|to)\b[^;,]*` "$1"')
+        for h in ("Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints", "NEL", "X-Frame-Options"):
             out.append(ind + f"\theader_down -{h}")
     out.append(ind + "}")
 
 
-def body(app, r: Route, key, o, ind):
+def body(lib, app, r: Route, key, o, ind):
     """The handler of one group of routes, in A9's order."""
     w = lambda s: o.append(ind + s)
     tp = app["third_party"]
     refuse(r.who, o, ind)
-    mb = r.max_body or app["max_body"] or ("256k" if r.who == "webhook" else "1m")
+    mb = r.max_body or app["max_body"] or lib.default_max_body(r.who)
     w("request_body {")
     w(f"\tmax_size {size(mb)}")
     w("}")
-    ws = r.websocket or (tp and app["websocket"] and r.who not in ("public", "webhook"))
+    ws = r.websocket or (tp and app["websocket"] and lib.site_websocket_applies(r.who))
     if not ws:
-        w(f"@{key}up header Upgrade *")
-        w(f"respond @{key}up 403")
+        w(f"@bbcopy_{key}up header Upgrade *")
+        w(f"respond @bbcopy_{key}up 403")
     else:
         # header_down never sees a 101, so its Set-Cookie is deleted here.
         w("header {")
@@ -392,23 +393,15 @@ def body(app, r: Route, key, o, ind):
         w("\tContent-Disposition attachment")
         w("\tdefer")
         w("}")
-    if r.who == "public":
+    if r.who in ("public", "webhook"):
         upstream(app, True, o, ind)
-    elif r.who == "webhook":
-        if r.check == "app":
-            upstream(app, True, o, ind)
-        else:
-            h, env = r.check
-            w(f'@{key}unsigned expression `{{env.{env}}} == "" || {{header.{h}}} != {{env.{env}}}`')
-            w(f"respond @{key}unsigned 403")
-            upstream(app, True, o, ind, hide=h)
     else:
         gate(app["name"], r.who, r.readers, o, ind)
         upstream(app, False, o, ind)
 
 
 def _group_key(r: Route):
-    return (r.who, tuple(sorted(r.readers)), str(r.check), r.max_body, r.websocket, r.download, r.card_page)
+    return (r.who, tuple(sorted(r.readers)), r.max_body, r.websocket, r.download, r.card_page)
 
 
 def render(lib, app) -> str:
@@ -434,8 +427,8 @@ def render(lib, app) -> str:
     # which begins "{http."; the gate deletes it. The brace is written \x7B so
     # that the route renderer's brace count is not thrown out.
     for k, h in enumerate(GATE_COPIES):
-        w(f"\t@backbar_unset{k} header_regexp {h} ^\\x7Bhttp\\.")
-    w("\t@backbar_cross_site {")
+        w(f"\t@bbcopy_unset{k} header_regexp {h} ^\\x7Bhttp\\.")
+    w("\t@bbcopy_cross_site {")
     w("\t\tnot method GET HEAD OPTIONS")
     w(f'\t\texpression `({{header.Origin}} != "" && {{header.Origin}} != "{origin}") || '
       f'!({{header.Sec-Fetch-Site}} in ["", "same-origin", "none"])`')
@@ -446,7 +439,7 @@ def render(lib, app) -> str:
             ("framed_x", ["cross-site"], ["iframe", "frame", "object", "embed", "fencedframe"], []),
             ("framed_s", ["same-site"], ["object", "embed", "fencedframe"] + ([] if framable else ["iframe", "frame"]),
              [])):
-        w(f"\t@backbar_{nm} {{")
+        w(f"\t@bbcopy_{nm} {{")
         for x in sites:
             w(f"\t\theader Sec-Fetch-Site {x}")
         for d in dests or []:
@@ -478,39 +471,39 @@ def render(lib, app) -> str:
     w("\t\t}")
     for h in STRIP_ALWAYS:
         w(f"\t\trequest_header -{h}")
-    w('\t\t@backbar_override expression `{http.request.orig_uri}.matches("' + OVERRIDE + '")`')
-    w("\t\trespond @backbar_override 400")
-    w('\t\t@backbar_host expression `!{http.request.hostport}.matches("^[A-Za-z0-9.-]+(:443)?$")`')
-    w("\t\trespond @backbar_host 400")
-    w("\t\t@backbar_sw {")
+    w('\t\t@bbcopy_override expression `{http.request.orig_uri}.matches("' + OVERRIDE + '")`')
+    w("\t\trespond @bbcopy_override 400")
+    w('\t\t@bbcopy_host expression `!{http.request.hostport}.matches("^[A-Za-z0-9.-]+(:443)?$")`')
+    w("\t\trespond @bbcopy_host 400")
+    w("\t\t@bbcopy_sw {")
     w("\t\t\theader Service-Worker *")
     w('\t\t\texpression `{http.request.orig_uri}.matches("^/[^/?]*([?].*)?$")`')
     w("\t\t}")
-    w("\t\trespond @backbar_sw 403")
-    w("\t\t@backbar_upgrade_req header Upgrade *")
-    w("\t\trequest_header @backbar_upgrade_req Connection Upgrade")
-    w("\t\t@backbar_no_upgrade not header Upgrade *")
-    w("\t\trequest_header @backbar_no_upgrade -Connection")
-    w(f'\t\t@backbar_path expression `!{{http.request.orig_uri}}.matches("{allow}") || '
+    w("\t\trespond @bbcopy_sw 403")
+    w("\t\t@bbcopy_upgrade_req header Upgrade *")
+    w("\t\trequest_header @bbcopy_upgrade_req Connection Upgrade")
+    w("\t\t@bbcopy_no_upgrade not header Upgrade *")
+    w("\t\trequest_header @bbcopy_no_upgrade -Connection")
+    w(f'\t\t@bbcopy_path expression `!{{http.request.orig_uri}}.matches("{allow}") || '
       f'{{http.request.orig_uri}}.matches("{DOTSEG}")`')
-    w("\t\trespond @backbar_path 400")
-    w("\t\t@backbar_upgrade_refused {")
+    w("\t\trespond @bbcopy_path 400")
+    w("\t\t@bbcopy_upgrade_refused {")
     w("\t\t\theader Upgrade *")
     w("\t\t\tnot {")
     w('\t\t\t\texpression `{http.request.header.Upgrade}.matches("^(?i:websocket)$")`')
     w(f"\t\t\t\theader Origin {origin}")
     w("\t\t\t}")
     w("\t\t}")
-    w("\t\trespond @backbar_upgrade_refused 403")
-    w(f"\t\t@backbar_reserved path_regexp ^/{_ci('_backbar')}(/.*)?$")
-    w("\t\thandle @backbar_reserved {")
+    w("\t\trespond @bbcopy_upgrade_refused 403")
+    w(f"\t\t@bbcopy_reserved path_regexp ^/{_ci('_backbar')}(/.*)?$")
+    w("\t\thandle @bbcopy_reserved {")
     w("\t\t\troute {")
     refuse("reserved", o, "\t\t\t\t")
     w("\t\t\t\trequest_body {")
     w("\t\t\t\t\tmax_size 64KB")
     w("\t\t\t\t}")
-    w("\t\t\t\t@backbar_reserved_upgrade header Upgrade *")
-    w("\t\t\t\trespond @backbar_reserved_upgrade 403")
+    w("\t\t\t\t@bbcopy_reserved_upgrade header Upgrade *")
+    w("\t\t\t\trespond @bbcopy_reserved_upgrade 403")
     w("\t\t\t\timport strip_client_identity")
     w("\t\t\t\treverse_proxy {vars.scaffold_gateway}")
     w("\t\t\t}")
@@ -520,25 +513,25 @@ def render(lib, app) -> str:
     w("\t\troute {")
     for i, (p, what, data) in enumerate(dispatch(lib, app["routes"]), 1):
         if what == "shadow":
-            w(f"\t\t@o{i} expression `{cel(data)}`")
-            w(f"\t\thandle @o{i} {{")
+            w(f"\t\t@bbcopy_o{i} expression `{cel(data)}`")
+            w(f"\t\thandle @bbcopy_o{i} {{")
             w("\t\t\trespond 404")
             w("\t\t}")
             continue
         forms, handles, answers_405 = data
-        w(f"\t\t@o{i} expression `" + " || ".join(cel(f) for f in forms) + "`")
-        w(f"\t\thandle @o{i} {{")
+        w(f"\t\t@bbcopy_o{i} expression `" + " || ".join(cel(f) for f in forms) + "`")
+        w(f"\t\thandle @bbcopy_o{i} {{")
         w("\t\t\troute {")
         for j, (r, ms, expr) in enumerate(handles):
             key = f"o{i}r{j}"
             if ms or expr:
-                w(f"\t\t\t\t@{key} {{")
+                w(f"\t\t\t\t@bbcopy_{key} {{")
                 if ms:
                     w("\t\t\t\t\tmethod " + " ".join(ms))
                 if expr:
                     w(f"\t\t\t\t\texpression `{cel(expr)}`")
                 w("\t\t\t\t}")
-                w(f"\t\t\t\thandle @{key} {{")
+                w(f"\t\t\t\thandle @bbcopy_{key} {{")
             else:
                 w("\t\t\t\thandle {")
             k = groups.setdefault(_group_key(r), (len(groups), r))[0]
@@ -554,17 +547,17 @@ def render(lib, app) -> str:
         w("\t\t}")
     w("\t\t}")
     for k, r in groups.values():
-        w(f"\t\t@bb_g{k} vars bb_g g{k}")
-        w(f"\t\thandle @bb_g{k} {{")
+        w(f"\t\t@bbcopy_g{k} vars bb_g g{k}")
+        w(f"\t\thandle @bbcopy_g{k} {{")
         w("\t\t\troute {")
-        body(app, r, f"g{k}", o, "\t\t\t\t")
+        body(lib, app, r, f"g{k}", o, "\t\t\t\t")
         w("\t\t\t}")
         w("\t\t}")
     w("\t\thandle {")
     w("\t\t\troute {")
     refuse("fallback", o, "\t\t\t\t")
-    w("\t\t\t\t@backbar_fallback_upgrade header Upgrade *")
-    w("\t\t\t\trespond @backbar_fallback_upgrade 403")
+    w("\t\t\t\t@bbcopy_fallback_upgrade header Upgrade *")
+    w("\t\t\t\trespond @bbcopy_fallback_upgrade 403")
     gate(app["name"], "user", ["person"], o, "\t\t\t\t")
     w("\t\t\t\trespond 404")
     w("\t\t\t}")
@@ -576,48 +569,6 @@ def render(lib, app) -> str:
 
 # --- from the two files ------------------------------------------------------------------
 
-# How hook_variable writes each character that a copy's name or a pattern may
-# hold apart from letters and digits. Every code begins with _, which nothing
-# else is written as, so two different copies or paths never give one name.
-# The longest setting name vps-secrets-render accepts.
-HOOK_VARIABLE_MAX = 128
-_HOOK_CODES = {"/": "_S", "-": "_D", ".": "_P", "_": "_U", "~": "_T"}
-
-
-def hook_variable(copy: str, path: str) -> str:
-    """The proxy's environment variable that holds a webhook's secret:
-    BACKBAR_WEBHOOK_, then the copy's name and the webhook's path, each
-    lower-case letter in capitals and each original capital prefixed by _C.
-    Write / as _S, - as _D, . as _P, _ as _U and ~ as _T. The path begins
-    with /, which the copy's name never holds, so its first _S marks where
-    the path begins. /hooks/mail in the copy requests is therefore
-    BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL."""
-    def enc(text):
-        out = []
-        for ch in text:
-            if "A" <= ch <= "Z":
-                out.append("_C" + ch)
-            elif ch.isascii() and ch.isalnum():
-                out.append(ch.upper())
-            elif ch in _HOOK_CODES:
-                out.append(_HOOK_CODES[ch])
-            else:
-                raise ValueError(f"{text}: a character a webhook's variable cannot name")
-        return "".join(out)
-    if not path.startswith("/") or "/" in copy:
-        raise ValueError(f"{copy} {path}: not a copy's name and a path")
-    name = "BACKBAR_WEBHOOK_" + enc(copy) + enc(path)
-    if len(name) > HOOK_VARIABLE_MAX:
-        raise ValueError(f"{copy} {path}: the webhook's secret variable, {name}, is longer than "
-                         f"{HOOK_VARIABLE_MAX} characters, the most vps-secrets-render accepts; shorten the path")
-    return name
-
-
-def canonical_header(name: str) -> str:
-    """Go's canonical form of a header name, which the access log compares."""
-    return "-".join(x[:1].upper() + x[1:].lower() for x in name.split("-"))
-
-
 def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
     """The renderer's view of one checked copy."""
     g = (x or {}).get("grants", {})
@@ -625,22 +576,14 @@ def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
     roles = {r["name"]: r for r in d.get("roles", [])}
     card_roles = {n for n, r in roles.items() if r.get("card")}
     has_card_page = any("card_page" in r for r in d["routes"])
-    hooks = {}
-    for e in g.get("webhooks", []):
-        hooks[e["path"]] = e["check"]
+    hooks = {(e["path"], method) for e in g.get("webhooks", []) if e.get("check") == "app"
+             for method in e["methods"]}
     routes = []
     for r in d["routes"]:
-        check = None
-        if r["who"] == "webhook":
-            c = hooks.get(r["path"])
-            if c == "app":
-                check = "app"
-            elif isinstance(c, dict) and "header" in c:
-                check = (c["header"], hook_variable(copy, r["path"]))
-            else:
-                raise ValueError(f"{r['path']}: a webhook needs its grant's check")
+        if r["who"] == "webhook" and any((r["path"], m) not in hooks for m in r["methods"]):
+            raise ValueError(f"{r['path']}: a webhook needs a matching grant with check: app")
         card = has_card_page and (r["who"] == "user" or r["who"] in card_roles)
-        routes.append(Route(r, check, card))
+        routes.append(Route(r, card))
     flags = lib.openings([r.as_dict() for r in routes], x)
     for r, f in zip(routes, flags):
         r.opening = f
@@ -662,9 +605,7 @@ def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
 
 
 def site(lib, copy, d, x, sub, frames=(), framable_by=None):
-    """(text, environment variables) for one checked copy's snippet: the
-    site block, with the markers render-caddy-routes.sh reads above it, and
-    the variables that hold its webhooks' secrets."""
+    """The site block and the markers render-caddy-routes.sh reads above it."""
     app = app_of(lib, copy, d, x, sub, frames, framable_by)
     head = [
         GENERATED,
@@ -685,18 +626,7 @@ def site(lib, copy, d, x, sub, frames=(), framable_by=None):
     groups = [e["group"] for e in ((x or {}).get("grants", {}).get("directory") or [])]
     if groups:
         head.append(f"# scaffold-members: {', '.join(groups)} -- granted in backbar-decisions.yaml")
-    hooks = sorted({r.check[0] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
-    for h in hooks:
-        head.append(f"# scaffold-log-delete: {canonical_header(h)}")
-    named = {(r.path, r.check[1]) for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)}
-    env = sorted({v for _, v in named})
-    if len(env) != len(named):
-        # hook_variable gives each path its own name, so this cannot happen
-        # unless the encoding is changed; two webhooks must never share a secret.
-        raise ValueError("two webhooks would share one secret variable")
-    for v in env:
-        head.append(f"# The proxy refuses every delivery to a webhook until {v} holds its secret.")
-    return "\n".join(head) + "\n" + render(lib, app), env
+    return "\n".join(head) + "\n" + render(lib, app)
 
 
 def np_fragment(p: str) -> str:

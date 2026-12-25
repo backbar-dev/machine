@@ -6,7 +6,10 @@ name: Renovate Automerge
 # draft is never merged, so marking a pull request as a draft stops it.
 # When CI finishes on a branch of this repository, this workflow merges the
 # pull request if all of these hold:
-#   - it comes from a branch of this repository and is not a draft;
+#   - it comes from a branch of this repository, goes into main and is not
+#     a draft;
+#   - if a bot opened it, it follows the rules for Renovate below, whichever
+#     bot that is;
 #   - if Renovate opened it, Renovate marked it for automerge (its exact
 #     "Automerge: Enabled" line in the Configuration section that ends its
 #     description, not anywhere in the release notes above), so
@@ -15,9 +18,7 @@ name: Renovate Automerge
 #     request's current head commit, from GitHub Actions and from the
 #     workflow file named beside it, and finished as success. A required
 #     check that is missing, still running, skipped, neutral, cancelled,
-#     failed, or that ran on an older commit holds the merge. Container
-#     Security is required only when the pull request changes a file that
-#     starts it;
+#     failed, or that ran on an older commit holds the merge;
 #   - every other check run on that commit has finished without failing,
 #     and every commit status (such as Renovate's stability window) has
 #     passed;
@@ -29,6 +30,20 @@ name: Renovate Automerge
 #     so this holds even if a server's renovate.json5 loses its hold rule.
 #     Any other pull request that changes the gateway's files must also pass
 #     Gateway Chain.
+#   - a Renovate pull request does not change the access summary: no
+#     route-access.tsv or app-roles.tsv under .generated/ is changed, added,
+#     removed or renamed;
+#   - a Renovate pull request that changes a file under .github/ changes only
+#     pins there: an action's commit and version, or an image's version and
+#     digest, and no action or image becomes another one;
+#   - a Renovate pull request that moves the scaffold moves it forward to a
+#     commit on Machine's main. Its files under .github/ may also be exactly
+#     the copies that the new scaffold supplies (server-files/MANIFEST);
+#   - a Renovate pull request that moves an image to a new version, and not
+#     only to a new digest, changes an app with an update test
+#     (apps/<app>/test-update.sh), which Compose Smoke runs. An image without
+#     one waits for a person, and so does a pull request that changes the test
+#     as well.
 # The head commit is read again just before the merge, and the merge names
 # that commit, so GitHub refuses it if anything was pushed in between.
 # A merge made with this repository's own token starts no other workflow, so
@@ -43,66 +58,21 @@ on:
   workflow_run:
     workflows: ["CI"]
     types: [completed]
-  # Daily, for a pull request staged by its age (the label staged-by-pr-age):
-  # once it has been open STAGE_DAYS, it may merge without a new CI run.
-  schedule:
-    - cron: "41 21 * * *"
 
 permissions: {}
 
 concurrency:
-  group: renovate-automerge-${{ github.event.workflow_run.head_branch || 'staged' }}
+  group: renovate-automerge-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
-  staged:
-    name: List staged pull requests that are old enough
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-    outputs:
-      prs: ${{ steps.list.outputs.prs }}
-    steps:
-      - name: List them
-        id: list
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          BOT: uppertoe-fleet-bot[bot]
-          STAGE_DAYS: "14"
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Open pull requests by Renovate, labelled staged-by-pr-age, open
-          # for STAGE_DAYS or more. The merge job then checks each one in
-          # full, exactly as after a CI run.
-          prs="$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq '.[]' \
-            | jq -sc --arg bot "$BOT" --argjson days "$STAGE_DAYS" '
-                [ .[] | select(.user.login == $bot)
-                  | select(any(.labels[]?; .name == "staged-by-pr-age"))
-                  | select((now - (.created_at | fromdateiso8601)) >= $days * 86400)
-                  | {branch: .head.ref, sha: .head.sha} ]')"
-          echo "prs=$prs" >> "$GITHUB_OUTPUT"
-          echo "Staged pull requests old enough: $prs"
-
   merge:
     name: Merge when green
-    needs: staged
     if: >-
-      always() && (
-        (github.event_name == 'workflow_run' &&
-         github.event.workflow_run.event == 'pull_request' &&
-         github.event.workflow_run.conclusion == 'success' &&
-         github.event.workflow_run.head_repository.full_name == github.repository) ||
-        (github.event_name == 'schedule' && needs.staged.result == 'success' &&
-         needs.staged.outputs.prs != '[]'))
-    strategy:
-      fail-fast: false
-      matrix:
-        # Never an empty list, which GitHub refuses: one empty entry after a
-        # CI run, where BRANCH and SHA come from the triggering run.
-        pr: ${{ fromJSON((needs.staged.outputs.prs != '[]' && needs.staged.outputs.prs) || '[{}]') }}
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write       # merge the pull request
@@ -115,12 +85,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BRANCH: ${{ github.event.workflow_run.head_branch || matrix.pr.branch }}
-          SHA: ${{ github.event.workflow_run.head_sha || matrix.pr.sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
           BOT: uppertoe-fleet-bot[bot]
-          # A pull request labelled staged-by-pr-age (renovate.json5: digest
-          # updates of the images workflows run, which Renovate cannot date)
-          # merges only once it has been open this many days.
+          # Keep the age check on a labelled pull request even though
+          # only Machine's own Renovate rules now set this label.
           STAGE_DAYS: "14"
           # The checks a pull request must pass, one per line:
           #   check name | workflow file that runs it | files that require it
@@ -138,17 +107,39 @@ jobs:
           set -euo pipefail
           skip() { echo "Not merged: $*"; exit 0; }
 
-          pr="$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq '.[0] // empty')"
-          [ -n "$pr" ] || skip "no open pull request for this branch"
+          pr="$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq 'map(select(.base.ref == "main"))[0] // empty')"
+          [ -n "$pr" ] || skip "no open pull request into main for this branch"
           number="$(jq -r .number <<<"$pr")"
           head="$(jq -r .head.sha <<<"$pr")"
           [ "$head" = "$SHA" ] || skip "#$number has moved on since these checks ran"
           [ "$(jq -r .draft <<<"$pr")" = false ] || skip "#$number is a draft"
           [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$REPO" ] || skip "#$number comes from another repository"
+          # Every bot's pull requests follow the bot rules below. Each answer goes
+          # into a variable first, so that a jq or gh command that fails ends the
+          # step before the merge.
+          author="$(jq -r '"\(.user.type) \(.user.login)"' <<<"$pr")"
           renovate=false
-          [ "$(jq -r .user.login <<<"$pr")" = "$BOT" ] && renovate=true
-          files="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[] | [.filename, (.patch // "")] | @json')"
-          mine="$(jq -r '.[0]' <<<"$files" | sort -u)"
+          case "$author" in "Bot "*|*" $BOT") renovate=true ;; esac
+          files="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[] | [.filename, (.patch // ""), (.previous_filename // ""), .status, .additions, .deletions, .sha] | @json')"
+          # Every path it changes, with the old name of a renamed file as well.
+          mine="$(jq -r '.[0], .[2] | select(. != "")' <<<"$files" | sort -u)"
+          [ "$(grep -c . <<<"$files")" -lt 3000 ] || skip "#$number changes more files than GitHub lists"
+
+          # Machine's pins of what servers run as root move alone, apart from an
+          # upgrade note, because any other file could change how CI judges them.
+          # A person merges a change to the checker or its keys, so that nobody
+          # weakens the check in one pull request and moves a pin in the next.
+          # These rules run from main, so the pull request cannot change them.
+          if grep -qE '^(scripts/(check-host-tool-pins\.sh|host-tools\.py)$|pins/keys(/|$))' <<<"$mine"; then
+            skip "#$number changes what checks the host tool pins"
+          fi
+          if grep -qxF pins/host-tools.yml <<<"$mine"; then
+            other="$(awk '$0 != "pins/host-tools.yml" && !/^upgrading\.d\//' <<<"$mine")"
+            [ -z "$other" ] || skip "#$number moves a host tool pin and also changes: $(tr '\n' ' ' <<<"$other")"
+            # CI judged the pins against the base branch of that moment.
+            rebased="$(gh api --paginate "repos/$REPO/issues/$number/timeline?per_page=100" --jq '.[] | select(.event == "base_ref_changed" or .event == "automatic_base_change_succeeded") | .event')"
+            [ -z "$rebased" ] || skip "#$number moves a host tool pin and once had another base branch"
+          fi
 
           if [ "$renovate" = true ]; then
             # Renovate's own Configuration section comes after any upstream
@@ -162,18 +153,105 @@ jobs:
             # request has been open STAGE_DAYS. Renovate updates the same pull
             # request for a newer digest, so the clock restarts only when the
             # pull request is recreated.
-            if jq -e 'any(.labels[]?; .name == "staged-by-pr-age")' <<<"$pr" >/dev/null; then
+            staged="$(jq -r 'any(.labels[]?; .name == "staged-by-pr-age")' <<<"$pr")"
+            if [ "$staged" != false ]; then
               age="$(jq -r '((now - (.created_at | fromdateiso8601)) / 86400) | floor' <<<"$pr")"
               [ "$age" -ge "$STAGE_DAYS" ] || skip "#$number is staged by age: open $age of $STAGE_DAYS days"
             fi
 
             # Never the sign-in gateway, whatever the description says.
-            if jq -r '.[0]' <<<"$files" | grep -qE '^apps/auth(-[^/]+)?/'; then
+            if grep -qE '^apps/auth(-[^/]+)?/' <<<"$mine"; then
               skip "#$number changes the sign-in gateway's files"
             fi
-            if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then # retired-term-ok: the old image name, mapped during the move
+            # The gate reads the whole diff before it searches it.
+            patches="$(jq -r '.[1]' <<<"$files")"
+            if grep -qE 'vps-scaffold-auth|backbar-dev/interlock' <<<"$patches"; then # retired-term-ok: the old image name, mapped during the move
               skip "#$number changes a reference to the sign-in gateway's image"
             fi
+
+            # A person merges a change to the access summary: which rules each
+            # site has, and which roles each app has. This reads the files, so a
+            # new head commit is held as well.
+            if grep -qE '^\.generated/(.*/)?(route-access|app-roles)\.tsv$' <<<"$mine"; then
+              skip "#$number changes the access summary (route-access.tsv or an app-roles.tsv)"
+            fi
+
+            # A scaffold bump moves the submodule forward to a commit on
+            # Machine's main. CI cannot prove that, because its workflow comes
+            # from the new commit, and an older one could bring back an older
+            # gate.
+            machine=backbar-dev/machine
+            commit=""
+            if grep -qE '^scaffold(/|$)' <<<"$mine"; then
+              read -r old commit < <(jq -r 'select(.[0] == "scaffold" and .[3] == "modified") | .[6] as $new | .[1]
+                | capture("\n-Subproject commit (?<old>[0-9a-f]{40})\n\\+Subproject commit (?<new>[0-9a-f]{40})\\z")
+                | select(.new == $new) | "\(.old) \(.new)"' <<<"$files") || skip "#$number changes the scaffold in a way that is not a move to another commit"
+              [ "$(gh api "repos/$machine/compare/$commit...main?per_page=1" --jq .behind_by 2>/dev/null)" = 0 ] \
+                || skip "#$number moves the scaffold to $commit, which is not on Machine's main, or Machine ($machine) could not be read"
+              [ "$(gh api "repos/$machine/compare/$old...$commit?per_page=1" --jq .status 2>/dev/null)" = ahead ] \
+                || skip "#$number does not move the scaffold forward from $old, or Machine ($machine) could not be read"
+            fi
+
+            # Under .github/ the bot may only move pins: an action's commit
+            # and version, or an image's version and digest. Each run of
+            # changed lines must be the same before and after apart from
+            # those, so no action or image becomes another one. In a scaffold
+            # bump, a file may also be exactly the copy that the new scaffold
+            # supplies. A person merges anything else, a file whose diff GitHub
+            # leaves out or cuts short, and one added, removed or renamed.
+            unpinned="$(jq -rs '
+              def action: capture("^(?<key>[-+] *(- )?uses: [A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+)@[0-9a-f]{40} # v?[0-9][A-Za-z0-9.+-]*\\z") | .key;
+              def image: gsub(":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}"; ":@") as $key | select($key != .) | $key;
+              def pins_only: reduce .[] as $line ({ok: true, old: [], new: []};
+                  if ($line | test("^[-+]")) then
+                    ([$line | action, image] | first) as $key
+                    | if $key == null then .ok = false
+                      elif $key[0:1] == "-" then .old += [$key[1:]] else .new += [$key[1:]] end
+                  else .ok = (.ok and .old == .new) | .old = [] | .new = [] end)
+                | .ok and .old == .new;
+              .[] | select(any(.[0], .[2]; test("^\\.github(/|$)")))
+              | (.[1] | split("\n")) as $lines
+              | select((.[3] == "modified" and .[2] == "" and .[4] > 0
+                        and ([$lines[] | select(startswith("+"))] | length) == .[4]
+                        and ([$lines[] | select(startswith("-"))] | length) == .[5]
+                        and ($lines | pins_only)) | not)
+              | [.[0], if .[3] == "modified" and .[2] == "" then .[6] else "-" end] | @tsv' <<<"$files")"
+            while IFS=$'\t' read -r file blob; do
+              [ -n "$file" ] || continue
+              [ -n "$commit" ] || skip "#$number changes more than pins in $file"
+              # MANIFEST lists the copies a server holds. A "ref" copy names the
+              # scaffold's commit, filled in as check-server-files.sh does.
+              raw() { gh api -H "Accept: application/vnd.github.raw+json" "repos/$machine/contents/server-files/$1?ref=$commit" </dev/null; }
+              kind="$(raw MANIFEST | awk -v path="$file" '$2 == path { print $1 }')" || kind=""
+              case "$kind" in
+                exact|optional) fill="" ;;
+                ref) fill="s#SCAFFOLD_REPO/\(.*\)@SCAFFOLD_COMMIT#$machine/\1@$commit#" ;;
+                *) skip "#$number changes $file, which is not a copy that the scaffold supplies" ;;
+              esac
+              want="$(raw "$file" | sed "$fill" | git hash-object --stdin)" || skip "#$number changes $file, and the scaffold's copy could not be read"
+              [ "$blob" = "$want" ] || skip "#$number changes $file, which is not the scaffold's copy at $commit"
+            done <<<"$unpinned"
+
+            # A new version, rather than a new digest, merges only when the
+            # app has an update test beside its Compose file. Compose Smoke
+            # runs it. A diff that GitHub leaves out counts as a new version.
+            # The test must be the one already on main.
+            untested="$(jq -rs '
+              def tags($sign; $lines): [ $lines[] | select(startswith($sign))
+                | capture("image:\\s*[\"\u0027]?(?<image>[^@\\s\"\u0027]+)").image ] | unique;
+              [ .[] | select(.[0] | test("(^|/)(docker-)?compose[^/]*\\.ya?ml$"))
+                | (.[1] | split("\n")) as $lines
+                | select(.[1] == "" or tags("-"; $lines) != tags("+"; $lines))
+                | "./" + .[0] | sub("[^/]*$"; "") ] | unique[]' <<<"$files")"
+            if [ -n "$untested" ] && grep -qE '(^|/)test-update\.sh$' <<<"$mine"; then
+              skip "#$number changes the version of an image and an update test (test-update.sh)"
+            fi
+            while read -r folder; do
+              [ -n "$folder" ] || continue
+              folder="${folder#./}"
+              gh api "repos/$REPO/contents/${folder}test-update.sh?ref=$head" --jq .name </dev/null >/dev/null 2>&1 \
+                || skip "#$number changes the version of an image in ${folder:-the root folder}, which has no update test (test-update.sh)"
+            done <<<"$untested"
           fi
 
           # The checks on the head commit, and the workflow run behind each
@@ -222,14 +300,14 @@ jobs:
           # main must not have changed any file this pull request changes.
           base="$(jq -r .base.sha <<<"$pr")"
           moved="$(gh api "repos/$REPO/compare/$base...main" --jq '[.files[]?.filename] | .[]' | sort -u)"
-          overlap="$(comm -12 <(printf '%s\n' "$moved") <(printf '%s\n' "$mine") | grep -v '^$' || true)"
+          overlap="$(comm -12 <(printf '%s\n' "$moved") <(printf '%s\n' "$mine") | sed '/^$/d')"
           [ -z "$overlap" ] || skip "#$number changes files that main has changed since: $(tr '\n' ' ' <<<"$overlap")"
 
           # The head must still be the commit the checks passed on. The sha
           # in the merge request makes GitHub refuse the merge if the head
           # moves after this read.
-          now="$(gh api "repos/$REPO/pulls/$number" --jq .head.sha)"
-          [ "$now" = "$head" ] || skip "#$number has moved on since its checks were read"
+          now="$(gh api "repos/$REPO/pulls/$number" --jq '.head.sha + " " + .base.ref')"
+          [ "$now" = "$head main" ] || skip "#$number has moved on since its checks were read"
           gh api --method PUT "repos/$REPO/pulls/$number/merge" \
             -f merge_method=squash -f sha="$head" >/dev/null
           echo "Merged #$number."

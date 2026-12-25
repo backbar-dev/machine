@@ -14,12 +14,21 @@ carries a tooling fix to every server; nothing is patched per repo.
 | `.github/workflows/server-ci.yml`, `server-secret-scan.yml` : reusable workflows holding the jobs | `.github/workflows/ci.yml`, `secret-scan.yml` : the triggers only, each calling the scaffold's workflow at the commit the submodule is at |
 | `server-files/` : the canonical copy of every server-side file above, plus `deploy-ping.yml`, `renovate-automerge.yml`, the optional `codeql.yml`, `scorecard.yml` and `update-pipeline-freshness.yml`, `ansible.cfg`, `Caddyfile.local`, `docker-compose.override.yml.example`, and the `.gitignore` block | the same files, byte for byte |
 | `server-files/MANIFEST` : which files, and how closely each must match | `.scaffold-server.yml` : this server's choices |
-| `docs/templates/` : the one set of compliance evidence templates | `compliance/` : the filled pack for that server |
+| [Hosting and handover templates](templates/) | Hosting record in `compliance/`, `vault.yaml` in the repository root and `accounts.yaml` in each app's folder |
 
 Per-server content stays per server: the `include:` list in
 `docker-compose.yml`, `apps/`, `ansible/audit-exceptions.yml`,
 `scripts/update-pipeline-state.json`, `.env.example`, `renovate.json5`'s
 first-party package list, the compliance pack and any design docs.
+
+The optional weekly update check skips Theatre itself. An instance must
+name its own repository, its runner, its Renovate bots and the maximum
+inactivity period in `scripts/update-pipeline-state.json`. List the app
+repositories, using `"app_repos": []` only on a server with no apps. An
+incomplete record fails before the fleet check. If the check cannot
+read a required repository, it reports incomplete coverage and exits
+with status 2. Only confirmed drift opens an issue and takes precedence
+with status 1.
 
 ## The check
 
@@ -54,6 +63,15 @@ During the repository move, `gateway_repo` may name only
 `uppertoe/vps-scaffold-auth` or `backbar-dev/interlock`. Omitting it keeps
 the old repository. Change it together with `gateway_ref`; a commit hash
 from the old history does not identify a commit in the new repository.
+CI runs the suite only at a commit in that repository's `main` history.
+
+`pins/interlock.json` records the suite used by the server template and
+the image used by Machine's tests. Machine checks the image's provenance
+against the recorded source. The server operator chooses the running
+gateway image by digest in `apps/auth/docker-compose.yml` and keeps the
+suite at the corresponding commit. Creating a server sets up the CI
+configuration. It does not install the gateway or replace an existing
+server's choices.
 
 The shared CI runs every check from the scaffold submodule itself
 (`scaffold/scripts/server/<name>`, with `SERVER_ROOT` set to the server's
@@ -64,9 +82,12 @@ a shim edited in the pull request must not be what runs the drift check.
 ## Backup coverage
 
 `check-server-files.sh` also lists the named volumes that the apps declare,
-and warns about each volume that no backup service covers. The warning never
-fails the check. In a pull request, GitHub shows each warning as an
-annotation on the app's compose file.
+and warns about each volume that no backup service covers. For each copy,
+`backup.plan` lists what to save. The copy's [service file](13-secrets.md)
+supplies the destination. The report shows `NOT BACKED UP` for a volume
+listed only in a plan without a service file. If the server already has a
+backup configuration but the copy lacks a service file, the check fails.
+GitHub shows the findings on the pull request.
 
 A volume is covered when a backup service's `BACKUP_PATHS` names the
 volume's directory (`/var/lib/docker/volumes/deploy_<volume>/_data`, or a
@@ -148,8 +169,11 @@ The smoke test publishes HTTP on host port 18080 and HTTPS on 18443 (TCP and
 UDP). If another local service already uses a port, choose a free one for
 this run. For example, run
 `CI_SMOKE_HTTP_PORT=28080 CI_SMOKE_HTTPS_PORT=28443 bash scripts/ci-compose-smoke-test.sh`
-in a disposable server checkout. Each override is optional. The two host
-ports must be distinct decimal integers from 1 through 65535.
+in a fresh, disposable checkout without real app settings. Use a disposable
+Docker host too if your stack has fixed volume names, external volumes or
+writable host mounts. Each run removes its own Compose project and its
+project volumes. Both port overrides are optional. The two host ports
+must be distinct decimal integers from 1 through 65535.
 
 ## Action digests in the server workflows
 
@@ -176,25 +200,27 @@ submodule for the same reason.
 ## Bumping the pointer
 
 ```bash
-git -C scaffold fetch && git -C scaffold checkout <commit>
-bash scaffold/scripts/server/check-server-files.sh --fix   # the shims may be new
-bash scaffold/docker/render-caddy-routes.sh                # the renderer may have changed
+git -C scaffold fetch --tags && git -C scaffold checkout <release tag>
+bash scaffold/scripts/server/check-server-files.sh --fix   # writes the shims, copies and routes
 git status                                                 # review what the check wrote
 git add -A && git commit
 ```
 
 `git add -A` after reviewing `git status`, because besides `scaffold`,
-`scripts`, `.github` and `.generated` the check may also write root files
+`scripts`, `.github`, `apps` and `.generated` the check may also write root files
 such as `ansible.cfg`, `Caddyfile.local`,
 `docker-compose.override.yml.example` and the `.gitignore` block, and seed
 `.scaffold-server.yml`; a file left unstaged fails CI on drift.
 
-On a server where Renovate manages the submodule, its scaffold bump runs the
-same `check-server-files.sh --fix` as a post-upgrade task in the branch
-(`renovate.json5` in the server repo, allow-listed on the fleet runner), so
-the pull request carries the refreshed files. Renovate does not run the
-renderer; if a bump changes the rendered routes, CI reports the drift and the
-re-render is committed by hand.
+The scaffold must sit at a Machine release, the one the preset tag names,
+and CI fails otherwise. Renovate's scaffold update changes only that tag and
+runs the same `check-server-files.sh --fix` as a post-upgrade task in the
+branch (the shared preset holds it, allow-listed on the fleet runner), which
+moves the scaffold to the release, so the pull request carries the refreshed
+files. The same step renders each `backbar.yaml` copy's files and
+`.generated/caddy` with the new release's renderers. If a renderer refuses, the
+pull request says why and waits for a person (docs/12, "What the scaffold bump
+runs").
 
 ## Adding a shared script
 

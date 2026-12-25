@@ -26,9 +26,12 @@ It reports what the server runs, not what GitHub says it should run. A
 value that cannot be read is null, never guessed. The file is written
 atomically, mode 0644, inside /var/lib/vps-deploy (root only, 0700), so
 root and Monitor's collector (CAP_DAC_READ_SEARCH) can read it.
-Every path can be moved with an environment variable, for the tests.
+The private companion uses the same release and timestamp. It contains
+the decisions from that release separately from runtime observations.
 """
 import datetime
+import importlib.util
+from pathlib import Path
 import json
 import os
 import re
@@ -40,6 +43,7 @@ import tempfile
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})$")
 SCHEMA = "backbar.version-manifest/1"
+TOOLS = Path("/usr/local/lib/vps-scaffold")
 
 RELEASE = os.environ.get("VPS_MANIFEST_RELEASE", "/opt/deploy/.release")
 DEPLOY_STATE = os.environ.get("VPS_MANIFEST_DEPLOY_STATE", "/var/lib/vps-deploy")
@@ -78,11 +82,11 @@ def mtime(path):
         return None
 
 
-def release_fields():
+def release_fields(path=RELEASE):
     """commit= and scaffold= from the live release's .release file."""
     out = {"commit": None, "scaffold": None}
     try:
-        with open(RELEASE) as f:
+        with open(path) as f:
             for line in f:
                 key, _, value = line.strip().partition("=")
                 if key in out and SHA.match(value):
@@ -221,22 +225,61 @@ def manifest():
     }
 
 
-def write(doc):
-    d = os.path.dirname(OUT)
+def empty_report(doc):
+    # There is no runtime input to the declaration formatter. The
+    # corresponding version manifest reports the observed containers.
+    return {"schema": 1, "commit": doc["server_repo"]["live"], "written_at": doc["written_at"],
+            "runtime_observed": False, "copies": None}
+
+
+def decisions(doc, tools):
+    """Never import from the application or its release tree."""
+    commit = doc["server_repo"]["live"]
+    result = empty_report(doc)
+    if not commit:
+        return result
+    # Resolve /opt/deploy once. If the link moved after the first read,
+    # do not join the new release's choices to an earlier observation.
+    root = Path(RELEASE).parent.resolve(strict=True)
+    if release_fields(root / ".release")["commit"] != commit:
+        return result
+    # The installed reader and schemas are immutable between host updates.
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("backbar_report", tools / "backbar_report.py")
+    formatter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(formatter)
+    result["copies"] = formatter.release_copies(root, tools)
+    return result
+
+
+def write(doc, dest=OUT, mode=0o644):
+    d = os.path.dirname(dest)
     os.makedirs(d, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".version-manifest.", dir=d)
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(doc, f, indent=1, sort_keys=True)
             f.write("\n")
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, OUT)
+        os.chmod(tmp, mode)
+        os.replace(tmp, dest)
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
+
+
+def write_reports(doc, tools):
+    write(doc)
+    # A missing reader on an older host must not suppress the manifest
+    # or leave earlier decisions appearing to belong to this observation.
+    try:
+        companion = decisions(doc, tools)
+    except Exception as exc:
+        print(type(exc).__name__, file=sys.stderr)
+        companion = empty_report(doc)
+    write(companion, os.path.join(os.path.dirname(OUT), "decision-report.json"), 0o600)
 
 
 def main():
@@ -248,7 +291,7 @@ def main():
         json.dump(doc, sys.stdout, indent=1, sort_keys=True)
         print()
         return 0
-    write(doc)
+    write_reports(doc, TOOLS)
     print(f"vps-version-manifest: wrote {OUT} (server repo {(doc['server_repo']['live'] or 'unknown')[:7]}, "
           f"scaffold {(doc['machine']['live'] or 'unknown')[:7]}, host layer {(doc['machine']['host_applied'] or 'unknown')[:7]}, "
           f"{'unknown' if doc['services'] is None else len(doc['services'])} containers)")

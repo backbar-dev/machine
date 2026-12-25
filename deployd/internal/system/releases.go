@@ -87,7 +87,15 @@ func (x *Releases) Hold(c string) error {
 	_, err := x.call(time.Minute, "hold", c)
 	return err
 }
+func (x *Releases) HoldMigration(c string) error {
+	_, err := x.call(time.Minute, "hold", c, "migration")
+	return err
+}
 func (x *Releases) Held() (string, error) { return x.call(time.Minute, "held") }
+func (x *Releases) HeldForMigration() bool {
+	why, _ := x.call(time.Minute, "held-why")
+	return why == "migration"
+}
 func (x *Releases) Unhold() error {
 	_, err := x.call(time.Minute, "unhold")
 	return err
@@ -229,6 +237,22 @@ func (x *Releases) RecordDeployed(c string) error {
 		return err
 	}
 	return nil
+}
+
+// MountsRead records whether the mounted files could be compared, in the file
+// the shell wrapper and auto-deploy use too, and reports whether an alert is
+// due: the first failure since the last success.
+func (x *Releases) MountsRead(ok bool) bool {
+	p := filepath.Join(x.State, "mounts-unread")
+	if ok {
+		_ = os.Remove(p)
+		return false
+	}
+	if _, err := os.Lstat(p); err == nil {
+		return false
+	}
+	_ = os.WriteFile(p, nil, 0o600)
+	return true
 }
 
 // ExecutableHooks names the apps with an executable apps/<app>/deploy.sh in

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Tests for scripts/upgrading-notes.py (run: python3 scripts/tests/test_upgrading_notes.py)."""
 
+import ast
 import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "upgrading-notes.py")
@@ -326,7 +329,7 @@ class PrCheck(Repo):
 
 
 class PrCheckTrustFiles(Repo):
-    """A note that promises an unattended apply is wrong when the change touches a TRUST_FILE."""
+    """A TRUST_FILE needs a note, added access needs a person, and a note asks a person only for a real action."""
 
     HOST_APPLY = ("#!/bin/bash\nTRUST_FILES=(\n  ansible/roles/deploy-user/files/vps-release\n"
                   "  # a comment\n  'ansible/roles/docker/defaults/*'\n  ansible/group_vars/all.yml\n  scripts/upgrading-notes.py\n)\n")
@@ -344,19 +347,256 @@ class PrCheckTrustFiles(Repo):
     def check(self):
         return self.run_script("pr-check", "main", env=dict(os.environ, PR_AUTHOR="someone"))
 
-    def test_yes_with_a_trust_file_fails_and_names_it(self):
+    CLASSIFIER = "ansible/roles/deploy-user/files/vps-change-class"
+    INPUTS = {
+        "backbarlib.py": "scripts/server/backbarlib.py",
+        "presets.py": "scripts/server/presets.py",
+        "server-files-manifest": "server-files/MANIFEST",
+    }
+
+    def installed_classifier(self):
+        root = Path(HERE).resolve().parents[1]
+        installed = Path(self.work) / "installed"
+        installed.mkdir()
+        for name, path in {"vps-change-class": self.CLASSIFIER, **self.INPUTS}.items():
+            (installed / name).write_bytes((root / path).read_bytes())
+        return installed
+
+    def check_relative_paths(self, path):
+        # A dormant branch may build a path without opening it on this run.
+        # Keep local paths relative to HERE and require literal input names.
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        allowed = sys.stdlib_module_names | ({"yaml"} if path.name == "backbarlib.py" else set())
+        roots, joins = [], []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if node.id in ("__file__", "HERE"):
+                    roots.append(node.id)
+            if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Name):
+                if node.args[0].id == "HERE":
+                    self.assertEqual(ast.unparse(node.func), "os.path.join")
+                    self.assertEqual(len(node.args), 2)
+                    joins.append(ast.literal_eval(node.args[1]))
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    self.assertIn(item.name.split(".")[0], allowed)
+            if isinstance(node, ast.ImportFrom):
+                self.assertFalse(node.level)
+                self.assertIn(node.module.split(".")[0], allowed)
+        expected = ["__file__"] if path.name in ("vps-change-class", "backbarlib.py") else []
+        if path.name == "vps-change-class":
+            self.assertCountEqual(joins, self.INPUTS)
+            expected += ["HERE"] * len(self.INPUTS)
+        self.assertCountEqual(roots, expected)
+
+    def test_classifier_has_only_listed_local_inputs(self):
+        installed = self.installed_classifier()
+        for name in ("vps-change-class", "backbarlib.py", "presets.py"):
+            self.check_relative_paths(installed / name)
+
+        # Run the installed classifier against a real pin and preset move.
+        # The isolated child records its own imports and file opens.
+        self.git("commit", "--allow-empty", "-qm", "old pin")
+        old = self.git("rev-parse", "HEAD").strip()
+        self.git("commit", "--allow-empty", "-qm", "new pin")
+        new = self.git("rev-parse", "HEAD").strip()
+        self.git("update-ref", "refs/backbar/machine/tags/v2026.12.16", new)
+
+        def server(pin, tag):
+            self.write("renovate.json5", json.dumps({"extends": [
+                f"github>backbar-dev/machine//renovate/server.json5#{tag}"]}))
+            self.git("add", "renovate.json5")
+            self.git("update-index", "--add", "--cacheinfo", "160000,{},scaffold".format(pin))
+            self.git("commit", "-qm", tag)
+            return self.git("rev-parse", "HEAD").strip()
+
+        base = server(old, "v2026.12.15")
+        tip = server(new, "v2026.12.16")
+
+        def image(digit):
+            path = "apps/example/backbar-decisions.yaml"
+            self.write(path, "image: registry.example/app:v1@sha256:" + digit * 64 + "\n")
+            self.git("add", path)
+            self.git("commit", "-qm", "image " + digit)
+            return self.git("rev-parse", "HEAD").strip()
+
+        first, second = image("a"), image("b")
+
+        def record():
+            probe = subprocess.run([sys.executable, "-IB", os.path.abspath(__file__),
+                                    "--inputs", base, tip, first, second],
+                                   cwd=installed, capture_output=True, text=True)
+            self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+            pin, digest, record = probe.stdout.splitlines()
+            self.assertEqual((pin, digest), ("platform-update", "routine"))
+            paths, imports = json.loads(record)
+            self.assertEqual(imports, ["yaml"])
+            return set(paths)
+
+        expected = {"vps-change-class", *self.INPUTS}
+        self.assertEqual(record(), expected)
+        # An open that uses no HERE reference must still show up, including
+        # in either of the two modules that the classifier loads.
+        (installed / "additional").touch()
+        (installed / "bytes-name").touch()
+        for name in ("vps-change-class", "backbarlib.py", "presets.py"):
+            with self.subTest(name=name):
+                path = installed / name
+                original = path.read_bytes()
+                probe = b'\nopen("additional").close()\nopen(b"bytes-name").close()\n'
+                guard = b'if __name__ == "__main__":'
+                if name == "vps-change-class":
+                    path.write_bytes(original.replace(guard, probe + guard))
+                else:
+                    path.write_bytes(original + probe)
+                try:
+                    self.assertEqual(record(), expected | {"additional", "bytes-name"})
+                finally:
+                    path.write_bytes(original)
+
+    def test_unlisted_paths_are_not_allowed_even_if_not_opened(self):
+        path = self.installed_classifier() / "vps-change-class"
+        original = path.read_text(encoding="utf-8")
+        for expression in ('os.path.join(HERE, "extra.py")',
+                           'os.path.join(os.path.dirname(os.path.realpath(__file__)), "extra.py")',
+                           'HERE + "/extra.py"', 'f"{HERE}/extra.py"', 'Path(HERE) / "extra.py"',
+                           'os.path.join(HERE, "lib", "extra.py")'):
+            with self.subTest(expression=expression):
+                path.write_text(original + f"\nfrom pathlib import Path\nX = {expression}\n", encoding="utf-8")
+                with self.assertRaises(AssertionError):
+                    self.check_relative_paths(path)
+
+    def test_preset_tag_must_peel_to_the_new_descendant_in_the_machine_mirror(self):
+        classifier = runpy.run_path(str(self.installed_classifier() / "vps-change-class"))
+        mirror = classifier["Repo"](os.path.join(self.work, ".git"))
+        self.git("commit", "--allow-empty", "-qm", "base")
+        a = self.git("rev-parse", "HEAD").strip()
+        self.git("commit", "--allow-empty", "-qm", "first branch")
+        b = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "--detach", a)
+        self.git("commit", "--allow-empty", "-qm", "second branch")
+        c = self.git("rev-parse", "HEAD").strip()
+        self.git("tag", "-a", "inner", "-m", "inner", b)
+        self.git("tag", "-a", "outer", "-m", "outer", "inner")
+        for day, ref in ((15, b), (16, c), (17, "outer"), (18, b + "^{tree}")):
+            self.git("update-ref", f"refs/backbar/machine/tags/v2026.12.{day}", ref)
+        self.git("update-ref", "refs/tags/v2026.12.19", b)
+        self.git("update-ref", "refs/backbar/machine-old/tags/v2026.12.20", b)
+
+        for day, old, new, want in ((15, a, b, True), (16, a, c, True), (16, b, c, False),
+                                    (17, a, b, True), (18, a, b, False), (19, a, b, False),
+                                    (20, a, b, False), (15, b, a, False), (16, a, b, False)):
+            with self.subTest(day=day, old=old, new=new):
+                self.assertEqual(classifier["preset_matches"](mirror, f"v2026.12.{day}", old, new), want)
+        self.assertFalse(classifier["preset_matches"](mirror, "../../heads/main", a, b))
+
+    def test_each_installed_classifier_file_requires_a_note(self):
+        # Exercise the actual boundary list. Change only one policy file at a time.
+        with open(os.path.join(HERE, "../..", notes.HOST_APPLY), encoding="utf-8") as f:
+            self.write(notes.HOST_APPLY, f.read())
+        base = self.commit("installed rules")
+        for path in (self.CLASSIFIER, *self.INPUTS.values(), "scripts/server/machine-release.py",
+                     "scripts/server/inventory-widening.py", "scripts/host/access-widening.py"):
+            with self.subTest(path=path):
+                self.write(path, "# new policy\n")
+                head = self.commit("silent update")
+                r = self.run_script("pr-check", base, head, env=dict(os.environ, PR_AUTHOR="someone"))
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(path, r.stderr)
+                self.git("checkout", "-q", "--detach", base)
+
+    def test_a_trust_file_may_promise_an_unattended_apply(self):
         self.write("ansible/roles/docker/defaults/main.yml", "a: 2\n")
         self.notes(**{"2026-12-05-two": TWO})
         self.commit("change")
         r = self.check()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("ansible/roles/docker/defaults/main.yml", r.stderr)
-        self.assertIn("--notes-done", r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_no_with_a_trust_file_passes(self):
-        self.write("ansible/group_vars/all.yml", "b: 1\n")
-        self.notes(**{"2026-12-05-two": TWO_NO})
-        self.commit("change")
+    def test_a_trust_file_outside_ansible_needs_a_note(self):
+        self.write("scripts/upgrading-notes.py", "# changed\n")
+        self.commit("script")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("scripts/upgrading-notes.py", r.stderr)
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("note")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_pull_request_cannot_shorten_the_list_for_itself(self):
+        self.write("ansible/roles/host-apply/files/vps-host-apply", "#!/bin/bash\nTRUST_FILES=(\n  a/b\n)\n")
+        base = self.commit("shorter list")
+        self.assertEqual(notes.on_boundary_list("scripts/upgrading-notes.py", ["a/b"]), False)
+        self.write("scripts/upgrading-notes.py", "# changed\n")
+        self.commit("script")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("scripts/upgrading-notes.py", r.stderr)
+        self.assertNotIn("scripts/upgrading-notes.py", self.run_script("pr-check", base).stderr)
+
+    ACCESS = "---\n- name: Let deploy use Docker\n  ansible.builtin.user:\n    name: deploy\n    groups: docker\n"
+
+    def test_added_access_needs_a_person(self):
+        self.write("ansible/roles/x/tasks/main.yml", self.ACCESS)
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("grant")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Let deploy use Docker", r.stderr)
+        self.notes(**{"2026-12-06-three": "## 2026-12-06 — Three\n\nAuto-apply: no — approve Docker for deploy\n"})
+        self.commit("ask")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_change_that_cannot_be_judged_needs_a_person(self):
+        self.write("ansible/roles/x/tasks/main.yml", "a: [\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("broken")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not be read", r.stderr)
+
+    def test_a_note_that_only_asks_for_a_review_is_refused(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# changed\n")
+        self.notes(**{"2026-12-05-two": TWO.replace(
+            "yes", "no — Review the change to `backbarlib.py`, then run `sudo vps-host-apply --notes-done`.")})
+        self.commit("idle")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("only a person can do", r.stderr)
+
+    def test_which_actions_are_only_a_review(self):
+        # The real notes: each of the first set asked for nothing else, and
+        # each of the second gave a person something to do.
+        idle = ("2026-12-15-auto-deploy-skips", "2026-12-16-backbar-copies-settings", "2026-12-18-a-local-port",
+                "2026-12-18-numbered-releases", "2026-12-19-copy-private", "2026-12-19-retry-pinned",
+                "2026-12-20-retained-ansible", "2026-12-21-restore-before", "2026-12-22-keep-application")
+        real = ("2026-12-19-check-app-and-copy", "2026-12-20-use-the-servers-mail", "2026-12-21-apps-check-webhook",
+                "2026-12-21-empty-host-variables", "2026-12-08-docker-numbers", "2026-12-06-17-pam-faillock")
+        folder = Path(HERE).resolve().parents[1] / "upgrading.d"
+        for wanted, names in ((True, idle), (False, real)):
+            for name in names:
+                with self.subTest(name=name):
+                    (path,) = folder.glob(name + "*")
+                    action = notes.from_fragments({path.name: path.read_text(encoding="utf-8")}, None).entries[0]["action"]
+                    self.assertEqual(notes.idle_action(action), wanted, action)
+
+    def test_a_real_step_beside_a_review_is_kept(self):
+        for action in ("rotate the key before running `sudo vps-host-apply --notes-done`",
+                       "Review the change and rotate the key. Then run `sudo vps-host-apply --notes-done`.",
+                       "check the mail relay role still answers", "check the update password",
+                       "it must be restarted from the provider's console", "the owner chooses the relay",
+                       "this server needs a new key", "this changes the plan you pay for",
+                       "review the change, which changes your bill", "after it deploys rotate the key",
+                       "run `sudo vps-host-apply --notes-done` and add the new variable"):
+            with self.subTest(action=action):
+                self.assertFalse(notes.idle_action(action))
+
+    def test_an_old_note_that_only_asks_for_a_review_still_stands(self):
+        self.git("checkout", "-q", "main")
+        self.notes(**{"2026-12-05-two": TWO.replace("yes", "no — run `sudo vps-host-apply --notes-done`")})
+        self.commit("old note")
+        self.git("checkout", "-qB", "topic")
+        self.write("docs/x.md", "words\n")
+        self.commit("docs")
         self.assertEqual(self.check().returncode, 0)
 
     def test_yes_without_a_trust_file_passes(self):
@@ -364,31 +604,6 @@ class PrCheckTrustFiles(Repo):
         self.notes(**{"2026-12-05-two": TWO})
         self.commit("change")
         self.assertEqual(self.check().returncode, 0)
-
-    def test_a_pull_request_cannot_shorten_the_list_for_itself(self):
-        self.write("ansible/roles/host-apply/files/vps-host-apply", "#!/bin/bash\nTRUST_FILES=(\n  a/b\n)\n")
-        self.write("ansible/roles/docker/defaults/main.yml", "a: 3\n")
-        self.notes(**{"2026-12-05-two": TWO})
-        self.commit("change")
-        self.assertEqual(self.check().returncode, 1)
-
-    def test_a_trust_file_outside_ansible_needs_a_no_note(self):
-        self.write("scripts/upgrading-notes.py", "# changed\n")
-        self.commit("script")
-        r = self.check()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("scripts/upgrading-notes.py", r.stderr)
-        self.notes(**{"2026-12-05-two": TWO_NO})
-        self.commit("note")
-        self.assertEqual(self.check().returncode, 0)
-
-    def test_a_trust_file_change_with_only_a_yes_note_fails(self):
-        self.write("scripts/upgrading-notes.py", "# changed\n")
-        self.notes(**{"2026-12-05-two": TWO})
-        self.commit("script and yes")
-        r = self.check()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("Auto-apply: yes", r.stderr)
 
     def test_a_list_that_does_not_parse_fails_loudly(self):
         for body in ("#!/bin/bash\nTRUST_FILES=a,b\n", "#!/bin/bash\nTRUST_FILES=(\n)\n"):
@@ -531,5 +746,45 @@ class PlanAcrossTheMove(Repo):
         self.assertTrue(any("could not be read" in r for r in self.plan(a, d)["reasons"]))
 
 
+def record_inputs(base, tip, first, second):
+    """Run in a child so the audit hook cannot affect other tests."""
+    import sysconfig
+
+    stdlib = Path(sysconfig.get_path("stdlib")).resolve()
+    yaml = Path(importlib.util.find_spec("yaml").origin).parent.resolve()
+    opened, imported = set(), set()
+
+    def observe(event, args):
+        if event == "open" and isinstance(args[0], (str, bytes)):
+            opened.add(os.fsdecode(args[0]))
+        elif event == "import":
+            imported.add(args[0].split(".")[0])
+
+    sys.addaudithook(observe)
+    git = str(Path.cwd().parent / ".git")
+    for old, new in ((base, tip), (first, second)):
+        sys.argv = ["vps-change-class", "--git-dir", git, "--scaffold-git-dir", git,
+                    "--base", old, "--tip", new]
+        try:
+            runpy.run_path("vps-change-class", run_name="__main__")
+        except SystemExit as e:
+            if e.code:
+                raise
+    paths = set()
+    for filename in opened:
+        path = Path(filename).resolve()
+        if path.parent.name == "__pycache__":
+            path = Path(importlib.util.source_from_cache(str(path)))
+        if path == Path(os.devnull) or path.is_relative_to(yaml):
+            continue
+        if path.is_relative_to(stdlib) and "site-packages" not in path.parts:
+            continue
+        paths.add(os.path.relpath(path))
+    print(json.dumps([sorted(paths), sorted(imported - sys.stdlib_module_names)]))
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["--inputs"]:
+        record_inputs(*sys.argv[2:])
+    else:
+        unittest.main()

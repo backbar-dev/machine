@@ -158,7 +158,39 @@ class GatewayConfig(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"gateway_repo={expected}\n", result.stdout)
         self.assertIn("repository: ${{ needs.static-checks.outputs.gateway_repo }}", workflow)
-        self.assertIn("ref: ${{ needs.static-checks.outputs.gateway_ref }}", workflow)
+        self.assertIn("GATEWAY_REF: ${{ needs.static-checks.outputs.gateway_ref }}", workflow)
+
+    def test_gateway_suite_must_be_on_main_before_setup(self):
+        workflow = (ROOT / ".github/workflows/server-ci.yml").read_text()
+        checkout, rest = workflow.split("      - name: Select the gateway suite from main history\n")
+        checkout = checkout.rsplit("      - name: Check out the gateway's suite\n", 1)[1]
+        self.assertIn("ref: refs/heads/main\n", checkout)
+        self.assertIn("fetch-depth: 0\n", checkout)
+        self.assertIn("working-directory: .gateway\n", rest.split("      - name:", 1)[0])
+        self.assertIn("      - name: Set up Go\n", rest)
+        select = textwrap.dedent(rest.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
+        with tempfile.TemporaryDirectory() as temp:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                                                "-c", "commit.gpgsign=false", *args], cwd=temp, text=True).strip()
+
+            git("init", "-q", "-b", "main")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            git("checkout", "-q", "-b", "unmerged")
+            git("commit", "-q", "--allow-empty", "-m", "other")
+            other = git("rev-parse", "HEAD")
+            git("checkout", "-q", "main")
+            git("commit", "-q", "--allow-empty", "-m", "tip")
+            tip = git("rev-parse", "HEAD")
+            for value in (other, "", "main", base[:12], tip, base):
+                with self.subTest(value=value):
+                    git("checkout", "-q", "main")
+                    result = subprocess.run(["bash", "-c", select], cwd=temp, capture_output=True, text=True,
+                                            env=dict(os.environ, GATEWAY_REF=value))
+                    accepted = value in (tip, base)
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                    self.assertEqual(git("rev-parse", "HEAD"), value if accepted else tip)
 
 
 if __name__ == "__main__":

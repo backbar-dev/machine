@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import atexit
 import http.client
-import importlib.util
 import itertools
 import json
 import os
@@ -55,17 +54,6 @@ DIGEST = "sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd58
 DEFAULT_POLICY = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
                   "connect-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 HSTS = "max-age=31536000; includeSubDomains"
-SECRET = "hook-secret-1"
-
-
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / "server" / f"{name}.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-PROXY = load("backbarproxy")
 
 # The copies. Each is a folder under apps/ in the fixture server; the name is
 # the folder, the host is <subdomain>.example.org, the stand-in app answers to
@@ -122,13 +110,11 @@ def host_of(copy):
 
 
 def build_server(root: Path):
-    """A fixture server repository holding the copies, rendered and bundled
-    by the real tools. Returns the webhook secret variables."""
+    """Render and bundle the fixture copies with the real tools."""
     (root / "ansible").mkdir()
     (root / "ansible" / "inventory.yml").write_text("all:\n  vars:\n    provision_data_class: health\n")
     shutil.copytree(REPO / "docker/tests/fixtures/server-shapes/server1/apps/auth", root / "apps" / "auth")
     inc = ["include:", "  - apps/auth/docker-compose.yml"]
-    env = {}
     for copy, (kind, what) in COPIES.items():
         d = root / "apps" / copy
         d.mkdir(parents=True)
@@ -148,9 +134,7 @@ def build_server(root: Path):
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"{cmd[1]}: {r.stdout[-1500:]}{r.stderr[-1500:]}")
-    env[PROXY.hook_variable("requests", "/hooks/mail")] = SECRET
     (root / "Caddyfile").write_text("{\n\tlocal_certs\n\tservers {\n\t\tstrict_sni_host on\n\t}\n}\n")
-    return env
 
 
 def docker(*args, check=True, **kw):
@@ -240,7 +224,7 @@ class LiveCase(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="backbar-live-")
         STACK["tmp"] = cls.tmp
         root = Path(cls.tmp)
-        env = build_server(root)
+        build_server(root)
         tag = "bblive-" + uuid.uuid4().hex[:8]
         cls.tag = STACK["tag"] = tag
         cls.names = STACK["names"] = [tag + "-caddy", tag + "-app", tag + "-gate"]
@@ -255,7 +239,6 @@ class LiveCase(unittest.TestCase):
         docker("run", "-d", "--name", cls.names[2], *common, "--network-alias", "auth", PYTHON, *stub, "gate", "8080")
         cls.app_ctl = int(docker("port", cls.names[1], "9000/tcp").split(":")[-1].splitlines()[0])
         cls.gate_ctl = int(docker("port", cls.names[2], "9000/tcp").split(":")[-1].splitlines()[0])
-        STACK["env"] = env
         for k in ("tmp", "names", "tag", "app_ctl", "gate_ctl"):
             STACK[k] = getattr(cls, k)
         cls.port = STACK["port"] = cls.start_caddy(cls.names[0], root / "Caddyfile")
@@ -267,7 +250,7 @@ class LiveCase(unittest.TestCase):
         root = Path(STACK["tmp"])
         # Production's own settings, as caddy.base.yml gives them.
         envs = []
-        for k, v in {"DOMAIN": DOMAIN, "VAR_5": DOMAIN, "ACME_EMAIL": "", **STACK["env"]}.items():
+        for k, v in {"DOMAIN": DOMAIN, "VAR_5": DOMAIN, "ACME_EMAIL": ""}.items():
             envs += ["-e", f"{k}={v}"]
         uid = "uid=65531,gid=65531"
         if name not in STACK["names"]:
@@ -434,13 +417,43 @@ class Policy(LiveCase):
                    ("Report-To", '{"group":"x"}'), ("Reporting-Endpoints", 'x="https://evil.example/r"'),
                    ("NEL", '{"report_to":"x"}'), ("X-Frame-Options", "SAMEORIGIN")]
 
-    def test_P19_the_proxy_sends_the_default_policy_in_place_of_the_apps_own(self):
+    def platform_policy(self, reply):
+        policies = reply.all("Content-Security-Policy")
+        self.assertIn("default-src *", policies)
+        policies.remove("default-src *")
+        self.assertEqual(len(policies), 1)
+        return csp_of(policies[0])
+
+    def test_P19_the_default_policy_still_applies_beside_a_looser_app_policy(self):
         self.app_says(self.APP_HEADERS)
         r = self.get("plain", "/x", session="user")
         self.assertEqual(r.status, 200, r)
-        self.assertEqual(r.all("Content-Security-Policy"), [DEFAULT_POLICY])
+        self.assertCountEqual(r.all("Content-Security-Policy"), [DEFAULT_POLICY, "default-src *"])
         for h in ("Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints", "NEL"):
             self.assertEqual(r.all(h), [], h)
+
+    def test_stricter_app_policies_apply_beside_the_default_without_reports(self):
+        # A9, A13.4. Multiple fields and comma-separated policies must both
+        # survive, with no destination supplied by the app.
+        csp = "Content-Security-Policy"
+        sources = "'nonce-U2FtcGxl' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='"
+        self.app_says([(csp, f"report-uri /report; img-src 'none'; RePoRt-To logs; script-src {sources}"),
+                       (csp, "style-src 'self', REPORT-URI /events; report-to stats; frame-src 'none'")])
+        r = self.get("plain", "/x", session="user")
+        self.assertEqual(r.status, 200, r)
+        policies = r.all(csp)
+        self.assertIn(DEFAULT_POLICY, policies)
+        policies.remove(DEFAULT_POLICY)
+        self.assertNotIn("report", ",".join(policies).lower())
+        self.assertCountEqual([csp_of(p) for p in ",".join(policies).split(",")],
+                              [{"img-src": ["'none'"], "script-src": sources.split()},
+                               {"style-src": ["'self'"]}, {"frame-src": ["'none'"]}])
+
+    def test_the_default_is_present_without_an_app_policy(self):
+        self.app_says([])
+        r = self.get("plain", "/x", session="user")
+        self.assertEqual(r.status, 200, r)
+        self.assertEqual(r.all("Content-Security-Policy"), [DEFAULT_POLICY])
 
     def test_P22_the_proxy_deletes_the_apps_own_x_frame_options(self):
         self.app_says(self.APP_HEADERS)
@@ -455,14 +468,13 @@ class Policy(LiveCase):
         r = self.get("requests", "/requests/x", session="user")
         self.assertEqual(r.status, 200, r)
         self.assertEqual(r.all("X-Frame-Options"), [], r)
-        self.assertEqual(csp_of(r.one("Content-Security-Policy"))["frame-ancestors"], ["'self'", f"https://frontdesk.{DOMAIN}"])
+        self.assertEqual(self.platform_policy(r)["frame-ancestors"], ["'self'", f"https://frontdesk.{DOMAIN}"])
 
     def test_P21_each_browser_ask_adds_only_what_it_names(self):
         self.app_says(self.APP_HEADERS)
         r = self.get("requests", "/requests/x", session="user")
         self.assertEqual(r.status, 200, r)
-        self.assertEqual(len(r.all("Content-Security-Policy")), 1)
-        got, want = csp_of(r.one("Content-Security-Policy")), csp_of(DEFAULT_POLICY)
+        got, want = self.platform_policy(r), csp_of(DEFAULT_POLICY)
         self.assertEqual(sorted(got["script-src"]), sorted(want["script-src"] + ["https://cdn.jsdelivr.net", "'unsafe-inline'"]))
         self.assertEqual(got["frame-ancestors"], ["'self'", f"https://frontdesk.{DOMAIN}"])
         for k in set(want) - {"script-src", "frame-ancestors"}:
@@ -596,41 +608,35 @@ class Refusals(LiveCase):
         self.assertEqual(self.app_log(), [])
         self.assertEqual(len(self.gate_log()), 2)
 
-    def test_P50_a_webhook_with_the_right_secret_is_exempt_from_the_cross_site_refusal(self):
+    def test_P50_an_app_checked_webhook_is_exempt_from_the_cross_site_refusal(self):
         # The exemption is from the first refusal of the handler (Origin and
         # Sec-Fetch-Site). The second (another site's non-navigation request)
         # still applies, so a delivery that carries fetch metadata of mode
         # cors is refused: a server sending a webhook sends none.
         cross = [("Origin", "https://evil.example"), ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate")]
-        r = self.get("requests", "/hooks/mail", "POST", headers=cross + [("X-Hook-Token", SECRET)], body=b"{}")
+        # The stand-in records what the app receives for its own sender check.
+        r = self.get("requests", "/hooks/mail", "POST", headers=cross + [("X-Delivery-Id", "mail-1")], body=b"{}")
         self.assertEqual(r.status, 200, r)
         log = self.app_log()
         self.assertEqual(len(log), 1)
-        self.assertEqual(header_values(log[0], "X-Hook-Token"), [], "the check header reaches the app")
-        r = self.get("requests", "/hooks/mail", "POST", headers=[("Origin", "https://evil.example")] + [("X-Hook-Token", "wrong")], body=b"{}")
-        self.assertEqual(r.status, 403, r)
-        r = self.get("requests", "/hooks/mail", "POST", headers=[("Origin", "https://evil.example")], body=b"{}")
-        self.assertEqual(r.status, 403, r)
-        self.assertEqual(len(self.app_log()), 1)
+        self.assertEqual(log[0]["target"], "/hooks/mail")
+        self.assertEqual(header_values(log[0], "X-Delivery-Id"), ["mail-1"])
 
     def test_P50_every_other_spelling_of_a_webhooks_address_is_refused_with_404(self):
-        cross = [("Origin", "https://evil.example"), ("Sec-Fetch-Site", "cross-site"), ("X-Hook-Token", SECRET)]
+        cross = [("Origin", "https://evil.example"), ("Sec-Fetch-Site", "cross-site")]
         for target in ("/hooks/mail.json", "/HOOKS/mail", "/hooks/Mail"):
             r = self.get("requests", target, "POST", headers=cross, body=b"{}")
             self.assertEqual(r.status, 404, (target, r))
         self.assertEqual(self.app_log(), [])
 
     def test_P50_a_webhook_address_with_one_final_slash_is_its_own_spelling(self):
-        # A3 gives an address "one final slash" and lists only another ASCII
-        # case and a format suffix as the spellings refused with 404, so the
-        # slash form reaches the route, and still needs the secret.
-        r = self.get("requests", "/hooks/mail/", "POST", headers=[("X-Hook-Token", SECRET)], body=b"{}")
-        self.assertEqual(r.status, 200, r)
+        # A3 allows one final slash on this address.
         r = self.get("requests", "/hooks/mail/", "POST", body=b"{}")
-        self.assertEqual(r.status, 403, r)
+        self.assertEqual(r.status, 200, r)
+        self.assertEqual([x["target"] for x in self.app_log()], ["/hooks/mail/"])
 
     def test_P50_a_method_the_webhook_does_not_declare_is_refused_with_405(self):
-        r = self.get("requests", "/hooks/mail", "PUT", headers=[("X-Hook-Token", SECRET)], body=b"{}")
+        r = self.get("requests", "/hooks/mail", "PUT", body=b"{}")
         self.assertEqual(r.status, 405, r)
         self.assertEqual(self.app_log(), [])
 
@@ -886,14 +892,14 @@ class IdentityLookalikes(LiveCase):
         self.assertEqual({normal(n) for n in names}, {normal(n) for n in IDENTITY})
 
     def test_A9_no_look_alike_reaches_a_public_route_or_a_webhook(self):
-        for (which, port), (copy, method, target, extra) in itertools.product(self.ports.items(), (
-                ("requests", "GET", "/", []),
-                ("requests", "GET", "/calendar/feeds/x", []),
-                ("requests", "POST", "/hooks/mail", [("X-Hook-Token", SECRET)]),
-                ("wiki", "GET", "/status/x", []))):
+        for (which, port), (copy, method, target) in itertools.product(self.ports.items(), (
+                ("requests", "GET", "/"),
+                ("requests", "GET", "/calendar/feeds/x"),
+                ("requests", "POST", "/hooks/mail"),
+                ("wiki", "GET", "/status/x"))):
             what = f"{which} Caddy, {copy} {target}"
             self.ctl("app", "POST", "/reset")
-            r = self.get(copy, target, method, headers=self.SENT + extra, body=b"{}" if method == "POST" else b"",
+            r = self.get(copy, target, method, headers=self.SENT, body=b"{}" if method == "POST" else b"",
                          port=port)
             self.assertEqual(r.status, 200, (what, r))
             log = self.app_log()

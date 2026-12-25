@@ -3,6 +3,7 @@ package plan
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const oldCfg = `{"services":{
@@ -16,7 +17,7 @@ const newCfg = `{"services":{
  "web":{"image":"web@sha256:02","user":"65532:65532","read_only":true,"cap_drop":["ALL"],"cap_add":["NET_BIND_SERVICE"],"mem_limit":"268435456","pids_limit":128,
    "volumes":[{"type":"bind","source":"/opt/deploy-releases/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/apps/web/conf","target":"/conf","read_only":true},{"type":"volume","source":"web_data","target":"/data"}],
    "networks":{"web_proxy":null,"web_db":null},"environment":{"PUBLIC_URL":"https://web","TOKEN":"n3w","NEW":"1"},
-   "labels":{"vps-scaffold.deploy.strategy":"blue-green","vps-scaffold.deploy.migration":"compatible"}},
+   "labels":{"vps-scaffold.deploy.strategy":"blue-green"}},
  "fresh":{"image":"y"}}}`
 
 func build(t *testing.T, in Inputs) *Plan {
@@ -36,7 +37,7 @@ func TestDiffNamesEverythingAndNoValues(t *testing.T) {
 	p := build(t, Inputs{From: "a", To: "b", ChangedPaths: []string{"apps/web/conf/site.toml", "apps/x/deploy.sh"},
 		OldRoutes: []string{"web.{$DOMAIN} public /"}, NewRoutes: []string{"web.{$DOMAIN} groups staff"}})
 	w := p.Service("web")
-	if w.Strategy != BlueGreen || w.Change != "changed" {
+	if w.Strategy != StopFirst || w.DataBlock == "" || w.Change != "changed" {
 		t.Fatalf("web %+v", w)
 	}
 	if w.Image.To != "web@sha256:02" || w.MemLimit.To != "268435456" || strings.Join(w.CapAddAdded, ",") != "NET_BIND_SERVICE" {
@@ -48,7 +49,7 @@ func TestDiffNamesEverythingAndNoValues(t *testing.T) {
 	if len(w.MountsAdded)+len(w.MountsRemoved) != 0 {
 		t.Fatalf("the same repo file in two releases is the same mount: %+v", w)
 	}
-	if strings.Join(w.MountedFiles, ",") != "apps/web/conf" || w.Migration != "compatible" {
+	if strings.Join(w.MountedFiles, ",") != "apps/web/conf" {
 		t.Fatalf("web %+v", w)
 	}
 	if p.Service("gone").Strategy != Remove || p.Service("fresh").Strategy != Create {
@@ -144,16 +145,16 @@ func TestStandInsAndSharedNamespacesRefused(t *testing.T) {
 }
 
 // A service new in a release that mounts a volume the previous release had
-// (a rename onto the old data) counts as an undeclared image change.
+// (a rename onto the old data) counts as an image change that nothing vouches for.
 func TestNewServiceOnOldDataIsNotSafeToGoBackFrom(t *testing.T) {
 	old, _ := Parse([]byte(`{"services":{"shop":{"image":"s@1","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
 	cur, _ := Parse([]byte(`{"services":{"store":{"image":"s@2","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
 	if b := Build(old, cur, Inputs{}).RollbackBlock(); !strings.Contains(b, "store") {
 		t.Fatalf("%q", b)
 	}
-	declared, _ := Parse([]byte(`{"services":{"store":{"image":"s@2","labels":{"vps-scaffold.deploy.migration":"compatible"},"volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
-	if b := Build(old, declared, Inputs{}).RollbackBlock(); b != "" {
-		t.Fatalf("a declared rename may go back: %q", b)
+	renamed, _ := Parse([]byte(`{"services":{"store":{"image":"s@1","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
+	if b := Build(old, renamed, Inputs{}).RollbackBlock(); b != "" {
+		t.Fatalf("the same image under a new name may go back: %q", b)
 	}
 	fresh, _ := Parse([]byte(`{"services":{"shop":{"image":"s@1","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]},"new":{"image":"n@1","volumes":[{"type":"volume","source":"new_data","target":"/data"}]}}}`), "")
 	if b := Build(old, fresh, Inputs{}).RollbackBlock(); b != "" {
@@ -186,6 +187,63 @@ func TestChangedNetworkRecreatesLocalPair(t *testing.T) {
 			if net == "egress_out" && p.Service("other").OnChangedNetwork {
 				t.Fatal("ordinary outbound proxy pulled an unrelated web service into the restart")
 			}
+		}
+	}
+}
+
+func TestStaleMountMarksItsServiceChanged(t *testing.T) {
+	cur := &Project{Services: map[string]*Service{"web": {Name: "web", Image: "a", Raw: []byte("{}")}}}
+	p := Build(cur, cur, Inputs{From: "a", To: "b", StaleMounts: map[string][]string{"web": {"apps/web/x"}}})
+	if c := p.Service("web"); c.Change != "files" || c.Strategy == Unchanged {
+		t.Fatalf("web is %s, %s", c.Change, c.Strategy)
+	}
+}
+
+func TestImageChangeSinceAnotherBaseCounts(t *testing.T) {
+	at := func(image string) *Project {
+		return &Project{Services: map[string]*Service{"web": {Name: "web", Image: image, Raw: []byte("{}")}}}
+	}
+	p := Build(at("new"), at("new"), Inputs{From: "a", To: "b", OtherBases: []*Project{at("old")}})
+	if p.RollbackBlock() == "" || len(p.OtherImages["web"]) != 1 {
+		t.Fatalf("rollback block %q, other images %v", p.RollbackBlock(), p.OtherImages)
+	}
+	p = Build(at("new"), at("new"), Inputs{From: "a", To: "b", OtherBases: []*Project{at("new")}})
+	if p.RollbackBlock() != "" {
+		t.Fatalf("rollback block %q", p.RollbackBlock())
+	}
+}
+
+func TestHealthTiming(t *testing.T) {
+	p, err := Parse([]byte(`{"services":{"a":{"image":"a","healthcheck":{"interval":"1m30s","retries":5}},"b":{"image":"b","healthcheck":{"disable":true}}}}`), "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := Health{Test: true, Interval: time.Second, StartPeriod: 3 * time.Minute, Retries: 2}
+	if got, want := p.Services["a"].Health.Over(image), (Health{true, 90 * time.Second, 30 * time.Second, 3 * time.Minute, 5}); got != want {
+		t.Fatalf("%+v", got)
+	}
+	if !p.Services["b"].HealthOff {
+		t.Fatal("the health check is not off")
+	}
+}
+
+// A service that mounts the whole release has every file of it.
+func TestAMountOfTheWholeReleaseHoldsEveryFile(t *testing.T) {
+	in := func(commit string) *Project {
+		p, err := Parse([]byte(`{"services":{"web":{"image":"web@sha256:01","volumes":[{"type":"bind","source":"/opt/deploy-releases/`+commit+`","target":"/repo"}]}}}`), "/opt/deploy-releases/"+commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b := in(strings.Repeat("a", 40)), in(strings.Repeat("b", 40))
+	for changed, want := range map[string]string{"README.md": "files", "": Unchanged} {
+		var paths []string
+		if changed != "" {
+			paths = []string{changed}
+		}
+		if c := Build(a, b, Inputs{From: "a", To: "b", ChangedPaths: paths}).Service("web"); c.Change != want || len(c.MountsAdded)+len(c.MountsRemoved) != 0 {
+			t.Fatalf("%q: %+v", changed, c)
 		}
 	}
 }

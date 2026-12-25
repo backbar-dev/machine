@@ -51,6 +51,12 @@
         state: directory
         mode: "0750"
 
+    # An earlier run's report must not stand in for this one's.
+    - name: Remove an earlier report
+      ansible.builtin.file:
+        path: "{{ lynis_report_dir }}/report.dat"
+        state: absent
+
     - name: Run Lynis audit
       ansible.builtin.command:
         cmd: >-
@@ -60,27 +66,6 @@
           --report-file {{ lynis_report_dir }}/report.dat
           --logfile {{ lynis_report_dir }}/lynis.log
       changed_when: true  # lynis always writes new output
-      register: lynis_output
-
-    - name: Print hardening index
-      ansible.builtin.debug:
-        msg: >-
-          {{
-            lynis_output.stdout_lines
-            | select('match', '.*Hardening index.*')
-            | list
-            | join('')
-            | default('Hardening index not found in stdout — check lynis.log')
-          }}
-
-    - name: Print warning count
-      ansible.builtin.debug:
-        msg: >-
-          {{
-            lynis_output.stdout_lines
-            | select('match', '.*[Ww]arning.*')
-            | list
-          }}
 
     - name: Fetch Lynis log
       ansible.builtin.fetch:
@@ -93,6 +78,26 @@
         src: "{{ lynis_report_dir }}/report.dat"
         dest: "{{ local_report_dir }}/report.dat"
         flat: true
+
+    # --quiet keeps the result off the screen, so it is read from the report.
+    - name: Read the hardening index and the warnings
+      ansible.builtin.command:
+        cmd: grep -aE '^(hardening_index|warning\[\])=' {{ lynis_report_dir }}/report.dat
+      register: lynis_result
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when Lynis gave no hardening index
+      ansible.builtin.assert:
+        that: lynis_index | length > 0
+        fail_msg: "Lynis gave no hardening index, so there is no result. See {{ local_report_dir }}/lynis.log."
+        success_msg: "Hardening index: {{ lynis_index }}"
+      vars:
+        lynis_index: "{{ lynis_result.stdout | regex_findall('(?m)^hardening_index=([0-9]+)$') | join }}"
+
+    - name: Print the warnings
+      ansible.builtin.debug:
+        msg: "{{ lynis_result.stdout_lines | select('match', 'warning') | list }}"
 
     - name: Remind how to read results
       ansible.builtin.debug:

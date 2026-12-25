@@ -20,8 +20,8 @@ carries one line that says
 whether a server may apply it unattended: `Auto-apply: yes`, or
 `Auto-apply: no` followed by the action a person must take, such as a new
 setting the inventory must supply or a one-way migration. The scaffold's CI
-refuses a note without that line, and refuses a change to the roles that
-adds no note.
+refuses a note without that line, a change to the roles that adds no note, and
+a note that asks a person only to review the change.
 
 Each night at 13:10 UTC, which is late evening in eastern Australia and
 clear of the backups, the security updates and the reboot window, the
@@ -29,7 +29,9 @@ server compares the scaffold its last site play applied with the scaffold it
 has deployed. If they match, nothing happens. If they differ, the server
 reads the upgrade notes between the two. When any note says a person must
 act, the server sends one "Host play needs you" alert naming the actions,
-and waits. Otherwise it takes the lock that every site play takes, so that
+and waits. It does the same when the change adds access, or when it alters the
+files that guard the server and does not come from an official release that
+GitHub published at least 3 days earlier. Otherwise it takes the lock that every site play takes, so that
 a play started from a laptop can never overlap it, and runs the play
 against itself from the verified release, first as a dry run and then for
 real. A failure raises one alert with the lines that failed, and the server
@@ -194,9 +196,24 @@ workflow's token and secrets. A new Actions release waits 14 days and then
 merges by itself once every check has passed, each in a pull request of its
 own. A moved Actions tag is an exceptional supply-chain signal, so we
 escalate it (level 4), don't automate it: a person reads and merges that
-pull request. A digest update of an image a workflow runs cannot be dated,
-so it is staged by the age of its pull request: it merges once the pull
-request has been open 14 days and every named check has passed.
+pull request. In Machine itself, Renovate labels a digest update of an
+image a workflow runs. The daily check waits for that pull request to be
+open 14 days and for every named check to pass. Server repositories
+check for a merge when CI finishes on a pull request. Their shared
+preset produces no such label.
+
+When Renovate changes a file under `.github/`, the merge gate accepts only new
+pins: an action's commit and version, or an image's version and digest. The
+action or image must stay the same. A scaffold bump on a server also changes
+the workflows that the server copies from Machine. The gate accepts those when
+each is exactly the copy at the new commit, and that commit is on Machine's
+`main` and newer than the one before. Any other change by Renovate there, such
+as a new runner version, waits for a person. The rule does not apply to a
+person's own pull request.
+
+The gate also leaves to a person any Renovate pull request that changes a
+server's access summary, which is `route-access.tsv` or an `app-roles.tsv` under
+`.generated/`. Every bot's pull requests follow the rules for Renovate's.
 
 A first-party app reaches the servers faster. When the app's CI publishes a
 new image, it asks the runner to run Renovate across the server
@@ -210,11 +227,11 @@ server](starting-a-server.md) explains, so the pull request arrives
 complete.
 
 The scaffold also publishes a dated release, such as `v2026.12.05`, each
-time CI passes on a commit that changes something a server uses. The
+time a commit changes something a server uses, CI passes on it, and a virtual
+server on the last release has upgraded itself to it. The
 release notes list the upgrade notes added since the last release, with the
-actions a person must take first. Servers follow the scaffold's main branch
-by default; a server that would rather move only from release to release
-can point Renovate at the release tags instead.
+actions a person must take first. Every server takes each release once
+GitHub published it 3 days earlier, with no setting of its own.
 
 ## What is trusted rather than checked
 

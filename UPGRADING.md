@@ -11,14 +11,21 @@ file per change.
 ## How to upgrade
 
 1. Note your current pointer date: `git -C scaffold log -1 --format=%cs`
-2. Bump the pointer, unless Renovate already has. By hand:
+2. If `renovate.json5` extends both a server preset and the retired
+   `renovate/image-waits.json5`, remove the latter first. The server preset
+   already provides the wait. For local `staged-by-pr-age` rules, see
+   [the shared preset](docs/12-applying-scaffold-updates.md#the-shared-renovate-preset).
+   Bump the pointer, unless Renovate already has. By hand:
    `git -C scaffold fetch && git -C scaffold checkout <commit>`, then
-   `bash scaffold/scripts/server/check-server-files.sh --fix` and
-   `bash scaffold/docker/render-caddy-routes.sh`, review `git status`, and
-   commit `scaffold`, `scripts`, `.github`, `.gitignore`, `.generated` and
+   `bash scaffold/scripts/server/check-server-files.sh --fix`, which also
+   renders each copy's files and the Caddy files. Review `git status`, and
+   commit `scaffold`, `apps`, `scripts`, `.github`, `.gitignore`, `.generated` and
    any other file the check wrote (`git add -A`). CI fails on drift if the
-   workflow callers or the rendered routes do not match the new commit
-   (docs/14 "Bumping the pointer").
+   workflow callers or the rendered files do not match the new commit
+   (docs/14 "Bumping the pointer"). An earlier note may ask you to run the
+   renderers by hand after the update. From the release that contains the note
+   of 23 December 2026, "A scaffold update renders the app copies and Caddy
+   files", that step is already done.
 3. **Read every note dated on or after your old pointer date** and collect
    the operator actions. The notes are named by date, and
    `python3 scaffold/scripts/upgrading-notes.py show --since <date> scaffold`
@@ -45,7 +52,7 @@ not change.
 Every note carries one classification line under its heading.
 `Auto-apply: yes` means a server may apply the note's host changes by itself.
 `Auto-apply: no — <the operator action>` means a person must act first, and
-the text after the dash names the action. A server that applies its own host
+the text after the dash names an action that a person alone can take. A server that applies its own host
 layer (`vps-host-apply`, docs/12) reads these lines for every note newer than
 the scaffold it last applied, and stops with one alert when any says `no`.
 CI refuses a note without the line, a dated entry added to this file, and a

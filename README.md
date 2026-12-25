@@ -45,6 +45,7 @@ provides everything specific to that VPS.
 | `ansible/roles/notify` | ntfy delivery, dead-man's switch, panic guard, crash record, weekly digest |
 | `ansible/image-verify.yml` | Verifies a new server's image against Ubuntu's archive before bootstrap; read-only on an existing server |
 | `ansible/bootstrap.yml` | Run once as root — creates the deploy and admin users |
+| `ansible/prepare-first-run.yml` | Prepares a bootstrapped server to run its own first site play |
 | `ansible/site-first-run.yml` | Heavier first-run/compliance pass — includes safe upgrade + AIDE init |
 | `ansible/site-quick.yml` | Explicit fast day-to-day apply path |
 | `ansible/site-common.yml` | The play both of those run; run one of them, not this file |
@@ -66,7 +67,7 @@ a submodule and includes the backup configuration structure.
 
 | Doc | What it covers |
 |-----|----------------|
-| [docs/01-prerequisites.md](docs/01-prerequisites.md) | SSH keys, Ansible, Python venv setup |
+| [docs/01-prerequisites.md](docs/01-prerequisites.md) | Server prerequisites, laptop tools and SSH keys |
 | [docs/02-local-testing.md](docs/02-local-testing.md) | Molecule test suite + backup integration tests |
 | [docs/03-provisioning-a-server.md](docs/03-provisioning-a-server.md) | Full provisioning walkthrough |
 | [docs/04-server-repo.md](docs/04-server-repo.md) | Server repo structure and conventions |
@@ -134,6 +135,7 @@ machine/
 │   │   ├── trim/            # packages the server does not need (minimal-manifest derived)
 │   │   └── notify/          # ntfy, dead-man's switch, panic guard, crash record, digest
 │   ├── bootstrap.yml
+│   ├── prepare-first-run.yml
 │   ├── site-first-run.yml
 │   ├── site-quick.yml
 │   ├── site-common.yml

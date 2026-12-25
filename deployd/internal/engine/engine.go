@@ -11,12 +11,15 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/journal"
 	"github.com/backbar-dev/machine/deployd/internal/plan"
+	"github.com/backbar-dev/machine/deployd/internal/snapshot"
 )
 
 // Exit codes, shared with the shell wrapper and auto-deploy, which reads
@@ -26,7 +29,7 @@ const (
 	ExitOK     = 0
 	ExitFailed = 1
 	ExitUsage  = 2
-	// ExitHeld: the branch tip is held after a rollback; nothing was deployed.
+	// ExitHeld: the branch tip is held; nothing was deployed.
 	ExitHeld = 3
 	// ExitAppHeld: the deploy is live, but a pre-deploy check held at least
 	// one app back, and that has been alerted (the shell's #338 meaning of
@@ -36,8 +39,8 @@ const (
 	ExitAttention = 5
 	// ExitLiveChecksFailed: the deploy is live, its local probes passed, a
 	// later check failed, and that has been alerted. auto-deploy reads it as
-	// it reads 4, so the one alert is the only one. A live deploy whose local
-	// probes failed is an outage and exits 1.
+	// it reads 4, so the one alert is the only one. A local probe failure
+	// instead follows the rollback rule below.
 	ExitLiveChecksFailed = 6
 	// ExitRolledBack: a check after the deploy failed (the probes or the
 	// health wait), the previous release came up again and was recorded, and
@@ -60,13 +63,26 @@ type Config struct {
 	MinFreeInodes  uint64
 	MemoryReserve  int64
 	VerifyExternal bool
-	Link           string
-	ReleasesDir    string
-	ReadyTimeout   time.Duration
-	StopTimeout    time.Duration
+	// AwaitsDNS: this new server still waits for its DNS records or its
+	// first certificates, which vps-dns-arrival checks and reports.
+	AwaitsDNS    bool
+	Link         string
+	ReleasesDir  string
+	ReadyTimeout time.Duration
+	StopTimeout  time.Duration
 	// DrainOverride replaces each service's drain time when set (tests).
 	DrainOverride time.Duration
 	Out           io.Writer
+	// CheckTimeout is how long a new version may take over its private check,
+	// migrations included.
+	CheckTimeout time.Duration
+	// SnapshotAge and SnapshotKeep limit how long the snapshots from before
+	// updates are kept.
+	SnapshotAge  time.Duration
+	SnapshotKeep int
+	// SteadyFor is how long a container with no healthcheck must have been
+	// running before it counts as up.
+	SteadyFor time.Duration
 }
 
 // DefaultConfig is what a server gets without overrides.
@@ -76,6 +92,8 @@ func DefaultConfig(out io.Writer) Config {
 		MemoryReserve: 128 << 20, VerifyExternal: true,
 		Link: "/opt/deploy", ReleasesDir: "/opt/deploy-releases",
 		ReadyTimeout: 180 * time.Second, StopTimeout: 15 * time.Second, Out: out,
+		CheckTimeout: 10 * time.Minute, SnapshotAge: 7 * 24 * time.Hour, SnapshotKeep: 2,
+		SteadyFor: 10 * time.Second,
 	}
 }
 
@@ -84,6 +102,14 @@ type Options struct {
 	Action      string // deploy, auto or rollback
 	AllowRewind bool
 	PlanOnly    bool
+	// AcceptData is the commit whose changes to existing data a person has
+	// accepted. It accepts no other commit's.
+	AcceptData string
+	// NoSnapshot is the commit that a person has chosen to deploy although no
+	// snapshot of the services in NoSnapshotOf can be taken before an update
+	// that could not be tried first.
+	NoSnapshot   string
+	NoSnapshotOf []string
 }
 
 // Engine runs one deploy.
@@ -91,6 +117,10 @@ type Engine struct {
 	W World
 	J *journal.Store
 	C Config
+	// Snapshots and Ledgers keep the data from before an update, and what the
+	// server knows of each app's data. Both are set whenever W.Data is.
+	Snapshots *snapshot.Store
+	Ledgers   *appdata.Ledgers
 	// CrashPoint, when set, is called after every durable step with its
 	// name. The crash tests kill the process there; nothing else sets it.
 	CrashPoint func(string)
@@ -99,9 +129,43 @@ type Engine struct {
 	resume *journal.Record
 	// interrupted is set when this run reconciled an unfinished record.
 	interrupted bool
+	planOnly    bool
 	plan        *plan.Plan
 	newProj     *plan.Project
 	oldProj     *plan.Project
+	otherProjs  []*plan.Project // the releases of the record's OtherBases
+	uncompared  bool            // the definitions of an earlier release were not compared
+	filesUnread bool            // the files that the commits changed are not all known
+	acceptData  string
+	noSnapshot  string
+	noSnapshotOf,
+	uncopied []string // what this run could not copy
+	// passed are the services whose old version did not start again after the
+	// copy, and whose update a person wants all the same.
+	passed []passedOver
+	// accepted are the undeclared changes that the trial on a copy made, by
+	// service, where a person has accepted this release's changes.
+	accepted map[string][]appdata.TableChange
+	// backupLock releases the backup lock, while this run holds it.
+	backupLock func()
+	// stuck are the services an update could not put back.
+	stuck []string
+	// down are the services whose data is back, and whose previous version did
+	// not come up again, until a person has been told. wasDown says that a
+	// person has been told of one, and notUp names every one of this process.
+	down    []downed
+	wasDown bool
+	notUp   []string
+	// owed are the services of an alert that promised another one if the
+	// update fails.
+	owed []string
+	// refused: no snapshot can be taken first, so the same deploy is refused
+	// again.
+	refused bool
+	// unwritten are the services whose data record could not be written.
+	unwritten []string
+	// shut are the services whose page stays closed when this run ends.
+	shut []string
 }
 
 // kitDeclaration is the label Circuit images carry (#259).
@@ -165,6 +229,9 @@ func (e *Engine) Run(o Options) int {
 		}
 	} else if code := e.Reconcile(); code != ExitOK {
 		return code
+	} else {
+		e.wasDown = false // this run may bring it up
+		e.reopenServing()
 	}
 	if o.Action == "" {
 		o.Action = "deploy"
@@ -187,9 +254,14 @@ func (e *Engine) Run(o Options) int {
 		return ExitFailed
 	}
 	e.rec = rec
+	e.noSnapshotOf, e.uncopied, e.passed = o.NoSnapshotOf, nil, nil
+	e.acceptData, e.noSnapshot, e.accepted = o.AcceptData, o.NoSnapshot, map[string][]appdata.TableChange{}
 	e.crash("begun")
 	e.logf("deploy %s started (%s).", rec.ID, o.Action)
 	err = e.run(o)
+	if !o.PlanOnly {
+		e.openServing()
+	}
 	if err == nil {
 		return ExitOK
 	}
@@ -197,24 +269,39 @@ func (e *Engine) Run(o Options) int {
 	if !errors.As(err, &s) {
 		s = &errStop{code: ExitFailed, state: journal.Failed, outcome: err.Error()}
 	}
+	s = e.recordStays(s)
+	if e.wasDown {
+		s = &errStop{code: ExitAttention, state: s.state, outcome: s.outcome}
+	}
+	if len(e.owed) > 0 && s.code != ExitOK && s.code != ExitAppHeld {
+		all := strings.Join(e.owed, ", ")
+		e.tell("Deploy failed after the alert about "+all, calm(fmt.Sprintf("The deploy of %s, which changed more rows of %s than the trial did, has failed: %s", short(e.rec.NewHead), all, s.outcome)))
+	}
 	e.rec.Outcome, e.rec.ExitCode = s.outcome, s.code
 	if s.outcome != "" {
 		e.logf("%s", s.outcome)
 	}
-	if s.state == journal.NeedsAttention {
-		if e.rec.State != journal.NeedsAttention {
-			_ = e.J.Transition(e.rec, journal.NeedsAttention, s.outcome)
-		} else {
-			_ = e.J.Save(e.rec)
-		}
+	// A handled result tells auto-deploy it can suppress its own failure
+	// report. Only return one after the journal has recorded the outcome.
+	var finishErr error
+	if s.state == journal.NeedsAttention && e.rec.State == journal.NeedsAttention {
+		finishErr = e.J.Save(e.rec)
 	} else if !e.rec.State.Terminal() {
-		_ = e.J.Transition(e.rec, s.state, s.outcome)
+		finishErr = e.J.Transition(e.rec, s.state, s.outcome)
+	}
+	if finishErr != nil {
+		e.logf("cannot write the deploy journal: %v", finishErr)
+		if s.code == ExitAttention {
+			return ExitAttention
+		}
+		return ExitFailed
 	}
 	e.crash("ended:" + string(s.state))
 	return s.code
 }
 
 func (e *Engine) run(o Options) error {
+	e.planOnly = o.PlanOnly
 	if err := e.doPlan(o); err != nil {
 		return err
 	}
@@ -246,10 +333,19 @@ func (e *Engine) run(o Options) error {
 	if verr != nil {
 		return e.afterFailedVerify(verr)
 	}
+	if len(e.unwritten) > 0 {
+		return stop(ExitOK, journal.Failed, "the release is live and every check passed.") // see recordStays
+	}
 	if err := e.to(journal.Commit, ""); err != nil {
 		return err
 	}
 	e.housekeeping()
+	// 4 only for a pre-deploy check's hold, as in the shell (vps-deploy.j2,
+	// the last lines): a declaration hold has been alerted, and the deploy
+	// of the rest is announced as applied.
+	if len(e.rec.PrecheckHeld) > 0 {
+		e.rec.ExitCode = ExitAppHeld
+	}
 	if err := e.J.Transition(e.rec, journal.Committed, "every configured check passed"); err != nil {
 		return err
 	}
@@ -259,10 +355,7 @@ func (e *Engine) run(o Options) error {
 	if len(e.rec.HeldServices) > 0 {
 		e.logf("the deploy is live, except for these services, which a gate held back: %s", strings.Join(e.rec.HeldServices, " "))
 	}
-	// 4 only for a pre-deploy check's hold, as in the shell (vps-deploy.j2,
-	// the last lines): a declaration hold has been alerted, and the deploy
-	// of the rest is announced as applied.
-	if len(e.rec.PrecheckHeld) > 0 {
+	if e.rec.ExitCode == ExitAppHeld {
 		return &errStop{code: ExitAppHeld, state: journal.Committed}
 	}
 	return nil
@@ -313,13 +406,20 @@ func (e *Engine) doPlan(o Options) error {
 	}
 	if o.Action == "auto" {
 		if held, _ := w.Releases.Held(); held == r.NewHead {
-			if !e.interrupted || r.OldDir == "" {
-				return stop(ExitHeld, journal.Skipped, "%s is held after a rollback; it is not deployed.", short(r.NewHead))
+			why := "after a rollback or a failed check"
+			if w.Releases.HeldForMigration() {
+				why = "until a person applies it, because nothing shows that its update is safe for the data"
+			}
+			// Read only when it is needed: it asks about every container.
+			stale := func() bool { return r.OldDir != r.Release && len(e.staleMounts(r.OldDir)) > 0 }
+			if r.OldDir == "" || !e.interrupted && !stale() {
+				return stop(ExitHeld, journal.Skipped, "%s is held %s; it is not deployed.", short(r.NewHead), why)
 			}
 			// An interrupted run left the live release part-way up (a deploy
-			// or rollback killed after its switch). The tip stays held, and
-			// the live release is brought up again in its place.
-			e.logf("%s is held after a rollback, so the live release %s is brought up again in its place.", short(r.NewHead), liveName(r.OldDir))
+			// or rollback killed after its switch), or a container has files
+			// that the live release does not. The tip stays held, and the
+			// live release is brought up again in its place.
+			e.logf("%s is held %s. The live release %s is brought up again in its place.", short(r.NewHead), why, liveName(r.OldDir))
 			dir = r.OldDir
 			r.Release, r.Converge = dir, true
 			r.NewHead = w.Releases.Field(dir, "commit")
@@ -327,14 +427,45 @@ func (e *Engine) doPlan(o Options) error {
 		}
 	}
 	r.BaseHead, r.BaseDir, r.BaseScaffold = r.OldHead, r.OldDir, r.OldScaffold
+	bases := []string{r.OldHead}
 	if x := e.resume; x != nil && o.Action != "rollback" && x.NewHead == r.NewHead && x.OldHead != r.NewHead {
 		r.BaseHead, r.BaseDir, r.BaseScaffold, r.ResumedFrom = x.OldHead, x.OldDir, x.OldScaffold, x.ID
+		bases = append(bases, r.BaseHead)
 		if r.BaseDir != "" && w.Releases.Field(r.BaseDir, "commit") != r.BaseHead {
 			r.BaseDir = r.OldDir // the earlier release has been pruned
 		}
 		e.logf("this run finishes the interrupted deploy %s, so the plan compares %s with %s.", x.ID, short(r.NewHead), short(r.BaseHead))
 	} else if o.Action != "rollback" && r.NewHead == r.OldHead {
 		e.logf("%s is already deployed; its containers are brought up again.", short(r.NewHead))
+	}
+	// A deploy that stopped after its switch leaves the live commit and the
+	// last one whose bring-up completed apart, and a container may have the
+	// files of either: it kept those of the last completed deploy, or a restart
+	// gave it the live ones. What changed since ANY of bases counts. BaseHead
+	// is the one the plan and a rollback decision name: the last completed one,
+	// or the live one when the last completed one is being deployed (a rollback
+	// was interrupted) or the live release is only brought up again.
+	if last := w.Releases.LastDeployed(); shaRe.MatchString(last) && r.OldDir != "" && last != r.BaseHead && last != r.NewHead {
+		if _, err := w.Releases.ChangedPaths(last, r.NewHead); err == nil {
+			bases = append(bases, last)
+			if !r.Converge {
+				r.BaseHead, r.BaseDir = last, e.C.ReleasesDir+"/"+last
+				r.BaseScaffold = w.Releases.Field(r.BaseDir, "scaffold")
+				if w.Releases.Field(r.BaseDir, "commit") != last {
+					// That release has been removed, so its scaffold is not known
+					// and counts as changed.
+					r.BaseDir, r.BaseScaffold = r.OldDir, "unknown"
+				}
+			}
+			e.logf("the last deploy that completed is %s, so the plan also compares %s with it.", short(last), short(r.NewHead))
+		}
+	}
+	e.uncompared, e.filesUnread = false, false
+	r.OtherBases = nil
+	for _, b := range bases {
+		if shaRe.MatchString(b) && b != r.BaseHead && b != r.NewHead {
+			r.OtherBases = append(r.OtherBases, b)
+		}
 	}
 	// Compose reads COMPOSE_* and DOCKER_* from the project's .env, and would
 	// merge an override file silently: both are refused, as in the shell.
@@ -361,6 +492,15 @@ func (e *Engine) doPlan(o Options) error {
 			changedUnknown = true
 		}
 	}
+	// What a one-shot service last did is known only if each release that it may
+	// have run from was read: the last one that a deploy completed, the live
+	// one, and that of a deploy that was interrupted.
+	if last := w.Releases.LastDeployed(); shaRe.MatchString(last) && r.OldDir != "" && last != r.BaseHead && last != r.NewHead && !slices.Contains(r.OtherBases, last) ||
+		r.BaseDir != "" && w.Releases.Field(r.BaseDir, "commit") != r.BaseHead || len(e.otherProjs) != len(r.OtherBases) {
+		e.uncompared = true
+	}
+	e.filesUnread = changedUnknown || e.uncompared
+	changed = append(changed, e.pathsSinceOtherBases(r.NewHead)...)
 	nets, err := w.Stack.ChangedNetworks(dir)
 	if err != nil {
 		return stop(ExitFailed, journal.Failed, "cannot compare the networks with the live ones: %v. Nothing has changed.", err)
@@ -369,6 +509,7 @@ func (e *Engine) doPlan(o Options) error {
 		From: r.BaseHead, To: r.NewHead, FromScaffold: r.BaseScaffold, ToScaffold: r.NewScaffold,
 		FirstSwitch: r.BaseHead == "none" || r.BaseDir == "", ChangedPaths: changed, ChangedNetworks: nets,
 		NewRoutes: e.routeRows(dir), HookApps: map[string]bool{}, ChangedUnknown: changedUnknown,
+		StaleMounts: e.staleMounts(dir), OtherBases: e.otherProjs,
 	}
 	for _, a := range w.Releases.ExecutableHooks(dir) {
 		in.HookApps[a] = true
@@ -391,6 +532,42 @@ func (e *Engine) doPlan(o Options) error {
 	}
 	r.Fingerprint = fp
 	return e.save("planned")
+}
+
+// staleMounts asks which running containers have mounted files that differ
+// from a release. Without a complete answer, what was found still counts, the
+// plan still has what the commits changed, and one alert is sent until a check
+// succeeds.
+func (e *Engine) staleMounts(dir string) map[string][]string {
+	if e.rec.OldDir == "" {
+		return nil // the first switch recreates everything, and nothing came from a release yet
+	}
+	stale, err := e.W.Stack.StaleMounts(dir)
+	first := !e.planOnly && e.W.Releases.MountsRead(err == nil)
+	if err != nil {
+		e.logf("not every container's mounted files could be compared with the release (%v); only the files the commits changed are certain to be noticed.", err)
+	}
+	if first {
+		e.W.Host.Notify("Mounted files could not be checked",
+			"vps-deploy could not compare the mounted files of every running container with the live release. It still recreates each container whose files changed since the live commit or since the last completed deploy. The deploy log says what went wrong, and a host play installs the check again. No further alert is sent until a check succeeds.",
+			"default", "warning")
+	}
+	return stale
+}
+
+// pathsSinceOtherBases are the paths that differ between a commit and the
+// bases that BaseHead does not name.
+func (e *Engine) pathsSinceOtherBases(to string) []string {
+	var out []string
+	for _, b := range e.rec.OtherBases {
+		p, err := e.W.Releases.ChangedPaths(b, to)
+		if err != nil {
+			e.logf("the paths %s and %s differ in could not be read (%v).", short(b), short(to), err)
+			e.filesUnread = true
+		}
+		out = append(out, p...)
+	}
+	return out
 }
 
 // liveDrift catches a blue/green service whose running container is not the
@@ -463,6 +640,25 @@ func (e *Engine) loadProjects() error {
 			return stop(ExitFailed, journal.Failed, "%v. Nothing has changed.", err)
 		}
 	}
+	// These only add to what the plan finds, so one that cannot be read does
+	// not stop the deploy that may repair it.
+	e.otherProjs = nil
+	for _, c := range r.OtherBases {
+		dir := e.C.ReleasesDir + "/" + c
+		if e.W.Releases.Field(dir, "commit") != c {
+			continue // removed
+		}
+		b, err := e.W.Stack.Config(dir)
+		if err == nil {
+			var p *plan.Project
+			if p, err = plan.Parse(b, dir+"\x00"+e.C.Link); err == nil {
+				e.otherProjs = append(e.otherProjs, p)
+			}
+		}
+		if err != nil {
+			e.logf("the configuration of the earlier release %s could not be read, so its images are not compared: %v", short(c), err)
+		}
+	}
 	return nil
 }
 
@@ -478,7 +674,7 @@ func (e *Engine) fingerprint() (string, error) {
 	}
 	fmt.Fprintf(h, "release %s %s\n", r.Release, fp)
 	fmt.Fprintf(h, "config %s\n", e.newProj.Digest)
-	fmt.Fprintf(h, "live %s base %s\n", r.OldDir, r.BaseDir)
+	fmt.Fprintf(h, "live %s base %s others %s\n", r.OldDir, r.BaseDir, strings.Join(r.OtherBases, " "))
 	if e.oldProj != nil {
 		ofp, err := e.W.Releases.Fingerprint(r.BaseDir)
 		if err != nil {
@@ -579,11 +775,21 @@ func (e *Engine) doValidate() error {
 		return stop(ExitFailed, journal.Failed, "the images changed after they were pulled, so the plan no longer describes what would be activated. Nothing has changed; deploy again.")
 	}
 	p := e.loadPlan()
+	if err := e.acceptance(); err != nil {
+		return err
+	}
+	planned := map[string]string{}
+	for _, c := range p.Services {
+		planned[c.Name] = c.Strategy
+	}
+	if err := e.classifyData(p); err != nil {
+		return err
+	}
 	if err := e.gates(p); err != nil {
 		return err
 	}
 	// A service eligible for a switch without downtime by default (no
-	// strategy label, migration declared none or compatible) is relayed when
+	// strategy label, and two versions that share their data) is relayed when
 	// its image is a kit app, which answers /readyz and sends X-Release.
 	for i := range p.Services {
 		c := &p.Services[i]
@@ -595,7 +801,7 @@ func (e *Engine) doValidate() error {
 			continue
 		}
 		if labels, err := e.W.Stack.ImageLabels(s.Image); err == nil && labels[kitDeclaration] != "" {
-			c.Strategy, c.Reason = plan.BlueGreen, "by default: a kit app that declares its migration "+c.Migration
+			c.Strategy, c.Reason = plan.BlueGreen, "by default: a kit app whose two versions share their data"
 		}
 	}
 	// Memory headroom for the candidates, which run together: each one
@@ -618,7 +824,23 @@ func (e *Engine) doValidate() error {
 			fmt.Sprintf("The deploy of %s brings %s up stop-first rather than blue/green, because %s. %s will be unavailable while its new container starts.", short(r.NewHead), c.Name, c.Reason, c.Name),
 			"default", "warning")
 	}
+	// The plan was printed before the images could be compared.
+	for _, c := range p.Services {
+		if c.Strategy != planned[c.Name] || (c.Strategy == plan.StopFirst && c.Reason != "") {
+			why := ""
+			if c.Reason != "" {
+				why = ", because " + c.Reason
+				if strings.HasPrefix(c.Reason, "by default") {
+					why = " " + c.Reason
+				}
+			}
+			e.logf("now that the images have been compared, %s will be updated by %s%s.", c.Name, c.Strategy, why)
+		}
+	}
 	if err := e.storePlan(); err != nil {
+		return err
+	}
+	if err := e.rehearseAll(p); err != nil {
 		return err
 	}
 	return e.save("validated")
@@ -655,7 +877,7 @@ func (e *Engine) gates(p *plan.Plan) error {
 			return err
 		}
 	}
-	if err := e.unattendedMigration(p); err != nil {
+	if err := e.unattended(p); err != nil {
 		return err
 	}
 	if e.W.Gates == nil {
@@ -686,33 +908,46 @@ func (e *Engine) stackGate() error {
 	return stop(ExitFailed, journal.Failed, "refusing to deploy: %s. Nothing has changed.", refusal.Why)
 }
 
-// unattendedMigration is the shell's refusal to apply an incompatible
-// migration unattended (vps-deploy.j2, after the stack gate): an automatic
-// deploy whose image change touches a service that declares
-// vps-scaffold.deploy.migration: incompatible holds the commit, sends one
-// alert and stops before anything changes, with exit 3. A person applies it
-// with sudo vps-deploy, which this refusal does not touch.
-func (e *Engine) unattendedMigration(p *plan.Plan) error {
+// unattended leaves to a person what nothing shows to be safe and the engine
+// cannot try first: an automatic deploy holds the commit, sends one alert and
+// stops before anything changes, with exit 3. A person applies it with sudo
+// vps-deploy, which takes a snapshot first where it can (keepFirst).
+func (e *Engine) unattended(p *plan.Plan) error {
 	r := e.rec
-	// As in the shell, only a run that compares the live release with the
-	// new one: not the first switch from a checkout, not a run that brings
-	// the live release up again, and not one that finishes an interrupted
-	// deploy whose switch already made the new release live.
-	if r.Action != "auto" || r.Converge || r.ResumedFrom != "" || !shaRe.MatchString(r.OldHead) || r.OldDir == "" || r.BaseDir != r.OldDir {
+	// Only a run that compares the live release with the new one: not the
+	// first switch from a checkout, not a run that brings the live release up
+	// again, and not one that finishes an interrupted deploy whose switch
+	// already made the new release live.
+	if r.Action != "auto" || r.Converge || r.ResumedFrom != "" || !shaRe.MatchString(r.OldHead) || r.OldDir == "" || r.NewHead == r.OldHead {
 		return nil
 	}
-	svcs := p.IncompatibleImageChanges()
-	if len(svcs) == 0 {
+	var names, whys []string
+	for _, c := range p.Waiting() {
+		if !e.isHeld(c.Name) {
+			names = append(names, c.Name)
+			whys = append(whys, fmt.Sprintf("- %s: %s.", c.Name, c.Waits))
+		}
+	}
+	if len(names) == 0 {
 		return nil
 	}
-	names := strings.Join(svcs, " ")
-	if err := e.W.Releases.Hold(r.NewHead); err != nil {
+	all := strings.Join(names, ", ")
+	next := fmt.Sprintf("Automatic deploys skip %s.", short(r.NewHead))
+	if err := e.W.Releases.HoldMigration(r.NewHead); err != nil {
 		e.logf("the hold on %s could not be recorded: %v", short(r.NewHead), err)
+		next = fmt.Sprintf("The hold on %s could not be recorded, so automatic deploys may try it again.", short(r.NewHead))
+	} else {
+		r.HoldDone = true
 	}
-	e.W.Host.Notify("Deploy needs you: "+names+" declares an incompatible migration",
-		fmt.Sprintf("vps-deploy has not applied %s, because it changes the image of %s, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip %s.\n\nOnce the backup is current and you are ready, apply it with: sudo vps-deploy", short(r.NewHead), names, short(r.NewHead)),
+	then := "When the last backup is recent and you are ready, apply the update with: sudo vps-deploy"
+	if _, err := e.keepers(p); err != nil && e.refused {
+		why := calm(err.Error())
+		then = strings.ToUpper(why[:1]) + why[1:] + ". " + strings.Replace(e.withoutSnapshot(), "refuses this release again", "refuses this release", 1)
+	}
+	e.W.Host.Notify("Deploy needs you: the update of "+all+" waits for you",
+		fmt.Sprintf("The server has not deployed %s, because it cannot find out by itself whether the change is safe for the data:\n%s\n\nNothing has changed on the server. %s\n\n%s", short(r.NewHead), strings.Join(whys, "\n"), next, then),
 		"high", "warning")
-	return stop(ExitHeld, journal.Skipped, "%s changes the image of %s, which declares an incompatible migration; it is not applied unattended. Nothing has changed.", short(r.NewHead), names)
+	return stop(ExitHeld, journal.Skipped, "%s updates %s, and nothing shows that the update is safe for the data, so it waits for a person. Nothing has changed.", short(r.NewHead), all)
 }
 
 // declarationsAndPrecheck runs the per-app gates after the stack gate.
@@ -869,24 +1104,71 @@ func (e *Engine) doActivate() error {
 		}
 	}
 	bg = p.ByStrategy(plan.BlueGreen)
+	// Then each service whose data changes is paused, copied and checked. Any
+	// failure from here until it opens puts its old data and version back.
+	if err := e.prepareSafe(p); err != nil {
+		e.abandonRelays(bg)
+		return err
+	}
+	err := e.goLive(p, bg)
+	if err == nil {
+		return nil
+	}
+	// Whatever failed, each relay goes back to its old container, and each
+	// service that has not opened gets its data and old version back. One that
+	// cannot be put back needs a person, whatever else went wrong.
+	e.abandonRelays(bg)
+	var uf *upFailed
+	failedUp := errors.As(err, &uf) // its own alert names what is not running
+	if r.Switched && !failedUp {
+		e.notePassed()
+	}
+	if !r.Switched {
+		// The old version is still the live one, so it is tried once more.
+		for _, o := range e.passed {
+			if err := e.phase(o.x, journal.Stopping); err != nil {
+				e.logf("%s: the journal could not record %s: %v", o.x.Service, journal.Stopping, err)
+			}
+		}
+	}
+	e.returnSafe()
+	if err := e.safeAttention(); err != nil {
+		return err
+	}
+	e.tellDown("The deploy stopped first, for this reason: " + calm(err.Error()))
+	for _, svc := range r.SafeNames() {
+		if r.Safe[svc].Phase == journal.Returned {
+			e.forgetAttempt(svc) // it ended by itself
+		}
+	}
+	if !failedUp {
+		return err
+	}
+	// The health wait failed, so the shell's rollback rule applies.
+	if uf.closed != "" {
+		return e.afterFailedOpening(uf)
+	}
+	return e.afterFailedUp(uf)
+}
+
+// goLive switches the release and brings its stack up. doActivate undoes what
+// can be undone when it fails.
+func (e *Engine) goLive(p *plan.Plan, bg []string) error {
+	r, w := e.rec, e.W
 	// The backup set goes in after the gates, so that a held copy keeps the
 	// backup plan of the containers it still runs.
 	if err := w.Releases.BackupSet(r.Release, r.HeldApps); err != nil {
-		e.abandonRelays(bg)
 		return stop(ExitFailed, journal.Failed, "vps-release could not install the backup set of %s: %v. The running release is unchanged.", short(r.NewHead), err)
 	}
+	// From here on nothing may start the old version again.
+	for _, o := range e.passed {
+		if err := e.phase(o.x, journal.Returned); err != nil {
+			return err
+		}
+	}
 	if err := w.Releases.Switch(r.Release); err != nil {
-		e.abandonRelays(bg)
 		return stop(ExitFailed, journal.Failed, "vps-release could not switch %s: %v. The running release is unchanged.", e.C.Link, err)
 	}
-	// From here until each relay's service is recreated, a failure moves
-	// Caddy back to the old containers, which are still running.
-	ok := false
-	defer func() {
-		if !ok {
-			e.abandonRelays(bg)
-		}
-	}()
 	r.Switched = true
 	if err := e.save("switched"); err != nil {
 		return err
@@ -909,15 +1191,7 @@ func (e *Engine) doActivate() error {
 		e.logf("could not save the containers' log lines before the deploy: %v", err)
 	}
 	if err := e.bringUp(p, bg); err != nil {
-		var uf *upFailed
-		if !errors.As(err, &uf) {
-			return err
-		}
-		// The health wait failed. Any relay not yet finished goes back to
-		// the old container first, then the shell's rollback rule applies.
-		e.abandonRelays(bg)
-		ok = true
-		return e.afterFailedUp(uf)
+		return err
 	}
 	r.StackUp = true
 	if err := e.save("stack-up"); err != nil {
@@ -930,8 +1204,32 @@ func (e *Engine) doActivate() error {
 		return stop(ExitFailed, journal.Failed, "cannot record the deployed commit: %v", err)
 	}
 	r.Recorded = true
-	ok = true
 	return e.save("recorded")
+}
+
+// holdNew holds this run's commit, and reports whether it is held. A run that
+// brings the live release up again in place of the held newest commit writes no
+// hold: there is only one, and it would let automatic deploys take that commit.
+func (e *Engine) holdNew() (bool, error) {
+	if e.rec.Converge {
+		held, _ := e.W.Releases.Held()
+		return held == e.rec.NewHead, nil
+	}
+	err := e.W.Releases.Hold(e.rec.NewHead)
+	return err == nil, err
+}
+
+// holdSentence holds this run's commit and says so for an alert.
+func (e *Engine) holdSentence() string {
+	held, err := e.holdNew()
+	switch {
+	case err != nil:
+		e.logf("the hold on %s could not be recorded: %v", short(e.rec.NewHead), err)
+		return fmt.Sprintf(" The hold on %s could not be recorded.", short(e.rec.NewHead))
+	case held:
+		return fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch.", short(e.rec.NewHead))
+	}
+	return ""
 }
 
 func (e *Engine) holdBookkeeping() error {
@@ -980,6 +1278,8 @@ type upFailed struct {
 	// lead, when set, replaces the alert's list of containers that are not
 	// running: the answers wait names what the copy answered instead.
 	lead string
+	// closed names the service that did not open after its data was updated.
+	closed string
 }
 
 func (u *upFailed) Error() string { return u.msg }
@@ -1004,8 +1304,22 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 		if c.OnChangedNetwork {
 			netSvcs = append(netSvcs, c.Name)
 		}
-		if len(c.MountedFiles) > 0 && c.Strategy != plan.BlueGreen {
+		if len(c.MountedFiles) > 0 && c.Strategy != plan.BlueGreen && c.Strategy != plan.SafeUpdate {
 			mountSvcs = append(mountSvcs, c.Name)
+		}
+	}
+	// The services whose data changed open first: each is closed to people
+	// until it does, and nothing after it can then send its data back.
+	for _, svc := range p.ByStrategy(plan.SafeUpdate) {
+		if err := e.openSafe(svc); err != nil {
+			return err
+		}
+	}
+	for _, c := range p.Services {
+		if c.Finishing && !e.isHeld(c.Name) {
+			if err := e.finishOpening(c.Name); err != nil {
+				return err
+			}
 		}
 	}
 	if len(netSvcs) > 0 {
@@ -1044,7 +1358,7 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 			return &upFailed{msg: err.Error(), lead: err.Error()}
 		}
 	}
-	return nil
+	return e.settleData(p)
 }
 
 // waitAnswers asks a service with no health check of its own for path,
@@ -1153,6 +1467,8 @@ func (e *Engine) doVerify() error {
 	// 3. External HTTPS through the public name.
 	if !e.C.VerifyExternal {
 		record("external", "not configured (DEPLOY_VERIFY_EXTERNAL=0)", true)
+	} else if e.C.AwaitsDNS {
+		record("external", "not tested, because vps-dns-arrival still waits for this server's DNS records or certificates", true)
 	} else {
 		var notes []string
 		ok := true
@@ -1320,6 +1636,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		outcome = "The deploy is live and has not been rolled back, because the local probes passed and only they roll a deploy back. Check the failing layers above; an administrator can roll back by hand with sudo vps-deploy --rollback."
 	}
 	if outcome != "" {
+		e.owed = nil
 		w.Host.Notify("Deploy checks failed", lead+"\n\n"+outcome, "high", "warning")
 		e.housekeeping()
 		// 6 when the local probes passed: the sites answer as declared, and
@@ -1352,6 +1669,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		failed:  "failed the checks after the deploy",
 		cause:   why,
 		liveAlert: func(outcome string) {
+			e.owed = nil
 			w.Host.Notify(fmt.Sprintf("Deploy probes failed on %d site(s)", len(lf.localHosts)),
 				lead+"\n\n"+outcome+" Details are in the deploy log; a host the box cannot answer for can be listed in deploy-probes.skip (scaffold/docs/05-access-model.md).",
 				"high", "warning")
@@ -1393,6 +1711,7 @@ func (e *Engine) rollbackOrAlert(f failure) error {
 		if f.liveAlert != nil {
 			f.liveAlert(outcome)
 		} else {
+			e.owed = nil
 			e.W.Host.Notify(f.trigger+" and was not rolled back", f.lead+"\n\n"+outcome, "high", "warning")
 		}
 		if f.housekeeping {
@@ -1408,8 +1727,15 @@ func (e *Engine) rollbackOrAlert(f failure) error {
 // reason is held, so automatic deploys do not apply it again.
 func (e *Engine) decideRollback() (outcome, prev string) {
 	r, w, p := e.rec, e.W, e.loadPlan()
+	why := ""
 	if r.Action != "rollback" {
 		prev, _ = w.Releases.Previous()
+		if p != nil {
+			why = p.RollbackBlock()
+		}
+		if why == "" && prev != "" {
+			why = e.openedSince(prev)
+		}
 	}
 	switch {
 	case r.Action == "rollback":
@@ -1420,14 +1746,10 @@ func (e *Engine) decideRollback() (outcome, prev string) {
 		outcome = "The deploy is live and has not been rolled back, because this run redeployed the commit that was already live, so the cause is not a change it made."
 	case prev == "":
 		outcome = "The deploy is live and has not been rolled back, because there is no earlier release to roll back to."
-	case p != nil && p.RollbackBlock() != "":
+	case why != "":
 		// Going back could damage data: the deploy stays live, and the commit
 		// is held so automatic deploys do not apply it again.
-		holdNote := fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch.", short(r.NewHead))
-		if err := w.Releases.Hold(r.NewHead); err != nil {
-			holdNote = fmt.Sprintf(" The hold on %s could not be recorded.", short(r.NewHead))
-		}
-		outcome = "The deploy is live and has not been rolled back, because " + p.RollbackBlock() + "." + holdNote + " Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+		outcome = "The deploy is live and has not been rolled back, because " + why + "." + e.holdSentence() + " Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
 	}
 	if outcome == "" && w.Gates != nil {
 		// The release being restored is checked as a forward deploy would
@@ -1443,10 +1765,7 @@ func (e *Engine) decideRollback() (outcome, prev string) {
 			err = fmt.Errorf("this release's declaration check is missing")
 		}
 		if err != nil {
-			if herr := w.Releases.Hold(r.NewHead); herr != nil {
-				e.logf("the hold could not be recorded: %v", herr)
-			}
-			outcome = fmt.Sprintf("The deploy is live and has not been rolled back, because the app declaration check could not run against the previous release %s (%v), so it is not known that its images are allowed. Automatic deploys skip %s until a new commit reaches the branch.", short(w.Releases.Field(prev, "commit")), err, short(r.NewHead))
+			outcome = fmt.Sprintf("The deploy is live and has not been rolled back, because the app declaration check could not run against the previous release %s (%v), so it is not known that its images are allowed.%s", short(w.Releases.Field(prev, "commit")), err, e.holdSentence())
 		}
 		held := map[string]bool{}
 		apps := map[string]bool{}
@@ -1480,6 +1799,7 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	prevHead := w.Releases.Field(prev, "commit")
 	e.logf("%s; the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release %s.", f.trigger, short(prevHead))
 	if err := w.Releases.Switch(prev); err != nil {
+		e.owed = nil
 		w.Host.Notify(f.trigger+" and the rollback did not start", fmt.Sprintf("%s\n\nvps-deploy could not switch %s back to %s, so %s is still live. An administrator can try sudo vps-deploy --rollback, or fix forward.", f.lead, e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		return stop(ExitFailed, journal.Failed, "the switch back to %s failed; %s is still live.", short(prevHead), short(r.NewHead))
 	}
@@ -1491,7 +1811,8 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	// written or the restored release failed its probes too. A rollback that
 	// did not come up, or could not be recorded, exits 1.
 	code := ExitRolledBack
-	if err := w.Releases.Hold(r.NewHead); err != nil {
+	skipped, err := e.holdNew()
+	if err != nil {
 		holdNote = fmt.Sprintf(" The hold could not be recorded, so auto-deploy may try %s again.", short(r.NewHead))
 	}
 	// The backup set goes back to the release now live, keeping the files of
@@ -1501,9 +1822,15 @@ func (e *Engine) performRollback(f failure, prev string) error {
 		holdNote += fmt.Sprintf(" The backup set of %s could not be installed, so the backups may describe %s until the next deploy.", short(prevHead), short(r.NewHead))
 	}
 	trouble := ""
+	unhold, again := "", ""
+	if skipped {
+		unhold = fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", short(r.NewHead))
+		again = fmt.Sprintf("\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.", short(r.NewHead), short(r.NewHead))
+	}
 	if upErr := e.restoreUp(prevHead, w.Releases.Field(prev, "scaffold")); upErr != nil {
 		e.logf("the previous release %s did not come up: %v", short(prevHead), upErr)
-		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", f.lead, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
+		e.owed = nil
+		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), unhold+holdNote), "high", "warning")
 		// Exit 1, as the shell's; the record stays current, so the next run
 		// reconciles it before it deploys.
 		return stop(ExitFailed, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
@@ -1519,7 +1846,8 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	if hosts, err := w.Prober.LocalProbes(e.C.Link); err != nil || len(hosts) > 0 {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
 	}
-	w.Host.Notify(f.trigger+": rolled back to "+short(prevHead), fmt.Sprintf("%s\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote+trouble), "high", "warning")
+	e.owed = nil
+	w.Host.Notify(f.trigger+": rolled back to "+short(prevHead), fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s and brought it up again. %s%s%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), result, again, holdNote+trouble), "high", "warning")
 	r.NewScaffold = w.Releases.Field(prev, "scaffold")
 	if f.housekeeping {
 		e.housekeeping()
@@ -1605,11 +1933,18 @@ func (e *Engine) restoreChanges(from, to, fromScaffold, toScaffold string) (moun
 		return nil, nil
 	}
 	paths, _ := e.W.Releases.ChangedPaths(from, to)
+	// A container that the forward deploy did not reach still has the files of
+	// one of the commits that deploy was compared with.
+	if e.rec.BaseHead != from && shaRe.MatchString(e.rec.BaseHead) {
+		p, _ := e.W.Releases.ChangedPaths(e.rec.BaseHead, to)
+		paths = append(paths, p...)
+	}
+	paths = append(paths, e.pathsSinceOtherBases(to)...)
 	nets, err := e.W.Stack.ChangedNetworks(e.C.Link)
 	if err != nil {
 		e.logf("the networks could not be compared with the live ones (%v); none is recreated for that reason.", err)
 	}
-	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths, ChangedNetworks: nets})
+	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths, ChangedNetworks: nets, StaleMounts: e.staleMounts(dir)})
 	for _, c := range p.Services {
 		if len(c.MountedFiles) > 0 {
 			mounted = append(mounted, c.Name)
@@ -1625,6 +1960,7 @@ func (e *Engine) restoreChanges(from, to, fromScaffold, toScaffold string) (moun
 
 func (e *Engine) housekeeping() {
 	r, w := e.rec, e.W
+	e.ExpireSnapshots()
 	// Superseded images are pruned only after the checks, so a rollback
 	// above still found the previous release's images on the host.
 	if err := w.Stack.PruneImages(); err != nil {

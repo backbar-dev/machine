@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# with-limit — run a command, and end it when its time is up.
+#
+#     with-limit GRACE SECONDS COMMAND [ARG ...]
+#
+# This is `timeout -k GRACE SECONDS COMMAND ...` for a command whose arguments
+# hold the names of files. Such a name can hold any byte but NUL, and the timeout
+# of Ubuntu 26.04 accepts only arguments that are valid UTF-8. The command and its
+# arguments therefore go through a pipe, each followed by a NUL, to a shell that
+# timeout starts and that the command then replaces. Signals and the exit status
+# are timeout's own: 124 when the time was up, and 137 when the command had to be
+# killed. When an argument is missing, nothing runs and the exit status is 125.
+#
+# read has LC_ALL=C, for itself alone, so that it takes each name as bytes.
+#
+# The backup role and the notify role each install it.
+set -euo pipefail
+grace="$1" seconds="$2"
+shift 2
+exec 3< <(printf '%s\0' "$@")
+# shellcheck disable=SC2016  # the inner shell expands it
+exec timeout -k "$grace" "$seconds" bash -c '
+  words=()
+  while IFS= LC_ALL=C read -r -d "" word <&3; do words+=("$word"); done
+  if [[ ${#words[@]} -eq 0 || ${#words[@]} -ne "$1" ]]; then
+    echo "with-limit: ${#words[@]} of $1 arguments arrived, so the command was not run" >&2
+    exit 125
+  fi
+  exec 3<&-
+  exec "${words[@]}"' with-limit "$#"

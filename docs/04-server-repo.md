@@ -60,10 +60,15 @@ server-myserver/
 
 ## Adding an app
 
-Each app gets a folder in `apps/`. There are two conventions: the three files —
-compose, env, and caddy snippet — and the web-facing service being named after
-the app folder (`apps/myapp/` → service `myapp`). Services, volumes, and
-environment variables are otherwise specific to each app and written by hand.
+Each copy has a folder in `apps/`. The web service takes the folder's
+name, so `apps/myapp/` serves requests through the service `myapp`.
+
+If the author supplies `backbar.yaml`, use
+[the declaration and the server's decisions](#an-app-declared-in-backbaryaml)
+even for an image built outside Backbar. Machine writes the Compose file,
+the settings example and, for a web app, the Caddy site. If the author
+supplies Compose and Caddy files instead, see
+[Writing an app's files by hand](#writing-an-apps-files-by-hand).
 
 Networking is generated, not hand-written: the scaffold gives every app its own
 private proxy network (`myapp_proxy`), attaches Caddy to all of them, and each
@@ -73,8 +78,14 @@ backend networks (app ↔ its own db) are yours to define as usual.
 
 ### An app built from Gas
 
-An app made from Gas hands itself over as one file: its author
-runs `make handover`, which writes `handover.json`. The file holds the
+For a Gas app with `backbar.yaml`, get the reviewed declaration and the
+image pinned by digest from the author. Confirm the address and who needs
+each role. Use the [declaration and this server's decisions](#an-app-declared-in-backbaryaml)
+once the server runs a release that supports the app.
+
+### An older JSON handover
+
+Use `register-app.py` for an existing `handover.json`. The file holds the
 published image pinned by digest, the app's declaration (the same object its
 image carries in the label `org.vps-app-kit.declaration`), the server bundle
 from the app's `deploy/apps/<name>/` unchanged, the setting names, the
@@ -104,11 +115,9 @@ folder with `git diff` before committing it.
 
 ### An existing image
 
-Any other container image, such as an open-source app or an image built
-elsewhere, is added with a short `handover.yaml` written by the server owner
-or an assistant. `register-app.py` reads it as it reads a Gas handover, with
-the same refusals, and writes `apps/<name>/` with the whole CIS §5 block
-filled in:
+For a container image supplied on its own, such as Uptime Kuma, the server
+owner or an assistant writes a short `handover.yaml`. `register-app.py`
+checks the handover and writes `apps/<name>/` with the CIS §5 block filled in.
 
 ```bash
 python3 scaffold/scripts/server/register-app.py --check handover.yaml
@@ -124,11 +133,11 @@ works. Uptime Kuma is the worked example.
 
 ### An app declared in backbar.yaml
 
-A copy of an app declared in `backbar.yaml` holds two files in `apps/<copy>/`:
-the app's `backbar.yaml` and this server's `backbar-decisions.yaml`
-([the definition](../spec/backbar-yaml/v1/README.md)). The folder's name is
-the copy's name. Check the two files, then write the compose file and
-`.env.example` from them:
+In the server repository, create `apps/<copy>/` using the copy's name for
+`<copy>`. Put the app's `backbar.yaml` there. The server owner records
+the pinned image and the grants for this copy in `backbar-decisions.yaml`
+beside it. [The definition](../spec/backbar-yaml/v1/README.md) describes
+both files. From the repository root, check the pair and generate the copy.
 
 ```bash
 python3 scaffold/scripts/server/check-backbar.py <copy>
@@ -137,9 +146,10 @@ python3 scaffold/scripts/server/render-backbar-compose.py <copy>
 
 The check refuses an ask that has no grant and names the line to add under
 `grants:`, and it refuses an unused grant. The server alone can grant a
-local port for its own publishers without an app request. The compose file is
-generated: change `backbar.yaml` or `backbar-decisions.yaml` and render it
-again, rather than editing it. Each container runs as the copy's own uid with
+local port for its own publishers without an app request. Regenerate the
+compose file after changing `backbar.yaml` or `backbar-decisions.yaml`.
+Changes to the server's time zone or mail relay in `ansible/inventory.yml`
+also require a new render. Each container runs as the copy's own uid with
 a read-only root, the storage folders become named volumes or memory folders,
 and the services of A5 share an internal network with the web service alone.
 No value from the two files passes through Compose's own `$` substitution,
@@ -149,11 +159,26 @@ the literal values. A value that names one of the copy's settings as
 `${NAME}` is listed in `environment.plan`, and the deploy fills it from the
 copy's own `.env`, or from the setting's default when the `.env` sets none.
 A setting with neither is empty, and never comes from the server's `.env`. Every
-other `$` in a command or health check is written as `$$`. Add the
-`include:` line and render the routes as for any other app.
+other `$` in a command or health check is written as `$$`.
 
-The same command writes the copy's Caddy site, `apps/<copy>/<copy>.caddy`,
-from `routes` and the grants, as A3 and A9 of the definition describe. The
+Add `apps/<copy>/docker-compose.yml` to the `include:` list in the root
+`docker-compose.yml`. Render the routes, then check the copies and the
+generated bundle.
+
+```bash
+bash scaffold/docker/render-caddy-routes.sh
+python3 scaffold/scripts/server/render-backbar-compose.py --check
+bash scaffold/scripts/server/check-generated-sync.sh
+```
+
+A new copy needs an administrator's SSH signature under
+[the two-signature rule](../spec/backbar-yaml/v1/README.md#a71-how-a-change-is-accepted-the-two-signature-rule).
+For an image update, change the pin in `backbar-decisions.yaml` and repeat
+the checks and rendering steps. Review the inputs and generated files
+together. A change to the generated Compose file alone fails the check.
+
+For a web app, the Compose renderer writes `apps/<copy>/<copy>.caddy` from
+`routes` and the grants, as A3 and A9 of the definition describe. The
 site refuses a path outside the app's list, a dot segment and a `_method`
 query key before it tries any route. Each address and folder has one handle,
 chosen by the request's path alone, and a method that no route on it allows
@@ -163,20 +188,15 @@ webhook or an address with capitals returns 404 before the proxy tries
 a folder. Other routes answer their name in any letter case, with a format
 suffix or a final slash. `render-caddy-routes.sh` bundles the
 site as it bundles any other app's snippet. It adds the cookie rename once
-for every such copy, and leaves each webhook's check header out of the
-access log. The copy's records in the gateway's roles manifest come from
+for every such copy. The copy's records in the gateway's roles manifest come from
 `backbar.yaml`. Never edit the site: a copy whose site differs from a fresh
 render is held at the deploy and refused in CI.
 
-A webhook with a header check is refused until the proxy holds its secret in
-the environment variable that the comment above the copy's site names. The
-name is `BACKBAR_WEBHOOK_` followed by the copy's name and the webhook's
-path. A lower-case letter becomes a capital. A capital gets `_C` before it.
-The proxy writes `/` as `_S`, `-` as `_D`, `.` as `_P`, `_` as `_U` and `~` as `_T`. The secret for `/hooks/mail` in the copy
-`requests` is therefore `BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL`, and no two
-webhooks on a server share a name. A name longer than 128 characters is
-refused, so a long path must be shortened. Machine does not yet supply that variable
-to Caddy.
+For each webhook, grant the exact path and methods with `check: app` and
+a reason. The app checks the sender before it acts. Declare its key as a
+confidential setting in `backbar.yaml` and supply it like the copy's other
+secrets. The proxy holds no key for the sender. See the
+[webhook example](../spec/backbar-yaml/v1/examples/valid/webhooks.backbar-decisions.yaml).
 
 Before each deploy, and in the server's CI, `check-app-declarations.py` holds
 such a copy back when its two files fail these checks, when its compose file
@@ -195,8 +215,9 @@ recorded as connected until CI has checked it. Being verified widens nothing
 the server allows, and an image that is not verified runs as a connected
 app. A check that fails on one copy holds that copy and no other.
 
-The renderer also writes `backup.plan`, which says how each data volume is
-backed up. Version 1 has four methods. A `data` volume that states no
+The renderer writes `backup.plan` when the copy has files or database
+dumps to back up, or needs to list cache volumes or volumes excluded from
+backup. Version 1 has four methods. A `data` volume that states no
 `backup` uses `files`. A volume with `backup: files` or `backup: sqlite` is
 a folder of `BACKUP_PATHS`. Each file in it that begins with the SQLite
 header is copied through SQLite's online backup, and `X-wal`, `X-shm` and
@@ -204,22 +225,82 @@ header is copied through SQLite's online backup, and `X-wal`, `X-shm` and
 is copied as it stands. Each database is copied at its own moment, so
 databases the app writes together may not agree with each other in a copy.
 A `sqlite` folder is also listed in `SQLITE_REQUIRED`, and a night that
-finds no SQLite database in it fails, though its files are still taken.
+finds no SQLite database in it fails, though its other files are still
+saved. The file restore and its preview check that the selected snapshot
+has a staged database for each required folder. If one is missing, the
+restore stops before replacing files or stopping the app. The recovery drill
+checks each required folder too. The other files remain available through
+`restic restore <id> --target <empty-folder>`.
 The plan's comments carry each folder's line of the report, and a database
 engine with no `data` folder is said to keep nothing between restarts. Each service whose storage has
 `backup: postgres` is one entry of `BACKUP_DUMPS`, so two PostgreSQL
 services are dumped and restored separately, each into its own snapshot. A
 volume with `backup: none` is listed in `UNBACKED_VOLUMES`, and the backup
 coverage report shows it as not backed up by the platform. A volume of
-kind `cache` is never backed up. `restore.sh --service <copy> --component
-<name>` restores one dump, named by its compose service, or `--component
-@files` for the folders; without `--component`, every dump and then the
-folders are restored, and `--list` shows each one's snapshots. A dump is
-loaded into a database of the restore's own, in one transaction that stops
-at the first error, and must end with `pg_dump`'s completion line; only then
-is it renamed into place, so a restore that fails or is stopped leaves the
-live database as it was. The restore holds the deploy lock and the backup
-lock throughout, so no deploy or backup run starts during it. A PostgreSQL
+kind `cache` is never backed up.
+
+To restore one app, run `/opt/backup/restore.sh` as root on the server.
+The laptop command `scripts/restore.sh` [rebuilds the whole
+server](09-recovery.md#the-rebuild-drill). Start by listing the copy's
+snapshots. The list shows each one's ID, time in UTC, host, app version and
+data fingerprint.
+
+```bash
+/opt/backup/restore.sh --service <copy> --list
+```
+
+For a files-only plan that requires SQLite, replace `<id>` with a snapshot
+ID from the list to preview the restore.
+
+```bash
+/opt/backup/restore.sh --service <copy> --component @files --snapshot <id> --dry-run
+```
+
+Stop the app and its workers before restoring. For a PostgreSQL restore,
+keep PostgreSQL running and disconnect all other clients of the database,
+including read-only clients.
+
+- **Files only.** For the SQLite snapshot you previewed, omit `--dry-run`
+  to restore all folders from that snapshot. For the latest file snapshot,
+  run `/opt/backup/restore.sh --service <copy>`. Other files-only plans
+  support only the latest snapshot.
+- **With PostgreSQL.** `/opt/backup/restore.sh --service <copy>` restores
+  the latest snapshot of each dump, then the latest files if present.
+  If the plan requires SQLite data, the full restore first checks the
+  selected file snapshot for a database in every required folder.
+  A missing copy stops the restore
+  before changing that app's PostgreSQL databases. Use `--component <name>`
+  for one dump, named by its Compose service, or `--component @files` for
+  just the folders.
+
+Each snapshot also records the version of the app that made it, as two tags.
+`backbar.image=` holds the image that the app's container was running, and
+`backbar.data=` holds that image's `run.backbar.data` label, which identifies
+its data definition. The version is recorded only when `SERVICE_NAME` in the
+backup's service file is the name of the app's Compose service.
+
+A value is recorded as `unknown` when the backup cannot read it, when the app
+has more than one container or one that has never started, and when the app's
+container is replaced during the backup. The backup still completes. Reading
+the version takes at most a minute of a backup run, even if Docker does not
+answer.
+
+`/opt/backup/restore.sh --service <copy> --list` shows the version beside each
+snapshot, with each long identifier shortened to 12 characters. Retention does
+not read these tags.
+
+For an older backup with both dumps and files, match the host and UTC
+timestamp tag. Pass each dump ID with `--component <name> --snapshot <id>`.
+Then pass the separate file ID with `--component @files --snapshot <id>`.
+Check the restored data together before restarting the app and its workers.
+
+Each dump loads into a separate database in one transaction. The load
+stops at the first error. The restore checks for the completion line from
+`pg_dump` and verifies the database before renaming it into place.
+If a later dump or the file restore fails, databases already restored
+stay in place.
+
+The restore holds the deploy and backup locks throughout. A PostgreSQL
 service must set `POSTGRES_DB` to a plain name of the app's own, of at most
 34 characters in lower-case letters, digits and `_`, such as
 `POSTGRES_DB: records`, because a restore cannot replace the databases
@@ -246,15 +327,15 @@ services:
   myapp:
     image: yourorg/myapp:1.2.3@sha256:…   # pin a digest, never :latest
     restart: unless-stopped
-    env_file: apps/myapp/.env
+    env_file: ./.env
     # --- CIS Docker §5 runtime hardening ---
-    user: "1000:1000"            # run non-root (match your image's user)
+    user: "10001:10001"          # match the image's non-root user or use a dedicated high UID
     cap_drop: [ALL]              # drop all caps, add back only what you need
     security_opt:
       - no-new-privileges:true
     read_only: true              # immutable root fs; writable paths via tmpfs/volumes
     tmpfs: [/tmp]
-    mem_limit: 256m              # bound memory (2 GB host)
+    mem_limit: 256m              # limit this container to 256 MiB
     pids_limit: 256              # fork-bomb guard
     healthcheck:
       test: ["CMD", "…"]
@@ -263,6 +344,8 @@ services:
       retries: 3
     # ----------------------------------------
 ```
+
+Never use a host account's UID, including the deploy account's UID 1000.
 
 If the app keeps data in a named volume, add a backup service for the volume
 ([03-provisioning-a-server.md](03-provisioning-a-server.md), step 9). If the
@@ -283,9 +366,68 @@ container that skips them shows up as a finding. The rules:
 | `cap_drop: [ALL]` (+ minimal `cap_add`) | remove kernel capabilities the app never uses |
 | `security_opt: [no-new-privileges:true]` | block setuid privilege escalation (also a daemon default) |
 | `read_only: true` + `tmpfs`/named volumes | tamper-resistant root filesystem |
-| `mem_limit` + `pids_limit` | contain a single app from exhausting the 2 GB host |
+| `mem_limit` + `pids_limit` | limit the memory and processes one container can use |
 | `healthcheck` | the deploy waits for health; surfaces crash-loops |
 | never set `privileged: true`, never mount `/var/run/docker.sock` | both hand the host to the container |
+
+#### The Compose settings a deploy accepts
+
+The stack gate reads the stack as Docker Compose resolves it, with the services
+of every profile, and refuses a setting that it does not know. It does so in
+warn mode as well. For a rollback that a person runs, the gate sends an alert
+instead, because that release has already run. The refusal names the service
+and the setting. `python3 scripts/server-push check` makes the same check
+before you push.
+
+| Settings of a service | How the gate judges them |
+|---|---|
+| `command`, `cpus`, `entrypoint`, `environment`, `expose`, `extra_hosts`, `hostname`, `image`, `init`, `labels`, `mem_limit`, `mem_reservation`, `pids_limit`, `profiles`, `read_only`, `restart`, `shm_size`, `stop_grace_period`, `stop_signal`, `tmpfs`, `working_dir` | Every value is accepted. `env_file` is accepted too, because Compose turns it into `environment`. |
+| `cap_add`, `cap_drop`, `cgroup_parent`, `network_mode`, `oom_score_adj`, `security_opt`, `sysctls` | Refused when the value gives the container more privilege than it may have. For some, the inventory can have an exception (docs/08). |
+| `user` | The root user is refused in enforce mode. In warn mode the server sends an alert (docs/08). |
+| `depends_on`, `deploy`, `healthcheck`, `logging`, `networks`, `ports`, `pull_policy`, `volumes` | Only the parts below are accepted. |
+| `cgroup`, `device_cgroup_rules`, `devices`, `group_add`, `ipc`, `oom_kill_disable`, `pid`, `privileged`, `userns_mode`, `uts`, `volumes_from` | Refused when the value reaches the host or another container. For `privileged`, `devices` and `device_cgroup_rules`, the inventory can have an exception (docs/08). |
+
+- `deploy` holds `resources` with limits and reservations of memory, CPUs and
+  processes, and nothing else.
+- `logging` uses the driver `json-file`, `local`, `journald` or `none`.
+- `networks` gives a service `aliases` and `ipv4_address`.
+- `pull_policy` is `always`, `missing`, `if_not_present` or `never`.
+- `volumes` has the type `volume`, `bind` or `tmpfs`, with `nocopy` for a
+  volume and private propagation for a bind. A system directory, Docker's
+  socket and Monitor's own folder are refused.
+- Outside the services, the stack may hold `networks` and `volumes`. A network
+  uses the `bridge` driver, and the one driver option it may set is
+  `com.docker.network.bridge.enable_icc`. It has no IPv6. A volume uses the
+  `local` driver, and its `driver_opts` may only bind a folder of the app.
+
+Write every path in a Compose file out in full, with no variable, and relative
+to the file. The files that `include`, `extends`, `env_file` and `label_file`
+name must be in the app's own folder, `apps/<app>/`, and so must the `env_file`
+and `project_directory` of an `include`. The source of a volume and its
+`driver_opts` hold no variable either. The root `docker-compose.yml` may
+include any file of the release. No part of a path may be a symbolic link, so
+name the file or folder itself. The inventory cannot except a path.
+
+A Compose file holds no YAML tag such as `!!binary` or `!override`, no YAML
+directive and no control character.
+
+The deploy reads its files again after the check, so no container may write to
+them. A writable mount is refused when it is, or contains, a Compose file, a
+`.env` file, a `.caddy` file or `deploy.sh`. Add `:ro` to the mount, or mount a
+folder of the app that holds none of them. A writable mount is also refused
+when it holds the source of another mount, so keep the two folders apart. Do
+not let a container write to a script that `deploy.sh` calls.
+
+When a setting is refused, remove it from the app's `docker-compose.yml`. For
+`build`, publish the image and name it in `image`. For `configs` and `secrets`,
+put the file in the app's folder and mount it read-only, or put the value in
+the app's encrypted settings ("Where Secrets Live" below). Without
+`container_name`, Compose names the container `deploy-<service>-1`, and other
+containers reach it by the name of its service. An app rarely needs `ulimits`,
+`dns` or `tty`, because Docker's defaults apply without them. Instead of
+`platform`, publish the image for the server's processor. If the app cannot run
+without the setting, open an issue in Machine's repository that names the
+setting and the app.
 
 The base `caddy` service and the bundled `auth` app already follow this pattern —
 copy from them. Caddy is the one documented exception that keeps a single
@@ -309,7 +451,7 @@ Then add one line to the root `docker-compose.yml`:
 include:
   - scaffold/docker/caddy.base.yml
   - .generated/caddy/networks.yml
-  - apps/myapp/docker-compose.yml   ← add this
+  - apps/myapp/docker-compose.yml   # add this
 ```
 
 and re-render the committed bundle:
@@ -422,8 +564,9 @@ snippet that a route imports is defined anywhere. Server CI therefore loads
 the assembled routes in the pinned Caddy, with no network and no secrets,
 and fails if Caddy would refuse them; an import of a snippet that no file
 defines is the usual cause, such as `error_pages` without the site builder
-or `role_gate_person` with an older gateway catalogue. On the box the same
-fault would stop Caddy and every site with it. Run the check locally after
+or `role_gate_person` with an older gateway catalogue. A server
+asks the same question before each deploy and refuses the release if Caddy
+does (docs/15, "The Caddy check"). Run the check locally after
 rendering, with Docker running:
 
 ```bash
@@ -500,6 +643,13 @@ that writes to them changes live data before the deploy has decided anything.
 A check must also work on its own, because the one-off container starts none
 of the service's dependencies.
 
+A copy declared in `backbar.yaml` needs no label for one check: the deploy
+holds the copy back, in the same way, when a setting its `backbar.yaml` marks
+`required` with no `default` is not among the settings the copy receives.
+The alert names the copy and each missing setting, and no value. A setting
+set to an empty value counts as set. To deploy the copy, set each named
+setting with `scripts/set-app-secret.sh` and push a new commit.
+
 Two cases go ahead unchecked, each with a warning in the deploy log. If the
 image is older than its check, so that Go's flag parser answers `flag provided
 but not defined` for the first argument, the deploy treats the service as if
@@ -518,8 +668,13 @@ a start would, exits non-zero on a problem, and neither serves nor writes.
 
 When a deploy's acceptance probes fail, the release tree rolls back to the
 previous release (docs/15, "Automatic rollback"), unless going back could
-harm the data. Whether it could is the server repo's declaration, a label on
-each service:
+harm the data.
+
+On a server with `deploy_engine: deployd`, the engine finds that out from the
+images and the data, and nobody declares it (docs/deploy-engine.md, "Updates
+that change data"). It ignores the label below.
+
+On a server that uses the shell engine, a label on each service decides:
 
 ```yaml
 services:
@@ -539,8 +694,9 @@ The label is set once on the service and holds for every release, so it
 describes how the app is built, not one change. An app with migrations
 declares `compatible` only when its releases follow the two-step rule and
 the previous release has been run against the migrated data; otherwise
-`incompatible`, or nothing. On a server that uses the deploy engine, the
-same label decides whether the app is switched without downtime.
+`incompatible`, or nothing. Machine writes `incompatible` itself for each copy
+that it renders from `backbar.yaml` and for each image that `register-app.py`
+registers, so on such a server their updates wait for a person.
 
 A switch without downtime is complete for browsers. An HTTP/1.1 client
 can, rarely, have a POST sent at the moment of the switch fail with no
@@ -549,10 +705,36 @@ from a non-browser sender, such as a webhook, a script or another server,
 have that sender retry safely: give each request an idempotency key, or
 make the app recognise a request it has already done.
 
+### An update test
+
+An app can prove that an update is safe with `apps/<app>/test-update.sh`. The
+Compose Smoke job runs it from the repo root, with the whole git history, on
+each pull request that changes the app. A new version of the app's image
+merges without a person only when the app has this file (docs/12).
+
+The test starts each version that a server could be running on new volumes,
+moves to the pinned version, goes back, and checks the data each time. A
+server may skip versions, so read the earlier ones from the last 90 days of
+the Compose file's history. Theatre's `apps/ntfy/test-update.sh` is an example. An app that
+declares `compatible` should have one. If an earlier version cannot read what
+the pinned one wrote, the test must fail, whatever the label says.
+
+The rule applies to the app's folder and not to each image in it. If the test
+covers only the web image, a minor version of the app's Postgres image also
+merges without a person. Test every image in the Compose file that has a
+version, or add a rule to `renovate.json5` that keeps the others with a person.
+
+A pull request that changes both an image's version and the test waits for a
+person, and a test file with no command in it fails.
+
 ### Push to deploy for a first-party app
 
-Once an app is on a server, each push to the app's `main` reaches the server
-in about fifteen minutes, with no one merging by hand:
+This procedure applies when Renovate manages the image in a hand-written
+Compose file. For [a copy declared in backbar.yaml](#an-app-declared-in-backbaryaml),
+the image pin belongs in the server's decisions.
+
+With the runner and repository settings below, a push to the app's `main`
+usually reaches the server in about fifteen minutes.
 
 1. The app's CI publishes the image and starts a Renovate "servers pass" on
    the fleet's Renovate runner.
@@ -609,8 +791,12 @@ when nobody is signed in, such as a weekly email to a group, reads the group's
 members from the gateway's members endpoint at the moment it needs them, and
 keeps no copy.
 
-Put the groups the app reads in a marker line in the app's snippet;
-Circuit writes it from the app's `app.yaml`:
+For a `backbar.yaml` copy, Machine writes the marker from the directory grant
+and supplies `GATEWAY_MEMBERS_URL`. The administrator provides the copy's
+token as described in [A10.5](../spec/backbar-yaml/v1/README.md#a105-optional-extensions).
+
+For an older `app.yaml` app, Circuit writes the groups the app reads in a
+marker line in the app's snippet.
 
     # scaffold-members: <groups> -- <why>
 
@@ -651,7 +837,8 @@ The only secret for each app is its token. Put it in `apps/auth/.env`:
 
     MEMBER_READER_TOKEN_<APP>=<openssl rand -hex 32>   # the app's name upper-cased, - as _
 
-and the same value in `apps/<app>/.env`:
+and the same token in `apps/<app>/.env`. Set the URL here only for the
+older `app.yaml` case.
 
     GATEWAY_MEMBERS_URL=http://auth-members:8081
     GATEWAY_MEMBERS_TOKEN=<the same token>
@@ -660,8 +847,8 @@ The gateway still accepts `MEMBER_READERS=<app>=<group>,<group>` in
 `apps/auth/.env` and takes the union of it and the file, but a server whose
 apps carry the marker no longer needs it.
 
-After deploying, `docker compose exec <app> /app -members <group>` shows what
-the app receives. The gateway's README ("Group members for apps") describes
+After deploying, `sudo docker exec deploy-<app>-1 /app -members <group>` on the
+server shows what the app receives. The gateway's README ("Group members for apps") describes
 the endpoint, and its access log lists each app's reads.
 
 ### A link between two apps
@@ -850,8 +1037,20 @@ could therefore send any data it holds to any server. Enforcing outbound
 access closes that: an enforced app has no route out of the host, and
 reaches only the hosts the server repo grants it, through the egress proxy.
 
-Grant an app its outside hosts in its snippet, or in a comment in its
-`docker-compose.yml` if it has no site:
+For an app with a `backbar.yaml`, the server records each grant in
+`backbar-decisions.yaml`. For email, set the relay once on the server's
+host in the tracked inventory. For example, from the server repository run
+
+    python3 scaffold/scripts/server/inventory-set.py ansible/inventory.yml mail_relay=smtp.example.org:587
+
+Use the relay's DNS name. The default firewall permits port 587. Port 465
+also needs an approved server firewall change. Render the copies and Caddy
+routes again. Review the server change and the affected email grants
+together. Each copy keeps its own sender and account settings. Leave the
+relay out of the app's `outbound` list.
+
+For an app without a `backbar.yaml`, grant its outside hosts in its snippet,
+or in a comment in its `docker-compose.yml` if it has no site:
 
     # scaffold-egress: api.example.org email-smtp.ap-southeast-2.amazonaws.com:587 -- <why>
 
@@ -1105,7 +1304,7 @@ its own `Cache-Control` — so an app can still override. An app that serves
 **un-fingerprinted** assets matches neither rule and keeps its existing ETag
 revalidation, so this is a no-op until the app opts in by fingerprinting.
 
-## Memory on a 2 GB host
+## Memory on a 2 GB host and the 1 GB minimum
 
 These boxes are small and their swap is encrypted, so a page faulted back in
 costs a decrypt on a single vCPU. An app that sits idle between visitors gets
@@ -1152,27 +1351,26 @@ because the role never swaps a live device off.
 
 ### Memory tiers: every container in a slice
 
-The docker role installs four systemd slices. `vps.slice` is the parent and
-the one ceiling the whole estate shares; the other three are its children by
-name (`vps-noswap.slice` is a child of `vps.slice` because systemd nests
-`a-b.slice` under `a.slice`), so the parent's limits bind all of them: cgroup
-v2 enforces the smallest limit found along the path.
+The Docker role installs five systemd slices. Three tiers share the RAM
+limit of `vps.slice` (`MemoryMax`). Batch and data also share its swap
+allowance (`MemorySwapMax`). The fifth slice gives Caddy and the auth
+gateway CPU priority within the no-swap tier. Both count towards that
+tier's memory use.
 
-| Slice | Default cap | Swap | Who goes here |
+| Slice | 1 GB host (955 MiB detected) | 2 GB host (1967 MiB detected) | What the limit covers |
 |---|---|---|---|
-| `vps.slice` | `MemoryMax=1600M`, `MemorySwapMax=1024M` (`docker_slice_memory_max`, `docker_slice_swap_max`) | the allowance for the tiers below | nothing directly; the parent of the three tiers |
-| `vps-noswap.slice` | `1100M` (`docker_noswap_memory_max`) | none (`MemorySwapMax=0`) | every container a visitor waits on |
-| `vps-noswap-front.slice` | the no-swap tier's | none (inherited) | Caddy and the auth gateway only; adds CPU priority (below) |
-| `vps-batch.slice` | `700M` (`docker_batch_memory_max`) | allowed | jobs nobody is waiting on: allocation runs, site builds, narration |
-| `vps-data.slice` | `900M` (`docker_data_memory_max`) | allowed | Postgres, Redis, and the apps a deployment keeps out of the no-swap tier |
+| `vps.slice` | 777 MiB RAM, 497 MiB swap | 1600 MiB RAM, 1024 MiB swap | All three tiers together (`docker_slice_memory_max` and `docker_slice_swap_max`) |
+| `vps-noswap.slice` | 534 MiB | 1100 MiB | Services a visitor waits on (`docker_noswap_memory_max`). `MemorySwapMax=0` applies throughout the tier. |
+| `vps-noswap-front.slice` | Inherits the no-swap limit | Inherits the no-swap limit | Caddy and the auth gateway |
+| `vps-batch.slice` | 340 MiB | 700 MiB | Background jobs such as site builds (`docker_batch_memory_max`) |
+| `vps-data.slice` | 437 MiB | 900 MiB | Databases, caches and apps excepted from the no-swap tier (`docker_data_memory_max`) |
 
-The caps in the table are those of a 2 GB host. Below 1800 MiB of memory the
-docker role scales every ceiling by the host's memory over 1967 MiB (floor 32
-MiB), so a 512 MB host gets about a quarter of each, and the kernel stops a
-container at its tier's ceiling before the host itself runs short. At 1800 MiB
-or more the figures are exactly those above. Setting a variable to a fixed value
-(for example `docker_noswap_memory_max: 1200M`) overrides the scaling for that
-one ceiling.
+The [smallest supported server](03-provisioning-a-server.md) has 1 GB of
+RAM. Use the memory Ansible detects on your host. Below 1800 MiB the role
+multiplies the 2 GB limits by `ansible_facts.memtotal_mb / 1967` and rounds
+to the nearest MiB, with a minimum of 32 MiB. At 1800 MiB and above the
+2 GB limits apply unchanged. A fixed setting such as
+`docker_noswap_memory_max: 1200M` overrides scaling for that limit alone.
 
 fail2ban, unattended-upgrades and `deploy-trigger.service` run with
 `OOMScoreAdjust=-900` (`host_oom_protect_score`), below Caddy's and the
@@ -1182,7 +1380,7 @@ are left alone because their children would inherit the value.
 
 On a host with less than 1800 MiB, the deploy reads `MemTotal` from
 `/proc/meminfo` and gives Caddy 40% of that memory, rounded down to whole MiB,
-with a floor of 256 MiB and a ceiling of 384 MiB. For example, 956 MiB gives
+with a floor of 256 MiB and a ceiling of 384 MiB. For example, 955 MiB gives
 Caddy 382 MiB. The host applies the limit as its final Compose override while
 checking and starting the release. A plain Compose run uses the base limit
 of 256 MiB. A host with 1800 MiB or more keeps its existing Compose model.
@@ -1208,22 +1406,24 @@ only thing between a database vacuum and the host. The compose audit reports
 that as `memory_tier` (WARN) for every container except one-shot init
 containers; except it in `audit_compose_exceptions` only with a reason.
 
-The arithmetic, for a 1967 MiB host: the parent's 1600 MiB leaves 367 MiB of
-RAM outside the estate for dockerd, journald, auditd, the hourly backup (125
-MiB peak) and a site play, as a ceiling rather than a reservation. The tier
-caps sum to 2700 MiB, above the parent on purpose, in the same way that
-`mem_limit`s sum above the tiers: each is what one tier may take while the
-others are quiet. Three things have to hold. The no-swap cap must sit below
-the parent by enough for the other tiers' resident minimum (1600 − 1100 = 500
-MiB; batch and data sit near 115 MiB and 200 MiB at rest), because the
-no-swap tier cannot be reclaimed. The parent plus its swap allowance (1600 +
-1024 = 2624 MiB) must stay below the sum of the tier caps, so no tier can
-reach its own ceiling while the others are full. And the swap allowance
-should be about the zram device's size (983 MiB on this host), so the
-estate's swap stays in RAM in the common case. When both parent limits are
-exhausted the kernel OOM-kills inside `vps.slice` and compose restarts the
-container, which is the failure we want instead of the host paging itself
-into a wedge. All five values are role variables; change them together.
+A limit reserves no memory. On the 955 MiB host, two services each using
+256 MiB in the no-swap tier would leave just 22 MiB of that tier for Caddy,
+the gateway and every other web service. Measure the combined peak while
+the apps work together. Adding their `mem_limit` values alone cannot tell
+you whether another app will fit.
+
+The parent limit leaves 178 MiB outside the slices on the smaller host and
+367 MiB on the larger one. Docker, the journal, auditing, backups and site
+plays also need RAM. On the 1967 MiB host the hourly backup peaked at
+125 MiB. Batch and data used about 115 MiB and 200 MiB at rest. With the
+no-swap tier full, those two tiers share up to 500 MiB of RAM on that host.
+
+The three tier limits deliberately total more than the parent limit. A
+busy tier can use more while the others are quiet. On the larger host the
+tiers total 2700 MiB. The parent allows 1600 MiB of RAM and 1024 MiB of
+swap. The swap allowance is close to the 983 MiB zram device on that host.
+Review all five limits together. If the kernel cannot reclaim enough
+memory within a limit, it can kill a process in that group.
 
 ### CPU priority
 
@@ -1281,18 +1481,18 @@ Memory` and looks correct. The slice works because cgroup v2 enforces the
 smallest limit along the path, so `memory.swap.max=0` on the parent governs
 everything beneath it.
 
-Check the enforcement, never the intent:
+Check which slice contains each running service. Read both the parent and
+the no-swap tier, even if the container's own scope allows swap.
 
-    systemctl show docker-<full-id>.scope -p MemorySwapMax   # not docker inspect
-    cat /sys/fs/cgroup/vps.slice/vps-noswap.slice/<scope>/memory.swap.current
-    systemctl show vps.slice -p MemoryMax -p MemorySwapMax -p MemoryCurrent -p MemorySwapCurrent
-    systemd-cgls --no-pager -u vps.slice     # which container sits in which tier
+    systemd-cgls --no-pager -u vps.slice
+    systemctl show vps.slice vps-noswap.slice -p Id -p MemoryMax -p MemorySwapMax -p MemoryCurrent -p MemorySwapCurrent
+    cat /sys/fs/cgroup/vps.slice/memory.peak
+    cat /sys/fs/cgroup/vps.slice/vps-noswap.slice/memory.peak
 
-Do that only where measured usage sits well under the limit, because the
-container can no longer borrow swap under pressure: it gets OOM-killed
-instead. Check with `docker stats` or the cgroup's `memory.current` before
-committing to it — and note that `mem_limit` is a ceiling, not a reservation,
-so the limits across a stack routinely total more than the host has.
+Each `memory.peak` gives the highest usage in bytes since that cgroup was
+created. The parent includes its children. Compare each peak with its own
+limit. Check individual containers with `docker stats` before moving a
+service into the no-swap tier.
 
 Worth knowing when reading those numbers: a Python worker using a forked pool
 costs a full interpreter per process. `celery worker -B --concurrency=1` is

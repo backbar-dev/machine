@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 import re
+import stat
 from pathlib import Path
 
 SPEC = Path(__file__).resolve().parents[2] / "spec" / "backbar-yaml" / "v1"
@@ -41,8 +42,23 @@ DEFAULT_PORT = 8080
 # A3: a max_body above 10m needs a grant.
 MAX_BODY_UNGRANTED = 10_000_000
 
-APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}\Z")
-RESERVED_APP = re.compile(r"^(auth|auth-.*|caddy|caddy-.*|ci-smoke|deploy-.*|egress-.*)\Z")
+# The declaration, server copy and both handovers share A2.6. A service
+# in a resolved stack is a different namespace. It can itself be a helper.
+INIT_SUFFIX = "-init"
+UID_INIT_SUFFIX = "-uid" + INIT_SUFFIX
+IMAGE_INIT_SUFFIX = "-" + INIT_SUFFIX
+EGRESS_PROXY = "egress"
+PROXY_NET_SUFFIX, EGRESS_NET_SUFFIX, MEMBERS_NET_SUFFIX, PRIVATE_NET_SUFFIX = NETWORK_SUFFIXES = (
+    "_proxy", "_egress", "_members", "_private",
+)
+SCAFFOLD_NAME = re.compile(rf"^(caddy{INIT_SUFFIX}|{EGRESS_PROXY}|{EGRESS_PROXY}-.*|.*{UID_INIT_SUFFIX})\Z")
+EGRESS_HOST = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+MAIL_PORTS = ("465", "587")
+APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+BAD_HYPHEN = re.compile(r"--|-$")
+FORBIDDEN_APP = re.compile(
+    rf"^(auth|caddy|ci-smoke|{EGRESS_PROXY})$|^(auth|caddy|deploy|{EGRESS_PROXY})-|{INIT_SUFFIX}$|{BAD_HYPHEN.pattern}"
+)
 # At most 18 digits, so that no integer reaches Python's limit on converting
 # long numbers, and every one fits a signed 64-bit field.
 PLAIN_INT = re.compile(r"^-?(0|[1-9][0-9]{0,17})\Z")
@@ -265,6 +281,12 @@ def ecma_pattern(pattern: str) -> re.Pattern:
     return re.compile("".join(out))
 
 
+# Nobody's promise decides whether an update is safe for the data.
+REMOVED_MIGRATION = "Remove deploy.migration from backbar.yaml and delete deploy if it is empty."
+DEPLOY_IN_APP = ("Remove the deploy block from backbar.yaml. "
+                 "The server owner chooses deploy.strategy in backbar-decisions.yaml.")
+
+
 class Validator:
     """The draft 2020-12 keywords the two schemas use, and no others. The
     same subset as scripts/tests/test_backbar_yaml_spec.py, which also
@@ -302,7 +324,16 @@ class Validator:
 
     def validate(self, instance, kind: str) -> list[str]:
         schema = self.schemas[kind]
-        return self.errors(instance, schema, schema["$id"])
+        if kind == "backbar" and isinstance(instance, dict):
+            deploy = instance.get("deploy")
+            if isinstance(deploy, dict) and "migration" in deploy:
+                rest = {k: v for k, v in instance.items() if k != "deploy"}
+                left = {k: v for k, v in deploy.items() if k != "migration"}
+                return [REMOVED_MIGRATION] + self.validate({**rest, "deploy": left} if left else rest, kind)
+        errors = self.errors(instance, schema, schema["$id"])
+        if kind == "backbar":
+            return [DEPLOY_IN_APP if e == "$: unknown key 'deploy'" else e for e in errors]
+        return errors
 
     def resolve(self, ref, base):
         target, _, fragment = ref.partition("#")
@@ -697,10 +728,9 @@ def _class_methods(methods) -> frozenset:
     return frozenset(methods) | ({"HEAD"} if "GET" in methods else frozenset())
 
 
-def _admits_all(a, b, check_of) -> bool:
-    """Route a admits every request that route b admits (A3). A webhook is a
-    public route with a check, and counts as public here, except in rule 3,
-    where it admits only its own senders (_admits_all_for_post)."""
+def _admits_all(a, b) -> bool:
+    """Route a admits every request that route b admits (A3). A webhook
+    counts as public here. Rule 3 uses _admits_all_for_post."""
     if a["who"] == "webhook":
         a = dict(a, who="public")
     if b["who"] == "webhook":
@@ -711,21 +741,20 @@ def _admits_all(a, b, check_of) -> bool:
         return False
     wider = set(readers_of(a)) >= set(readers_of(b))
     if a["who"] == b["who"]:
-        return wider and check_of(a) == check_of(b)
+        return wider
     return a["who"] == "user" and b["who"] not in ("public", "user") and wider
 
 
-def _admits_all_for_post(a, b, check_of) -> bool:
+def _admits_all_for_post(a, b) -> bool:
     """Rule 3's comparison: route a admits every request that route b
     admits, where a webhook admits only its own senders, not everyone (owner,
-    16 December 2026). A public route admits a webhook's senders, and so does
-    a webhook with the same check."""
+    16 December 2026). A public route or another webhook admits those senders."""
     if "webhook" not in (a["who"], b["who"]):
-        return _admits_all(a, b, check_of)
+        return _admits_all(a, b)
     if b["who"] == "platform":
         return True
     if a["who"] == "webhook":
-        return b["who"] == "webhook" and check_of(a) == check_of(b)
+        return b["who"] == "webhook"
     return a["who"] == "public"
 
 
@@ -785,56 +814,32 @@ def classes_meet(p: str, q: str) -> bool:
     return any(_alternatives_meet(a, b) for a in _class_alternatives(p) for b in _class_alternatives(q))
 
 
-def _route_context(x):
-    """The two comparisons A3's rules make of a route's check, for the copy
-    whose decisions file is x (or None): check_of, the check as written, and
-    rule_of, what two overlapping routes must share."""
-    checks = {}
-    for e in (x or {}).get("grants", {}).get("webhooks", []):
-        for m in expand_methods(e["methods"]):
-            checks[(e["path"], m)] = json.dumps(e["check"], sort_keys=True)
-
-    def check_of(r):
-        """The check as written, which A3's comparison of what a route admits
-        uses, so an address inside a webhook folder with the same check is an
-        opening."""
-        if r["who"] != "webhook":
-            return None
-        found = {checks.get((r["path"], m)) for m in expand_methods(r["methods"])}
-        if found == {None}:
-            # No grant names this webhook, as when backbar.yaml is read
-            # alone: the check is unknown, so it is compared alone, as
-            # render16 compares a route with no check.
-            return None
-        return tuple(sorted(c or "" for c in found))
-
-    def rule_check(r):
-        """The check two overlapping routes must share. A header check holds
-        a secret of its own for each grant, so its path is part of it;
-        check: app is compared alone (the lead's ruling on review L1)."""
-        c = check_of(r)
-        return c if c in (None, (json.dumps("app"),)) else (r["path"], c)
-
-    def rule_of(r):
-        return (r["who"], tuple(readers_of(r)), rule_check(r))
-
-    return check_of, rule_of
+def _webhook_check_errors(x):
+    return [f"backbar-decisions.yaml grants the webhook {e['path']}, which must name check: app (A3)."
+            for e in (x or {}).get("grants", {}).get("webhooks", []) if e.get("check") != "app"]
 
 
-def _is_opening(routes, r, check_of, rule_of) -> bool:
+def _route_rule(r):
+    """Every webhook has the same app check. The route rule compares who and readers."""
+    return r["who"], tuple(readers_of(r))
+
+
+def _is_opening(routes, r) -> bool:
     """r admits someone that a route on its pattern, or on a folder that
     contains it, does not admit (A3's one definition of an opening)."""
-    return any(c is not r and rule_of(c) != rule_of(r) and classes_meet(r["path"], c["path"])
+    return any(c is not r and _route_rule(c) != _route_rule(r) and classes_meet(r["path"], c["path"])
                and (c["path"] == r["path"] or _contains_written(c["path"], r["path"]))
-               and not _admits_all(c, r, check_of) for c in routes)
+               and not _admits_all(c, r) for c in routes)
 
 
 def openings(routes, x) -> list[bool]:
     """For each route, whether it is an opening (A3), as the file check and
     the proxy renderer both judge it. routes are as the proxy renders them,
     with card added to the readers where A3 says Machine adds it."""
-    check_of, rule_of = _route_context(x)
-    return [_is_opening(routes, r, check_of, rule_of) for r in routes]
+    errors = _webhook_check_errors(x)
+    if errors:
+        raise Refused("\n".join(errors))
+    return [_is_opening(routes, r) for r in routes]
 
 
 def route_rules(d, x) -> list[str]:
@@ -846,7 +851,7 @@ def route_rules(d, x) -> list[str]:
       (round 19, W1), and its address carries no other route (owner, 16
       December 2026).
     1. A role changes only at a folder or an address: two routes whose
-       patterns overlap have the same who, readers and check, unless one lies
+       patterns overlap have the same who and readers, unless one lies
        inside the other as written and either admits no more than the route
        around it or admits everyone that route admits (an opening). An
        address may also differ from an overlapping route that admits
@@ -863,15 +868,16 @@ def route_rules(d, x) -> list[str]:
     4. An opening contains no route, apart from the opening folder's own
        address with the same rule, readers and methods. Like
        render17.file_check, it is judged once the rules above hold."""
+    out = _webhook_check_errors(x)
+    if out:
+        return out
     routes = d.get("routes", [])
-    check_of, rule_of = _route_context(x)
 
     def name(r):
         return f"{r['path']} for {r['who']}"
     by = {}
     for r in routes:
         by.setdefault(r["path"], []).append(r)
-    out = []
     for r in routes:
         if r["who"] != "webhook":
             continue
@@ -887,12 +893,12 @@ def route_rules(d, x) -> list[str]:
             others = ", ".join(name(r) for r in rs if r is not hooks[0])
             out.append(f"routes: the address of the webhook {p} carries another route, {others}; a webhook's address "
                        "carries no other route, because a POST to the address can name the webhook's method through "
-                       "_method without the webhook's secret (A3).")
+                       "_method without passing the app's sender check (A3).")
         for i, r in enumerate(rs):
             for c in rs[i + 1:]:
-                if "webhook" in (r["who"], c["who"]) or rule_of(r) == rule_of(c):
+                if "webhook" in (r["who"], c["who"]) or _route_rule(r) == _route_rule(c):
                     continue
-                if not _admits_all(r, c, check_of) and not _admits_all(c, r, check_of):
+                if not _admits_all(r, c) and not _admits_all(c, r):
                     out.append(f"routes: {name(r)} and {name(c)} share one pattern, and neither admits everyone the "
                                "other admits, so each would count as an opening against the other (A3, rule 1).")
     pats = sorted(by)
@@ -908,14 +914,14 @@ def route_rules(d, x) -> list[str]:
                 continue
             for r in by[p]:
                 for c in by[q]:
-                    if rule_of(r) == rule_of(c):
+                    if _route_rule(r) == _route_rule(c):
                         continue
                     ok = False
                     for a, b, k in ((r, c, kp), (c, r, kq)):
                         inside = a["path"] != b["path"] and _contains_written(b["path"], a["path"])
-                        if (k == "address" or inside) and _admits_all(b, a, check_of):
+                        if (k == "address" or inside) and _admits_all(b, a):
                             ok = True   # a admits no more than b
-                        if inside and _admits_all(a, b, check_of):
+                        if inside and _admits_all(a, b):
                             ok = True   # a is an opening in b
                     if not ok:
                         out.append(f"routes: {name(r)} and {name(c)} can name the same path, and neither lies inside "
@@ -930,9 +936,9 @@ def route_rules(d, x) -> list[str]:
         leaf, parent = (ss[-2], ss[:-2]) if kind == "folder" else (ss[-1], ss[:-1])
         groups.setdefault((tuple(parent), _stem(leaf)), []).append(p)
     for ps in groups.values():
-        if len(ps) > 1 and len({rule_of(r) for p in ps for r in by[p]}) > 1:
-            out.append(f"routes: {', '.join(sorted(ps))} differ only in a suffix, so they share one who, readers and "
-                       "check (A3, rule 2).")
+        if len(ps) > 1 and len({_route_rule(r) for p in ps for r in by[p]}) > 1:
+            out.append(f"routes: {', '.join(sorted(ps))} differ only in a suffix, so they share one who and "
+                       "readers (A3, rule 2).")
     for r in routes:
         if "POST" not in expand_methods(r["methods"]):
             continue
@@ -940,20 +946,18 @@ def route_rules(d, x) -> list[str]:
             if q is r or not (q["path"] == r["path"] or (pattern_kind(q["path"]) == "folder"
                                                          and _contains_written(q["path"], r["path"]))):
                 continue
-            if not _admits_all_for_post(q, r, check_of):
+            if not _admits_all_for_post(q, r):
                 out.append(f"routes: {name(r)} allows POST and admits more than {name(q)}, which covers it, and a "
                            "POST can name through _method any action the framework keeps there (A3, rule 3).")
     if out:
         return out
 
-    def is_opening(r):
-        return _is_opening(routes, r, check_of, rule_of)
     for o in routes:
-        if pattern_kind(o["path"]) != "folder" or not is_opening(o):
+        if pattern_kind(o["path"]) != "folder" or not _is_opening(routes, o):
             continue
         own = o["path"][:-3] or "/"
         for r in routes:
-            if r["path"] == own and rule_of(r) == rule_of(o) and \
+            if r["path"] == own and _route_rule(r) == _route_rule(o) and \
                     set(expand_methods(r["methods"])) == set(expand_methods(o["methods"])):
                 continue   # the opening folder's own address, with its rule and methods
             if r["path"] != o["path"] and _contains_written(o["path"], r["path"]):
@@ -968,17 +972,65 @@ def is_third_party(x) -> bool:
     return "third_party" in x.get("grants", {})
 
 
-def coarse_forms(d) -> list[str]:
-    """The A4 forms this declaration uses, which only a third_party grant allows."""
+def default_max_body(who: str) -> str:
+    """A3's route default, distinct from the 10m grant threshold."""
+    return "256k" if who == "webhook" else "1m"
+
+
+def site_websocket_applies(who: str) -> bool:
+    return who not in ("public", "webhook")
+
+
+def address_order(path: str):
+    """The proxy tries addresses with more literal characters first (A3)."""
+    return -len(path.replace("*", "")), path
+
+
+def _serving_routes(routes):
+    """A platform route never reaches the app. Among addresses that match a
+    whole stem, the first owns every method, even when it answers 405."""
+    if len(routes) > MAX_ROUTES:
+        return []  # Already refused by check_declaration.
+    siblings = {}
+    for r in routes:
+        p = r["path"]
+        if (r["who"] not in ("platform", "public", "webhook") and p == p.lower()
+                and pattern_kind(p) == "address"):
+            siblings.setdefault(_stem_pattern(p), {})[p] = r
+    # A3 rule 2 gives siblings one access rule. Openings match only their
+    # exact address, so they do not take ownership of the other spellings.
+    hidden = set()
+    for group in siblings.values():
+        if len(group) < 2:
+            continue
+        paths = sorted(group, key=address_order)
+        for i, p in enumerate(paths):
+            if not _is_opening(routes, group[p]):
+                hidden.update(paths[i + 1:])
+                break
+    return [r for r in routes if r["who"] != "platform" and r["path"] not in hidden]
+
+
+def coarse_forms(d, *, effective_only=False) -> list[str]:
+    """Site-wide keys are reserved to products even when redundant. Only an
+    effective request can justify the broader browser policy of a grant."""
     out = []
-    if any(r["methods"] == ["any"] for r in d.get("routes", [])):
+    routes = d.get("routes", [])
+    if effective_only:
+        routes = _serving_routes(routes)
+    if any(r["methods"] == ["any"] for r in routes):
         out.append("methods: [any]")
     for key, value in (("login", "own"), ("outbound", "any")):
         if d.get(key) == value:
             out.append(f"{key}: {value}")
-    for key in ("websocket", "max_body"):
-        if key in d:
-            out.append(f"{key} at the top level")
+    if "websocket" in d and (not effective_only or d["websocket"] and any(
+            site_websocket_applies(r["who"]) and not r.get("websocket") and "GET" in r["methods"]
+            for r in routes)):
+        out.append("websocket at the top level")
+    if "max_body" in d and (not effective_only or any(
+            "max_body" not in r and size_bytes(d["max_body"]) > size_bytes(default_max_body(r["who"]))
+            for r in routes)):
+        out.append("max_body at the top level")
     return out
 
 
@@ -992,7 +1044,7 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
     """The Tool checks across backbar.yaml (d) and backbar-decisions.yaml (x):
     every ask needs its grant, and every grant its ask (A7). Both have passed
     their schemas."""
-    out = []
+    out = _webhook_check_errors(x)
     g = x.get("grants", {})
 
     def missing(ask, line):
@@ -1014,6 +1066,8 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
     if not is_third_party(x):
         for form in coarse_forms(d):
             missing(f"the third-party form {form}", "third_party: { why: ... }")
+    elif not coarse_forms(d, effective_only=True):
+        stale("third_party")
 
     # The data class (A7).
     cls = d["data"]["class"]
@@ -1029,20 +1083,13 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
     # Public routes and webhooks, by path and method (A7: each grant names its methods).
     for who, key in (("public", "public"), ("webhook", "webhooks")):
         asked = {(r["path"], m) for r in d.get("routes", []) if r["who"] == who for m in r["methods"]}
-        granted = {(e["path"], m) for e in g.get(key, []) for m in e["methods"]}
+        granted = {(e["path"], m) for e in g.get(key, [])
+                   if key != "webhooks" or e.get("check") == "app" for m in e["methods"]}
         for path, m in sorted(asked - granted):
-            extra = ", check: ..." if key == "webhooks" else ""
+            extra = ", check: app" if key == "webhooks" else ""
             missing(f"the {who} route {path} with {m}", f"{key}: [{{ path: {path}, methods: [{m}]{extra}, why: ... }}]")
         for path, m in sorted(granted - asked):
             stale(f"{key} for {path} with {m}")
-    # One webhook route has one check: the proxy checks a route, not a method (round 20, I1).
-    checks_by_path = {}
-    for e in g.get("webhooks", []):
-        checks_by_path.setdefault(e["path"], set()).add(json.dumps(e["check"], sort_keys=True))
-    for path, cs in sorted(checks_by_path.items()):
-        if len(cs) > 1:
-            out.append(f"backbar-decisions.yaml grants the webhook {path} with {len(cs)} different checks; the proxy "
-                       "checks a webhook route with one check, so every grant for one address names the same check (A3).")
     # Readers, for the copy (A3, A7).
     readers = {k for r in d.get("routes", []) for k in r.get("readers", [])}
     if any("card_page" in r for r in d.get("routes", [])):
@@ -1218,6 +1265,45 @@ def image_matches(declared: str, pin: str) -> bool:
 
 
 # --- the checks against the server ----------------------------------------------------
+
+def mail_relay(root: Path, grants):
+    """A6 and A8. The one server's relay, only for a copy granted email."""
+    if "email" not in grants:
+        return None
+    import yaml
+    path = root / "ansible" / "inventory.yml"
+    try:
+        if path.parent.is_symlink() or not stat.S_ISREG(path.lstat().st_mode):
+            raise Refused("ansible/inventory.yml must be a regular file")
+        # Inventory allows dates and multiline values the app files do not.
+        inventory = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, yaml.YAMLError, RecursionError, ValueError) as e:
+        raise Refused("cannot read the mail relay from ansible/inventory.yml") from e
+
+    hosts = inventory
+    for key in ("all", "children", "servers", "hosts"):
+        if not isinstance(hosts, dict) or key not in hosts:
+            return None
+        hosts = hosts[key]
+    if not isinstance(hosts, dict) or len(hosts) != 1:
+        raise Refused("ansible/inventory.yml must list one server")
+    settings, = hosts.values()
+    if settings is None:
+        return None
+    if not isinstance(settings, dict):
+        raise Refused("ansible/inventory.yml must list the server's settings as a mapping")
+    if "mail_relay" not in settings:
+        return None
+    value = settings["mail_relay"]
+    if isinstance(value, str):
+        host, _, port = value.partition(":")
+        # Only a DNS name goes through the copy's host mapping to the proxy.
+        if EGRESS_HOST.fullmatch(host) and not re.fullmatch(r"[0-9.]+", host) and port in MAIL_PORTS:
+            return host, port
+    raise Refused("mail_relay must name a server and port, for example smtp.example.org:587")
+
 
 def server_class(root: Path):
     """provision_data_class from ansible/inventory.yml, or None when absent or ambiguous."""
@@ -1439,13 +1525,33 @@ def check_loopback(root: Path, copy: str, grant) -> list[str]:
     return []
 
 
+def compose_service_key(name: str) -> str:
+    """Keep service names as strings in Compose and PyYAML without rewriting other keys."""
+    if name.lower() in {"null", "true", "false", "yes", "no", "on", "off"}:
+        return json.dumps(name)
+    return name
+
+
+def app_name_issue(name: str) -> str | None:
+    if not APP_NAME.fullmatch(name):
+        return "form"
+    if FORBIDDEN_APP.search(name):
+        return "hyphen" if BAD_HYPHEN.search(name) else "reserved"
+    return None
+
+
+def uid_owner(name: str) -> str | None:
+    return name.removesuffix(UID_INIT_SUFFIX) if name.endswith(UID_INIT_SUFFIX) else None
+
+
 def check_server(root: Path, copy: str, d, x) -> list[str]:
     """The checks of one copy against the server repo it is in."""
     out = []
-    if not APP_NAME.match(copy) or copy.endswith("-") or "--" in copy:
+    issue = app_name_issue(copy)
+    if issue in ("form", "hyphen"):
         out.append(f"apps/{clean(copy)}: the folder's name is the copy's name, which must be lower-case letters, "
                    "digits and -, starting with a letter (A2.6).")
-    elif RESERVED_APP.match(copy):
+    elif issue == "reserved":
         out.append(f"apps/{copy}: the name {copy} belongs to the platform; choose another (A2.6).")
     sub = subdomain_of(copy, x)
     if sub == "auth":

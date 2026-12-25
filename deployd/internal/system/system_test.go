@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,8 +32,8 @@ const caddyCfg = `{"admin":{"listen":"unix//run/caddy-admin/admin.sock|0600"},"a
 
 // A fake admin API on a unix socket: it serves the configuration with an
 // ETag, accepts /load only with the matching If-Match, and keeps what it
-// was given.
-func fakeAdmin(t *testing.T) (*Caddy, func() string, *int) {
+// was given. It refuses a configuration that contains one of refuses.
+func fakeAdmin(t *testing.T, start string, refuses ...string) (*Caddy, func() string, *int) {
 	t.Helper()
 	sock := filepath.Join(t.TempDir(), "admin.sock")
 	ln, err := net.Listen("unix", sock)
@@ -40,7 +41,7 @@ func fakeAdmin(t *testing.T) (*Caddy, func() string, *int) {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
-	cfg, version, loads := caddyCfg, 1, 0
+	cfg, version, loads := start, 1, 0
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -56,7 +57,7 @@ func fakeAdmin(t *testing.T) (*Caddy, func() string, *int) {
 			}
 			b, _ := io.ReadAll(r.Body)
 			var v any
-			if json.Unmarshal(b, &v) != nil {
+			if json.Unmarshal(b, &v) != nil || slices.ContainsFunc(refuses, func(r string) bool { return strings.Contains(string(b), r) }) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -73,7 +74,7 @@ func fakeAdmin(t *testing.T) (*Caddy, func() string, *int) {
 }
 
 func TestRetargetRewritesOnlyThatServiceAndKeepsNumbers(t *testing.T) {
-	c, cfg, loads := fakeAdmin(t)
+	c, cfg, loads := fakeAdmin(t, caddyCfg)
 	dials, err := c.Dials()
 	if err != nil || strings.Join(dials, ",") != "auth:9091,web:8080,web:8080" && strings.Join(dials, ",") != "web:8080,auth:9091,web:8080" {
 		t.Fatalf("dials %v %v", dials, err)
@@ -142,5 +143,34 @@ func TestRunHooksOnlyForIncludedApps(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Not running apps/gone/deploy.sh: apps/gone is not in docker-compose.yml's include list.") {
 		t.Fatalf("log: %s", out.String())
+	}
+}
+
+func TestStaleMountsAnswer(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "helper")
+	s := &Stack{R: &Runner{}, StaleMountsBin: bin}
+	for _, c := range []struct {
+		script   string
+		found    int
+		complete bool
+	}{
+		{"printf 'web\\tapps/x\\nend\\n'", 1, true},
+		{"echo end", 0, true},
+		{"printf 'web\\tapps/x\\n'; exit 1", 1, false},
+		{"printf 'web\\tapps/x\\n'", 1, false},
+		{"exit 0", 0, false},
+		{"", 0, false},
+	} {
+		_ = os.Remove(bin)
+		if c.script != "" {
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := s.StaleMounts("/x")
+		if len(out["web"]) != c.found || (err == nil) != c.complete {
+			t.Errorf("%q: found %v, error %v", c.script, out, err)
+		}
 	}
 }

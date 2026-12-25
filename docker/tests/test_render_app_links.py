@@ -610,6 +610,23 @@ class RenderRefusals(Base):
             caddy_marker="# scaffold-link-from: frontdesk 8081 lifecycle -- declared twice\n"))
 
 
+class NetworkNames(unittest.TestCase):
+    def test_per_app_networks_are_distinct_from_links(self):
+        import runpy
+        links = runpy.run_path(LINKS)
+        is_link = links["is_link_name"]
+        # The host audit ships separately and must agree with the renderer.
+        audit = runpy.run_path(AUDIT)
+        suffixes = links["stacklib"].lib.NETWORK_SUFFIXES
+        self.assertCountEqual(suffixes, ["_" + s for s in audit["LINK_APP_SUFFIXES"]])
+        self.assertTrue(is_link("link_a_b"))
+        self.assertTrue(is_link("deploy_link_a_b", "deploy"))
+        for suffix in suffixes:
+            with self.subTest(suffix=suffix):
+                self.assertFalse(is_link("link_a_b" + suffix))
+                self.assertFalse(is_link("deploy_link_a_b" + suffix, "deploy"))
+
+
 class Collisions(Base):
     # A link key can equal a network the scaffold renders for an app
     # (link_a_b_proxy, say) only when an app folder starts with link_, and

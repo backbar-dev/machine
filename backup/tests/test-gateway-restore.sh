@@ -72,11 +72,29 @@ cat > "$stubs/vps-notify" <<'EOF'
 printf '%s\t%s\t%s\n' "$1" "${3:-}" "$2" >> "${STUB_NOTIFY_LOG:-/dev/null}"
 exit 0
 EOF
-# docker must not be needed: a stand-in that records and fails.
+# docker: no container runs, unless STUB_PEER=1. Then the gateway's container
+# runs until compose stops it, and a second one that reads its data volume
+# until docker stops that. Every call is recorded beside compose's.
 cat > "$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "${STUB_DOCKER_LOG:-/dev/null}"
-exit 1
+calls="$(cut -f2 "${STUB_LOG:?}" 2>/dev/null)"
+case "$1" in
+  ps)
+    [[ "${STUB_PEER:-0}" == 1 ]] || exit 0
+    grep -qx 'stop auth' <<< "$calls" || echo gateway
+    grep -qx 'docker stop peer' <<< "$calls" || echo peer ;;
+  events) ;;
+  inspect)
+    [[ "$*" != *"range .Mounts"* ]] || exit 0
+    for c in gateway peer; do
+      [[ " $* " == *" $c "* ]] || continue
+      svc=auth; [[ $c == gateway ]] || svc=peer
+      printf '["%s","/%s",false,{"com.docker.compose.project":"deploy","com.docker.compose.service":"%s"},[{"Type":"volume","Name":"deploy_auth_data","Source":""}],"2026-01-01T00:00:00Z"]\n' "$c" "$c" "$svc"
+    done ;;
+  volume) ;;
+  stop|start) printf '%s\tdocker %s\t\n' "$PWD" "$*" >> "$STUB_LOG" ;;
+  *) exit 1 ;;
+esac
 EOF
 # The ledger copy runs in a throwaway container as uid 65532 with only the
 # guard volume mounted (RESTORE_DOCKER). This stand-in records the call and
@@ -139,7 +157,9 @@ gen=none; [[ -e "$guard/generation" ]] && gen="$(tr -d '\n' < "$guard/generation
 printf '%s\t%s\tdb=%s wal=%s ledger=%s gen=%s\n' "$PWD" "$*" "$db" "$wal" "$ledger" "$gen" >> "${STUB_LOG:?}"
 case " $* " in
   *" config "*) cat "${STUB_CONFIG_JSON:?}" ;;
-  *" -check-revocations"*) [[ "${STUB_CHECK_FAIL:-0}" == 1 ]] && { echo "2 recorded removals do not hold"; exit 1; } ;;
+  *" -check-revocations"*) [[ "${STUB_CHECK_FAIL:-0}" == 1 ]] && { echo "2 recorded removals do not hold"; exit 1; }
+    [[ "${STUB_CHECK_GAP:-0}" == 1 ]] && { echo "The record of removals has 1 lines that cannot be read."; exit 3; }
+    echo "Every recorded removal holds." ;;
   " ps "*) echo stub-container ;;
 esac
 exit 0
@@ -160,11 +180,10 @@ export SQLITE_STAGING_DIR="$W/sqlite-stage"
 export BACKUP_STAMP_DIR="$W/stamps"
 export BACKUP_NOTIFY="$stubs/vps-notify"
 export BACKUP_DOCKER_VOLUMES_DIR="$VOL"
-export STUB_DOCKER_LOG="$W/docker.log"
 export STUB_GUARD_DOCKER_LOG="$W/guard-docker.log"
 export STUB_NOTIFY_LOG="$W/notify.log"
 export RESTORE_DOCKER="$stubs/guard-docker" RESTORE_UTILITY_IMAGE=stub/caddy:test
-export RESTORE_SIDEFILE_DIR="$W/sidefiles"
+export RESTORE_STAGING_DIR="$W/staging" RESTORE_UNFINISHED_DIR="$W/unfinished" RESTORE_FOLDER_NOTES="$W/folder-notes"
 # backup.sh and restore.sh each hold the backup lock for their whole run.
 export BACKUP_LOCK="$W/backup.lock" RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 export PATH="$stubs:$PATH"
@@ -188,6 +207,21 @@ run_backup() {  # run_backup <service>: sets brc, bout
 }
 guard_in() { grep -E '_guard(/|$)|/generation$' <<<"$1" || true; }
 
+# The line that the server's own ledger holds: the lineage of the gateway whose
+# database the backup holds, from before the backup.
+OLD='{"old":1,"l":"a","t":1700000000}'
+# lineage_db FILE LINEAGE: a gateway database that holds LINEAGE.
+lineage_db() {
+  rm -f "$1" "$1-wal" "$1-shm"
+  python3 -c '
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("CREATE TABLE restore_guard (id INTEGER PRIMARY KEY, lineage TEXT)")
+c.execute("INSERT INTO restore_guard VALUES (1, ?)", (sys.argv[2],))
+c.commit()
+' "$1" "$2"
+}
+
 # guard_fixture: the gateway's two volumes, a third-party volume whose name
 # merely ends in "guard", and a second gateway's guard.
 guard_fixture() {
@@ -195,8 +229,10 @@ guard_fixture() {
   mkdir -p "$DATA" "$GUARD/ledger" "$VOL/deploy_lifeguard/_data" \
     "$VOL/x_auth_quizbot_guard/_data/ledger" "$VOL/deploy_notes/_data" "$VOL/deploy_auth_data2/_data"
   printf 'db-v1' > "$DATA/auth.db"
+  # auth.db stands for the database by its text; its lineage is in this one.
+  lineage_db "$DATA/lineage.db" a
   printf 'gen-live\n' > "$GUARD/generation"
-  printf '{"old":1}\n' > "$GUARD/ledger/revocations.jsonl"
+  printf '%s\n' "$OLD" > "$GUARD/ledger/revocations.jsonl"
   : > "$GUARD/ledger/.lock"
   printf 'gen-quizbot\n' > "$VOL/x_auth_quizbot_guard/_data/generation"
   printf '{"mb":1}\n' > "$VOL/x_auth_quizbot_guard/_data/ledger/revocations.jsonl"
@@ -366,7 +402,15 @@ fi
 # 3. restore.sh and the gateway
 # =============================================================================
 echo "--- restore.sh"
-export RESTORE_COMPOSE="$stubs/compose"
+# The deploy's launcher, which records the folder and the project's name.
+cat > "$stubs/launcher" <<'EOF'
+#!/usr/bin/env bash
+printf '%s %s %s\n' "$1" "$PWD" "$COMPOSE_PROJECT_NAME" >> "${STUB_LAUNCHER_LOG:?}"
+shift
+exec "$@"
+EOF
+chmod +x "$stubs/launcher"
+export RESTORE_COMPOSE="$stubs/compose" RESTORE_LAUNCHER="$stubs/launcher" STUB_LAUNCHER_LOG="$W/launcher.log"
 export RESTORE_DEPLOY_DIR="$W/deploy"
 export RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 # vps-release verify, which the restore runs once it holds the deploy lock:
@@ -428,7 +472,7 @@ PY
 restore_fixture() {
   guard_fixture
   rm -rf "$W/repos/auth" "$W/repos/notes" "$W/repos/auth2" "$W/sqlite-stage"/*
-  rm -f "$W"/config/services/*.env "$STUB_LOG" "$STUB_DOCKER_LOG"
+  rm -f "$W"/config/services/*.env "$STUB_LOG"
   config_with_guard
   service_env auth "$DATA"
   service_env notes "$VOL/deploy_notes/_data"
@@ -455,7 +499,7 @@ restore_fixture() {
   printf 'sib-wal' > "$VOL/deploy_auth_data2/_data/auth.db-wal"
   rm -rf "$W/ledgers"
   mkdir -p "$W/ledgers/deploy_auth_guard"
-  printf '{"new":1}\n{"new":2}' > "$W/ledgers/deploy_auth_guard/revocations.jsonl"
+  printf '{"new":1,"l":"a","t":1700000000}\n{"new":2}' > "$W/ledgers/deploy_auth_guard/revocations.jsonl"
   : > "$STUB_LOG"
 }
 do_restore() {  # do_restore <args...>: sets rrc, rout
@@ -504,7 +548,13 @@ want_ck="$(cksum < "$W/ledgers/deploy_auth_guard/revocations.jsonl" | awk '{prin
 cwds="$(cut -f1 "$STUB_LOG" | sort -u)"
 [[ "$cwds" == "$W/deploy" ]] && ok "compose runs from the deploy directory" || bad "compose runs from the deploy directory: $cwds"
 [[ "$(calls | grep -cE "$AFTER_RE")" == 1 ]] && ok "-after-restore runs once" || bad "-after-restore runs once: $(calls | tr '\n' ';')"
-[[ ! -s "$STUB_DOCKER_LOG" ]] || echo "note: restore.sh called docker directly: $(tr '\n' ';' < "$STUB_DOCKER_LOG")"
+
+# --- another container that uses the gateway's data ---------------------------
+restore_fixture
+STUB_PEER=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+order="$(calls | grep -E "^docker |$STOP_RE|$AFTER_RE|$UP_RE" | tr '\n' ';')"
+[[ $rrc -eq 0 && "$order" == "docker stop peer;stop auth;run --rm --no-deps -T auth -after-restore;docker start peer;up -d auth;" ]] \
+  && ok "another container that uses the gateway's data is stopped first, and starts after -after-restore" || bad "another container that uses the gateway's data (exit $rrc): $order"
 
 # --- the release is compared with its manifest first (review of #32, H2) -----
 grep -qx "$W/deploy" "$W/verify.log" 2>/dev/null \
@@ -514,13 +564,29 @@ STUB_VERIFY_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 ]] \
   && ok "a release that differs from its manifest stops the restore before the gateway is stopped" \
   || bad "a release that differs from its manifest (exit $rrc): $(calls | tr '\n' ';')"
+[[ "$rout" == *"run sudo vps-deploy"* && "$rout" != *--give-up* ]] \
+  && ok "it says what brings a matching release" || bad "the advice after a release that differs: $rout"
+# A deploy is refused while a restore is unfinished.
+mkdir -p "$W/unfinished"
+printf 'snapshot\tx\nstate\tchanging\n' > "$W/unfinished/notes"
+STUB_VERIFY_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && "$rout" == *"run sudo vps-deploy"*"Before a deploy, the restore of 'notes' has to be given up."*"--service notes --give-up"* ]] \
+  && ok "with an unfinished restore, it says that this has to be given up before a deploy" || bad "the advice while a restore is unfinished (exit $rrc): $rout"
+rm "$W/unfinished/notes"
+# While a gateway's record of removals has still to be put back, a deploy would
+# start the gateway without it.
+printf 'snapshot\tx\nstate\tchanging\ngateway\tauth\tledger\n' > "$W/unfinished/notes"
+STUB_VERIFY_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && "$rout" == *"Undo the changes that are listed above"*"Do not give the restore up."* && "$rout" != *"run sudo vps-deploy"* && "$rout" != *"has to be given up"* ]] \
+  && ok "before the record of removals is put back, it advises neither a deploy nor --give-up" || bad "the advice before the record is put back (exit $rrc): $rout"
+rm "$W/unfinished/notes"
 
 # --- without --gateway-ledger-dir: -after-restore still runs, ledger kept -----
 restore_fixture
 do_restore --service auth
 [[ $rrc -eq 0 && -n "$(first_line "$AFTER_RE")" && -n "$(first_line "$UP_RE")" ]] \
   && ok "a gateway restore without a ledger dir still runs -after-restore and starts the gateway" || bad "a gateway restore without a ledger dir (exit $rrc): $(calls | tr '\n' ';') $(tail -n3 <<<"$rout")"
-[[ "$(cat "$GUARD/ledger/revocations.jsonl")" == '{"old":1}' ]] \
+[[ "$(cat "$GUARD/ledger/revocations.jsonl")" == "$OLD" ]] \
   && ok "without a ledger dir the ledger on the box is left alone" || bad "without a ledger dir the ledger is left alone: $(cat "$GUARD/ledger/revocations.jsonl")"
 
 # --- a ledger dir with nothing for this guard -----------------------------------
@@ -530,7 +596,7 @@ printf '{"other":1}\n' > "$W/ledgers/deploy_other_guard/revocations.jsonl"
 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
 # Review M3: a ledger dir with no copy for this guard is refused before
 # anything is stopped, unless --no-gateway-ledger says so on purpose.
-[[ $rrc -ne 0 && "$(cat "$GUARD/ledger/revocations.jsonl")" == '{"old":1}' && -z "$(first_line "$STOP_RE")" ]] \
+[[ $rrc -ne 0 && "$(cat "$GUARD/ledger/revocations.jsonl")" == "$OLD" && -z "$(first_line "$STOP_RE")" ]] \
   && ok "a ledger dir with no copy for this guard is refused before anything is stopped" || bad "a ledger dir with no copy for this guard (exit $rrc): $(calls | tr '\n' ';')"
 [[ "$(cat "$DATA/auth.db")" == db-v2 && -e "$DATA/auth.db-wal" && "$(cat "$GUARD/generation")" == gen-live ]] \
   && ok "the refused restore leaves the gateway's files and guard alone" || bad "the refused restore changed the gateway's files"
@@ -538,7 +604,7 @@ restore_fixture
 rm -rf "$W/ledgers/deploy_auth_guard"; mkdir -p "$W/ledgers/deploy_other_guard"
 printf '{"other":1}\n' > "$W/ledgers/deploy_other_guard/revocations.jsonl"
 do_restore --service auth --gateway-ledger-dir "$W/ledgers" --no-gateway-ledger
-[[ $rrc -eq 0 && "$(cat "$GUARD/ledger/revocations.jsonl")" == '{"old":1}' && -n "$(first_line "$AFTER_RE")" ]] \
+[[ $rrc -eq 0 && "$(cat "$GUARD/ledger/revocations.jsonl")" == "$OLD" && -n "$(first_line "$AFTER_RE")" ]] \
   && ok "with --no-gateway-ledger, another guard's ledger is never installed into this one" || bad "--no-gateway-ledger with another guard's copy (exit $rrc): $(cat "$GUARD/ledger/revocations.jsonl")"
 
 # --- an existing ledger that is a symlink is replaced, not written through ------
@@ -563,7 +629,7 @@ untouched() {  # untouched <description>: live state as restore_fixture left it
   [[ "$(cat "$DATA/auth.db")" == db-v2 ]] || why+=" auth.db=$(cat "$DATA/auth.db");"
   [[ -e "$DATA/auth.db-wal" ]] || why+=" the WAL was removed;"
   [[ "$(cat "$GUARD/generation")" == gen-live ]] || why+=" generation changed;"
-  [[ "$(cat "$GUARD/ledger/revocations.jsonl" 2>/dev/null)" == '{"old":1}' ]] || why+=" ledger changed;"
+  [[ "$(cat "$GUARD/ledger/revocations.jsonl" 2>/dev/null)" == "$OLD" ]] || why+=" ledger changed;"
   [[ -z "$why" ]] && ok "$1" || bad "$1:$why"
 }
 
@@ -591,13 +657,13 @@ untouched "a non-gateway restore leaves the gateway alone"
 restore_fixture
 do_restore --service auth2 --gateway-ledger-dir "$W/ledgers"
 no_gateway_calls "a volume whose name begins with the data volume's (deploy_auth_data2) is not the gateway's"
-[[ -e "$VOL/deploy_auth_data2/_data/auth.db-wal" ]] && ok "a non-gateway volume's WAL is not removed" || bad "a non-gateway volume's WAL was removed"
+[[ ! -e "$VOL/deploy_auth_data2/_data/auth.db-wal" ]] && ok "the old WAL of a database that is replaced is removed in any volume" || bad "the old WAL is still beside the restored database"
 
 restore_fixture
 config_without_guard
 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
 no_gateway_calls "a compose config without RESTORE_GUARD_DIR never runs -after-restore"
-[[ "$(cat "$DATA/auth.db")" == db-v1 && "$(cat "$GUARD/ledger/revocations.jsonl")" == '{"old":1}' ]] \
+[[ "$(cat "$DATA/auth.db")" == db-v1 && "$(cat "$GUARD/ledger/revocations.jsonl")" == "$OLD" ]] \
   && ok "without the guard the files are restored and no ledger is installed" || bad "without the guard (exit $rrc): auth.db=$(cat "$DATA/auth.db") ledger=$(cat "$GUARD/ledger/revocations.jsonl")"
 
 # --- the restore drill ------------------------------------------------------------
@@ -671,32 +737,86 @@ restore_fixture
 STUB_CHECK_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -ne 0 ]] && ok "H1: restoring the gateway alone fails when -check-revocations fails" || bad "H1: single restore with a failing check exited $rrc"
 
-# H1 + M4 + L1: a failed restic restore of the gateway, every service: the
-# run fails, the gateway is not marked or started, the side files are put
-# back, and the commands that finish the job are printed.
+# A gap in the record, with every removal in it holding, is alerted with the
+# command that accepts it, and has an exit code of its own: the data is back.
+for all in "" yes; do
+  restore_fixture; : > "$STUB_NOTIFY_LOG"
+  if [[ -n "$all" ]]; then STUB_CHECK_GAP=1 do_restore --gateway-ledger-dir "$W/ledgers"
+  else STUB_CHECK_GAP=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"; fi
+  alert="$(cat "$STUB_NOTIFY_LOG")"
+  [[ $rrc -eq 93 && "$(cat "$DATA/auth.db")" == db-v1 && "$rout" != *"failed to restore"* \
+    && "$(grep -c . <<<"$alert")" == 1 && "$alert" == *"-T auth -accept-record-gap"* && "$alert" == *DATA_ENCRYPTION_KEY_PREVIOUS* \
+    && "$alert" != *"until it passes"* ]] \
+    && ok "a gap alone exits 93, and the alert names -accept-record-gap${all:+ (every service)}" || bad "a gap alone${all:+, every service} (exit $rrc): $alert / $rout"
+done
+
+# Another service that fails is not hidden by a gap, nor a gap by it, whichever
+# comes first.
+for name in aa zz; do
+  restore_fixture; : > "$STUB_NOTIFY_LOG"
+  service_env "$name" "$VOL/deploy_notes/_data"; rm -rf "$W/repos/$name"
+  STUB_CHECK_GAP=1 do_restore --gateway-ledger-dir "$W/ledgers"
+  alert="$(cat "$STUB_NOTIFY_LOG")"
+  [[ $rrc -eq 1 && "$(grep -c '^.*  - ' <<<"$rout")" == 1 && "$rout" == *"  - $name"* && "$(cat "$DATA/auth.db")" == db-v1 \
+    && "$(grep -c . <<<"$alert")" == 1 && "$alert" == *"-T auth -accept-record-gap"* ]] \
+    && ok "a gap and the failure of $name are both reported" || bad "a gap and the failure of $name (exit $rrc): $alert / $rout"
+  rm -f "$W/config/services/$name.env"
+done
+
+# H1: a snapshot of the gateway that restic cannot read, every service: the
+# run fails, and the gateway was never stopped.
 restore_fixture
 real_restic="$(command -v restic)"
 cat > "$stubs/restic" <<EOF
 #!/usr/bin/env bash
-if [[ "\$1" == restore && " \$* " == *" auth-files "* ]]; then echo "simulated restore failure" >&2; exit 1; fi
+if [[ "\$1" == restore && "\$RESTIC_REPOSITORY" == */auth ]]; then echo "simulated restore failure" >&2; exit 1; fi
 exec "$real_restic" "\$@"
 EOF
 chmod +x "$stubs/restic"
 do_restore --gateway-ledger-dir "$W/ledgers"
 rm -f "$stubs/restic"
 [[ $rrc -ne 0 ]] && ok "H1: a failed file restore fails a restore of every service" || bad "H1: a failed file restore exited $rrc"
-[[ -z "$(first_line "$AFTER_RE")" && -z "$(first_line "$UP_RE")" ]] \
-  && ok "H1: after a failed file restore the gateway is neither marked nor started" || bad "H1: after a failed file restore: $(calls | tr '\n' ';')"
+[[ -z "$(first_line "$STOP_RE")" && ! -e "$W/unfinished/auth" ]] \
+  && ok "H1: the gateway was not stopped, and the restore has left no record" || bad "H1: after a snapshot that could not be read: $(calls | tr '\n' ';')"
+# M4 + L1: a file that cannot be moved into place: the gateway is not marked
+# or started, the side files are put back, the commands that finish the job
+# are printed, and a record keeps the service from being backed up.
+restore_fixture
+rm "$DATA/auth.db"; mkdir "$DATA/auth.db"; printf live > "$DATA/auth.db/file"
+do_restore --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && ! -e "$W/unfinished/auth" && "$rout" == *"'$DATA/auth.db' is a folder"* ]] \
+  && ok "a folder in the place of the database is found before the gateway is stopped" || bad "a folder in the place of the database (exit $rrc): $(calls | tr '\n' ';')"
+restore_fixture
+cat > "$stubs/late.py" <<EOF
+import os, runpy, sys
+if sys.argv[1] == "place" and not os.path.isdir("$DATA/auth.db"):
+    os.unlink("$DATA/auth.db")
+    os.makedirs("$DATA/auth.db/full")
+runpy.run_path("$(dirname "$RESTORE_SCRIPT")/restore-files.py", run_name="__main__")
+EOF
+RESTORE_FILES_HELPER="$stubs/late.py" do_restore --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -n "$(first_line "$STOP_RE")" && -z "$(first_line "$AFTER_RE")" && -z "$(first_line "$UP_RE")" ]] \
+  && ok "H1: after a file that could not be placed the gateway is neither marked nor started" || bad "H1: after a file that could not be placed: $(calls | tr '\n' ';')"
 [[ "$(cat "$DATA/auth.db-wal" 2>/dev/null)" == stale-wal && "$(cat "$DATA/auth.db-shm" 2>/dev/null)" == stale-shm ]] \
   && ok "M4: a failed restore puts the database's -wal and -shm back" || bad "M4: the side files after a failed restore: wal=$(cat "$DATA/auth.db-wal" 2>/dev/null || echo gone)"
-grep -q -- '-after-restore' <<<"$(grep 'WARN' <<<"$rout")" \
-  && ok "L1: a failed every-service restore prints the commands that finish the gateway's restore" || bad "L1: no finishing commands in the output"
+[[ "$rout" == *"To finish the restore, run: sudo /opt/backup/restore.sh --service auth"* && "$rout" != *"up -d auth"* ]] \
+  && ok "L1: a failed every-service restore prints the command that finishes the gateway's restore, and none that starts the gateway" || bad "L1: no finishing commands in the output"
+count_snapshots() { RESTIC_PASSWORD="$PW" restic -r "$W/repos/auth" snapshots --json | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))'; }
+before="$(count_snapshots)"
+run_backup auth
+[[ $brc -ne 0 && "$(count_snapshots)" == "$before" && "$bout" == *"The last restore of 'auth' did not finish"* ]] \
+  && ok "a service whose restore did not finish is not backed up, and the run fails" || bad "a backup after a restore that did not finish (exit $brc): $(tail -n5 <<<"$bout")"
+rm -rf "$DATA/auth.db"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+run_backup auth
+[[ $rrc -eq 0 && $brc -eq 0 && "$(count_snapshots)" == "$((before + 1))" ]] \
+  && ok "once the restore has finished the service is backed up again" || bad "a backup after the finished restore (restore $rrc, backup $brc): $(tail -n5 <<<"$bout")"
 
-# M4: a successful restore deletes the side files it moved aside.
+# M4: a successful restore deletes the side files.
 restore_fixture
 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
-[[ $rrc -eq 0 && ! -e "$DATA/auth.db-wal" && -z "$(find "$W/sidefiles" -type f 2>/dev/null)" ]] \
-  && ok "M4: a successful restore leaves no side file, in the volume or aside" || bad "M4: side files after a successful restore (exit $rrc): $(find "$W/sidefiles" -type f 2>/dev/null | tr '\n' ' ')"
+[[ $rrc -eq 0 && -z "$(find "$DATA" -name '*-wal' -o -name '*-shm' -o -name '*-journal' -o -name '.restore-*')" && ! -e "$W/staging" ]] \
+  && ok "M4: a successful restore leaves no side file and no private folder" || bad "M4: files after a successful restore (exit $rrc)"
 
 # H2: the ledger is written only from inside a container as uid 65532 with
 # the guard volume alone mounted; the root side writes nothing in the guard,
@@ -763,13 +883,343 @@ vol_case() {
   [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && "$(cat "$DATA/auth.db")" == db-snap ]] \
     && ok "finding 1: $3: the gateway is stopped and marked, and its database restored" || bad "finding 1: $3 (exit $rrc, db $(cat "$DATA/auth.db")): $(calls | tr '\n' ';')"
 }
-vol_case "$VOL/./deploy_auth_data" "$DATA" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
+vol_case "$VOL/./deploy_auth_data" "$VOL/deploy_auth_data" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
 vol_case "${VOL%/volumes}//volumes" "$VOL" "BACKUP_PATHS with // (…/docker//volumes)"
 vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes)"
+vol_case "$VOL/caf"$'\xc3'":$DATA" "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
 # The configuration changed since the backup: BACKUP_PATHS now names another
-# volume, but the snapshot holds the gateway's; the snapshot's paths decide.
-vol_case "$VOL/deploy_notes/_data" "$DATA" "BACKUP_PATHS changed since the backup (the snapshot holds the gateway's volume)"
+# volume, but the snapshot holds the gateway's, which is left alone.
+restore_fixture
+service_env vols "$VOL/deploy_notes/_data" "$W/repos/vols"
+do_restore --service vols --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 && "$rout" == *"They are not restored: $DATA."* && "$rout" == *"none of the folders that 'vols' backs up now"* ]] \
+  && ok "a gateway's volume that the service no longer backs up is left alone" || bad "a gateway's volume that is no longer in BACKUP_PATHS (exit $rrc): $rout"
+# Many links, one after the other. Python 3.12 and earlier cannot resolve them.
+restore_fixture
+LINKS="$VOL/links/_data"
+mkdir -p "$LINKS"
+python3 - "$LINKS" <<'PY'
+import os, sys
+for i in range(1500):
+    os.symlink(f"l{i + 1}", f"{sys.argv[1]}/l{i}")
+PY
+RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" init >/dev/null
+RESTIC_PASSWORD=$PW restic -q -r "$W/repos/links" backup --tag links-files \
+  --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$DATA" "$LINKS/l0" >/dev/null
+service_env links "$LINKS/l0:$DATA" "$W/repos/links"
+do_restore --service links --gateway-ledger-dir "$W/ledgers"
+if python3 -c 'import os, sys; os.path.realpath(sys.argv[1])' "$LINKS/l0" 2> /dev/null; then
+  [[ -n "$(first_line "$STOP_RE")" ]] && ok "a path of many links: the gateway is stopped" || bad "a path of many links (exit $rrc): $(calls | tr '\n' ';')"
+else
+  [[ $rrc -ne 0 && "$(cat "$DATA/auth.db")" == db-v2 && ! -e "$W/unfinished/links" && -z "$(first_line "$STOP_RE")" && "$rout" == *"The links in the path '$LINKS/l0' could not be resolved"* && "$rout" != *Traceback* ]] \
+    && ok "a path whose links cannot be resolved is refused" || bad "a path of many links (exit $rrc, db $(cat "$DATA/auth.db")): $rout"
+fi
+# backup.sh cannot tell whether such a path leads into a guard volume.
+mkdir -p "$W/unresolved"
+cat > "$W/unresolved/python3" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" != *os.path.realpath*" $DATA" ]] || exit 1
+exec "$(command -v python3)" "\$@"
+EOF
+chmod +x "$W/unresolved/python3"
+PATH="$W/unresolved:$PATH" run_backup auth
+[[ $brc -ne 0 && "$bout" == *"could not resolve the links in $DATA"* ]] \
+  && ok "a path whose links cannot be resolved is not backed up" || bad "a backup of a path that cannot be resolved (exit $brc): $(tail -n5 <<< "$bout")"
+rm -f "$W/config/services/links.env"
 rm -f "$W/config/services/vols.env"
+
+# =============================================================================
+# 5. Run directly without the record of removals
+# =============================================================================
+# On a new server the guard's own ledger is missing, or starts after the
+# backup. Without either ledger option the restore, and its dry run, refuse
+# before anything is stopped, and nothing says that every removal holds when
+# there was no record to compare with.
+echo "--- restore.sh without the record of removals"
+LEDGER="$GUARD/ledger/revocations.jsonl"
+ledger_at() { printf '{"l":"%s","n":%s,"g":%s,"t":%s,"s":"x"}\n' "${3:-a}" "$1" "$1" "$2"; }
+before_backup=1700000000
+after_backup=$(($(date +%s) + 120))
+refused() {  # refused <description> [reason]
+  [[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 && -e "$DATA/auth.db-wal" \
+    && "$rout" == *"--gateway-ledger-dir DIR"* && "$rout" == *"--no-gateway-ledger"* && "$rout" != *"Every recorded removal holds"* \
+    && "$(grep -c "could not match this backup to this server's record of removals" <<<"$rout")" == 1 \
+    && "$rout" == *", because ${2:-the record holds nothing of the gateway in the backup from before the backup was taken}. Nothing"* ]] \
+    && ok "refused, naming both options: $1" || bad "refused, naming both options: $1 (exit $rrc): $(calls | tr '\n' ';') $rout"
+}
+no_record() {  # no_record <description>
+  [[ $rrc -eq 0 && "$(cat "$DATA/auth.db")" == db-v1 && "$rout" != *"Every recorded removal holds"* \
+    && "$rout" == *"had no record of removals to compare"* ]] \
+    && ok "restored, and says that there was no record: $1" || bad "restored, and says that there was no record: $1 (exit $rrc): $rout"
+}
+compared() {  # compared <description>
+  [[ $rrc -eq 0 && "$(cat "$DATA/auth.db")" == db-v1 && "$rout" == *"Every recorded removal holds"* \
+    && "$rout" != *"had no record of removals"* ]] \
+    && ok "restored and compared with the record: $1" || bad "restored and compared with the record: $1 (exit $rrc): $rout"
+}
+
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth; refused "no ledger"
+restore_fixture; rm -rf "${GUARD:?}"/*
+do_restore --service auth; refused "an empty guard volume"
+restore_fixture; : > "$LEDGER"
+do_restore --service auth; refused "an empty ledger"
+restore_fixture; ledger_at 1 "$after_backup" > "$LEDGER"
+do_restore --service auth; refused "a new gateway's own ledger, begun after the backup"
+restore_fixture; ledger_at 1 "$before_backup" b > "$LEDGER"
+do_restore --service auth; refused "a new gateway's own ledger, begun before the backup was taken elsewhere"
+restore_fixture; { ledger_at 1 "$before_backup" b; ledger_at 9 "$after_backup"; } > "$LEDGER"
+do_restore --service auth; refused "the backup's lineage only from after the backup"
+restore_fixture; printf '{"l":"a","n":1}\nnot a line\n{"l":"a","t":"soon"}\n[]\n' > "$LEDGER"
+do_restore --service auth; refused "a ledger with no time in any line"
+restore_fixture; ledger_at 1 "$before_backup" > "$W/elsewhere"; rm -f "$LEDGER"; ln -s "$W/elsewhere" "$LEDGER"
+do_restore --service auth; refused "a link in place of the ledger"
+restore_fixture; rm -f "$LEDGER"; mkfifo "$LEDGER"
+do_restore --service auth; refused "a pipe in place of the ledger"
+restore_fixture; rm -f "$LEDGER"
+do_restore; refused "restoring every service"
+restore_fixture; rm -f "$LEDGER"; mv "$W/config/services/auth.env" "$W/config/services/zz.env"
+do_restore; refused "restoring every service, the gateway last"
+[[ "$(cat "$VOL/deploy_notes/_data/notes.txt")" == notes-v2 && "$rout" != *"File paths restored"* && "$rout" != *"Restoring"* ]] \
+  && ok "a refusal comes before the first service is restored" || bad "a refusal after a service was restored: $rout"
+
+# from_backup <lineage>...: one database for each, backed up as backup.sh
+# does, with the staged copies when STAGED is set; the ledger holds "a".
+from_backup() {
+  local l n=0 list=""
+  restore_fixture; ledger_at 1 "$before_backup" > "$LEDGER"
+  rm -f "$DATA"/*.db*
+  for l in "$@"; do n=$((n + 1)); lineage_db "$DATA/g$n.db" "$l"; done
+  rm -rf "$W/repos/auth"
+  [[ -z "${STAGED:-}" ]] || sed -i.bak 's/SQLITE_SNAPSHOT=false/SQLITE_SNAPSHOT=true/' "$W/config/services/auth.env"
+  rm -f "$W/config/services/auth.env.bak"
+  run_backup auth
+  [[ $brc -eq 0 ]] || bad "setup: a backup with the lineages $*: $bout"
+  printf 'db-v2' > "$DATA/auth.db"; printf 'stale-wal' > "$DATA/auth.db-wal"
+}
+from_backup b; do_restore --service auth; refused "a backup of another gateway"
+from_backup; do_restore --service auth; refused "a backup with no gateway database" "the backup holds no gateway database"
+from_backup a b; do_restore --service auth; refused "a backup with two lineages" "the backup holds the databases of more than one gateway"
+from_backup ""; do_restore --service auth; refused "a backup from before the gateway had a lineage" "the backup is from before the gateway kept a record"
+from_backup a; printf 'no database at all, and longer than a header of one hundred bytes, so that SQLite reads it and finds that out.' > "$DATA/g1.db"
+rm -rf "$W/repos/auth"; run_backup auth; do_restore --service auth; refused "a backup whose database is damaged" "a database in the backup cannot be read"
+
+# wrong_copy <description> <reason>: a copy that is not the backup's is
+# refused before anything is stopped, and the server's own record stays.
+wrong_copy() {
+  local before opt; before="$(cksum < "$LEDGER")"
+  for opt in "" --no-gateway-ledger; do
+    : > "$STUB_LOG"
+    do_restore --service auth --gateway-ledger-dir "$W/ledgers" ${opt:+"$opt"}
+    [[ $rrc -ne 0 && $rrc -ne 93 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 && "$(cksum < "$LEDGER")" == "$before" \
+      && "$rout" == *"in --gateway-ledger-dir, because $2. Nothing"* ]] \
+      && ok "a copy is refused${opt:+ with $opt}: $1" || bad "a copy is refused${opt:+ with $opt}: $1 (exit $rrc): $rout"
+  done
+}
+COPY="$W/ledgers/deploy_auth_guard/revocations.jsonl"
+restore_fixture; ledger_at 1 "$before_backup" b > "$COPY"; wrong_copy "another gateway's" "the copy belongs to another gateway"
+restore_fixture; : > "$COPY"; wrong_copy "an empty one" "the copy belongs to another gateway"
+from_backup a b; ledger_at 1 "$before_backup" > "$COPY"; wrong_copy "two gateways in the backup" "the backup holds the databases of more than one gateway"
+restore_fixture; ledger_at 7 "$after_backup" > "$COPY"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"; compared "a copy that lacks its first lines"
+for staged in "" yes; do
+  STAGED="$staged" from_backup a; do_restore --service auth
+  [[ $rrc -eq 0 && -n "$(first_line "$AFTER_RE")" && "$rout" == *"Every recorded removal holds"* ]] \
+    && ok "the backup's own lineage is found${staged:+ in a staged copy}" || bad "the backup's own lineage${staged:+, staged} (exit $rrc): $rout"
+done
+# A lineage still in the write-ahead log of a database backed up as it lay.
+restore_fixture; ledger_at 1 "$before_backup" > "$LEDGER"
+rm -f "$DATA"/*.db*
+python3 -c '
+import os, sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); c.execute("PRAGMA journal_mode=wal")
+c.execute("CREATE TABLE restore_guard (id INTEGER PRIMARY KEY, lineage TEXT)")
+c.execute("INSERT INTO restore_guard VALUES (1, ?)", ("a",)); c.commit()
+os._exit(0)  # without a checkpoint
+' "$DATA/auth.db"
+rm -rf "$W/repos/auth"; run_backup auth
+do_restore --service auth
+[[ $rrc -eq 0 && "$rout" == *"Every recorded removal holds"* ]] \
+  && ok "a lineage in the write-ahead log is found" || bad "a lineage in the write-ahead log (exit $rrc): $rout"
+
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth --no-gateway-ledger; no_record "--no-gateway-ledger, and no ledger"
+restore_fixture; ledger_at 1 "$after_backup" > "$LEDGER"
+do_restore --service auth --no-gateway-ledger; no_record "--no-gateway-ledger, and a new gateway's own ledger"
+restore_fixture; rm -f "$LEDGER"
+RESTORE_START_DATABASES=true do_restore --service auth; no_record "a drill run by scripts/restore.sh"
+
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"; compared "a copy of the ledger is given"
+restore_fixture; { ledger_at 1 "$before_backup"; ledger_at 2 "$after_backup"; } > "$LEDGER"
+do_restore --service auth; compared "the server that made the backup"
+restore_fixture; ledger_at 1 "$before_backup" > "$LEDGER"
+do_restore --service auth --no-gateway-ledger; compared "the server that made the backup, with --no-gateway-ledger"
+
+# The dry run gives the same answers.
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth --dry-run; refused "a dry run with no ledger"
+no_gateway_calls "a refused dry run calls no gateway command"
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth --dry-run --no-gateway-ledger
+[[ $rrc -eq 0 && "$rout" == *"DRY-RUN: stop the sign-in gateway 'auth'"* ]] \
+  && ok "a dry run with --no-gateway-ledger shows the plan" || bad "a dry run with --no-gateway-ledger (exit $rrc): $rout"
+restore_fixture; ledger_at 1 "$before_backup" > "$LEDGER"
+do_restore --service auth --dry-run
+[[ $rrc -eq 0 && "$rout" == *"DRY-RUN: stop the sign-in gateway 'auth'"* ]] \
+  && ok "a dry run on the server that made the backup shows the plan" || bad "a dry run on the server that made the backup (exit $rrc): $rout"
+
+echo "--- a restore that did not finish"
+# killer WHERE: restore.sh gets SIGKILL before the files are moved into place
+# (place), as it stops the gateway (stop), as it marks the database (mark) or
+# as it starts the gateway (start).
+# With "gone" the ledger copy is removed as the files are moved.
+cat > "$stubs/killer.py" <<EOF
+import os, runpy, signal, sys
+if sys.argv[1] == "place" and os.environ.get("KILL_AT") == "place":
+    os.kill(int(open(os.environ["KILL_PID"]).read()), signal.SIGKILL)
+    sys.exit(1)
+if sys.argv[1] == "place" and os.environ.get("KILL_AT") == "gone":
+    os.unlink("$W/ledgers/deploy_auth_guard/revocations.jsonl")
+runpy.run_path("$(dirname "$RESTORE_SCRIPT")/restore-files.py", run_name="__main__")
+EOF
+cp "$stubs/compose" "$stubs/compose.real"
+cat > "$stubs/compose" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == stop && "\${KILL_AT:-}" == stop ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
+if [[ "\$*" == *-after-restore* && "\${KILL_AT:-}" == mark ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
+if [[ "\$1" == up && "\${KILL_AT:-}" == start ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
+exec "$stubs/compose.real" "\$@"
+EOF
+export KILL_PID="$W/kill.pid"
+# killed WHERE ARGS...: a restore of auth that is killed there.
+killed() {
+  local at="$1"; shift
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  { KILL_AT="$at" RESTORE_FILES_HELPER="$stubs/killer.py" RESTORE_NO_CONFIRM=true \
+      bash -c 'echo $$ > "$KILL_PID"; exec "$@"' - "$RESTORE_SCRIPT" --service auth "$@" > /dev/null 2>&1; } 2> /dev/null || true
+}
+record() { sed -n "s/^$1\t//p" "$W/unfinished/auth" 2> /dev/null || true; }
+
+restore_fixture
+killed place --gateway-ledger-dir "$W/ledgers"
+[[ "$(record state)" == changing && "$(record ledger)" == "$W/ledgers" ]] \
+  && ok "the record of a killed restore keeps the ledger folder" || bad "the record: $(cat "$W/unfinished/auth" 2>&1)"
+do_restore --service auth --no-gateway-ledger
+[[ $rrc -ne 0 && "$rout" == *"with other options than these: --no-gateway-ledger."* && "$rout" == *"--service auth --give-up"* ]] \
+  && ok "a repeat with another ledger option is refused" || bad "a repeat with --no-gateway-ledger (exit $rrc): $rout"
+mv "$W/ledgers" "$W/ledgers.away"
+do_restore --service auth
+[[ $rrc -ne 0 && "$rout" == *"$W/ledgers, is no longer there"* ]] \
+  && ok "a repeat without the ledger folder is refused" || bad "a repeat without the folder (exit $rrc): $rout"
+mv "$W/ledgers.away" "$W/ledgers"
+do_restore --service auth
+[[ $rrc -eq 0 && ! -e "$W/unfinished/auth" ]] && cmp -s "$W/ledgers/deploy_auth_guard/revocations.jsonl" "$GUARD/ledger/revocations.jsonl" \
+  && ok "the repeat puts the same ledger copy back" || bad "the repeat (exit $rrc): $rout"
+
+# Everything is in place, and the gateway has still to start.
+restore_fixture
+killed start --gateway-ledger-dir "$W/ledgers"
+[[ "$(record state)" == placed ]] || bad "setup: a restore killed as it starts the gateway: $(cat "$W/unfinished/auth" 2>&1)"
+cp "$W/unfinished/auth" "$W/placed"
+printf since > "$DATA/auth.db"
+mv "$W/ledgers" "$W/ledgers.away"
+: > "$STUB_LOG"
+do_restore --service auth
+mv "$W/ledgers.away" "$W/ledgers"
+[[ $rrc -eq 0 && "$(cat "$DATA/auth.db")" == since && ! -e "$W/unfinished/auth" && -z "$(first_line "$STOP_RE")$(first_line "$AFTER_RE")" \
+  && -n "$(first_line "$UP_RE")" && "$(calls | grep -c -- '-check-revocations$')" == 1 ]] \
+  && [[ "$rout" == *"The gateway 'auth' is running already"* && "$rout" != *"it signs everyone out"* ]] \
+  && ok "with everything in place, a repeat only starts the gateway and makes the check" || bad "a repeat with everything in place (exit $rrc): $(calls | tr '\n' ';') $rout"
+cp "$W/placed" "$W/unfinished/auth"
+do_restore --service auth --give-up
+[[ $rrc -eq 0 && "$rout" == *"up -d auth"* && "$rout" != *-after-restore* && "$(tail -n1 <<< "$rout")" == *"-T auth -check-revocations" ]] \
+  && ok "giving up then prints the start and the check, and prints them last" || bad "giving up with everything in place (exit $rrc): $rout"
+
+for at in stop place mark; do
+  restore_fixture
+  # shellcheck disable=SC2046  # an option and its value, or nothing
+  killed "$at" $([[ $at == place ]] || echo --gateway-ledger-dir "$W/ledgers")
+  state="$(record state)"
+  do_restore --service auth --give-up
+  if [[ $at == stop ]]; then
+    [[ $rrc -eq 0 && "$state" == prepared && "$rout" != *-after-restore* && "$rout" == *"docker compose up -d auth"* && "$rout" == *"had not begun to change anything"* ]] \
+      && ok "giving up before a file was moved does not ask for -after-restore" || bad "giving up at $at ($state, exit $rrc): $rout"
+  else
+    [[ $rrc -eq 0 && "$state" == changing && "$rout" == *-after-restore* && "$rout" == *"docker compose up -d auth"* && "$rout" != *"was not put back"* ]] \
+      && ok "giving up after that does ($at)" || bad "giving up at $at ($state, exit $rrc): $rout"
+  fi
+done
+
+# The ledger copy had still to be put in place.
+restore_fixture
+killed place --gateway-ledger-dir "$W/ledgers"
+do_restore --service auth --give-up
+[[ $rrc -eq 0 && "$rout" == *"record of removals for the sign-in gateway 'auth' was not put back"* && "$rout" == *"-T auth -check-revocations"* && "$rout" != *"up -d"* ]] \
+  && ok "giving up before the ledger copy is in place says so, and prints no command that starts the gateway" || bad "giving up without the ledger (exit $rrc): $rout"
+[[ "$rout" != *"First put back the folder"* && "$(tail -n1 <<< "$rout")" == *"-T auth -check-revocations" ]] \
+  && ok "the gateway comes last in what it prints" || bad "the order after giving up: $rout"
+printed="$(sed -n 's/.*sudo \/opt\/backup\/restore.sh \(.*--gateway-ledger-dir .*\)/\1/p' <<< "$rout")"
+restore_fixture
+killed place --gateway-ledger-dir "$W/ledgers"
+mv "$W/ledgers" "$W/ledgers.away"
+do_restore --service auth --give-up
+mv "$W/ledgers.away" "$W/ledgers"
+[[ $rrc -eq 0 && "$rout" == *"First put back the folder $W/ledgers,"*"--gateway-ledger-dir $W/ledgers"* ]] \
+  && ok "with the ledger folder missing, it says to put the folder back first" || bad "giving up without the ledger folder (exit $rrc): $rout"
+# shellcheck disable=SC2086  # the printed options
+do_restore $printed
+[[ $rrc -eq 0 && -n "$printed" ]] && cmp -s "$W/ledgers/deploy_auth_guard/revocations.jsonl" "$GUARD/ledger/revocations.jsonl" \
+  && ok "the command that it prints puts the ledger copy in place" || bad "the printed command, $printed (exit $rrc): $rout"
+
+restore_fixture
+KILL_AT=gone RESTORE_FILES_HELPER="$stubs/killer.py" do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && "$(record state)" == changing && "$rout" == *"The ledger copy could not be written"* && "$rout" == *"These containers stay stopped: auth."* && "$rout" != *"up -d"* ]] \
+  && ok "a ledger copy that is gone stops the restore, and no command that starts the gateway is printed" || bad "a ledger copy that is gone (exit $rrc): $rout"
+# The check of the gateway's record looks at the snapshot of the restore that
+# is repeated, not at a newer one, which here holds another gateway.
+restore_fixture
+killed place --gateway-ledger-dir "$W/ledgers"
+mv "$W/unfinished" "$W/unfinished.away"
+rm "$DATA/lineage.db"; lineage_db "$DATA/lineage.db" b
+run_backup auth
+[[ $brc -eq 0 ]] || bad "setup: the newer backup: $bout"
+mv "$W/unfinished.away" "$W/unfinished"
+do_restore --service auth
+[[ $rrc -eq 0 && ! -e "$W/unfinished/auth" ]] \
+  && ok "a repeat checks the record against its own snapshot" || bad "a repeat after a newer backup (exit $rrc): $rout"
+# A drill goes without a record. So does its repeat, as the record says.
+restore_fixture
+rm -rf "$GUARD/ledger"
+RESTORE_START_DATABASES=true killed place
+[[ -e "$W/unfinished/auth" ]] && grep -qx no-ledger "$W/unfinished/auth" \
+  && ok "the record says that the restore goes without a ledger copy" || bad "the record of a drill: $(cat "$W/unfinished/auth" 2>&1)"
+do_restore --service auth
+[[ $rrc -eq 0 && ! -e "$W/unfinished/auth" ]] \
+  && ok "the repeat goes without one too" || bad "the repeat of a drill (exit $rrc): $rout"
+
+# /opt/deploy is a link to a folder with another name, so a compose command
+# without the project's name would start a second gateway, with no accounts.
+bare="$(grep -nE 'docker compose' "$RESTORE_SCRIPT" | grep -vE '^[0-9]+: *#' | grep -vE 'COMPOSE_PROJECT_NAME=deploy docker compose|in_release \$\{RESTORE_COMPOSE:-docker compose\} "\$@"' || true)"
+bare+="$(grep -nE 'docker compose (run|up|start|stop|exec|logs)' "$here/docs/gateway-restores.md" "$here/docs/09-recovery.md" | grep -v 'COMPOSE_PROJECT_NAME=deploy docker compose' || true)"
+[[ -z "$bare" ]] && ok "every compose command for a person names the project" || bad "a compose command without the project's name: $bare"
+restore_fixture
+killed mark
+do_restore --service auth --give-up
+[[ "$(grep -c 'docker compose' <<< "$rout")" == 2 && "$(grep -c '  cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose ' <<< "$rout")" == 2 ]] \
+  && ok "each command that --give-up prints is complete by itself" || bad "the commands that --give-up prints: $rout"
+
+# restore.sh runs Compose through the deploy's launcher, or not at all.
+restore_fixture
+: > "$STUB_LAUNCHER_LOG"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+real="$(cd -P "$RESTORE_DEPLOY_DIR" && pwd)"
+[[ $rrc -eq 0 && "$(sort -u "$STUB_LAUNCHER_LOG")" == "$real $real deploy" && "$(wc -l < "$STUB_LAUNCHER_LOG")" -eq "$(wc -l < "$STUB_LOG")" ]] \
+  && ok "every compose command goes through the deploy's launcher" || bad "the launcher's calls (exit $rrc): $(cat "$STUB_LAUNCHER_LOG")"
+restore_fixture
+RESTORE_LAUNCHER="$W/none" do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && ! -s "$STUB_LOG" && "$(cat "$DATA/auth.db")" == db-v2 && ! -e "$W/unfinished/auth" && "$rout" == *"$W/none is not installed"*"Nothing has been restored."* ]] \
+  && ok "without the launcher nothing is started, stopped or restored" || bad "a restore without the launcher (exit $rrc, $(calls | tr '\n' ';')): $rout"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all gateway restore checks passed"

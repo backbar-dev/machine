@@ -106,8 +106,8 @@
     {
       "row": "webhooks",
       "subject": "Webhooks",
-      "line": "Accepts deliveries at /hooks/receipts checked by a shared header.",
-      "mark": "E",
+      "line": "Accepts deliveries at /hooks/receipts; the sender is not checked by the platform.",
+      "mark": "A",
       "partial": false,
       "known": true,
       "request": {

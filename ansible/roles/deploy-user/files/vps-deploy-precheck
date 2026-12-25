@@ -38,6 +38,19 @@
 # would start the held image against the service's mounts and volumes. It is
 # left out of the output too, because the caller holds it already.
 #
+# A copy declared in backbar.yaml (apps/<copy>/backbar.yaml) is checked for
+# its settings too, with no label and no container. A setting the copy marks
+# required with no default must be among the settings compose resolves for
+# the copy's web service (settings.defaults, the copy's .env rendered from
+# secrets/apps/<copy>/.env.sops, and the platform's own). When one is absent,
+# every service of the copy is held back as for a failed check, and the
+# alert names the copy and the missing settings. Only names are compared: no
+# value is read into the output, the record or the alert. A setting present
+# with an empty value counts as set, because the specification does not say
+# otherwise (spec/backbar-yaml/v1/README.md, A2.1, settings[]). The settings
+# check is due when the label's check would be, and a copy it holds back has
+# no label check run.
+#
 # Two cases go ahead unchecked, with a warning. An image that does not know
 # its check yet (Go's "flag provided but not defined" for the first argument,
 # exit status 2) is deployed as it would be without the label. A service on a
@@ -113,6 +126,8 @@ def parse_args(argv):
             opts["force"].add(next(it, ""))
         elif a == "--network-changed":
             opts["network_changed"].add(next(it, ""))
+        elif a == "--restore-database":
+            opts["restore"] = next(it, "")
         elif a == "--skip":
             opts["skip"].add(next(it, ""))
         else:
@@ -180,6 +195,44 @@ def scrub(text, secrets):
     if len(tail) > TAIL_CHARS:
         tail = "…" + tail[-TAIL_CHARS:]
     return tail
+
+
+def declared_required(stack):
+    """Map each copy declared in backbar.yaml to its required settings
+    without a default, by name. A copy whose backbar.yaml cannot be read maps
+    to None, and is held: the stack gate has already refused such a file, so
+    reaching here with one means something changed underneath the deploy."""
+    out = {}
+    for path in sorted(glob.glob(os.path.join(stack, "apps", "*", "backbar.yaml"))):
+        copy = os.path.basename(os.path.dirname(path))
+        try:
+            import yaml  # python3-yaml, on every server (the host-apply role)
+            with open(path, encoding="utf-8") as f:
+                d = yaml.safe_load(f)
+            settings = d.get("settings") or []
+            out[copy] = sorted({st["name"] for st in settings
+                                if st.get("required") is True and "default" not in st})
+        except Exception:  # noqa: BLE001 -- any unreadable file holds the copy
+            out[copy] = None
+    return out
+
+
+def setting_names(svc):
+    """The names of the settings compose resolved for a service; never values."""
+    env = svc.get("environment") or {}
+    if isinstance(env, list):
+        return {e.split("=", 1)[0] for e in env if isinstance(e, str)}
+    return set(env) if isinstance(env, dict) else set()
+
+
+def missing_note(copy, names):
+    where = f"secrets/apps/{copy}/.env.sops"
+    if len(names) == 1:
+        return (f"The deploy has held back {copy}, because its required setting {names[0]} "
+                f"is not set in {where} and has no default.")
+    listed = ", ".join(names[:-1]) + " and " + names[-1]
+    return (f"The deploy has held back {copy}, because its required settings {listed} "
+            f"are not set in {where} and have no default.")
 
 
 def is_due(name, svc):
@@ -268,7 +321,8 @@ def notify(commit, held_apps):
     ]
     for app, items in sorted(held_apps.items()):
         for it in items:
-            block = f"{app}, service {it['service']} (exit status {it['exit']}):"
+            block = f"{app}, service {it['service']}"
+            block += f" (exit status {it['exit']}):" if isinstance(it["exit"], int) else ":"
             if it["note"]:
                 block += "\n" + it["note"]
             if it["tail"]:
@@ -302,17 +356,76 @@ def main(argv):
     services = cfg.get("services") or {}
     marked = {n: (s.get("labels") or {}).get(LABEL) for n, s in services.items()
               if isinstance(s, dict) and LABEL in (s.get("labels") or {})}
-    if not marked:
+    required = {c: r for c, r in declared_required(stack).items()
+                if isinstance(services.get(c), dict) and r != []}
+    if "restore" in opts:
+        # Before loading a dump, only its database and the copy's volume
+        # initializer may run. Even a one-off web check can open SQLite.
+        name = opts["restore"]
+        if name not in services or cfg.get("name") != "deploy":
+            return 1
+        copy = app_services(stack).get(name, name)
+        helper = f"{copy}-uid-init"
+        deps = services[name].get("depends_on") or {}
+        for dep in deps:
+            init = services.get(dep) or {}
+            labels = init.get("labels") or {}
+            if (dep != helper or init.get("depends_on") or labels.get("vps-scaffold.app") != copy
+                    or labels.get("vps-scaffold.audit") != "init-volume-owner"):
+                return 1
+        marked = {k: v for k, v in marked.items() if k == name or k in deps}
+        required = {k: v for k, v in required.items() if k == copy}
+    if not marked and not required:
         return 0
     project = cfg.get("name") or "deploy"
     owner = app_services(stack)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries, held, held_apps = [], set(), {}
+    settings_held = set()
+
+    # The settings of each copy declared in backbar.yaml, by name only. The
+    # copy's web service is named after it and receives every setting the
+    # copy declares (render-backbar-compose.py), so its resolved environment
+    # answers for the copy.
+    for copy in sorted(required):
+        mine = [n for n, a in owner.items() if a == copy and n in services] or [copy]
+        entry = {"time": now, "commit": opts["commit"], "app": copy, "service": copy}
+        if any(n in opts["skip"] for n in mine):
+            entry.update(result="skipped-held")
+            entries.append(entry)
+            continue
+        if not (opts["all_due"] or any(n in opts["force"] or is_due(n, services[n]) for n in mine)):
+            continue
+        names = required[copy]
+        if names is None:
+            note = (f"The deploy has held back {copy}, because its backbar.yaml could not be read "
+                    "to find the settings it requires.")
+            missing = []
+        else:
+            have = setting_names(services[copy])
+            missing = [n for n in names if n not in have]
+            if not missing:
+                entry.update(result="settings-present")
+                entries.append(entry)
+                continue
+            note = missing_note(copy, missing)
+        log(note)
+        entry.update(result="held", exit=None, note=note, tail="", missing=missing)
+        entries.append(entry)
+        held.add(copy)
+        settings_held.add(copy)
+        held_apps.setdefault(copy, []).append({"service": copy, "exit": None, "note": note, "tail": ""})
 
     for name in sorted(marked):
         svc = services[name]
         app = owner.get(name, name)
         entry = {"time": now, "commit": opts["commit"], "app": app, "service": name}
+        if app in settings_held and name not in opts["skip"]:
+            # The copy is already held for its settings; its image is not started.
+            log(f"{name}: its app is held back for its settings; its check was not run.")
+            entry.update(result="skipped-held")
+            entries.append(entry)
+            continue
         if name in opts["skip"]:
             log(f"{name}: already held back by the deploy; its check was not run.")
             entry.update(result="skipped-held")
@@ -327,7 +440,7 @@ def main(argv):
             entry.update(result="held", exit=None, note=note, tail="")
             entries.append(entry)
             held.add(name)
-            held_apps.setdefault(app, []).append({"service": name, "exit": "none", "note": note, "tail": ""})
+            held_apps.setdefault(app, []).append({"service": name, "exit": None, "note": note, "tail": ""})
             continue
         due = opts["all_due"] or name in opts["force"] or is_due(name, svc)
         if not due:
@@ -377,6 +490,11 @@ def main(argv):
     # fail the same way.
     for app in held_apps:
         held.update(n for n, a in owner.items() if a == app and n in services)
+        # render-app-uids.py adds this one-shot outside the app's Compose
+        # file. Running it alone would touch a held volume and fail --wait.
+        helper = f"{app}-uid-init"
+        if helper in services and (services[helper].get("labels") or {}).get("vps-scaffold.app") == app:
+            held.add(helper)
     held -= opts["skip"]
     record(entries)
     if held_apps:

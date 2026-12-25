@@ -12,6 +12,14 @@
 #   because the checks below take it as their authority
 #   (check-generated-sync.sh);
 # - docker compose config must resolve the stack;
+# - every Compose setting must be one that check-compose-hardening.py knows
+#   (--only settings), a path in a Compose file must be written out and stay in
+#   its app's folder, no container may write to a file that the deploy reads,
+#   and no service may ask for a privilege of the next check,
+#   apart from the root user. This holds in warn mode as well, and for the
+#   services of every profile. A check that cannot run refuses the deploy. For
+#   a rollback that a person runs, all of this is a warning, because that
+#   release has already run;
 # - (warn mode by default; enforce once the server sets deploy_stack_gate: enforce)
 #   no service may ask for more privilege than a container needs
 #   (check-compose-hardening.py --only privilege): no privileged mode, no
@@ -27,7 +35,16 @@
 #   internal networks alone (docs/04, "Outbound access");
 # - render-app-uids.py --verify: no service runs as another app's uid, and
 #   no app's volume-owner init reaches a volume that is not its own (docs/04,
-#   "A uid for each app").
+#   "A uid for each app");
+# - Caddy itself must accept the configuration the release would load
+#   (check-caddy-adapt.sh --compose-config). Root runs its own copy of that
+#   script, and the release's files reach only a container with no network.
+#   Only Caddy's own refusal refuses the deploy. When the check cannot be made
+#   (the image is missing, it runs out of time or memory, Docker fails), the
+#   gate sends an alert and goes on: this check guards against a mistake and
+#   not an attacker, the health wait still follows, and the deploy it would
+#   stop may be the one that repairs the server. For a rollback that a person
+#   runs, a refusal is a warning too, because that release has already run.
 #
 # Exit 0: the stack passed. A release whose scaffold predates the gate (no
 # render-egress.py) is refused.
@@ -35,11 +52,15 @@
 # lines after it are the check's own output. Exit 2: the gate could not run.
 # The callers refuse the deploy on 1 and on 2.
 set -uo pipefail
+# The launcher's own docker, so that Compose reads the release here with the
+# variables, and the files, that it has when the deploy starts it. The
+# checks of the release's scaffold find the same docker first on PATH.
+compose=(/usr/local/lib/vps-scaffold/compose-bin/docker compose)
 # Root runs the release's Python here; nothing may write bytecode into it.
 export PYTHONDONTWRITEBYTECODE=1
 # python3 -I ignores the variable, and the release's own scripts call it that
 # way, so root's python3 (which adds -B) comes first on PATH as well.
-export PATH=/usr/local/lib/vps-scaffold/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH=/usr/local/lib/vps-scaffold/compose-bin:/usr/local/lib/vps-scaffold/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 dir="${1:-}"
 if [[ -z "$dir" || ! -d "$dir" ]]; then
   echo "vps-deploy-stack-gate: give the release directory" >&2
@@ -49,10 +70,19 @@ refuse() {  # refuse TITLE WHY DETAIL
   printf '%s\t%s\n%s\n' "$1" "$2" "$3"
   exit 1
 }
+# vps-deploy asks this too. Here the deploy lock is held, whichever engine
+# deploys, so no restore can stop part of the way through after the answer.
+RESTORE_GATE=/usr/local/sbin/vps-restore-gate
+if [[ "${VPS_DEPLOY_ACTION:-}" != prepare-restore && -x "$RESTORE_GATE" ]] && ! unfinished="$("$RESTORE_GATE" 2>&1)"; then
+  refuse "a restore did not finish" "a restore on this server did not finish, and the release is not at fault" "$unfinished"
+fi
 PRIVILEGE_CHECK=/usr/local/lib/vps-scaffold/check-compose-hardening.py
 STACK_EXCEPTIONS=/etc/vps-scaffold/stack-exceptions.json
 STACK_GATE_MODE=/etc/vps-scaffold/stack-gate-mode
+CADDY_CHECK=/usr/local/lib/vps-scaffold/check-caddy-adapt.sh
 STACK_GATE_WARNED=/var/lib/vps-deploy/stack-gate-warned
+CADDY_WARNED=/var/lib/vps-deploy/caddy-check-warned
+JOURNAL=/var/lib/vps-deploy/journal
 # The project name is fixed, so an exception names a container as the
 # production audit does, deploy-<service>-1, followed by @ and the image's
 # repository (deploy-web-1@ghcr.io/org/web): a renamed service, or one that
@@ -62,16 +92,71 @@ if ! command -v python3 >/dev/null 2>&1 || ! command -v docker >/dev/null 2>&1; 
   echo "vps-deploy-stack-gate: python3 or docker is missing, so the gate cannot run" >&2
   exit 2
 fi
+if [[ ! -x "${compose[0]}" ]] || ! grep -q compose-bin "${compose[0]}"; then
+  echo "vps-deploy-stack-gate: ${compose[0]} is missing or older than this gate, so the gate cannot run; run the host play (site-quick.yml)" >&2
+  exit 2
+fi
 has_gate=0
 [[ -f "$dir/scaffold/docker/render-egress.py" ]] && has_gate=1
 if [[ $has_gate -eq 1 && -f "$dir/scaffold/scripts/server/check-generated-sync.sh" ]]; then
   out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
     || refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
 fi
-cfg="$(mktemp)" || exit 2
-trap 'rm -f "$cfg"' EXIT
-if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
+cfg="$(mktemp)" && every="$(mktemp)" || exit 2
+# Warnings go out last: a caller that joins stderr to stdout reads a refusal
+# from the first line.
+warnings=""
+trap 'rm -f "$cfg" "$every"; printf "%s" "$warnings" >&2' EXIT
+if ! out="$(cd "$dir" && "${compose[@]}" config --format json 2>&1 >"$cfg")" \
+    || ! out="$(cd "$dir" && "${compose[@]}" --profile '*' config --format json 2>&1 >"$every")"; then
   refuse "compose config" "docker compose could not resolve the release" "$out"
+fi
+rollback() {  # true when a person asked for a rollback to this release
+  # The shell wrapper says so in the environment. vps-deployd passes none on,
+  # but its journal names the run in progress.
+  [[ -z "${VPS_DEPLOY_ACTION:-}" ]] || { [[ "$VPS_DEPLOY_ACTION" == rollback ]]; return; }
+  python3 -I -B - "$JOURNAL" "$dir" 2>/dev/null <<'PY'
+import json, os, sys
+journal, release = sys.argv[1:]
+with open(os.path.join(journal, "current")) as f:
+    run = os.path.basename(f.read().strip())
+with open(os.path.join(journal, run + ".json")) as f:
+    record = json.load(f)
+same = record["action"] == "rollback" and record["state"] == "validate" and record["release"] == release
+sys.exit(0 if same else 1)
+PY
+}
+go_on() {  # go_on TITLE TEXT: a warning, with an alert
+  warnings+="vps-deploy-stack-gate: warning, not refusing: $2"$'\n'
+  if command -v vps-notify >/dev/null 2>&1; then vps-notify "$1" "$2" default warning || true; fi
+}
+exc=()
+[[ -f "$STACK_EXCEPTIONS" ]] && exc=(--exceptions "$STACK_EXCEPTIONS")
+# The settings, from root's own copy of the checker, whatever the mode is.
+rc=0
+out="$(python3 -I -B "$PRIVILEGE_CHECK" --only settings --exception-key image --compose-config "$every" \
+  --compose-project "$PROJECT" --release "$dir" "${exc[@]}" 2>&1)" || rc=$?
+if [[ $rc -eq 1 && "$out" == *"[REFUSE]"* ]]; then
+  found="$(sed -n 's/^\[REFUSE\] //p' <<<"$out")"
+  need="$(sed -n 's/^\[NEED\] /  /p' <<<"$out")"
+  [[ -z "$need" ]] || found+=$'\n'"Entries that would excuse them, for deploy_stack_exceptions:"$'\n'"$need"
+  why="the release uses a Compose setting that the deploy checks do not accept"
+  found+=$'\n\n'"docs/04-server-repo.md, \"The Compose settings a deploy accepts\", says what to do."
+elif [[ $rc -ne 0 ]]; then
+  why="the check of the Compose settings could not run (exit $rc)" found="$out"
+  [[ "$out" != *"invalid choice"* ]] || found="$PRIVILEGE_CHECK is older than this gate; run the host play (site-quick.yml)"
+fi
+if [[ $rc -ne 0 ]]; then
+  if rollback; then
+    go_on "Stack gate: a deploy of this release would be refused" \
+"The rollback goes ahead, because this release has already run on this server. A deploy would be refused, because $why:
+$found"
+  elif [[ $rc -eq 1 && "$out" == *"[REFUSE]"* ]]; then
+    refuse "Compose settings" "$why" "$found"
+  else
+    echo "vps-deploy-stack-gate: $why: $found" >&2
+    exit 2
+  fi
 fi
 # Privilege, from root's own copy of the checker. -B: nothing may write
 # bytecode into the release (vps-release verify compares its manifest).
@@ -82,8 +167,7 @@ mode=warn
 [[ -f "$STACK_GATE_MODE" ]] && [[ "$(head -c 16 "$STACK_GATE_MODE" | tr -d '[:space:]')" == enforce ]] && mode=enforce
 privilege_warn() {  # privilege_warn WHAT DETAIL: warn mode's one alert, repeated only when the findings change
   local what="$1" detail="$2" sum
-  echo "vps-deploy-stack-gate: warning, not refusing: $what" >&2
-  printf '%s\n' "$detail" >&2
+  warnings+="vps-deploy-stack-gate: warning, not refusing: $what"$'\n'"$detail"$'\n'
   sum="$(printf '%s' "$detail" | sha256sum | cut -d' ' -f1)"
   if [[ "$(cat "$STACK_GATE_WARNED" 2>/dev/null || true)" != "$sum" ]]; then
     if command -v vps-notify >/dev/null 2>&1; then
@@ -97,8 +181,6 @@ To excuse a service on purpose, add its entry to deploy_stack_exceptions in the 
     (umask 077; printf '%s\n' "$sum" >"$STACK_GATE_WARNED") 2>/dev/null || true
   fi
 }
-exc=()
-[[ -f "$STACK_EXCEPTIONS" ]] && exc=(--exceptions "$STACK_EXCEPTIONS")
 rc=0
 # --release: a backbar.yaml copy's service may keep root, or a capability
 # from the seven A5 lists, where the release's backbar-decisions.yaml grants
@@ -137,5 +219,43 @@ fi
 if [[ -f "$dir/scaffold/docker/render-app-uids.py" ]] \
     && ! out="$(python3 -I -B "$dir/scaffold/docker/render-app-uids.py" --verify "$dir" --images <"$cfg" 2>&1)"; then
   refuse "volume owners" "a service runs as another app's uid, or an app's volume-owner init reaches a volume that is not its own" "$out"
+fi
+# Last, because it is the only check that starts a container. The caddy
+# service is in the resolved stack, so a server without one is not checked.
+rc=0
+out="$(SERVER_ROOT="$dir" bash "$CADDY_CHECK" --compose-config "$cfg" 2>&1)" || rc=$?
+why="$(sed -n 's/^check-caddy-adapt: Caddy refuses this configuration because //p' <<<"$out" | head -1)"
+[[ $rc -ne 0 ]] || rm -f "$CADDY_WARNED" 2>/dev/null || true
+# A script that stops half-way can also exit 1, but it gives no reason.
+if [[ $rc -eq 1 && -n "$why" ]]; then
+  if ! rollback; then
+    refuse "Caddy configuration" "Caddy would refuse this release's configuration and every site would go down: $why" "$out
+
+docs/15-release-tree.md, \"The Caddy check\", explains this refusal."
+  fi
+  go_on "Stack gate: Caddy may refuse this rollback" \
+"The rollback goes ahead, because this release has already run on this server. Caddy refused its configuration when the stack gate asked:
+$out
+
+Check that the sites are up. If they are not, deploy a corrected commit (docs/15-release-tree.md, \"The Caddy check\")."
+elif [[ $rc -eq 3 ]]; then
+  # The same at every deploy, so it is said once until the reason changes.
+  detail="$(tail -1 <<<"$out")"
+  if [[ "$(cat "$CADDY_WARNED" 2>/dev/null || true)" == "$detail" ]]; then
+    warnings+="vps-deploy-stack-gate: warning, not refusing: the Caddy configuration was not checked: $detail"$'\n'
+  else
+    go_on "Stack gate: the Caddy configuration was not checked" \
+"The deploy went ahead without asking Caddy whether it accepts the new configuration:
+$detail
+
+This is so at every deploy while a route reads such a file, so this server does not send the alert again until a check succeeds (docs/15-release-tree.md, \"The Caddy check\")."
+    (umask 077; printf '%s\n' "$detail" >"$CADDY_WARNED") 2>/dev/null || true
+  fi
+elif [[ $rc -ne 0 ]]; then
+  go_on "Stack gate: the Caddy configuration was not checked" \
+"The deploy went ahead without asking Caddy whether it accepts the new configuration, because the check could not be made (exit $rc):
+$out
+
+If the sites are up, nothing is needed now. If this alert comes with every deploy, the check needs attention (docs/15-release-tree.md, \"The Caddy check\")."
 fi
 exit 0

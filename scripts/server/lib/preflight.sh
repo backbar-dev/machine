@@ -39,7 +39,7 @@
 #   local play   a one-task play delegated to this laptop with the run's
 #                configuration, and a temporary folder that can be written
 #   signing      the commit-signing key can sign without a prompt
-#   github       gh's scopes, and git push --dry-run origin HEAD:main
+#   github       gh's scopes and a dry push to the intended branch
 #   secrets      sops decrypts every file under secrets/ with this laptop's key
 #   server       the server's SSH port answers; when a login exists, its
 #                system, memory, disk and its route to the Ubuntu archive,
@@ -80,12 +80,12 @@ keep_awake() {
     Darwin)
       if command -v caffeinate >/dev/null 2>&1; then
         caffeinate -dimsw "$$" >/dev/null 2>&1 &
-        ok "this Mac stays awake until the run ends (caffeinate -dimsw $$)"
+        ok "this computer stays awake until the run ends (caffeinate -dimsw $$)"
       else
-        warn "caffeinate was not found, so this Mac may sleep during the run and end it; keep the lid open and the power on, or turn off sleep in System Settings."
+        warn "caffeinate was not found, so this computer may sleep during the run and end it; keep the lid open and the power on, or turn off sleep in System Settings."
       fi ;;
     Linux)
-      warn "Linux: provision cannot keep this machine awake by itself. A machine that suspends ends the run, so turn off suspend, or run the same command under: systemd-inhibit --what=sleep:idle --why='backbar provision' <the command>" ;;
+      warn "Linux: provision cannot keep this machine awake by itself. A machine that suspends ends the run, so run the same command under systemd-inhibit --what=sleep:idle --why='backbar provision' <the command>, and keep the lid open, because systemd-inhibit does not prevent the suspend that closing the lid causes. If systemd-inhibit reports Access denied, as it does for a user signed in over SSH, prevent the computer from suspending in its power settings, and run the command without systemd-inhibit." ;;
     *)
       warn "provision cannot keep this machine awake by itself. A machine that sleeps ends the run, so turn off sleep before you start." ;;
   esac
@@ -198,6 +198,7 @@ pf_inventory() {
     printf 'FAIL Ansible cannot read %s for %s; run ansible-inventory -i %s --host %s to see which line it refuses.\n' "$ini" "$HOST_ALIAS" "$ini" "$HOST_ALIAS"
     return 0
   fi
+  [[ ! -f ansible/inventory.yml ]] || pf_tracked_agrees <<< "$json"
   printf '%s' "$json" | python3 -I -c '
 import json, sys
 ini = sys.argv[1]
@@ -246,6 +247,37 @@ if not bad:
 ' "$ini"
 }
 
+# pf_tracked_agrees -- reads Ansible's JSON for ansible/hosts, and names each
+# variable whose value there is not the one the server will read, which comes
+# from ansible/inventory.yml and secrets/host/vars.env.sops. The connection's
+# settings belong to this laptop, and provision.sh copies the alert token
+# itself (seed_ntfy_token), so neither is compared.
+pf_tracked_agrees() {
+  local d have tracked
+  have="$(cat)"
+  d="$(umask 077 && mktemp -d)" || return 0
+  # What stops either of these is reported by the checks above and by pf_sops.
+  if { [[ ! -f secrets/host/vars.env.sops ]] || sops_dotenv secrets/host/vars.env.sops; } 2>/dev/null \
+      | python3 -I "$PF_SCRIPT_DIR/inventory-to-ini.py" ansible/inventory.yml /dev/stdin "$d/hosts" >/dev/null 2>&1; then
+    tracked="$(ansible-inventory -i "$d/hosts" --host "$HOST_ALIAS" 2>/dev/null)" || tracked=""
+  fi
+  rm -rf "$d"
+  [[ -n "${tracked:-}" ]] || return 0
+  printf '%s\0%s' "$have" "$tracked" | python3 -I -c '
+import json, sys
+try:
+    have, tracked = (json.loads(x) for x in sys.stdin.read().split("\0"))
+except ValueError:
+    sys.exit(0)
+def plain(x):
+    return str(x).strip().lower() if isinstance(x, (bool, str, int, float)) else x
+names = sorted(k for k in set(have) | set(tracked)
+               if not k.startswith("ansible_") and k != "notify_ntfy_token" and plain(have.get(k)) != plain(tracked.get(k)))
+if names:
+    print("FAIL ansible/hosts differs from the settings the server will read (ansible/inventory.yml and secrets/host/vars.env.sops) in: %s. Correct whichever is wrong, commit any change, and run the same command again." % ", ".join(names))
+'
+}
+
 # --- the plays' own assertions -----------------------------------------------------------
 # Bootstrap and the site play refuse an inventory at the task that checks it,
 # which trial 6 reached nine minutes into image verification (a missing
@@ -254,7 +286,7 @@ if not bad:
 # laptop against the inventory, so no list of variables is kept by hand.
 pf_asserts() {
   local play args=() any=0
-  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/site-first-run.yml scaffold/ansible/site-quick.yml; do
+  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/prepare-first-run.yml scaffold/ansible/site-first-run.yml scaffold/ansible/site-quick.yml; do
     [[ -f "$play" ]] && any=1
   done
   ((any)) || { echo "OK there are no plays here whose assertions could be read"; return 0; }
@@ -262,7 +294,7 @@ pf_asserts() {
   # Each stage is checked with the extra variables its own ansible-playbook
   # call passes (provision.sh stages 1 and 6).
   args+=(--run "image_verify_mode=full image_verify_findings_reviewed=${IMAGE_REVIEWED:-false}:scaffold/ansible/image-verify.yml,scaffold/ansible/bootstrap.yml")
-  args+=(--run "trim_apply=true:scaffold/ansible/site-first-run.yml,scaffold/ansible/site-quick.yml")
+  args+=(--run "trim_apply=true:scaffold/ansible/prepare-first-run.yml,scaffold/ansible/site-first-run.yml,scaffold/ansible/site-quick.yml")
   python3 -I "$PF_SCRIPT_DIR/preflight-asserts.py" --inventory "${INVENTORY_FILE:-ansible/hosts}" --host "$HOST_ALIAS" \
     --config scaffold/ansible/ansible.cfg --timeout 40 "${args[@]}"
 }
@@ -272,7 +304,7 @@ pf_tools() {
   local out
   out="$(_pf_tools_checks)"
   [[ -z "$out" ]] || printf '%s\n' "$out"
-  [[ "$out" == *"FAIL "* ]] || echo "OK the laptop's tools, their versions and the Ansible collections are in order"
+  [[ "$out" == *"FAIL "* ]] || echo "OK this computer's tools, their versions and the Ansible collections are in order"
 }
 
 # pf_owner_key_is_hybrid -- true when this laptop's owner key, or a recipient
@@ -292,7 +324,7 @@ _pf_tools_checks() {
     command -v "$c" >/dev/null 2>&1 || missing+=("$c")
   done
   if ((${#missing[@]})); then
-    echo "FAIL these tools are not installed on this laptop: ${missing[*]}; install them (docs/01-prerequisites.md) and run the same command again."
+    echo "FAIL these tools are not installed on this computer: ${missing[*]}; install them (docs/01-prerequisites.md) and run the same command again."
     return 0
   fi
   python3 -I -c 'import yaml' 2>/dev/null || echo "FAIL python3 cannot import yaml, which the inventory checks need; install PyYAML (pip3 install --user pyyaml)."
@@ -345,7 +377,7 @@ for name, want in pins.items():
         continue
     got, where = have[name]
     if got != want:
-        bad.append("the Ansible collection %s is at %s, and requirements.yml pins %s; run: ansible-galaxy collection install --force -r %s" % (name, got, want, req))
+        bad.append("the Ansible collection %s is at %s, and requirements.yml pins %s; run: python3 scaffold/scripts/install-collections.py" % (name, got, want))
         continue
     try:
         text = open(os.path.join(where, "meta", "runtime.yml")).read()
@@ -367,7 +399,7 @@ pf_play_syntax() {  # pf_play_syntax <play>
   if ((rc == 0)); then
     printf 'OK %s passes ansible-playbook --syntax-check\n' "$play"
   else
-    printf 'FAIL %s does not pass ansible-playbook --syntax-check, which usually means a collection is missing; run: ansible-galaxy collection install -r scaffold/ansible/requirements.yml\n' "$play"
+    printf 'FAIL %s does not pass ansible-playbook --syntax-check, which usually means a collection is missing; run: python3 scaffold/scripts/install-collections.py\n' "$play"
   fi
 }
 
@@ -391,13 +423,13 @@ pf_dir_writable() {
 pf_local() {
   local d="${HOME:-/nonexistent}/.ansible/tmp" rc=0 play="scaffold/ansible/preflight-local.yml"
   # TMPDIR itself is checked by preflight_run before the jobs start.
-  pf_dir_writable "$d" || printf 'FAIL this laptop cannot make a temporary folder in %s, which tasks run on the laptop need; make that folder writable by your account.\n' "$d"
-  if [[ ! -f "$play" ]]; then echo "OK the temporary folders on this laptop are writable"; return 0; fi
+  pf_dir_writable "$d" || printf 'FAIL this computer cannot make a temporary folder in %s, which tasks run on this computer need; make that folder writable by your account.\n' "$d"
+  if [[ ! -f "$play" ]]; then echo "OK the temporary folders on this computer are writable"; return 0; fi
   ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" >/dev/null 2>&1 || rc=$?
   if ((rc != 0)); then
-    echo "FAIL a task delegated to this laptop could not run (Ansible could not make its temporary folder, or the inventory does not resolve); run: ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i ${INVENTORY_FILE:-ansible/hosts} -l $HOST_ALIAS $play"
+    echo "FAIL a task delegated to this computer could not run (Ansible could not make its temporary folder, or the inventory does not resolve); run: ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i ${INVENTORY_FILE:-ansible/hosts} -l $HOST_ALIAS $play"
   else
-    echo "OK a task delegated to this laptop runs, so the backup role's local tasks can make their temporary folder"
+    echo "OK a task delegated to this computer runs, so the backup role's local tasks can make their temporary folder"
   fi
 }
 
@@ -415,14 +447,14 @@ pf_signing() {
   key="$(git config --get user.signingkey || true)"
   [[ -n "$key" ]] || { echo "WARN git has no user.signingkey, so the signing key was not tested; the signing gate above says what to do."; return 0; }
   key="${key/#\~/$HOME}"
-  d="$(umask 077; mktemp -d 2>/dev/null)" || { echo "FAIL this laptop cannot make a temporary folder to test the signing key in; make ${TMPDIR:-/tmp} writable."; return 0; }
+  d="$(umask 077; mktemp -d 2>/dev/null)" || { echo "FAIL this computer cannot make a temporary folder to test the signing key in; make ${TMPDIR:-/tmp} writable."; return 0; }
   printf 'backbar preflight\n' > "$d/scratch"
   case "$key" in
     key::*) printf '%s\n' "${key#key::}" > "$d/key.pub"; pub="$d/key.pub" ;;
     *) pub="${key%.pub}.pub"; [[ -f "$pub" ]] || pub="$key" ;;
   esac
   if [[ ! -f "$pub" ]]; then
-    printf 'FAIL the signing key %s is not on this laptop; run: bash scripts/setup.sh signing\n' "$key"
+    printf 'FAIL the signing key %s is not on this computer; run: bash scripts/setup.sh signing\n' "$key"
     rm -rf "$d"; return 0
   fi
   # A key with no passphrase signs from its file; one with a passphrase must be in the agent.
@@ -445,7 +477,7 @@ pf_signing() {
 # never read or printed. A fine-grained token sends no scope header, and then
 # the check says nothing.
 pf_github() {
-  local scopes slug
+  local scopes slug target
   if gh_works; then
     scopes="$(gh api -i user 2>/dev/null | sed -n 's/^[Xx]-[Oo][Aa]uth-[Ss]copes: *//p' | tr -d '\r' | head -1 || true)"
     if [[ -z "$scopes" ]]; then
@@ -459,12 +491,16 @@ pf_github() {
     echo "WARN the GitHub CLI (gh) is not installed, so its scopes were not checked; the deploy key check above says what that means."
   fi
   git remote get-url origin >/dev/null 2>&1 || { echo "WARN this repository has no origin remote, so the push check was skipped; the remote gate above says what to do."; return 0; }
-  slug="$(git remote get-url origin 2>/dev/null || true)"
+  slug="$(github_repo_slug "${DEPLOY_URL:-$(git remote get-url origin)}")"
+  if ! target="$(rekey_target "$slug")"; then
+    printf 'FAIL could not read the branch protection of main in %s. Check your GitHub sign-in (gh auth status), then re-run the same command.\n' "$slug"
+    return 0
+  fi
   if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=10" \
-      timeout_run 20 git push --dry-run --no-verify origin HEAD:main >/dev/null 2>&1; then
-    echo "OK git can push to origin main from here (a dry run, nothing sent)"
+      timeout_run 20 git push --dry-run --no-verify origin "HEAD:refs/heads/$target" >/dev/null 2>&1; then
+    echo "OK git can push to origin $target from here (a dry run, nothing sent)"
   else
-    printf 'FAIL git push --dry-run origin HEAD:main failed for %s, so the run could not push the re-key commit; check the remote, your GitHub access, and that this branch is not behind origin/main (git pull --ff-only).\n' "$slug"
+    printf 'FAIL git push --dry-run origin HEAD:refs/heads/%s failed for %s, so the run could not push the re-key commit. Check the remote, your GitHub access, and that this branch is not behind origin/main (git pull --ff-only).\n' "$target" "$slug"
   fi
 }
 
@@ -495,9 +531,9 @@ pf_sops() {
     sops --decrypt --input-type "$t" --output-type "$t" "$f" >/dev/null 2>&1 || bad+=("$f")
   done < <(find secrets -type f -name '*.sops' | sort)
   if ((${#bad[@]})); then
-    printf 'FAIL sops cannot decrypt %d file(s) under secrets/ with this laptop'"'"'s age key (first: %s); check SOPS_AGE_KEY_FILE names the owner key that .sops.yaml lists.\n' "${#bad[@]}" "${bad[0]}"
+    printf 'FAIL sops cannot decrypt %d file(s) under secrets/ with this computer'"'"'s age key (first: %s); check SOPS_AGE_KEY_FILE names the owner key that .sops.yaml lists.\n' "${#bad[@]}" "${bad[0]}"
   elif ((n > 0)); then
-    printf 'OK sops decrypts all %d files under secrets/ with this laptop'"'"'s key\n' "$n"
+    printf 'OK sops decrypts all %d files under secrets/ with this computer'"'"'s key\n' "$n"
   else
     echo "OK there are no files under secrets/ to decrypt yet"
   fi
@@ -526,7 +562,7 @@ tcp_open() {
 _pf_probe_cmd() {
   local hosts="" h
   for h in archive.ubuntu.com:80 github.com:443 $(registry_hosts | sed 's/$/:443/'); do hosts+=" $h"; done
-  printf '%s' ". /etc/os-release 2>/dev/null; printf 'os=%%s %%s\n' \"\${ID:-unknown}\" \"\${VERSION_ID:-unknown}\"; awk '/^MemTotal:/ { print \"mem_kb=\" \$2 }' /proc/meminfo; df -Pk / | awk 'NR == 2 { print \"disk_kb=\" \$4 }'; for hp in$hosts; do ( if timeout 6 bash -c \"exec 3<>/dev/tcp/\${hp%:*}/\${hp#*:}\" 2>/dev/null; then echo \"net=ok \${hp%:*}\"; else echo \"net=no \${hp%:*}\"; fi ) & done; wait"
+  printf '%s' ". /etc/os-release 2>/dev/null; printf 'os=%s %s\n' \"\${ID:-unknown}\" \"\${VERSION_ID:-unknown}\"; awk '/^MemTotal:/ { print \"mem_kb=\" \$2 }' /proc/meminfo; df -Pk / | awk 'NR == 2 { print \"disk_kb=\" \$4 }'; for hp in$hosts; do ( if timeout 6 bash -c \"exec 3<>/dev/tcp/\${hp%:*}/\${hp#*:}\" 2>/dev/null; then echo \"net=ok \${hp%:*}\"; else echo \"net=no \${hp%:*}\"; fi ) & done; wait"
 }
 
 # pf_server <ssh target or ''> -- the port, then the facts.
@@ -534,7 +570,7 @@ pf_server() {
   local target="$1" out line os="" mem="" disk="" down=() port
   port="$(inv_value ansible_port)"; port="${port:-22}"
   if ! tcp_open "$BOX_IP" "$port"; then
-    printf 'FAIL this laptop cannot reach %s on SSH port %s within 6 seconds; check the address in ansible/hosts, that the server is running, and the provider'"'"'s firewall.\n' "$BOX_IP" "$port"
+    printf 'FAIL this computer cannot reach %s on SSH port %s within 6 seconds; check the address in ansible/hosts, that the server is running, and the provider'"'"'s firewall.\n' "$BOX_IP" "$port"
     return 0
   fi
   echo "OK the server answers on SSH port $port"
@@ -546,7 +582,7 @@ pf_server() {
   local opts=("${_SSH_OPTS[@]}")
   [[ "$target" == root@* ]] && opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8)
   if ! out="$(ssh "${opts[@]}" "$target" "bash -c $(printf '%q' "$(_pf_probe_cmd)")" 2>/dev/null)"; then
-    printf 'FAIL this laptop could not run the read-only server check over SSH as %s; run: ssh %s true\n' "$target" "$target"
+    printf 'FAIL this computer could not run the read-only server check over SSH as %s; run: ssh %s true\n' "$target" "$target"
     return 0
   fi
   while IFS= read -r line; do
@@ -585,6 +621,47 @@ bootstrap_record() {
   [[ "${DRY_RUN:-0}" == "1" ]] || bootstrap_recorded || printf '%s\n' "$BOX_IP" >> "$(_bootstrap_file)" 2>/dev/null || true
 }
 
+# refuse_second_bootstrap -- stage 1 comes here when the account that the plays
+# connect as cannot sign in. On a server that this clone has bootstrapped, that
+# account is the only way in, so the run stops.
+refuse_second_bootstrap() {
+  [[ "${DRY_RUN:-0}" == "1" ]] || ! bootstrap_recorded || \
+    die "this clone bootstrapped $BOX_IP earlier, and root's SSH login may be closed there, but $(connect_user) cannot sign in with sudo now. $FAIL2BAN_NOTE. If the server has been reinstalled since, delete the line $BOX_IP from $(_bootstrap_file) and run the same command again."
+}
+
+# check_ssh_settings -- ssh reads every line of its settings for every host, so
+# one line that it does not know ends each connection of the run, and would look
+# like a refused key. An option can be known for the alias and not for the
+# address, so both are asked. Nothing else can work then, so the run stops.
+check_ssh_settings() {
+  local h said
+  for h in "$HOST_ALIAS" "$(inv_value ansible_host)"; do
+    [[ -n "$h" ]] || continue
+    said="$(ssh -G "$h" 2>&1 >/dev/null)" \
+      || die "ssh cannot read its settings on this computer. ssh reported: $(tr '\n' ' ' <<< "$said")"
+  done
+}
+
+# root_key_works -- one try at root's key, offered as the plays offer it. What
+# ssh said is kept in ROOT_KEY_SAID.
+ROOT_KEY_SAID=""
+root_key_works() {
+  ROOT_KEY_SAID="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
+    ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>&1 >/dev/null)"
+}
+
+# root_key_problem -- why that try failed, with ssh's own last line. Only
+# "Permission denied" is the server's refusal of a key.
+root_key_problem() {
+  local said; said="$(grep -v '^[[:space:]]*$' <<< "$ROOT_KEY_SAID" | tail -1 | tr -d '\r')"
+  [[ -z "$said" || "$said" == *. ]] || said="$said."
+  if [[ "$said" == *"Permission denied"* ]]; then
+    printf 'The server at %s refused the SSH sign-in as root with the key: %s' "$BOX_IP" "$said"
+  else
+    printf 'ssh could not connect to root@%s: %s' "$BOX_IP" "${said:-ssh gave no reason.}"
+  fi
+}
+
 # pf_try_root_key -- on a real run, one try at root's key, the same try stage 1
 # would make, so that stage 1 does not spend a second failed sign-in on it
 # (fail2ban counts them). It is made only when the deploy login failed, the
@@ -599,9 +676,7 @@ pf_try_root_key() {
     info "this clone bootstrapped $BOX_IP before, so root's key is not tried; if the deploy login fails, check the key and the network, and the fail2ban note in docs/03"
     return 0
   fi
-  # The inventory's key, as stage 1 and the plays offer it.
-  if ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
-      ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>/dev/null; then
+  if root_key_works; then
     PF_ROOT_KEY=yes
   else
     PF_ROOT_KEY=no
@@ -621,9 +696,9 @@ preflight_run() {
   # carries on past gates) uses a folder inside this repository's git
   # directory instead of stopping at mktemp's own message.
   if ! pf_dir_writable "${TMPDIR:-/tmp}"; then
-    gate_fail "this laptop cannot make a temporary folder in ${TMPDIR:-/tmp}, which tasks run on the laptop need; make that folder writable by your account (or set TMPDIR to one that is)."
+    gate_fail "this computer cannot make a temporary folder in ${TMPDIR:-/tmp}, which tasks run on this computer need; make that folder writable by your account (or set TMPDIR to one that is)."
     TMPDIR="$(git rev-parse --git-dir 2>/dev/null || echo .)/backbar-tmp"
-    if ! { mkdir -p "$TMPDIR" && chmod 700 "$TMPDIR"; }; then die "this laptop has nowhere to make a temporary folder; make $TMPDIR writable."; fi
+    if ! { mkdir -p "$TMPDIR" && chmod 700 "$TMPDIR"; }; then die "this computer has nowhere to make a temporary folder; make $TMPDIR writable."; fi
     export TMPDIR
   fi
   PF_DIR="$(umask 077 && mktemp -d)"
@@ -645,12 +720,12 @@ preflight_run() {
   _pf_start inventory 45 "Ansible is not answering while it reads the inventory" pf_inventory
   _pf_start asserts 45 "Ansible is not finishing the plays' own assertions" pf_asserts
   _pf_start tools 45 "a tool is not answering to its version request" pf_tools
-  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/site-first-run.yml \
+  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/prepare-first-run.yml scaffold/ansible/site-first-run.yml \
               scaffold/ansible/site-quick.yml ansible/backup.yml; do
     [[ -f "$play" ]] || continue
     _pf_start "syntax-$(basename "$play" .yml)" 45 "ansible-playbook is not finishing the syntax check of $play" pf_play_syntax "$play"
   done
-  _pf_start local 45 "Ansible is not finishing the task delegated to this laptop" pf_local
+  _pf_start local 45 "Ansible is not finishing the task delegated to this computer" pf_local
   _pf_start signing 20 "the signing key is waiting for a touch or a passphrase" pf_signing
   _pf_start github 30 "GitHub is not answering (gh or git push --dry-run)" pf_github
   _pf_start sops 45 "sops is waiting for a passphrase or a hardware key" pf_sops

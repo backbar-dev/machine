@@ -174,6 +174,22 @@ class PrecheckTest(unittest.TestCase):
         })
 
     # --- tests --------------------------------------------------------------
+    def test_restore_runs_only_database_checks_before_loading_files(self):
+        self.app("club", "services:\n  club: {}\n  club--db: {}\n  club-uid-init: {}\n")
+        services = {key: service(labels={"vps-scaffold.deploy.precheck": "-check-config"})
+                    for key in ("club", "club--db")}
+        services["club-uid-init"] = service(labels={"vps-scaffold.app": "club",
+                                                    "vps-scaffold.audit": "init-volume-owner"})
+        services["club--db"]["depends_on"] = {"club-uid-init": {}}
+        self.config(services)
+        args = ("--restore-database", "club--db", "--all-due")
+        self.assertEqual(self.run_helper(*args), (0, []), self.stderr)
+        self.assertIn(" club--db -check-config", self.docker_log())
+        self.assertNotIn(" club -check-config", self.docker_log())
+        services["club--db"]["depends_on"]["club"] = {}
+        self.config(services)
+        self.assertNotEqual(self.run_helper(*args)[0], 0)
+
     def test_no_label_runs_nothing(self):
         self.config({"web": service(), "caddy": service("caddy")})
         rc, held = self.run_helper()
@@ -348,6 +364,122 @@ class PrecheckTest(unittest.TestCase):
         self.assertEqual(len(lines), 500)
         self.assertEqual(json.loads(lines[-1])["result"], "passed")
 
+
+    # --- settings a copy's backbar.yaml requires (card TREU0) -----------
+    CANARY = "canary-" + "7f3a" * 6  # a secret's value, built at run time
+
+    def press_copy(self, name="press", env=None, label=False):
+        """A copy declared in backbar.yaml: a web service and a print worker
+        on the same image, as in the 2026-12-19 evidence."""
+        self.app(name, f"""
+            services:
+              {name}:
+                image: ghcr.io/x/{name}@sha256:aa
+              {name}--worker:
+                image: ghcr.io/x/{name}@sha256:aa
+            """)
+        with open(os.path.join(self.stack, "apps", name, "backbar.yaml"), "w") as f:
+            f.write(textwrap.dedent("""
+                site: {}
+                settings:
+                  - name: REPORT_FOOTER
+                    secret: false
+                    required: true
+                  - name: PRINT_QUEUE
+                    secret: false
+                    required: true
+                    default: "queue:6379"
+                  - name: PAPER_SIZE
+                    secret: false
+                    required: false
+                  - name: PRINTER_TOKEN
+                    secret: true
+                    required: true
+                """))
+        labels = {"vps-scaffold.deploy.precheck": "-check-config"} if label else None
+        env = {"PORT": "8080", "PRINT_QUEUE": "queue:6379"} if env is None else env
+        return {name: service(f"ghcr.io/x/{name}@sha256:aa", labels, env),
+                name + "--worker": service(f"ghcr.io/x/{name}@sha256:aa", None, dict(env))}
+
+    def test_a_missing_required_setting_holds_the_copy(self):
+        self.config(self.press_copy(env={"PORT": "8080", "PRINT_QUEUE": "queue:6379",
+                                         "PRINTER_TOKEN": self.CANARY}))
+        rc, held = self.run_helper("--all-due")
+        self.assertEqual((rc, held), (0, ["press", "press--worker"]))
+        msg = ("The deploy has held back press, because its required setting REPORT_FOOTER "
+               "is not set in secrets/apps/press/.env.sops and has no default.")
+        self.assertIn(msg, self.stderr)
+        alert = self.notify_log()
+        self.assertIn("TITLE Deploy of " + FAKE_COMMIT[:7] + ": press held back by its pre-deploy check", alert)
+        self.assertIn("press, service press:\n" + msg, alert)
+        self.assertNotIn("exit status", alert)
+        self.assertNotIn("compose run", self.docker_log())
+        rec = self.records()
+        self.assertEqual([(r["app"], r["result"], r["missing"]) for r in rec],
+                         [("press", "held", ["REPORT_FOOTER"])])
+
+    def test_several_missing_settings_are_named_together(self):
+        self.config(self.press_copy())
+        self.assertEqual(self.run_helper("--all-due")[1], ["press", "press--worker"])
+        self.assertIn("its required settings PRINTER_TOKEN and REPORT_FOOTER are not set in "
+                      "secrets/apps/press/.env.sops and have no default.", self.stderr)
+
+    def test_supplied_required_settings_pass(self):
+        # An empty value is set: the spec does not count it as missing.
+        self.config(self.press_copy(env={"PORT": "8080", "PRINT_QUEUE": "queue:6379",
+                                         "REPORT_FOOTER": "", "PRINTER_TOKEN": self.CANARY}))
+        rc, held = self.run_helper("--all-due")
+        self.assertEqual((rc, held), (0, []))
+        self.assertEqual([r["result"] for r in self.records()], ["settings-present"])
+        self.assertEqual(self.notify_log(), "")
+
+    def test_optional_and_defaulted_settings_are_not_required(self):
+        # PAPER_SIZE is optional and PRINT_QUEUE has a default: neither is in
+        # the resolved settings here, and neither holds the copy.
+        self.config(self.press_copy(env={"PORT": "8080", "REPORT_FOOTER": "Pressroom",
+                                         "PRINTER_TOKEN": self.CANARY}))
+        self.assertEqual(self.run_helper("--all-due")[1], [])
+
+    def test_another_copy_still_deploys(self):
+        services = self.press_copy(env={"REPORT_FOOTER": "Pressroom", "PRINTER_TOKEN": self.CANARY})
+        services.update(self.press_copy("ledger", env={"PRINTER_TOKEN": self.CANARY}))
+        # render-app-uids.py generates these outside each copy's Compose file.
+        for copy in ("press", "ledger"):
+            services[copy + "-uid-init"] = service("busybox", {"vps-scaffold.app": copy})
+        services["caddy"] = service("caddy")
+        self.config(services)
+        rc, held = self.run_helper("--all-due")
+        self.assertEqual(held, ["ledger", "ledger--worker", "ledger-uid-init"])
+        self.assertIn("TITLE Deploy of " + FAKE_COMMIT[:7] + ": ledger held back", self.notify_log())
+        self.assertNotIn("press", self.notify_log())
+
+    def test_a_secret_value_never_reaches_the_output(self):
+        self.config(self.press_copy(env={"PRINTER_TOKEN": self.CANARY, "PORT": "8080"}, label=True))
+        rc, held = self.run_helper("--all-due")
+        self.assertEqual(held, ["press", "press--worker"])
+        for where, text in (("stdout", "\n".join(held)), ("stderr", self.stderr), ("alert", self.notify_log()),
+                            ("record", slurp(self.record)), ("docker", self.docker_log())):
+            self.assertNotIn(self.CANARY, text, where)
+        # The copy is held for its settings, so its image is not started for
+        # the label's check either.
+        self.assertNotIn("compose run", self.docker_log())
+
+    def test_a_copy_not_being_replaced_is_not_checked(self):
+        self.config(self.press_copy())
+        self.running("press")
+        self.running("press--worker")
+        self.assertEqual(self.run_helper()[1], [])
+        self.assertEqual(self.notify_log(), "")
+        # A copy the deploy already holds is left to that hold.
+        self.assertEqual(self.run_helper("--all-due", "--skip", "press")[1], [])
+        self.assertEqual(self.notify_log(), "")
+
+    def test_an_unreadable_backbar_yaml_holds_the_copy(self):
+        self.config(self.press_copy())
+        with open(os.path.join(self.stack, "apps", "press", "backbar.yaml"), "w") as f:
+            f.write("settings: [unclosed\n")
+        self.assertEqual(self.run_helper("--all-due")[1], ["press", "press--worker"])
+        self.assertIn("its backbar.yaml could not be read", self.stderr)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

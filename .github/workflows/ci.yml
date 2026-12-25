@@ -16,6 +16,15 @@ on:
   schedule:
     - cron: "29 3 * * *"   # daily, 03:29 UTC
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      ESTATE_TERMS:
+        required: true
+      # Only the scheduled alert uses these. Release passes neither.
+      NTFY_URL:
+        required: false
+      NTFY_TOKEN:
+        required: false
 
 # A new push to a pull request cancels that pull request's older run, which
 # it supersedes. Runs on main, the schedule and runs by hand are never
@@ -30,7 +39,7 @@ permissions:
 jobs:
   lint:
     name: Lint (shellcheck, python, playbook syntax)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +51,9 @@ jobs:
       # run. This fails when one is neither run here nor named, with a reason,
       # in the skip list in the script.
       - name: Every test file is run by a workflow
-        run: python3 scripts/check-tests-wired.py
+        run: |
+          python3 -I -c 'import yaml' 2>/dev/null || sudo apt-get -o Acquire::Retries=3 install -y -qq python3-yaml >/dev/null
+          python3 scripts/check-tests-wired.py
 
       # Every upgrade note (upgrading.d/, one file per note) says whether a
       # server may apply it by itself (vps-host-apply reads the line), and a
@@ -61,9 +72,12 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/tests/test_upgrading_notes.py
+          python3 scripts/tests/test_access_widening.py
+          python3 scripts/tests/test_machine_release.py
           python3 scripts/tests/test_upgrading_migration.py
           python3 scripts/tests/test_machine_handover.py
           python3 scripts/upgrading-notes.py check
+          python3 scripts/server/urgent-note.py check
           if [ "$EVENT" = pull_request ]; then
             python3 scripts/upgrading-notes.py pr-check "$BASE_SHA" HEAD
           fi
@@ -84,8 +98,11 @@ jobs:
           [ -n "$files" ] || { echo "no shell scripts found" >&2; exit 1; }
           echo "$files"
           echo "$(wc -l <<<"$files") files"
+          # Ubuntu 24.04 has an older version, which warns of other things.
+          image=koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+          python3 -I scripts/ci-pull-image.py "$image"
           # shellcheck disable=SC2086
-          shellcheck $files
+          docker run --rm --network none -v "$PWD":/mnt:ro -w /mnt "$image" $files
 
       # Every tracked Python file, found the same way: each file ending .py,
       # and each file whose first line is a python shebang.
@@ -127,7 +144,6 @@ jobs:
       - name: Dry-run traps
         run: |
           set -euo pipefail
-          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 scripts/tests/test_check_dry_run_traps.py
           python3 scripts/check-dry-run-traps.py
 
@@ -193,6 +209,20 @@ jobs:
             python3 scripts/check-estate-terms.py $req --diff /dev/null
           fi
 
+      # The per-app proxy-network wiring relies on Compose include-merge of
+      # partial service stanzas, which the runner's bundled compose predates.
+      # Install the same docker-compose-plugin production hosts get.
+      - name: Install current docker-compose-plugin (match production)
+        run: |
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+            | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+            | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q docker-compose-plugin
+          docker compose version
+
       # The host apply's pieces: every timer a role installs is in
       # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
       # refuses what an on-box play must not read, and the site-play lock and
@@ -209,10 +239,12 @@ jobs:
           python3 scripts/tests/test_host_expectations.py
           python3 scripts/tests/test_release_bridge.py
           python3 scripts/tests/test_no_log_secrets.py
+          python3 scripts/tests/test_site_play_empty_vars.py
           python3 scripts/tests/test_check_registry_access.py
           python3 scripts/tests/test_register_app.py
           python3 scripts/tests/test_dns_route53.py
           python3 scripts/tests/test_dns_route53_review.py
+          python3 scripts/tests/test_rebuild.py
           python3 scripts/tests/test_server_push.py
           python3 scripts/tests/test_check_ownership.py
           python3 scripts/tests/test_webflow_key_watch.py
@@ -222,16 +254,21 @@ jobs:
           python3 scripts/tests/test_register_app_image.py
           python3 scripts/tests/test_register_app_image_adversarial.py
           python3 scripts/tests/test_gated_changes.py
-          python3 scripts/tests/test_advance_rings.py
+          python3 scripts/tests/test_release_selection.py
+          python3 scripts/tests/test_upgrade_test.py
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
           bash scripts/tests/test-provision-github.sh
+          bash scripts/tests/test-provision-first-run.sh
+          bash scripts/tests/test-dpkg-repair.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
           python3 ansible/roles/host-apply/files/test_vps_version_manifest.py
           python3 ansible/roles/baseline-hardening/files/test_vps_pam_normalise_faillock.py
           python3 ansible/roles/host-apply/files/test_vps_access_guard.py
+          # The checks that sign in need root, who owns the probe key file.
+          sudo python3 ansible/roles/host-apply/files/test_vps_access_guard.py
           python3 scripts/tests/test_inventory_widening.py
 
       - name: Compose-audit control unit checks
@@ -319,6 +356,10 @@ jobs:
       # server repo's own global block says.
       - name: Caddy admin socket tests
         run: bash docker/tests/test-run-caddy-admin.sh
+      # A new server whose DNS records are missing asks no certificate
+      # authority for anything, against Pebble on a network with no way out.
+      - name: Certificates while a new server waits for its DNS records
+        run: bash docker/tests/test-dns-arrival-acme.sh
       - name: run-caddy.sh GOMEMLIMIT and the gateway cap
         run: sh docker/tests/test-run-caddy-gomemlimit.sh
 
@@ -332,7 +373,10 @@ jobs:
       # ignorePaths, no age requirement on digest updates), and the scaffold's
       # own renovate.json5 against the second.
       - name: Shared-files and Renovate config tests
-        run: bash docker/tests/test-check-server-files.sh
+        run: |
+          bash docker/tests/test-check-server-files.sh
+          bash docker/tests/test-server-file-writes.sh
+          python3 scripts/tests/test_update_pipeline_record.py
 
       # Renovate Automerge's merge step, run against a table of fake check
       # runs: a required check that is missing, skipped, neutral, cancelled,
@@ -340,7 +384,9 @@ jobs:
       # merge, and so does a head that moves before the merge. The scaffold's
       # own copy runs the same step, with every CI job required.
       - name: Renovate Automerge tests
-        run: python3 scripts/tests/test_renovate_automerge.py
+        run: |
+          python3 scripts/tests/test_renovate_automerge.py
+          python3 scripts/tests/test_run_app_update_tests.py
 
       # GitHub Actions updates are high risk: the scaffold's Renovate rules
       # automerge none and make releases wait 14 days, and the server-config
@@ -348,7 +394,6 @@ jobs:
       - name: Renovate Actions policy tests
         run: |
           python3 scripts/tests/test_check_renovate_config.py
-          python3 scripts/tests/test_ring_renovate_config.py
 
       # The Renovate scaffold bump's post-upgrade command (docs/12) runs
       # only the scaffold's own code at a commit on its main: a fork's
@@ -356,6 +401,12 @@ jobs:
       # refused, and the server's shim and modules are never run.
       - name: Scaffold bump command tests
         run: bash docker/tests/test-scaffold-bump-command.sh
+
+      # The same command also renders the server's app copies and Caddy files.
+      # A link, a hostile module, a Git filter and a renderer that refuses
+      # leave them as they were, and the result passes the server's CI.
+      - name: Scaffold update render tests
+        run: bash docker/tests/test-scaffold-update-renders.sh
 
       # A moved Actions tag's comparison (old and new commit, default-branch
       # history, the tag now, releases) and the 7-day escalation, against a
@@ -416,6 +467,7 @@ jobs:
           git -C "$il" fetch -q --depth 1 https://github.com/backbar-dev/interlock.git "$pin"
           git -C "$il" checkout -q FETCH_HEAD
           test "$(git -C "$il" rev-parse HEAD)" = "$pin"
+          python3 scripts/coverage/check.py --print-pin --interlock "$il"
 
       - name: Set up Go for the coverage table
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -466,35 +518,54 @@ jobs:
       - name: Vulnerability scan script tests
         run: bash ansible/roles/vuln-scan/files/test_vuln_scan.sh
 
+      # restic, SOPS and age run as root on every server and their updates
+      # merge by themselves, so a pin is refused unless its publisher signed
+      # it. A pull request's pins are judged by its base commit's rules and
+      # keys. The publishers' files are read when the pins or this check
+      # change, and on every run that is not a pull request.
+      - name: Host tool pins
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # Read by scripts/host-tools.py, from this file.
+          COSIGN_IMAGE: ghcr.io/sigstore/cosign/cosign:v3.1.7@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_recent_pins.py
+          python3 scripts/tests/test_check_host_tool_pins.py
+          if [ "$EVENT" = pull_request ]; then
+            bash scripts/check-host-tool-pins.sh "$BASE_SHA"
+          fi
+          if [ "$EVENT" = pull_request ] && git diff --quiet "$BASE_SHA...HEAD" -- \
+              pins .github/workflows/ci.yml scripts/host-tools.py scripts/tests/test_host_tools.py; then
+            python3 scripts/tests/test_host_tools.py
+          else
+            python3 scripts/host-tools.py check
+            python3 scripts/tests/test_host_tools.py --publisher
+          fi
+
       # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
       # The real-encryption tests need sops and age-keygen: each is the pinned,
-      # checksum-verified release the deploy-user role installs (version and
-      # checksum read from the role's defaults, so the two cannot drift). age
-      # 1.3.0 or later makes the hybrid post-quantum keys the tests use.
+      # checksum-verified release the deploy-user role installs
+      # (pins/host-tools.yml). age 1.3.0 or later makes the hybrid
+      # post-quantum keys the tests use. The update test goes from the
+      # versions pinned before to these.
       - name: Secrets checks
         run: |
           set -euo pipefail
-          defaults=ansible/roles/deploy-user/defaults/main.yml
-          av="$(sed -n 's/^deploy_secrets_age_version: "\(.*\)"$/\1/p' "$defaults")"
-          asum="$(grep -A3 "^deploy_secrets_age_checksums:" "$defaults" | grep -A2 "\"$av\":" | sed -n 's/.*amd64: "sha256:\([0-9a-f]*\)"$/\1/p')"
-          [ -n "$av" ] && [ -n "$asum" ]
-          curl -fsSL -o /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${av}/age-v${av}-linux-amd64.tar.gz"
-          echo "${asum}  /tmp/age.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/age.tar.gz -C /tmp age/age age/age-keygen
-          sudo install -m 0755 /tmp/age/age /tmp/age/age-keygen /usr/local/bin/
+          python3 scripts/host-tools.py install /tmp/host-tools sops age
+          sudo install -m 0755 /tmp/host-tools/* /usr/local/bin/
           age-keygen --version
-          v="$(sed -n 's/^deploy_secrets_sops_version: "\(.*\)"$/\1/p' "$defaults")"
-          sum="$(grep -A3 "\"$v\":" "$defaults" | sed -n 's/.*amd64: "sha256:\([0-9a-f]*\)"$/\1/p')"
-          [ -n "$v" ] && [ -n "$sum" ]
-          curl -fsSL -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${v}/sops-v${v}.linux.amd64"
-          echo "${sum}  /tmp/sops" | sha256sum -c -
-          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          bash docker/tests/test-secrets-tool-update.sh
           python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py
           bash docker/tests/test-check-secrets-encrypted.sh
           bash docker/tests/test-set-app-secret.sh
           bash docker/tests/test-setup-gateway-keys.sh
           bash docker/tests/test-setup-age-keys.sh
           python3 docker/tests/test_aws_setup_scripts.py
+          python3 scripts/tests/test_new_server_setup.py
+          python3 scripts/tests/test_setup_tools.py
+          bash scripts/tests/test-smoke-backups.sh
           bash docker/tests/test-inventory-to-ini.sh
           bash docker/tests/test-restore-rekey.sh
           bash docker/tests/test-fleet-set-secret.sh
@@ -510,7 +581,31 @@ jobs:
       # in an argument list or the output. After the secrets checks, which
       # install the sops and age it needs.
       - name: new-server tests
-        run: bash scripts/tests/test-new-server.sh
+        run: |
+          python3 -c 'import boto3, bcrypt' 2>/dev/null || sudo apt-get install -y -qq python3-boto3 python3-bcrypt >/dev/null
+          bash scripts/tests/test-new-server.sh
+
+      # The oldest Python that the shim server-files/scripts/new-server accepts
+      # (NEEDED there). The later steps keep the runner's own Python.
+      - name: Set up the oldest Python for new-server
+        id: oldest-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.9"
+          update-environment: false
+      - name: new-server on the oldest Python
+        env:
+          PYTHON: ${{ steps.oldest-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          "$PYTHON" -m venv "$RUNNER_TEMP/oldest-python"
+          export PATH="$RUNNER_TEMP/oldest-python/bin:$PATH"
+          python3 -m pip install --quiet pyyaml boto3 bcrypt
+          needed="$(sed -n 's/^NEEDED=//p' server-files/scripts/new-server)"
+          [ "$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')" = "$needed" ]
+          python3 scripts/tests/test_setup_tools.py
+          python3 scripts/tests/test_new_server_setup.py
+          python3 scripts/tests/test_dns_route53.py
 
       # setup.sh --json: one object an assistant reads, each step's state,
       # what is missing, the remediation, and whether a person must act.
@@ -532,6 +627,13 @@ jobs:
       - name: Install ansible-core
         run: python -m pip install --quiet ansible-core==2.21.7
 
+      # What the pinned Ansible loads from beside an inventory, and that the
+      # host apply and check-inventory.sh keep it out of an unattended play.
+      - name: Host settings outside the inventory
+        run: |
+          python3 -c 'import yaml'
+          python3 scripts/tests/test_unjudged_host_settings.py
+
       # provision.sh's preflight and --dry-run, with stub ssh and, for the fault cases, the real ansible-core: every
       # failed gate is listed at once and every stage is still previewed. After
       # the secrets checks, which install the sops and age it requires, and
@@ -539,7 +641,7 @@ jobs:
       - name: Provision preflight tests
         run: bash docker/tests/test-provision-preflight.sh
 
-      - name: Engine download fallback fixtures
+      - name: Engine fallback and pinned tool download fixtures
         run: python3 scripts/tests/test_engine_download.py
 
       # Every rule the pinned CIS Level 2 profile selects is in
@@ -621,6 +723,7 @@ jobs:
       - name: Notify config quoting tests
         run: |
           bash ansible/roles/notify/files/test_notify_env.sh
+          sudo bash ansible/roles/notify/files/test_vps_notify_phone.sh
           bash ansible/roles/notify/files/test_gateway_alerts_env.sh
           python3 ansible/roles/notify/files/test_vps_gateway_alerts.py
 
@@ -686,14 +789,24 @@ jobs:
           python3 cloudformation/tests/test_heartbeat_template.py
           python3 ansible/roles/notify/files/test_vps_heartbeat.py
           python3 scripts/tests/test_heartbeat_setup.py
+          python3 scripts/tests/test_setup_deploy_trigger.py
+          python3 scripts/tests/test_ses_bounce_lambda.py
           python3 cloudformation/tests/test_heartbeat_template_review.py
           python3 ansible/roles/notify/files/test_vps_heartbeat_review.py
 
+      - name: Check backup test image pulls
+        run: python3 -I scripts/tests/test_ci_pull_image.py
+
+      - name: Collections tests
+        run: python3 -I scripts/tests/test_collections.py
+
       - name: Playbook syntax checks
         run: |
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml >/dev/null
+          # The network is off, so an install that asked Galaxy would fail.
+          sudo unshare --net sudo -u "$USER" env "PATH=$PATH" "HOME=$HOME" \
+            python3 -I scripts/install-collections.py --molecule >/dev/null
           ansible-playbook --syntax-check \
-            ansible/bootstrap.yml ansible/site-first-run.yml ansible/site-quick.yml \
+            ansible/bootstrap.yml ansible/prepare-first-run.yml ansible/site-first-run.yml ansible/site-quick.yml \
             ansible/audit-all.yml ansible/audit-openscap.yml ansible/audit-docker.yml \
             ansible/audit-compose.yml ansible/audit-lynis.yml ansible/audit-vuln.yml \
             ansible/image-verify.yml
@@ -705,13 +818,14 @@ jobs:
     # as root: the first against a deploy-owned checkout, the second against
     # the public Theatre repository fetched over the network. Both in
     # one job, because a job is billed by the minute rounded up.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The merge commit and its first parent, for the scope check.
-          fetch-depth: 2
+          # All of it: the scope check reads the merge commit's first parent,
+          # and the update test finds the versions pinned before this one.
+          fetch-depth: 0
           persist-credentials: false
 
       # On a pull request, skip the rest when no changed file touches what
@@ -726,14 +840,21 @@ jobs:
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
             -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            -v "$PWD/docker/caddy.base.yml":/docker/caddy.base.yml:ro \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /t/files/test_vps_deploy.sh
+      # The pinned Caddy and nginx replace each version a server could be
+      # running, and go back to it, on real volumes: what caddy.base.yml
+      # declares and the rollback above relies on.
+      - name: Run the image update tests
+        if: steps.scope.outputs.run == 'true'
+        run: bash docker/tests/test-image-updates.sh
       # The default-mode deploy script runs the same declaration check.
       - name: Run the default-mode deploy checks
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /t/files/test_deploy_default.sh
       # The post-deploy acceptance probes, against a stub curl: bash and awk
       # only, so they run on the runner itself.
@@ -744,9 +865,13 @@ jobs:
       - name: Run the deploy smoke checks
         if: steps.scope.outputs.run == 'true'
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
-      # The pre-deploy check runner, against a stub docker: python3 only.
+      # The pre-deploy check runner, against a stub docker: python3 and
+      # PyYAML, which reads a copy's backbar.yaml as on every server.
       - name: Run the pre-deploy check runner tests
-        run: python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
+          python3 ansible/roles/deploy-user/files/test_vps_dns_arrival.py
       # The deploy poll (starts auto-deploy when the branch has moved), with
       # stub vps-release, systemctl and vps-notify: one start and one alert
       # for each commit, whatever the number of polls.
@@ -757,7 +882,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
             -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /t/test_vps_release.sh
       # The two-signature rule (A7.1): the change classifier and the gate that
       # uses it, against real repositories and SSH-signed commits.
@@ -765,7 +890,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD":/r:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /r/ansible/roles/deploy-user/files/test_vps_release_two_signature.sh
       # The stack gate's privilege check, with a stub docker: each case is one
       # compose service, and python3 is all it needs.
@@ -773,8 +898,14 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD":/r:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /r/ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
+      # Both deploy paths refuse a release that the pinned Caddy refuses, and
+      # leave the running Caddy and the release link as they were. Everything
+      # runs in a Docker daemon of its own.
+      - name: Run the Caddy configuration gate tests
+        if: steps.scope.outputs.run == 'true'
+        run: bash docker/tests/test-caddy-config-gate.sh
 
   deploy-engine:
     name: Deploy Engine
@@ -782,7 +913,7 @@ jobs:
     # tests (each kills a real process at every durable step), all with the
     # pinned toolchain; then the reproducible build of both architectures,
     # which must match the committed deployd/SHA256SUMS byte for byte.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -790,11 +921,32 @@ jobs:
           persist-credentials: false
       # The whole repository is mounted, because the parity tests read the
       # shell wrapper, vps-deploy-probes and auto-deploy beside the engine.
+      # Python makes the tests' SQLite files, and the engine compares them
+      # with it, as on a server. Alpine's own cp cuts off part of a file's
+      # time, which the engine takes for an incomplete snapshot. As root the
+      # engine runs its comparison in namespaces of its own, which a container
+      # may make only with these settings.
       - name: Format, vet and test
         run: |
-          docker run --rm -v "$PWD":/repo -w /repo/deployd -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+          python3 -I scripts/ci-pull-image.py golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+          docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            -v "$PWD":/repo -w /repo/deployd -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
-            sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
+            sh -c 'apk add -q --no-cache python3 py3-yaml coreutils; test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 -timeout 30m ./...'
+      # Servers run Ubuntu 24.04, whose SQLite is older than Alpine's and built
+      # otherwise. These tests run there as root and as an ordinary user.
+      - name: Copies and comparisons with Ubuntu 24.04's Python and SQLite
+        run: |
+          mkdir -p "$RUNNER_TEMP/snapshot"
+          docker run --rm -v "$PWD":/repo:ro -v "$RUNNER_TEMP/snapshot":/out -w /repo/deployd -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+            golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
+            go test -c -o /out/snapshot.test ./internal/snapshot
+          docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            -v "$RUNNER_TEMP/snapshot":/t:ro -w /tmp ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
+            bash -euc 'apt-get -qq update; apt-get -qq install -y python3 > /dev/null
+              python3 -Ic "import sqlite3; print(\"SQLite\", sqlite3.sqlite_version)"
+              /t/snapshot.test -test.count=1 -test.v
+              setpriv --reuid=1000 --regid=1000 --clear-groups /t/snapshot.test -test.count=1'
       # The end-to-end harness (deployd/e2e): the broken engine of its
       # negative control compiles, the records app (its own module, on the
       # kit) vets, and the continuity checker's own tests pass. The run
@@ -809,10 +961,16 @@ jobs:
         run: bash scripts/tests/test_engine_gate_parity.sh
       - name: Reproducible build matches SHA256SUMS
         run: bash deployd/build.sh
+      # The binary just built, in a Docker-in-Docker container of its own:
+      # updates that change an app's data succeed, fail, hang and are killed at
+      # each phase while someone saves through Caddy, and no save is lost.
+      - name: Updates that change data, against real containers
+        if: ${{ !cancelled() }}
+        run: bash deployd/e2e/data/test-data-updates.sh
       # A server installs the binary named by deployd/VERSION from the
       # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
       # a published version would fail every host play, so a change to
-      # SHA256SUMS needs a new VERSION.
+      # SHA256SUMS needs a higher VERSION than the base's.
       - name: New bytes come with a new version
         if: github.event_name == 'pull_request'
         env:
@@ -826,11 +984,13 @@ jobs:
           if git diff --quiet FETCH_HEAD -- deployd/SHA256SUMS; then
             echo "SHA256SUMS is unchanged."; exit 0
           fi
-          if git diff --quiet FETCH_HEAD -- deployd/VERSION; then
-            echo "::error::deployd/SHA256SUMS changed but deployd/VERSION did not. Bump the version, so servers download the new bytes under a new release."
+          base="$(git show FETCH_HEAD:deployd/VERSION | tr -d '[:space:]')"
+          here="$(tr -d '[:space:]' < deployd/VERSION)"
+          if [[ "$here" == "$base" || "$(printf '%s\n' "$base" "$here" | sort -V | tail -1)" != "$here" ]]; then
+            echo "::error::deployd/SHA256SUMS changed, so deployd/VERSION ($here) must be higher than the base's ($base). Servers download the new bytes under the new release."
             exit 1
           fi
-          echo "SHA256SUMS and VERSION both changed."
+          echo "SHA256SUMS changed, and VERSION went from $base to $here."
 
   molecule-default:
     name: Molecule Default
@@ -865,7 +1025,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
 
       - name: Run Molecule default scenario
         if: steps.scope.outputs.run == 'true'
@@ -904,7 +1066,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
 
       - name: Run Molecule backup scenario
         if: steps.scope.outputs.run == 'true'
@@ -943,11 +1107,66 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
 
       - name: Run Molecule ssh-socket scenario
         if: steps.scope.outputs.run == 'true'
         run: molecule test -s ssh-socket
+
+  # A new server installs vps-deployd from a release through the host play, and
+  # makes its first deploy with it.
+  molecule-engine:
+    name: Molecule Deploy Engine
+    runs-on: ubuntu-latest
+    env:
+      ANSIBLE_HOME: /tmp/ansible
+      XDG_CACHE_HOME: /tmp/.cache
+      ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
+      ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-engine
+
+      - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core==2.21.7
+          python -m pip install -r requirements.txt
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
+
+      # The scenario serves these files as the release that the play downloads
+      # from.
+      - name: Build the deploy engine
+        if: steps.scope.outputs.run == 'true'
+        run: bash deployd/build.sh
+
+      - name: Run Molecule engine scenario
+        if: steps.scope.outputs.run == 'true'
+        env:
+          # The server repository's scaffold is this commit. A fork's commit is
+          # not in Machine, so its run takes the head of main.
+          ENGINE_SCAFFOLD_COMMIT: ${{ !github.event.pull_request.head.repo.fork && (github.event.pull_request.head.sha || github.sha) || '' }}
+        run: molecule test -s engine
 
   # The first dry run on a server that has never been provisioned. The on-box
   # apply (vps-host-apply) runs site-quick.yml with --check before every real
@@ -988,7 +1207,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
 
       # Molecule cannot give create and prepare --check as well, so the dry
       # run is its own step; destroy runs whatever the result.
@@ -1006,15 +1227,22 @@ jobs:
         if: always() && steps.scope.outputs.run == 'true'
         run: molecule destroy -s check-fresh
 
-  backup-integration:
-    name: Backup Integration
-    runs-on: ubuntu-latest
+  # The backup's tests, in three jobs that run side by side. Backup Integration,
+  # below, passes only when all three did.
+  backup-tests:
+    name: Backup tests (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [scripts, gateway, databases]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The merge commit and its first parent, for the scope check.
-          fetch-depth: 2
+          # All of it: the scope check reads the merge commit's first parent,
+          # and the update test finds the versions pinned before this one.
+          fetch-depth: 0
 
       # On a pull request, skip the rest when no changed file touches what
       # this job tests (scripts/ci-scope.py); the job still reports success.
@@ -1034,29 +1262,69 @@ jobs:
       - name: Install restic
         if: steps.scope.outputs.run == 'true'
         run: |
-          bash backup/tests/integration/install-pinned-restic.sh "$RUNNER_TEMP/restic-bin"
+          python3 scripts/host-tools.py install "$RUNNER_TEMP/restic-bin" restic
           echo "$RUNNER_TEMP/restic-bin" >> "$GITHUB_PATH"
 
+      - name: Restore an older restic's backup with the pinned one
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'scripts'
+        run: bash backup/tests/integration/test-restic-update.sh
+
       - name: Run backup integration tests
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'scripts'
         run: |
-          python3 ansible/roles/backup/files/test_sqlite_snapshot.py
+          sudo python3 ansible/roles/backup/files/test_sqlite_snapshot.py
+          sudo python3 ansible/roles/backup/files/test_restore_files.py
+          python3 ansible/roles/backup/files/test_with_limit.py
+          sudo python3 ansible/roles/notify/files/test_vps_sqlite_watch.py
           bash backup/tests/integration/run_tests.sh
-          # The gateway's restore guard: never backed up or exported in
-          # full, and restored with -after-restore (restic, a stub compose).
-          bash backup/tests/test-gateway-restore.sh
+
+      # The gateway's restore guard: never backed up or exported in
+      # full, and restored with -after-restore (restic, a stub compose).
+      - name: Run gateway restore tests
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'gateway'
+        run: bash backup/tests/test-gateway-restore.sh
+
+      # Each snapshot records the app's version, and retention keeps the
+      # same snapshots with that record as without it.
+      - name: Run version record tests
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
+        run: |
+          docker pull --quiet postgres:17-alpine
+          bash backup/tests/test-version-tags.sh
+          bash backup/tests/test-version-tags-stub.sh
 
       # The four backup methods against real containers under the hardening
       # the compose file writes (Docker, and the pinned restic installed above).
       - name: Run backup method tests against live containers
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
         run: bash backup/tests/integration/test_databases.sh
+
+      # As root on this runner, as a server runs it.
+      - name: Check restores with running apps, and restores that are killed
+        if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
+        run: sudo env PATH="$PATH" bash backup/tests/integration/test_restore_stops_apps.sh
+
+  # The required check. The result of a job with a matrix is success only when
+  # every one of its jobs succeeded, so a failed, cancelled or skipped one
+  # fails this check.
+  backup-integration:
+    name: Backup Integration
+    needs: backup-tests
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every backup test passed
+        env:
+          RESULT: ${{ needs.backup-tests.result }}
+        run: |
+          echo "The backup tests ended with: $RESULT"
+          [ "$RESULT" = success ]
 
   # A scheduled run tests main in full with nobody watching, so its failure
   # is sent to ntfy, as the secret scan's is.
   scheduled-failure-alert:
     name: Alert on a failed scheduled run
-    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, molecule-check-fresh, backup-integration]
+    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, molecule-engine, molecule-check-fresh, backup-integration]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:

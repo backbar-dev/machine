@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/server/check-backup-coverage.py against throwaway server
-# repos: which volumes count as covered, exempt or not backed up, that the
-# check only ever warns, and that check-server-files.sh carries the warnings
-# without failing.
+# repos: which volumes count as covered, exempt or not backed up, when a
+# missing service fails the check, and how check-server-files.sh reports warnings.
 set -euo pipefail
 # CI runs this under GitHub Actions; the checks below set GITHUB_ACTIONS
 # themselves where they want the annotations.
@@ -50,7 +49,7 @@ services:
       - type: volume
         source: board_uploads
         target: /uploads
-  board-db:
+  "board-db":
     image: postgres@sha256:0
     container_name: board-db
     volumes:
@@ -151,7 +150,7 @@ has "an app with no service file is still warned about under SOPS" "the volume b
 lacks "a plaintext backup/services/ is ignored once secrets/backup/services/ holds files" "service board" "$out"
 
 # A copy declared in backbar.yaml: its backup.plan (render-backbar-compose.py)
-# counts as its service, and its cache volumes as exempt.
+# supplies the paths for its backup service and exempts cache volumes.
 plan_srv="$TMP/plan"
 mkdir -p "$plan_srv/apps/audits" "$plan_srv/secrets/backup/services"
 cat > "$plan_srv/apps/audits/docker-compose.yml" <<'EOF'
@@ -200,8 +199,9 @@ UNBACKED_VOLUMES=audits_app_thumbs:audits_mongo_data_db
 EOF
 printf 'backbar: 1\n' > "$plan_srv/apps/audits/backbar.yaml"
 out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" --report "$plan_srv")"
-has "a plan's folder covers its data volume" "audits_app_data                    covered        service audits (backup.plan) (path)" "$out"
-has "a plan's dump covers the database's volume" "database dump of audits--db" "$out"
+has "a plan alone leaves its folder without a backup" "audits_app_data                    NOT BACKED UP" "$out"
+has "a plan alone leaves its database without a backup" "audits_db_var_lib_postgresql_data  NOT BACKED UP" "$out"
+lacks "the missing service warning already identifies the remedy" "no backup service covers it" "$out"
 has "a plan's cache volume is exempt" "a cache, declared in backbar.yaml" "$out"
 has "an unbacked volume is exempt, and reported as not backed up" "audits_app_thumbs                  exempt         not backed up by the platform, as backbar.yaml declares" "$out"
 has "a volume whose method version 1 does not take is reported the same way" "audits_mongo_data_db               exempt         not backed up by the platform, as backbar.yaml declares" "$out"
@@ -213,6 +213,13 @@ if out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" "$plan_srv")"; then
 else
   has "a plan without a service file fails on a server that keeps backups" "error: apps/audits/backup.plan" "$out"
 fi
+# A readable service supplies the destination. The plan supplies the paths and dumps.
+mkdir -p "$plan_srv/backup/services"
+printf 'RESTIC_REPOSITORY=/tmp/example\n' > "$plan_srv/backup/services/audits.env"
+out="$(python3 "$CHECK" --report "$plan_srv")"
+has "a plan's folder covers its data volume" "audits_app_data                    covered        service audits (backup.plan) (path)" "$out"
+has "a plan's dump covers the database's volume" "database dump of audits--db" "$out"
+rm "$plan_srv/backup/services/audits.env"
 printf 'RESTIC_REPOSITORY=ENC[AES256_GCM,data:x,type:str]\n' > "$plan_srv/secrets/backup/services/audits.env.sops"
 sed -i.bak '/^CACHE_VOLUMES=/s/:board_uploads//' "$plan_srv/apps/audits/backup.plan"
 out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" "$plan_srv")"
@@ -234,13 +241,17 @@ cs="$TMP/cs"
 mkdir -p "$cs/scaffold/scripts"
 cp -R "$REPO/server-files" "$cs/scaffold/server-files"
 cp -R "$REPO/scripts/server" "$cs/scaffold/scripts/server"
+mkdir -p "$cs/scaffold/docker" "$cs/scaffold/spec"
+cp "$REPO"/docker/*.* "$cs/scaffold/docker/"
+cp -R "$REPO/spec/backbar-yaml" "$cs/scaffold/spec/backbar-yaml"
 git -C "$cs/scaffold" init -q
 git -C "$cs/scaffold" -c user.name=t -c user.email=t@example.invalid add -A
 git -C "$cs/scaffold" -c user.name=t -c user.email=t@example.invalid commit -q -m scaffold
 git -C "$cs" init -q
-SERVER_ROOT="$cs" bash "$cs/scaffold/scripts/server/check-server-files.sh" --fix >/dev/null
+git -C "$cs" add scaffold 2>/dev/null
 cp -R "$srv/apps" "$cs/apps"
 cp "$srv/docker-compose.yml" "$cs/docker-compose.yml"
+SERVER_ROOT="$cs" bash "$cs/scaffold/scripts/server/check-server-files.sh" --fix >/dev/null
 if out="$(SERVER_ROOT="$cs" bash "$cs/scaffold/scripts/server/check-server-files.sh" 2>&1)"; then
   ok "check-server-files passes with uncovered volumes"
   has "check-server-files shows the coverage warnings" "warning: apps/demo declares the volume demo_data" "$out"

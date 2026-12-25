@@ -99,8 +99,9 @@ func registerPasskey(b *browser, file string) error {
 }
 
 // passkeySignIn signs a browser in with the passkey in file, as
-// cmd/softpasskey login does, and leaves the session in its jar. A sign-in
-// page that names another relying party is refused.
+// cmd/softpasskey login does, leaves the session in its jar, and hands the
+// browser a session at each app host. A sign-in page that names another
+// relying party is refused.
 func passkeySignIn(b *browser, file, rd string) error {
 	cred, err := softauthn.LoadCredential(file)
 	if err != nil {
@@ -118,9 +119,11 @@ func passkeySignIn(b *browser, file, rd string) error {
 	}
 	if a.Counter != cred.Counter {
 		cred.Counter = a.Counter
-		return cred.Save(file)
+		if err := cred.Save(file); err != nil {
+			return err
+		}
 	}
-	return nil
+	return b.enterApps()
 }
 
 // adminDoor passes the gateway's admin door with a code from the

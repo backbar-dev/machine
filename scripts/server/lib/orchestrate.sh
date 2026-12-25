@@ -109,8 +109,7 @@ require_inventory() {
     || die "ansible/hosts not found — cp ansible/hosts.example ansible/hosts and set your host + IP."
 }
 
-# Every collection that requirements.yml names must be present; checking one
-# let a machine with only devsec.hardening go on without the others.
+# Check every site collection.
 ensure_galaxy() {
   local req=scaffold/ansible/requirements.yml name absent=""
   while read -r name; do
@@ -121,7 +120,7 @@ ensure_galaxy() {
     skip "ansible-galaxy collections already installed"
   else
     info "ansible-galaxy collections missing:$absent"
-    run ansible-galaxy collection install --clear-response-cache -r "$req"
+    run python3 -I scaffold/scripts/install-collections.py
   fi
 }
 
@@ -209,7 +208,7 @@ site_lock_release_stale() {
     return 0
   fi
   if pgrep -f "vps_site_lock_holder=provision-$id" >/dev/null 2>&1; then
-    warn "the site-play lock is held by a run of this script that is still going on this laptop; it is left alone"
+    warn "the site-play lock is held by a run of this script that is still going on this computer; it is left alone"
     return 0
   fi
   # The pattern's first letter is bracketed so that it does not match the
@@ -241,6 +240,209 @@ alerts_wired() {
   [[ "$have" == "$want" ]]
 }
 
+# --- the first site play, on the server itself (docs/12) ----------------------
+# play_inputs_differ <commit> — the files a site play reads that differ between
+# a commit and this clone as it stands, or nothing.
+play_inputs_differ() {
+  git diff --name-only --ignore-submodules=dirty "$1" -- ansible/inventory.yml secrets/host scaffold \
+    || echo "(git could not compare them)"
+  git ls-files --others --exclude-standard -- ansible/inventory.yml secrets/host
+}
+
+# first_run_input_problem — why the first site play would not run with this
+# clone's settings, or nothing. The server reads them from origin/main.
+first_run_input_problem() {
+  local names
+  git fetch -q origin +refs/heads/main:refs/remotes/origin/main 2>/dev/null || { echo "main could not be fetched from origin"; return; }
+  [[ -n "$(git ls-tree origin/main -- ansible/inventory.yml)" ]] || { echo "origin/main has no ansible/inventory.yml"; return; }
+  names="$(play_inputs_differ origin/main | sort -u | paste -sd, -)"
+  [[ -z "$names" ]] || echo "origin/main does not have this clone's $names. Commit them signed and push them to main"
+}
+
+# key_login_works — whether the account the plays connect as can sign in now
+# with its key, over a new connection, and use sudo. deploy_reachable keeps its
+# first answer for the whole run, so it cannot say this.
+key_login_works() {
+  ssh "${_SSH_OPTS[@]}" -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=publickey \
+    "$(_target)" 'sudo -n true' >/dev/null 2>&1
+}
+
+# KEY_LOGIN_WAIT seconds pass between the three tries of key_login_kept, which
+# says that a sign-in is lost only after the last one. Three refused tries stay
+# under fail2ban's five.
+KEY_LOGIN_WAIT="${KEY_LOGIN_WAIT:-10}"
+key_login_kept() {
+  key_login_works || { sleep "$KEY_LOGIN_WAIT"; key_login_works; } || { sleep "$KEY_LOGIN_WAIT"; key_login_works; }
+}
+
+# first_run_prepare — run prepare-first-run.yml, which hardens SSH and closes
+# root's login. Nothing may close it before the account that replaces it has
+# just been proved, on a new installation and a resumed one alike.
+first_run_prepare() {
+  key_login_works || die "$(connect_user) cannot sign in with its key and use sudo, so SSH was not hardened. Check the key and the network, then run the same command again. $FAIL2BAN_NOTE."
+  local rc=0
+  ans scaffold/ansible/prepare-first-run.yml || rc=$?
+  key_login_kept || die "$(connect_user) can no longer sign in with its key and use sudo, and root's SSH login may be closed. Sign in at the provider's console as root, and check with: sshd -t; systemctl status ssh; cat /home/$(connect_user)/.ssh/authorized_keys. $FAIL2BAN_NOTE."
+  ((rc == 0)) || die "the server was not prepared for its first site play. $(connect_user) can still sign in. Correct what the failed task above says, then run the same command again: it repeats the preparation from the start, and does not need root's login."
+  remove_provider_account
+}
+
+# box_ipv6 — the server's lasting public IPv6 address, or nothing.
+box_ipv6() {
+  ssh_box "ip -6 -o addr show scope global -temporary -deprecated" 2>/dev/null \
+    | awk '{print $4}' | cut -d/ -f1 | grep -viE '^f[cd]' | head -1 || true
+}
+
+# hold_names — have the server ask no certificate authority for anything until
+# each hostname resolves to it (vps-dns-arrival). This comes before the first site
+# play, because an automatic deploy may follow that play at once. A server that
+# has deployed is never held.
+hold_names() {
+  local ip6; ip6="$(box_ipv6)"
+  run_box "sudo -n /usr/local/sbin/vps-dns-arrival hold $BOX_IP${ip6:+ $ip6}" \
+    || die "vps-dns-arrival hold failed on the server, so nothing was deployed. The reason is above. Correct it, then run the same command again."
+}
+
+# remove_provider_account — delete the account that the provider set up for
+# signing in (--provider-account), its files and its sudo rule. It goes only once the
+# access guard has proved, on the running sshd, that admin can sign in, and
+# that proof is made again afterwards. A second run finds nothing to do.
+PROVIDER_ACCOUNT="${PROVIDER_ACCOUNT:-}"
+_REMOVE_ACCOUNT='
+name=$1; uid=""
+if entry=$(getent passwd "$name"); then uid=$(cut -d: -f3 <<<"$entry"); elif [ $? -ne 2 ]; then echo "getent could not read the users"; exit 1; fi
+if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; }; then echo "$name is a system user (UID $uid)"; exit 1; fi
+/usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass, so nothing was removed"; exit 1; }
+if grep -qE "^$name[[:space:]]" /etc/sudoers; then echo "/etc/sudoers itself holds a rule for $name, so nothing was removed. Delete that line on the server with: sudo visudo"; exit 1; fi
+# On a new instance ID, as after a move or a restored snapshot, cloud-init would
+# make the account again. It keeps its other work, which may include the network.
+if command -v cloud-init >/dev/null; then python3 -I - <<\PY || { [ $? -eq 3 ] || echo "the cloud-init setting that prevents new users could not be written"; exit 1; }
+import json, os
+from cloudinit import util
+at, keys = "/etc/cloud/cloud.cfg.d/zz-vps-no-accounts.cfg", ("cloud_init_modules", "cloud_config_modules", "cloud_final_modules")
+def makes_accounts(m): return (m if isinstance(m, str) else m[0]).replace("-", "_") == "users_groups"
+cfg = util.read_conf_with_confd("/etc/cloud/cloud.cfg")
+new = {k: [m for m in cfg[k] if not makes_accounts(m)] for k in keys if any(map(makes_accounts, cfg.get(k) or []))}
+if new:
+    with open(at + ".new", "w") as f:
+        f.write("# Written by provision.sh: cloud-init creates no accounts on this server.\n" + json.dumps({"users": [], **new}, indent=1) + "\n")
+    os.replace(at + ".new", at)
+# A file that is read after this one could bring the module back.
+cfg = util.read_conf_with_confd("/etc/cloud/cloud.cfg")
+if any(makes_accounts(m) for k in keys for m in cfg.get(k) or []):
+    print("a later file in /etc/cloud/cloud.cfg.d still makes cloud-init create users")
+    raise SystemExit(3)
+PY
+fi
+# Its rights go first, so that a stop part of the way leaves it without them.
+if [ -n "$uid" ] && id -nG "$name" | grep -qw sudo; then gpasswd -d "$name" sudo >/dev/null || { echo "the user could not be removed from the sudo group"; exit 1; }; fi
+for f in /etc/sudoers.d/*; do
+  if grep -qE "^$name[[:space:]]" "$f"; then sed -i -E "/^$name[[:space:]]/d" "$f"; fi
+done
+why=$(visudo -c 2>&1) || { echo "visudo -c reports an error: $(grep -v "parsed OK" <<<"$why" | head -n 1)"; exit 1; }
+if [ -n "$uid" ]; then
+  loginctl terminate-user "$name" 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -u "$uid" >/dev/null || break; sleep 1; done
+  why=$(userdel -r "$name" 2>&1)
+  if getent passwd "$name" >/dev/null; then
+    used=$(pgrep -l -u "$uid" | head -n 3 | paste -sd, -)
+    if [ -n "$used" ]; then why="these processes still use it: $used"; fi
+    echo "userdel failed: $(head -n 1 <<<"$why")"; exit 1
+  fi
+fi
+/usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass after the removal"; exit 1; }'
+remove_provider_account() {
+  [[ -n "$PROVIDER_ACCOUNT" ]] || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] would delete the provider's user $PROVIDER_ACCOUNT and its home directory once admin can sign in"; return 0; fi
+  local said
+  said="$(ssh_box "sudo -n bash -c $(printf '%q' "$_REMOVE_ACCOUNT") _ $PROVIDER_ACCOUNT")" \
+    || die "the provider's user $PROVIDER_ACCOUNT was not removed: ${said:-the server did not say why}. Correct that, then run the same command again."
+  key_login_kept || die "$(connect_user) can no longer sign in with its key. Sign in at the provider's console as root. $FAIL2BAN_NOTE."
+  ok "the provider's user $PROVIDER_ACCOUNT and its home directory are no longer on the server"
+}
+
+# first_run_state — how the first site play stands on the server: none, running,
+# failed, interrupted, finished or unknown, in the server's own word
+# (vps-host-apply --first-run-state), or unreachable. A server whose
+# vps-host-apply is absent, or too old to say, is judged by the commit that a
+# finished play records.
+first_run_state() {
+  local s
+  s="$(ssh_box "sudo -n sh -c 'if test -x /usr/local/sbin/vps-host-apply && /usr/local/sbin/vps-host-apply --first-run-state 2>/dev/null; then :
+    elif test -s /var/lib/vps-site-applied; then echo finished
+    elif test -e /var/lib/vps-host-apply/first-run || test -e /var/lib/vps-site-applied; then echo unknown
+    else echo none; fi'" 2>/dev/null)" || s=""
+  [[ "$s" =~ ^(none|running|failed|interrupted|finished|unknown)$ ]] || s=unreachable
+  printf %s "$s"
+}
+
+# first_run_stopped — ends the run with what the server says about a first site
+# play that is not running and has not finished.
+first_run_stopped() {
+  local said
+  said="$(ssh_box 'sudo -n /usr/local/sbin/vps-host-apply --follow' 2>/dev/null | tail -n 1)" || true
+  die "${said:-The server does not say how its first site play stands.} To have this script prepare the server again and retry, run it again with --retry-first-run."
+}
+
+# first_run_follow — show the play's task names until it ends. The play does not
+# depend on this connection, so a dropped one is made again, and the server's
+# own word, never ssh's exit status, says how the play ended.
+FIRST_RUN_RECONNECTS="${FIRST_RUN_RECONNECTS:-40}"
+FIRST_RUN_WAIT="${FIRST_RUN_WAIT:-15}"
+first_run_follow() {
+  local lost=0
+  while :; do
+    ssh "${_SSH_OPTS[@]}" -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$(_target)" \
+      'sudo -n /usr/local/sbin/vps-host-apply --follow' || true
+    case "$(first_run_state)" in
+      finished) return 0 ;;
+      running) lost=0 ;;
+      unreachable)
+        lost=$((lost + 1))
+        ((lost <= FIRST_RUN_RECONNECTS)) || die "this computer cannot reach the server. The first site play goes on there without it. Run the same command again to follow it."
+        ((lost > 1)) || warn "the connection was lost; the first site play goes on, and this script is connecting again" ;;
+      *) first_run_stopped ;;
+    esac
+    sleep "$FIRST_RUN_WAIT"
+  done
+}
+
+# first_run_stage — stage 6 on a server: whatever its first site play still
+# needs, or site-quick.yml where a site play has finished.
+first_run_stage() {
+  local state applied problem retry
+  state="$(first_run_state)"
+  case "$state" in
+    finished)
+      applied="$(ssh_box 'sudo -n cat /var/lib/vps-site-applied-repo' 2>/dev/null | tr -d '[:space:]')" || applied=""
+      if [[ -f ansible/inventory.yml && "$applied" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$applied^{commit}" 2>/dev/null \
+          && [[ -z "$(play_inputs_differ "$applied")" ]]; then
+        skip "a site play has already applied this scaffold and these settings"
+      else
+        info "a site play has run on this server before — applying site-quick.yml"
+        ans scaffold/ansible/site-quick.yml -e trim_apply=true
+      fi ;;
+    none|failed|interrupted)
+      [[ "$state" == none || "$RETRY_FIRST_RUN" == 1 ]] || first_run_stopped
+      problem="$(first_run_input_problem)"
+      [[ -z "$problem" ]] || die "the first site play was not started: $problem, then run the same command again."
+      first_run_prepare
+      hold_names
+      retry=""; [[ "$state" == none ]] || retry=" --retry"
+      run_box "sudo -n /usr/local/sbin/vps-host-apply --first-run$retry" \
+        || die "the server did not start its first site play, for the reason above."
+      if [[ "$DRY_RUN" != 1 ]]; then
+        ok "this computer may now sleep or disconnect; run the same command again to continue"
+        first_run_follow
+      fi ;;
+    running)
+      info "the server is running its first site play already"
+      [[ "$DRY_RUN" == 1 ]] || first_run_follow ;;
+    unknown) first_run_stopped ;;
+    *) die "the server could not be asked how its first site play stands. Check the connection, then run the same command again." ;;
+  esac
+}
+
 # --- ssh -------------------------------------------------------------------
 # ssh_box <cmd>       run <cmd> on the box, stream output, return its status.
 # remote_test <cmd>   run <cmd> quietly, return only the status (for guards).
@@ -262,7 +464,7 @@ use_inventory_identity() {
   [[ -n "$k" ]] || return 0
   [[ "$k" == \~/* ]] && k="$HOME/${k#\~/}"
   if [[ ! -f "$k" ]]; then
-    local msg="ansible/hosts names ansible_ssh_private_key_file=$k, which is not on this laptop. Put the deploy key there (bootstrap installs its public half for the deploy account) or correct the inventory."
+    local msg="ansible/hosts names ansible_ssh_private_key_file=$k, which is not on this computer. Put the deploy key there (bootstrap installs its public half for the deploy account) or correct the inventory."
     [[ "${DRY_RUN:-0}" == "1" ]] && { warn "$msg"; return 0; }
     die "$msg"
   fi
@@ -315,7 +517,7 @@ deploy_reachable_reset() { _DEPLOY_REACHABLE=""; }
 # FAIL2BAN_NOTE — what the operator needs to know when a run is refused at
 # sign-in. Kept in one place for both orchestrators and the docs.
 # shellcheck disable=SC2034  # read by provision.sh and restore.sh
-FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this laptop from the provider's console: sudo fail2ban-client set sshd unbanip <this laptop's public address>"
+FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this computer from the provider's console: sudo fail2ban-client set sshd unbanip <this computer's public address>"
 
 # --- inventory (INI) -------------------------------------------------------
 # First non-comment host alias (first token of the host line under [servers]).
@@ -328,17 +530,18 @@ inv_host_alias() {
   ' "${INVENTORY_FILE:-ansible/hosts}"
 }
 
-# inv_get <key> — value of a host-line token OR a [servers:vars] line. Empty if
-# unset. Ignores commented lines.
+# inv_get <key> [default] — value of a host-line token OR a [servers:vars]
+# line. Apply the default only to an absent key, never an empty assignment.
 inv_get() {
   local key="$1"
-  awk -v k="$key" '
+  awk -v k="$key" -v fallback="${2:-}" '
     /^[[:space:]]*#/ { next }
     {
       for (i=1; i<=NF; i++) {
-        if (index($i, k"=") == 1) { print substr($i, length(k)+2); exit }
+        if (index($i, k"=") == 1) { found=1; print substr($i, length(k)+2); exit }
       }
     }
+    END { if (!found && fallback != "") print fallback }
   ' "${INVENTORY_FILE:-ansible/hosts}"
 }
 
@@ -472,7 +675,7 @@ check_signer_allowed() {
   pub="$(printf '%s' "$pub" | awk '{ print $1" "$2 }')"
   [[ -n "${pub// /}" ]] || return 0
   grep -qF -- "$pub" "$inv" \
-    || gate_fail "this laptop signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
+    || gate_fail "this computer signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
 }
 
 # check_registry_access [--no-decrypt] — every image the compose stack names
@@ -518,16 +721,16 @@ check_sops_ready() {
   holders="$(grep -v '^[[:space:]]*#' .sops.yaml | grep -Eo '<(owner|recovery) public key>' | sort -u | tr '\n' ' ' || true)"
   [[ -z "$holders" ]] || gate_fail ".sops.yaml still holds ${holders% }. Put the owner and recovery public keys in place of the placeholders (secrets/README.md, 'Putting the keys in')."
   if ! kf="$(owner_age_key_file)"; then
-    gate_fail "no age key on this laptop (SOPS_AGE_KEY_FILE or ~/.config/sops/age/keys.txt). Create the owner key, a hybrid post-quantum key: bash scripts/setup.sh age-keys"
+    gate_fail "no age key on this computer (SOPS_AGE_KEY_FILE or ~/.config/sops/age/keys.txt). Create the owner key, a hybrid post-quantum key: bash scripts/setup.sh age-keys"
     return
   fi
   mine="$(age-keygen -y "$kf" 2>/dev/null | head -1 || true)"
   # A classical owner key still works; the plan for moving to a hybrid key
   # is docs/post-quantum-plan.md (re-key and rotate). A note only, never a gate.
   [[ -z "$mine" || "$mine" == age1pq1* ]] \
-    || warn "this laptop's owner key is a classical X25519 age key; secrets encrypted to it could be read by a future quantum computer (scaffold/docs/post-quantum-plan.md)"
+    || warn "this computer's owner key is a classical X25519 age key; secrets encrypted to it could be read by a future quantum computer (scaffold/docs/post-quantum-plan.md)"
   if [[ -z "$holders" && -n "$mine" ]] && ! grep -q "$mine" .sops.yaml; then
-    gate_fail "this laptop's age key ($mine) is not a recipient in .sops.yaml, so nothing here can be re-encrypted. Use the owner key that .sops.yaml names."
+    gate_fail "this computer's age key ($mine) is not a recipient in .sops.yaml, so nothing here can be re-encrypted. Use the owner key that .sops.yaml names."
   fi
 }
 
@@ -558,24 +761,23 @@ sops_host_value() {
 # run (setup.sh ntfy-password) and kept in SOPS twice: as ntfy's declared
 # token (NTFY_AUTH_USERS and NTFY_AUTH_TOKENS in secrets/apps/ntfy/.env.sops,
 # the user declared because ntfy refuses a token for a CLI-made user) and as the site
-# play's notify_ntfy_token (secrets/host/vars.env.sops). apps/ntfy/deploy.sh
-# creates the admin user only when NTFY_ADMIN_PASSWORD is set. Asking for all
-# three before anything is built keeps stage 9 from needing a second site
-# play. A server without the ntfy app, or whose token is already in the
-# inventory, needs none.
+# play's notify_ntfy_token (secrets/host/vars.env.sops). Asking for all of them
+# before anything is built keeps stage 9 from needing a second site play. A
+# server without the ntfy app, or whose token is already in the inventory,
+# needs none.
 check_ntfy_admin() {
   grep -Eq '^[[:space:]]*-[[:space:]]*apps/ntfy/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   [[ -f ansible/hosts ]] && ! is_placeholder "$(inv_get notify_ntfy_token)" && return 0
   local f=secrets/apps/ntfy/.env.sops names="" host=""
   if [[ -f "$f" ]]; then
     names="$(sops_dotenv "$f" 2>/dev/null | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || {
-      gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      gate_fail "$f could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
       return 0
     }
   fi
   if [[ -f secrets/host/vars.env.sops ]]; then
     host="$(sops_dotenv secrets/host/vars.env.sops 2>/dev/null | sed -n 's/^\([a-z][a-z0-9_]*\)=..*$/\1/p')" || {
-      gate_fail "secrets/host/vars.env.sops could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      gate_fail "secrets/host/vars.env.sops could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
       return 0
     }
   fi
@@ -627,22 +829,28 @@ check_data_class() {
     health)
       ok "data class: health"
       [[ -f compliance/hosting-jurisdiction-record.md ]] \
-        || gate_fail "provision_data_class=health needs compliance/hosting-jurisdiction-record.md (copy it from scaffold/docs/templates/). A person records there that the VPS is hosted in Australia with its disk encrypted at rest; that choice is made when the VPS is bought and cannot be changed afterwards." ;;
+        || gate_fail "provision_data_class=health needs compliance/hosting-jurisdiction-record.md (copy it from scaffold/docs/templates/). A person records there where the VPS is hosted, that the health-record rules allow that place (Australian rules need Australia), and that its disk is encrypted at rest; that choice is made when the VPS is bought and cannot be changed afterwards." ;;
     *)
-      gate_fail "ansible/hosts does not set provision_data_class. Add provision_data_class=public, personal or health to the host line. A person decides it before the VPS is bought: identifiable health information needs Australian hosting, a disk encrypted at rest, and two-factor sign-in for administrators (docs/03-provisioning-a-server.md, Step 1)." ;;
+      gate_fail "ansible/hosts does not set provision_data_class. Add provision_data_class=public, personal or health to the host line. A person decides it before the VPS is bought: identifiable health information needs a place that the health-record rules allow (Australian rules need Australia), a disk encrypted at rest, and two-factor sign-in for administrators (docs/03-provisioning-a-server.md, Step 1)." ;;
   esac
 }
 
-# site_hosts — every site host Caddy will request a certificate for, from
-# the committed route bundle, with {$DOMAIN} filled in.
+# site_hosts <domain> [deployed] — certificates for this checkout when
+# provisioning, or the restored server's own routes before DNS cutover.
 site_hosts() {
-  local domain="$1" f=.generated/caddy/route-access.tsv
-  [[ -f "$f" ]] || return 0
+  local domain="$1" source="${2:-checkout}" routes=.generated/caddy/route-access.tsv
   # Sorted after the domain is filled in, in the C locale, so the order does
   # not depend on the machine's locale.
-  awk -F'\t' '!/^#/ && NF { print $1 }' "$f" | while read -r h; do
+  case "$source" in
+    checkout) [[ -f "$routes" ]] || return 0; cat "$routes" ;;
+    deployed) ssh_box "sudo -n cat /opt/deploy/$routes" ;;
+    *) return 1 ;;
+  esac | awk -F'\t' '!/^#/ && NF { n=split($1, a, ","); for (i=1; i<=n; i++) print a[i] }' | while read -r h; do
     h="${h#*://}"; h="${h%%:*}"; h="${h//\{\$DOMAIN\}/$domain}"
-    [[ "$h" == *'{'* || "$h" == *'*'* || -z "$h" ]] && continue
+    if [[ "$h" == *'{'* || "$h" == *'*'* || -z "$h" ]]; then
+      [[ "$source" == checkout ]] || return 1
+      continue
+    fi
     printf '%s\n' "$h"
   done | LC_ALL=C sort -u
 }
@@ -654,7 +862,8 @@ site_hosts() {
 check_dns() {
   local domain="$1" ip4="$2" ip6="${3:-}" h out bad=0
   [[ -n "$domain" ]] || return 0
-  local hosts; hosts="$(site_hosts "$domain")"
+  local hosts
+  hosts="$(site_hosts "$domain")" || { gate_fail "DNS: could not read the site hosts"; return; }
   [[ -n "$hosts" ]] || { warn "no site hosts in .generated/caddy/route-access.tsv; render the routes first"; return 0; }
   while read -r h; do
     out="$(python3 -I - "$h" "$ip4" "$ip6" <<'PY'
@@ -663,7 +872,9 @@ host, ip4, ip6 = sys.argv[1], sys.argv[2], sys.argv[3]
 def addrs(fam):
     try:
         return sorted({a[4][0] for a in socket.getaddrinfo(host, None, fam, socket.SOCK_STREAM)})
-    except socket.gaierror:
+    except socket.gaierror as exc:
+        if exc.errno not in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None)):
+            sys.exit(f"DNS lookup for {host} failed: {exc}")
         return []
 a = addrs(socket.AF_INET)
 # macOS answers an AF_INET6 lookup of a name with only an A record with the
@@ -679,13 +890,26 @@ if aaaa and (not ip6 or aaaa != [ip6]):
     probs.append("AAAA answers " + ", ".join(aaaa) + (" instead of " + ip6 if ip6 else " (remove it, or point it at the server's IPv6 address)"))
 print("; ".join(probs))
 PY
-)"
+)" || out="lookup failed"
     if [[ -n "$out" ]]; then
       bad=1
       gate_fail "DNS: $h $out. Point an A record for $h at $ip4, unproxied (no CDN or orange cloud). Caddy requests a certificate for every site when it starts."
     fi
   done <<< "$hosts"
   ((bad)) || ok "DNS: every site host answers with $ip4"
+}
+
+# During a real cutover a laptop hosts file is not evidence of public DNS.
+# Use the read-only resolver, without the cloud account or a test override.
+check_cutover_dns() {
+  python3 -I - "$SCRIPT_DIR/dns-route53.py" "$@" <<'PY' || gate_fail "DNS: the deployed sites are not ready for cutover"
+import runpy, sys
+dns = runpy.run_path(sys.argv[1])
+try:
+    dns["check_cutover"](*sys.argv[2:])
+except (dns["Refused"], ValueError) as exc:
+    sys.exit(str(exc))
+PY
 }
 
 # ---------------------------------------------------------------------------
@@ -798,7 +1022,7 @@ rekey_secrets_to_box() {
   local f n=0
   while IFS= read -r f; do
     sops updatekeys -y --input-type "$(sops_file_type "$f")" "$f" >/dev/null 2>&1 \
-      || die "sops updatekeys failed on $f (does this laptop's age key decrypt it?)"
+      || die "sops updatekeys failed on $f (does this computer's age key decrypt it?)"
     n=$((n+1))
   done < <(find secrets -type f -name '*.sops' ! -name recovery.sops 2>/dev/null | sort)
   ok "re-encrypted $n secrets file(s) to the server key"
@@ -845,9 +1069,9 @@ secrets_on_main() { secrets_on_branch "$1" main; }
 # moved on) stops the run with nothing pushed. The commit pushed is the one
 # checked, by its SHA.
 #
-# When GitHub refuses the push because main is protected, the run pushes the
-# same commit to a branch and opens a pull request from this repository. It
-# merges only a pull request from this repository whose head is that commit,
+# For a protected main the run goes straight to a pull request, even when
+# the caller could push directly. It waits for required reviews and merges
+# only a pull request into main from this repository at the checked commit,
 # by squash, pinned with --match-head-commit, and waits up to REKEY_PR_WAIT
 # seconds (ten minutes). After the merge, main's files must equal the checked
 # commit's files, or the run stops. On timeout it turns auto-merge off. A
@@ -859,7 +1083,8 @@ REKEY_PR_POLL="${REKEY_PR_POLL:-15}"
 # github_repo_slug <url> — owner/repo from a GitHub SSH or HTTPS URL.
 github_repo_slug() {
   local r="$1"
-  r="${r#git@github.com:}"; r="${r#https://github.com/}"; r="${r%.git}"
+  r="${r#ssh://git@github.com/}"; r="${r#git@github.com:}"
+  r="${r#https://github.com/}"; r="${r%.git}"
   printf %s "$r"
 }
 
@@ -902,7 +1127,56 @@ PY
 # ("new-server: settings for <alias>") may change.
 NEW_SERVER_FILES=(.sops.yaml ansible/inventory.yml secrets/.env.sops secrets/host/vars.env.sops
   secrets/apps/ntfy/.env.sops secrets/apps/auth/.env.sops secrets/backup/config.env.sops
-  secrets/recovery.sops commissioning/evidence/heartbeat.json)
+  secrets/backup/services/ntfy.env.sops secrets/backup/services/auth.env.sops
+  secrets/recovery.sops commissioning/evidence/heartbeat.json
+  apps/auth/docker-compose.yml .generated/caddy/egress.yml .generated/caddy/egress/auth.conf
+  .generated/caddy/egress-subnets.tsv)
+
+# _only_egress_marker <sha> <path>: true when the file is there before and
+# after with the same mode, and differs only in its scaffold-egress lines.
+_only_egress_marker() {
+  local before after
+  before="$(git ls-tree "$1^" -- "$2")"; after="$(git ls-tree "$1" -- "$2")"
+  [[ -n "$before" && "${before%% *}" == "${after%% *}" ]] || return 1
+  cmp -s <(git show "$1^:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$') \
+    <(git show "$1:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$')
+}
+
+# _egress_hosts <sha> <path>: each host its scaffold-egress markers name.
+_egress_hosts() {
+  git show "$1:$2" | sed -nE 's/^# scaffold-egress: (.*) -- .*$/\1/p' | tr -s ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u
+}
+
+# _relay_problem <sha>: why the outbound hosts in new-server's commit are not
+# the mail server that the commit's own settings name, or nothing. Every host
+# that is not a mail server stays as it was, and the rendered rules are the
+# ones that this scaffold renders from the commit.
+_relay_problem() {
+  local c="$1" f=apps/auth/docker-compose.yml before after relay tmp problem=""
+  before="$(_egress_hosts "$c^" "$f")"; after="$(_egress_hosts "$c" "$f")"
+  if [[ "$(grep -vE ':(587|465)$' <<<"$before" || true)" != "$(grep -vE ':(587|465)$' <<<"$after" || true)" ]]; then
+    echo "changes which hosts other than the mail server $f names"; return
+  fi
+  relay="$(git show "$c:secrets/apps/auth/.env.sops" 2>/dev/null \
+    | sops --decrypt --input-type dotenv --output-type dotenv --extract '["SMTP_HOST"]' /dev/stdin 2>/dev/null || true)"
+  if [[ -z "$relay" || "$(grep -E ':(587|465)$' <<<"$after" || true)" != "$relay:587" ]]; then
+    echo "names a mail server in $f that is not the SMTP_HOST in secrets/apps/auth/.env.sops"; return
+  fi
+  tmp="$(mktemp -d)" || { echo "could not be checked, because no temporary folder could be made"; return; }
+  if ! git archive "$c" | tar -x -C "$tmp"; then
+    problem="could not be read"
+  else
+    rm -rf "$tmp/scaffold"; ln -s "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)" "$tmp/scaffold"
+    cp -R "$tmp/.generated" "$tmp/committed"
+    if ! bash "$tmp/scaffold/docker/render-caddy-routes.sh" "$tmp" >/dev/null 2>&1; then
+      problem="cannot be rendered"
+    elif ! diff -r "$tmp/committed" "$tmp/.generated" >/dev/null; then
+      problem="holds outbound rules in .generated that its apps do not render"
+    fi
+  fi
+  rm -rf "$tmp"
+  printf '%s' "$problem"
+}
 
 # _run_commit_problem <sha> [allowed-signers file] — why the commit is not one
 # this run writes, or nothing when it is.
@@ -945,6 +1219,11 @@ _run_commit_problem() {
       if [[ "$p" == */ ]]; then [[ "$f" == "$p"* ]] && ok_path=1; else [[ "$f" == "$p" ]] && ok_path=1; fi
     done
     ((ok_path)) || { echo "changes $f, which that kind of commit does not change"; return; }
+    # This file decides what runs on the server, so only the comment that
+    # names the mail relay may change in it.
+    if [[ "$f" == apps/auth/docker-compose.yml ]] && ! _only_egress_marker "$c" "$f"; then
+      echo "changes more of $f than its scaffold-egress marker"; return
+    fi
     # A gitlink is allowed only where the re-key names one (restore's scaffold).
     case "$mode" in
       100644|100755|000000) ;;
@@ -952,23 +1231,27 @@ _run_commit_problem() {
       *) echo "makes $f a symlink or another special file (mode $mode)"; return ;;
     esac
   done < <(git diff-tree --no-commit-id --no-renames -r "$c")
+  if [[ "$subj" == "new-server: settings for $HOST_ALIAS" ]] \
+      && ! git diff --quiet "$c^" "$c" -- apps/auth/docker-compose.yml .generated; then
+    _relay_problem "$c"
+  fi
 }
 
 _fetch_main() {
   git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null \
-    || die "could not fetch main from origin. Check this laptop's network and its access to the repository, then re-run the same command."
+    || die "could not fetch main from origin. Check this computer's network and its access to the repository, then re-run the same command."
 }
 
 _not_fast_forward() {
   die "origin/main has commits that this clone does not have, so provision has not pushed. Bring this clone up to date with 'git pull --rebase origin main', then re-run the same command."
 }
 
-# _check_run_commits <sha> — stop unless every commit in origin/main..<sha> is
-# one this run writes. Sets _RUN_COMMITS to their number.
+# Check each commit made by the run since main, or since the parent
+# of an already completed squash. Sets _RUN_COMMITS to their number.
 _RUN_COMMITS=0
 _check_run_commits() {
-  local sha="$1" c problem signers
-  git merge-base --is-ancestor origin/main "$sha" || _not_fast_forward
+  local sha="$1" base="${2:-origin/main}" c problem signers
+  git merge-base --is-ancestor "$base" "$sha" || _not_fast_forward
   signers="$(umask 077 && mktemp)"
   allowed_signers_from_inventory > "$signers" || : > "$signers"
   if [[ ! -s "$signers" ]]; then
@@ -983,16 +1266,69 @@ _check_run_commits() {
       die "commit $(git rev-parse --short "$c") ($(git log -1 --format=%s "$c")) $problem. Provision pushes only the commits it made itself, so it has not pushed. Push or remove that commit yourself, then re-run the same command."
     fi
     _RUN_COMMITS=$((_RUN_COMMITS + 1))
-  done < <(git rev-list --reverse "origin/main..$sha")
+  done < <(git rev-list --reverse "$base..$sha")
   [[ -z "$signers" ]] || rm -f "$signers"
 }
 
+_rekey_branch() {
+  printf 'provision/rekey-%s\n' "$HOST_ALIAS"
+}
+
+# The branch endpoint covers both rulesets and classic protection.
+# A push dry run alone cannot tell whether an admin may bypass review.
+rekey_target() {
+  local protected
+  # Without gh, the only available destination is the review branch.
+  if ! gh_works; then
+    _rekey_branch
+    return
+  fi
+  protected="$(gh api "repos/$1/branches/main" --jq 'if (.protected | type) == "boolean" then .protected else error("protected") end')" || return 1
+  case "$protected" in
+    true) _rekey_branch ;;
+    false) echo main ;;
+    *) return 1 ;;
+  esac
+}
+
+# A person may have merged the pull request while provision was stopped.
+# Adopt only that exact squash. A matching tree alone is not a receipt.
+rekey_adopt_squash() {
+  local repo="$1" head="$2" tip branch merged
+  [[ "$(git symbolic-ref -q --short HEAD)" == main ]] || return 1
+  tip="$(git rev-parse origin/main)" || return 1
+  [[ "$head" != "$tip" && "$(git rev-parse "$head^{tree}")" == "$(git rev-parse "$tip^{tree}")" ]] || return 1
+  git diff --quiet "$head" -- && git diff --cached --quiet "$head" -- || return 1
+  branch="$(_rekey_branch)"
+  gh_works || _rekey_checkpoint "Without the GitHub CLI, verify that $head was squash-merged at $tip. Keep the current branch under a new name and check out main from origin/main before you re-run the same command. See the provisioning guide."
+  merged="$(gh pr list --repo "$repo" --base main --head "$branch" --state merged \
+    --json isCrossRepository,baseRefName,headRefName,headRefOid,mergeCommit \
+    --jq '.[] | select(.isCrossRepository == false and .baseRefName == "main") |
+           [.headRefName, .headRefOid, .mergeCommit.oid] | join(" ")')" || return 1
+  grep -Fxq -- "$branch $head $tip" <<< "$merged" || return 1
+  [[ "$(git rev-list -1 --parents "$tip")" == "$tip $(git rev-parse "$tip^")" ]] || return 1
+  _check_run_commits "$head" "$tip^"
+  (( _RUN_COMMITS > 0 )) || return 1
+  # Only the history changes. Preserve the index and any other local work.
+  git update-ref refs/heads/main "$tip" "$head"
+}
+
 push_rekey_commit() {
-  local repo="$1" sha err rc=0
+  local repo="$1" sha err rc=0 target=""
   _fetch_main
   sha="$(git rev-parse HEAD)"
+  if ! git merge-base --is-ancestor origin/main "$sha"; then
+    rekey_adopt_squash "$repo" "$sha" || _not_fast_forward
+    return 0
+  fi
   _check_run_commits "$sha"
   ((_RUN_COMMITS > 0)) || return 0
+  # Protection may have changed after preflight.
+  target="$(rekey_target "$repo")" || die "could not read the branch protection of main in $repo. Check gh's sign-in (gh auth status), then re-run the same command."
+  if [[ "$target" != main ]]; then
+    _rekey_pull_request "$repo" "$sha"
+    return
+  fi
   err="$(git push -q origin "$sha:refs/heads/main" 2>&1)" || rc=$?
   if ((rc == 0)); then
     ok "pushed this run's $_RUN_COMMITS commit(s) to main"
@@ -1000,10 +1336,9 @@ push_rekey_commit() {
   fi
   _fetch_main
   git merge-base --is-ancestor origin/main "$sha" || _not_fast_forward
-  case "$err" in
-    *GH006*|*GH013*|*[Pp]rotected\ branch*|*"must be made through a pull request"*) _rekey_pull_request "$repo" "$sha" ;;
-    *) die "GitHub refused the push of the re-key commit to main: $(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -1). Once the push works, re-run the same command." ;;
-  esac
+  # The server may have changed its rules after the preflight. A refusal
+  # ends the run. A new run will check the current rules before writing.
+  die "GitHub refused the push of the re-key commit to main: $(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -1). Once the push works, re-run the same command."
 }
 
 _rekey_checkpoint() {
@@ -1011,32 +1346,56 @@ _rekey_checkpoint() {
   exit 2
 }
 
-# _rekey_pr_head <url> <repo> — prints "<head sha> <cross-repository> <head owner>".
+# GitHub can return the same account with different capitalisation.
+_rekey_same_owner() {
+  [[ -n "$1" && "$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "${2%%/*}" | LC_ALL=C tr '[:upper:]' '[:lower:]')" ]]
+}
+
+# Read review state with the head it applies to. GitHub reports no review
+# requirement as null (some gh versions return the empty string).
 _rekey_pr_head() {
-  gh pr view "$1" --repo "$2" --json headRefOid,isCrossRepository,headRepositoryOwner \
-    --jq '[.headRefOid, (.isCrossRepository | tostring), .headRepositoryOwner.login] | join(" ")' 2>/dev/null || true
+  gh pr view "$1" --repo "$2" --json headRefOid,isCrossRepository,headRepositoryOwner,baseRefName,reviewDecision \
+    --jq '[.headRefOid, (.isCrossRepository | tostring), .headRepositoryOwner.login, .baseRefName,
+           (if has("reviewDecision") and (.reviewDecision == null or .reviewDecision == "") then "NONE"
+            elif .reviewDecision == "APPROVED" then "APPROVED" else "WAIT" end)] | join(" ")' 2>/dev/null
 }
 
 # _rekey_pr_pinned <url> <repo> <sha> — stop unless the pull request comes from
 # this repository and its head is the checked commit. GitHub may take a few
 # seconds to show a branch push on the pull request.
 _rekey_pr_pinned() {
-  local url="$1" repo="$2" sha="$3" head cross owner _try
+  local url="$1" repo="$2" sha="$3" head cross owner base decision _try line
   for _try in 1 2 3 4; do
-    read -r head cross owner <<< "$(_rekey_pr_head "$url" "$repo")"
+    line="$(_rekey_pr_head "$url" "$repo")" || line=""
+    read -r head cross owner base decision <<< "$line"
     [[ -n "$head" ]] || die "could not read the pull request $url from GitHub, so provision has not merged it. Check gh's sign-in (gh auth status), then re-run the same command."
-    [[ "$cross" == false && "$owner" == "${repo%%/*}" ]] \
-      || die "the pull request $url comes from ${owner:-another repository}, not from $repo, so provision will not merge it. Close it if you do not know it, then re-run the same command."
-    [[ "$head" == "$sha" ]] && return 0
+    if [[ "$cross" != false ]] || ! _rekey_same_owner "$owner" "$repo"; then
+      die "the pull request $url comes from ${owner:-another repository}, not from $repo, so provision will not merge it. Close it if you do not know it, then re-run the same command."
+    fi
+    [[ "$base" == main ]] || die "the pull request $url does not target main, so provision will not merge it."
+    if [[ "$head" == "$sha" ]]; then
+      [[ "$decision" == NONE || "$decision" == APPROVED ]] \
+        || _rekey_checkpoint "the pull request $url needs review. Once it is approved, re-run the same command."
+      return 0
+    fi
     sleep "$REKEY_PR_POLL"
   done
   die "the pull request $url has the head ${head:-unknown}, not the commit provision checked ($sha), so provision will not merge it. Someone may have pushed to its branch; review it, then re-run the same command."
 }
 
+rekey_review_problem() {
+  # Use the deploy role's true values. An absent setting defaults to on.
+  case "$(inv_value deploy_trust_github_merges true | tr '[:upper:]' '[:lower:]')" in
+    true|yes|1|on) return 0 ;;
+    *) echo "main is protected, and this server does not trust GitHub's merges (deploy_trust_github_merges is false), so a pull request would not deploy." ;;
+  esac
+}
+
 _rekey_pull_request() {
-  local repo="$1" sha="$2" br="provision/rekey-$HOST_ALIAS" url="" line u state="" waited=0 err subj
-  inv_on_by_default deploy_trust_github_merges \
-    || _rekey_checkpoint "main is protected, and this server does not trust GitHub's merges (deploy_trust_github_merges is false), so a pull request would not deploy. Push the re-key commit to main with an account that main allows, then re-run the same command."
+  local repo="$1" sha="$2" br url="" line u state="" waited=0 err subj problem
+  br="$(_rekey_branch)"
+  problem="$(rekey_review_problem)"
+  [[ -z "$problem" ]] || _rekey_checkpoint "$problem Check the repository and the server’s signing policy before you re-run the same command."
   # GitHub runs no checks on a pull request whose head commit says [skip ci],
   # so required checks would never pass. Reword the run's own head commit
   # (signed again, as every commit is), then check it again.
@@ -1049,11 +1408,11 @@ _rekey_pull_request() {
   err="$(git push -q origin "$sha:refs/heads/$br" 2>&1)" \
     || die "main is protected, and GitHub also refused the branch $br: $(printf '%s\n' "$err" | tail -1). If someone else has pushed to $br, review it; otherwise delete the branch, then re-run the same command."
   gh_works \
-    || _rekey_checkpoint "main is protected and the GitHub CLI is not available, so provision has pushed the re-key to the branch $br. Open a pull request from $br into main, squash-merge it, then re-run the same command."
+    || _rekey_checkpoint "main is protected and the GitHub CLI is not available, so provision has pushed the re-key to the branch $br. Open a pull request from $br into main. After review, squash-merge $sha, delete $br only if it still points to that commit, and update your local main as shown in the provisioning guide before you re-run the same command."
   # --head matches the branch name in any repository, a fork's included, so
   # only a pull request from this repository is taken.
   while IFS=$'\t' read -r u line; do
-    if [[ "$line" == "false ${repo%%/*}" ]]; then url="$u"; break; fi
+    if [[ "$line" == "false "* ]] && _rekey_same_owner "${line#false }" "$repo"; then url="$u"; break; fi
     [[ -z "$u" ]] || warn "ignored the pull request $u, which has the branch name $br but comes from another repository"
   done < <(gh pr list --repo "$repo" --head "$br" --state open --json url,isCrossRepository,headRepositoryOwner \
              --jq '.[] | [.url, ((.isCrossRepository | tostring) + " " + .headRepositoryOwner.login)] | @tsv' 2>/dev/null || true)
@@ -1066,7 +1425,7 @@ _rekey_pull_request() {
   _rekey_pr_pinned "$url" "$repo" "$sha"
   info "main is protected, so provision opened $url and asked GitHub to squash-merge it at $sha"
   gh pr merge "$url" --repo "$repo" --auto --squash --match-head-commit "$sha" --delete-branch >/dev/null 2>&1 \
-    || gh pr merge "$url" --repo "$repo" --squash --match-head-commit "$sha" --delete-branch >/dev/null 2>&1 || true
+    || _rekey_checkpoint "GitHub refused to merge the pull request $url. Check its status, then re-run the same command."
   while :; do
     state="$(gh pr view "$url" --repo "$repo" --json state --jq .state 2>/dev/null || true)"
     case "$state" in
@@ -1075,7 +1434,7 @@ _rekey_pull_request() {
     esac
     if ((waited >= REKEY_PR_WAIT)); then
       gh pr merge "$url" --repo "$repo" --disable-auto >/dev/null 2>&1 || true
-      _rekey_checkpoint "GitHub has not merged the pull request $url within $((REKEY_PR_WAIT / 60)) minutes, so provision has turned its auto-merge off. Once it is merged into main, re-run the same command."
+      _rekey_checkpoint "GitHub has not merged the pull request $url within $((REKEY_PR_WAIT / 60)) minutes, so provision has turned its auto-merge off. Once it is squash-merged into main, check that $br still points to $sha before deleting that review branch if it remains. Then re-run the same command."
     fi
     sleep "$REKEY_PR_POLL"; waited=$((waited + REKEY_PR_POLL))
   done
@@ -1131,7 +1490,7 @@ github_ssh_url() {
 # inv_value <key> — inv_get without the quotes inventory-to-ini.py or a
 # hand-written inventory may put around a value.
 inv_value() {
-  local v; v="$(inv_get "$1")"
+  local v; v="$(inv_get "$@")"
   v="${v#\'}"; v="${v%\'}"; v="${v#\"}"; v="${v%\"}"
   printf %s "$v"
 }

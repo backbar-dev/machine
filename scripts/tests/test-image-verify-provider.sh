@@ -342,7 +342,8 @@ else
 fi
 
 if [[ ${1:-} != --no-container ]]; then
-  if docker run --rm -v "$here":/r:ro "$UBUNTU_IMAGE" bash /r/scripts/tests/test-image-verify-provider.sh --in-container; then
+  python3 -I "$here/scripts/ci-pull-image.py" "$UBUNTU_IMAGE"
+  if docker run --pull=never --rm -v "$here":/r:ro "$UBUNTU_IMAGE" bash /r/scripts/tests/test-image-verify-provider.sh --in-container; then
     ok_ "container: every case passed"
   else
     bad "container: a case failed"

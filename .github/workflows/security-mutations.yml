@@ -18,6 +18,11 @@ on:
       - scripts/mutations/**
       - .github/workflows/security-mutations.yml
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      check_release_tag:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
@@ -29,24 +34,27 @@ concurrency:
 jobs:
   mutations:
     name: Each control's mutation is caught
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # A dispatched Release calls this job directly at the dispatch SHA.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event != 'workflow_dispatch')
     runs-on: ubuntu-latest
+    env:
+      CHECK_TAG: ${{ github.event_name == 'workflow_run' || inputs.check_release_tag }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # After the Release workflow, the commit it ran on, with its tags.
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
-          fetch-depth: ${{ github.event_name == 'workflow_run' && 0 || 1 }}
-      # The Release workflow runs after every green push to main and tags only
-      # when something shipped; run the catalogue only when it did.
+          # Fetch tags for both release paths. Quote zero because numeric
+          # zero would fall through to the shallow checkout.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: ${{ env.CHECK_TAG == 'true' && '0' || '1' }}
       - name: Is this commit a release
         id: release
-        env:
-          EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" != workflow_run ] || git tag --points-at HEAD | grep -q '^v'; then
+          if [ "$CHECK_TAG" != true ] || git tag --points-at HEAD | grep -q '^v'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "No release tag on this commit; nothing to do."

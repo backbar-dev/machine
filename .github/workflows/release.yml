@@ -1,14 +1,19 @@
 name: Release
 
 # Cuts a calendar-versioned release (vYYYY.MM.DD, then .2, .3 for later
-# releases the same day) from a commit on main once CI has passed on it, when
+# releases the same day) at main's head once CI has passed on it and a virtual
+# server on the last release has upgraded itself to it (upgrade-test.yml), when
 # anything shipped (any path but docs/, design-docs/ and Markdown) changed
-# since the last release tag. The release notes are the upgrade notes
-# (upgrading.d/) added since that tag, with the operator actions first.
-# Servers follow main by default; docs/12 "Following releases" says how a
-# server follows these tags instead. Nothing here pushes to a branch.
+# since the last release tag. A run for an older commit releases nothing: the
+# head's own run releases everything since the last tag. Tagging only the head
+# also keeps clear of GitHub's rule that the job's token may not tag a commit
+# whose .github/workflows/ differs from main's. The release notes are the
+# upgrade notes (upgrading.d/) added since that tag, with the operator actions
+# first. Every server follows these releases (docs/12, "How a server follows
+# Machine"). Nothing here pushes to a branch.
 
 on:
+  workflow_dispatch:
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -17,31 +22,143 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false
+# No concurrency group: a pending run for an older commit could cancel the
+# head's. Two runs that race to the same release are harmless, because the
+# loser finds the head already tagged and stops.
 
 jobs:
+  # After a token merge, dispatching CI alone can leave its completion
+  # without a workflow_run event. Run CI on the same commit in this run.
+  ci:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    secrets:
+      ESTATE_TERMS: ${{ secrets.ESTATE_TERMS }}
+
+  # The host play downloads the engine that its Machine release names, so the
+  # engine is published first. The upgrade test needs it too.
+  engine:
+    needs: ci
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+         needs.ci.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      )
+    permissions:
+      contents: write
+    uses: ./.github/workflows/deployd-release.yml
+    with:
+      sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
+
+  # Servers apply a published release with nobody watching, a change to their
+  # own deploy boundary included, so nothing is published untested.
+  upgrade:
+    needs: [ci, engine]
+    if: >-
+      !cancelled() && needs.engine.result == 'success' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+         needs.ci.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      )
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upgrade-test.yml
+    with:
+      sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
+
+  # Without the engine or a passed test no release is published, a fix
+  # included, and nothing else would say so.
+  upgrade-alert:
+    name: Alert on a failed upgrade test
+    needs: [engine, upgrade]
+    if: always() && (needs.engine.result == 'failure' || needs.engine.result == 'cancelled' || needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Send the ntfy alert
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          VERDICT: ${{ (needs.engine.result == 'failure' || needs.engine.result == 'cancelled') && 'engine' || needs.upgrade.outputs.verdict }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          what="the upgrade test did not pass"
+          case "$VERDICT" in
+            engine)
+              what="the deploy engine was not published"
+              why="Servers download the engine that a release names, so the engine comes first." ;;
+            candidate) why="A server on the last release could not move itself safely to the new commit, so the fault is probably in the new commit or in the last release's updater." ;;
+            server) why="The test server could not be built on the last release, or GitHub did not answer a question about a release, so the new commit was not tested." ;;
+            *) why="The run ended before it could say whether the test server or the new commit is at fault." ;;
+          esac
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Upgrade test::NTFY_URL is not set, so no ntfy alert was sent. $why"
+            exit 0
+          fi
+          body="$(printf '%s has not published a release, because %s. %s No release is published until this is put right. docs/maintainers/drill-boxes.md, "When no release can pass", says what to do.\n\n%s' "$REPO" "$what" "$why" "$RUN_URL")"
+          args=(-fsS --max-time 20 -H "Title: A Machine release is blocked" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."
+
+  # Do not rename this job, its "Create the release" step or this file.
+  # Installed servers look for these names in GitHub's record of the run
+  # (scripts/server/machine-release.py), and would refuse every later release.
   release:
     name: Tag a release
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    needs: [ci, upgrade]
+    # CI is skipped here when a standalone CI run has already finished.
+    if: >-
+      !cancelled() && needs.upgrade.result == 'success' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+         needs.ci.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      )
     runs-on: ubuntu-latest
+    env:
+      SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
     permissions:
       contents: write
     steps:
+      # A late CI retry or a scheduled run for an older commit stops here,
+      # before anything else. A failed read of main fails the job.
+      - name: Check the commit is main's head
+        id: head
+        run: |
+          set -euo pipefail
+          head="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$SHA" != "$head" ]]; then
+            echo "Not main's head ($head); that commit's own run releases this one."
+            exit 0
+          fi
+          echo "head=true" >> "$GITHUB_OUTPUT"
+
       - name: Check out the commit CI passed
+        if: steps.head.outputs.head == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ env.SHA }}
           fetch-depth: 0
           persist-credentials: false
 
+      # release-tag.sh chooses the tag and refuses an odd history.
       - name: Decide the tag and write the notes
+        if: steps.head.outputs.head == 'true'
         id: tag
-        env:
-          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          covered="$(git tag --contains "$SHA" --list 'v*' | python3 -IB scripts/server/presets.py)"
+          if [[ -n "$covered" ]]; then
+            echo "Already shipped in $covered."
+            exit 0
+          fi
           tag="$(bash scripts/release-tag.sh "$SHA" "$RUNNER_TEMP/notes.md")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ -n "$tag" ]; then echo "Release $tag"; cat "$RUNNER_TEMP/notes.md"; else echo "Nothing shipped since the last release."; fi
@@ -51,5 +168,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          TESTED: ${{ needs.upgrade.outputs.tested }}
+        run: |
+          set -euo pipefail
+          if [[ "$TESTED" != "$SHA" ]]; then
+            echo "The upgrade test did not test $SHA, so it is not released." >&2
+            exit 1
+          fi
+          # Main may have moved while the job ran; the new head's run releases.
+          head="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$SHA" != "$head" ]]; then
+            echo "Main moved to $head; that commit's own run releases."
+            exit 0
+          fi
+          if gh release create "$TAG" --latest --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"; then
+            exit 0
+          fi
+          # Another run may have released the head first.
+          git fetch --quiet --tags origin
+          if [[ -n "$(git tag --contains "$SHA" --list 'v*' | python3 -IB scripts/server/presets.py)" ]]; then
+            echo "Another run has already released $SHA."
+            exit 0
+          fi
+          exit 1
+
+  # The same event limit applies after a dispatched release. Check its
+  # tag here instead of depending on a second workflow_run event.
+  mutations:
+    needs: release
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/security-mutations.yml
+    with:
+      check_release_tag: true

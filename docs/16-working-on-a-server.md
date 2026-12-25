@@ -58,7 +58,8 @@ settings stay unknown. The host's installed settings may differ from that
 inventory, so confirm the deployment below before advancing another server.
 
 A successful Deploy Ping workflow can have skipped its notification when
-`NTFY_DEPLOY_URL` or `NTFY_DEPLOY_TOKEN` is absent. Read its Publish ping result;
+`NTFY_DEPLOY_URL` or `NTFY_DEPLOY_TOKEN` is absent. `bash scripts/setup.sh
+deploy-trigger` makes both and says how to set them. Read its Publish ping result;
 green CI alone does not prove delivery. A disabled push trigger relies on the
 installed timer. An older host without the five-minute poller may wait for its
 configured auto-deploy schedule and additional random delay. Apply the host
@@ -98,11 +99,23 @@ the settings they had before the deploy. `sudo tail
 /var/lib/vps-deploy/prechecks.jsonl` shows each check's result (docs/04, "A
 pre-deploy check").
 
-On a server that has opted into the deploy engine (`deploy_engine:
-deployd`, [deploy-engine.md](deploy-engine.md)), the log ends with
-`vps-deployd: deploy <id> committed` instead, and `sudo vps-deployd
-status` must name the pushed commit in the deploy's record: its plan, each verification layer and
-the outcome. A blue/green app keeps answering throughout, and its old
+When [deployd](deploy-engine.md) runs, a successful deploy logs
+`vps-deployd: deploy <id> committed`. For a deploy resumed at boot, or by
+`vps-deploy-poll` after it was interrupted, read
+`sudo journalctl -u vps-deploy-resume.service`. Take the ID from the
+`vps-deployd: deploy <id> started` line for that attempt.
+
+`sudo vps-deployd status` shows the current or most recent record. Match
+`id` to that attempt and `new_head` to the pushed commit. If a later run
+appears, an administrator can read the matching record while it remains in
+`/var/lib/vps-deploy/journal/<id>.json`. The `resumed_from` field identifies
+the interrupted run.
+
+Check the record’s `state` and `exit_code`. An `exit_code` of 8 means that
+attempt left the release in place. Read `outcome` and any `verification`
+results before [deciding whether to roll back](15-release-tree.md#4-rollback).
+
+A blue/green app keeps answering throughout, and its old
 container is stopped about a minute after the deploy switched traffic.
 
 Check an app's settings by length or by name, never by printing them:
@@ -132,12 +145,15 @@ and of the scaffold at the commit the tree records, so no real `.env` file is
 read or altered and the checks see what the server's CI sees. It confirms
 that `.generated` is current, runs `check-inventory`, `check-server-files`,
 `check-template-consistency` and `check-image-pins` where the pinned scaffold
-has them, resolves the stack with `docker compose config` using throwaway
+has them, resolves the stack with Docker Compose 5.0.0 or later (no Docker is needed
+for that) using throwaway
 `.env` files and `DOMAIN=example.org`, refuses an empty result, and runs the
-deploy's stack gate on it: outbound access, volume owners, and the privilege
-check with the inventory's `deploy_stack_exceptions`, which refuses only when
-the inventory sets `deploy_stack_gate: enforce` and otherwise shows a
-warning, as the deploy does. It also runs the app declaration check; an
+deploy's stack gate on it: the Compose settings, outbound access, volume owners, and the privilege
+check with the inventory's `deploy_stack_exceptions`. As the deploy does, it
+refuses every finding except a service that runs as root, which is a warning
+unless the inventory sets `deploy_stack_gate: enforce`. The Docker version is not checked here, because
+only the server's own version matters, and its gate checks that at each deploy.
+It also runs the app declaration check; an
 image's declaration that cannot be read from its registry from your computer
 is a warning. Only when everything passes does it record the staged tree's
 hash. A stale bundle is reported with the command that fixes it; the check
@@ -174,8 +190,10 @@ the server repo, which the shim does for you.
 
 ### The interface a wrapper may rely on
 
-`backbar push` and any other wrapper call these commands, and the checks stay
-in the scaffold so that they match the version each server pins.
+From the root of the server repository on `main`, run
+`python3 scripts/server-push --json check`. The helper stages changes with
+`git add -A`, checks a temporary export of the staged tree with its pinned
+scaffold, and writes one JSON object to stdout.
 
 - `server-push [--json] check` and `server-push [--json] sign MESSAGE_FILE`.
   Neither prompts. Human text goes to stderr. With `--json`, stdout carries
@@ -220,7 +238,8 @@ ssh myserver-admin 'sudo docker exec deploy-<app>-1 <command>'
 ```
 
 - Never run `docker compose` from `/opt/deploy`. Under the release tree it is
-  a link to a root-owned release that the deploy wrapper manages, and in
+  a link to a root-owned release that the deploy wrapper manages. Compose would
+  name the project after the release's commit and start a second stack. In
   either mode a compose run from there starts containers outside the
   wrapper's checks.
 - Running the deploy again by hand (`sudo vps-deploy`, or `./deploy` in the

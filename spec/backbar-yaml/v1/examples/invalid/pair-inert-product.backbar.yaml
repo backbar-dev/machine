@@ -1,0 +1,11 @@
+# check: tool
+# breaks: A7, neither default expands a route, so the third-party grant is stale.
+backbar: 1
+name: notices
+title: Notices
+site: {}
+data: { class: none }
+routes:
+  - { path: /, methods: [GET], who: user }
+websocket: false
+max_body: 1m

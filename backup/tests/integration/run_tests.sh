@@ -43,12 +43,13 @@
 # PREREQUISITES
 #   - Docker (for PostgreSQL container)
 #   - restic at the role's pin or later: CI installs it with
-#     backup/tests/integration/install-pinned-restic.sh. An older restic fails
+#     scripts/host-tools.py install. An older restic fails
 #     the crafted-snapshot test, as it should.
 #
 # USAGE
 #   cd machine
-#   bash backup/tests/integration/run_tests.sh
+#   bash backup/tests/integration/run_tests.sh                       every test
+#   bash backup/tests/integration/run_tests.sh test_verify_passes    one or more
 #
 # =============================================================================
 
@@ -226,11 +227,14 @@ setup() {
   # lock, for their whole run; both live in root's /run on a server.
   BACKUP_LOCK="$(mktemp -d)/backup.lock"
   RESTORE_DEPLOY_LOCK="$(dirname "$BACKUP_LOCK")/deploy.lock"
-  export BACKUP_LOCK RESTORE_DEPLOY_LOCK
+  # restore.sh keeps its record of an unfinished restore in root's folder.
+  RESTORE_UNFINISHED_DIR="$(mktemp -d)"
+  RESTORE_STAGING_DIR="$RESTORE_UNFINISHED_DIR.staging"
+  export BACKUP_LOCK RESTORE_DEPLOY_LOCK RESTORE_UNFINISHED_DIR RESTORE_STAGING_DIR
 
   # Start PostgreSQL container — POSTGRES_USER becomes the superuser,
   # which allows it to CREATE/ALTER/DROP databases in the tests below.
-  docker run -d --name "$PG_CONTAINER" \
+  docker run --pull=never -d --name "$PG_CONTAINER" \
     -e POSTGRES_DB="$PG_DB" \
     -e POSTGRES_USER="$PG_USER" \
     -e POSTGRES_PASSWORD="$PG_PASSWORD" \
@@ -278,8 +282,6 @@ teardown() {
   [[ -n "${RESTIC_CACHE_DIR:-}" ]] && rm -rf "$RESTIC_CACHE_DIR"
   echo "Done."
 }
-
-trap teardown EXIT
 
 # ---------------------------------------------------------------------------
 # Tests
@@ -439,31 +441,44 @@ test_retention_selfheals_stale_lock() {
   # retention then failed every hourly run until a manual unlock). The
   # backup script's retry wrapper must clear it and complete unaided.
   local repo="${RESTIC_REPO_DIR}/testapp" job_pid output exit_code=0 i=0
+  local input="$CONFIG_DIR/retention-input" lock=""
 
-  sleep 300 | RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="test-repo-password" \
-    restic backup --stdin --stdin-filename chaos >/dev/null 2>&1 &
+  # Opening the FIFO read/write keeps stdin open without a second process.
+  # Wait for a published lock, not the temporary file used to write it.
+  mkfifo -m 600 "$input"
+  RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="test-repo-password" \
+    "$REAL_RESTIC" backup --stdin --stdin-filename chaos <>"$input" >/dev/null 2>&1 &
   job_pid=$!
-  until [[ -n "$(ls "$repo/locks" 2>/dev/null)" || "$i" -ge 100 ]]; do
+  while (( i < 20 )); do
+    lock="$(RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="test-repo-password" \
+      "$REAL_RESTIC" list locks --no-lock 2>/dev/null)" || lock=""
+    [[ "$lock" =~ ^[0-9a-f]{64}$ ]] && break
     sleep 0.2; i=$((i + 1))
   done
   kill -9 "$job_pid" 2>/dev/null || true
   wait "$job_pid" 2>/dev/null || true
-  pkill -f "sleep 300" 2>/dev/null || true
+  rm -f "$input"
 
-  if [[ -z "$(ls "$repo/locks" 2>/dev/null)" ]]; then
-    fail "test setup: no stale lock was left behind"
+  if [[ ! "$lock" =~ ^[0-9a-f]{64}$ || ! -f "$repo/locks/$lock" ]]; then
+    fail "test setup: no complete stale lock was left behind"
     return
   fi
 
-  output="$(BACKUP_CONFIG_DIR="$CONFIG_DIR" "$BACKUP_SCRIPT" --service testapp 2>&1)" || exit_code=$?
+  # Exercise the script's retry immediately, without restic's five-minute wait.
+  output="$(RESTIC_RETRY_LOCK_DURATION=0s BACKUP_CONFIG_DIR="$CONFIG_DIR" \
+    "$BACKUP_SCRIPT" --service testapp 2>&1)" || exit_code=$?
 
   if [[ "$exit_code" -ne 0 ]]; then
     fail "backup should self-heal a stale lock without intervention (exit=$exit_code)"
+  elif [[ -f "$repo/locks/$lock" ]]; then
+    fail "retention left the planted lock $lock in place"
   elif [[ -n "$(ls "$repo/locks" 2>/dev/null)" ]]; then
-    fail "stale lock still present after the run"
+    fail "another lock remained after retention cleared $lock"
   else
     pass "stale lock was cleared unaided and backup+retention succeeded"
+    return
   fi
+  printf '%s\n' "$output" >&2
 }
 
 test_restore_into_alternate_db() {
@@ -750,8 +765,7 @@ test_backup_paths() {
 
   # Create a temp directory with test files that will be backed up.
   # On macOS, mktemp returns /var/... paths but /var is a symlink to /private/var.
-  # restic restore --target / tries to remove /var as a "stale item" and hits a
-  # permissions error. Use /private/tmp directly to get a real (non-symlinked) path.
+  # Use /private/tmp directly to get a real (non-symlinked) path.
   local test_files_dir
   if [[ "$(uname -s)" == "Darwin" ]]; then
     test_files_dir="$(mktemp -d /private/tmp/backup-test-XXXXXX)"
@@ -783,89 +797,56 @@ test_backup_paths() {
     return
   fi
 
-  # Delete the files to simulate data loss, then restore.
-  rm -rf "$test_files_dir"
-
-  local target="testapp_paths_test"
+  # One snapshot, three restores. Both an edited file and a missing one
+  # must stay that way until the live database and its files are requested.
+  echo "newer-content" > "$test_files_dir/data/marker.txt"
+  rm -f "$test_files_dir/data/other.txt"
+  local target="testapp_paths_test" preview
   _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
 
-  local exit_code=0
-  RESTORE_NO_CONFIRM=true run_restore \
-    --service testapp \
-    --target "$target" > /dev/null 2>&1 || exit_code=$?
-
-  local db_count marker_content
-  db_count="$(_psql --dbname "$target" --tuples-only \
-    --command "SELECT COUNT(*) FROM users" | tr -d ' ')" || db_count=0
-  marker_content="$(cat "$test_files_dir/data/marker.txt" 2>/dev/null || echo "")"
-
-  # Restore testapp.env and clean up.
-  cp "$CONFIG_DIR/services/testapp.env.bak" "$CONFIG_DIR/services/testapp.env"
-  rm -f "$CONFIG_DIR/services/testapp.env.bak"
-  rm -rf "$test_files_dir"
-  _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
-
-  if [[ "$exit_code" -ne 0 ]]; then
-    fail "backup_paths: restore exited $exit_code"
-  elif [[ "$db_count" -eq 3 && "$marker_content" == "marker-content" ]]; then
-    pass "backup_paths: DB ($db_count rows) and files (marker.txt) both restored correctly"
+  if preview="$(run_restore --service testapp --target "$target" --dry-run 2>&1)" &&
+    [[ "$preview" == *"psql $target"* && "$preview" != *"restic restore"* ]]; then
+    pass "backup_paths: the alternate target previews only the database"
   else
-    fail "backup_paths: DB count=$db_count, marker='$marker_content' (expected 3 and 'marker-content')"
+    fail "backup_paths: wrong alternate-target preview"
+  fi
+
+  check_restore_paths "$test_files_dir" "$target" keep --target "$target"
+  check_restore_paths "$test_files_dir" "$PG_DB" keep --no-files
+  check_restore_paths "$test_files_dir" "$PG_DB" restore
+
+  mv "$CONFIG_DIR/services/testapp.env.bak" "$CONFIG_DIR/services/testapp.env"
+  rm -rf "$test_files_dir"
+  _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
+}
+
+check_restore_paths() {
+  local dir="$1/data" target="$2" files="$3" count
+  shift 3
+  if [[ "$target" == "$PG_DB" ]]; then
+    # Prove the database was actually replaced in both live restores.
+    _psql --dbname "$PG_DB" --command "INSERT INTO users (name) VALUES ('after backup')" > /dev/null
+  fi
+  if ! RESTORE_NO_CONFIRM=true run_restore --service testapp "$@" > /dev/null 2>&1; then
+    fail "backup_paths: restore into $target ($*) failed"
+    return
+  fi
+  count="$(_psql --dbname "$target" --tuples-only --command "SELECT COUNT(*) FROM users" | tr -d ' ')" || count=0
+  if [[ "$count" != 3 ]]; then
+    fail "backup_paths: expected 3 restored rows in $target, found $count"
+  elif [[ "$files" == keep ]]; then
+    if grep -qx newer-content "$dir/marker.txt" && [[ ! -e "$dir/other.txt" ]]; then
+      pass "backup_paths: $* restored the database and left the files alone"
+    else
+      fail "backup_paths: $* touched live files"
+    fi
+  elif grep -qx marker-content "$dir/marker.txt" && grep -qx other-content "$dir/other.txt"; then
+    pass "backup_paths: the live restore recovered the database and both files"
+  else
+    fail "backup_paths: the live restore missed a file"
   fi
 }
 
-test_restore_no_files_skips_file_restore() {
-  header "test_restore_no_files_skips_file_restore"
-
-  # Same fixture shape as test_backup_paths, but the restore runs with
-  # --no-files: the DB must restore, the file paths must STAY deleted.
-  local test_files_dir
-  if [[ "$(uname -s)" == "Darwin" ]]; then
-    test_files_dir="$(mktemp -d /private/tmp/backup-test-XXXXXX)"
-  else
-    test_files_dir="$(mktemp -d)"
-  fi
-  mkdir -p "$test_files_dir/data"
-  echo "no-files-marker" > "$test_files_dir/data/marker.txt"
-
-  cp "$CONFIG_DIR/services/testapp.env" "$CONFIG_DIR/services/testapp.env.bak"
-  echo "BACKUP_PATHS=${test_files_dir}" >> "$CONFIG_DIR/services/testapp.env"
-
-  run_backup --service testapp > /dev/null 2>&1
-
-  rm -rf "$test_files_dir"
-
-  local target="testapp_nofiles_test"
-  _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
-
-  local exit_code=0
-  RESTORE_NO_CONFIRM=true run_restore \
-    --service testapp \
-    --target "$target" \
-    --no-files > /dev/null 2>&1 || exit_code=$?
-
-  local db_count
-  db_count="$(_psql --dbname "$target" --tuples-only \
-    --command "SELECT COUNT(*) FROM users" | tr -d ' ')" || db_count=0
-
-  local files_restored="no"
-  [[ -e "$test_files_dir/data/marker.txt" ]] && files_restored="yes"
-
-  cp "$CONFIG_DIR/services/testapp.env.bak" "$CONFIG_DIR/services/testapp.env"
-  rm -f "$CONFIG_DIR/services/testapp.env.bak"
-  rm -rf "$test_files_dir"
-  _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
-
-  if [[ "$exit_code" -ne 0 ]]; then
-    fail "no_files: restore exited $exit_code"
-  elif [[ "$files_restored" == "yes" ]]; then
-    fail "no_files: --no-files restored file paths anyway"
-  elif [[ "$db_count" -eq 3 ]]; then
-    pass "no_files: DB restored ($db_count rows), file paths untouched"
-  else
-    fail "no_files: unexpected DB count=$db_count"
-  fi
-}
 
 test_files_only_service() {
   header "test_files_only_service"
@@ -956,20 +937,36 @@ test_restore_drill_files_only() {
   local stage
   stage="$(mktemp -d)"
   echo "drill-marker" > "$files_dir/notes.txt"
-  python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$files_dir/app.db"
+  # This is a standalone database. There is no sibling called ledger.
+  python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$files_dir/ledger-journal"
 
   cat > "$CONFIG_DIR/services/drillfiles.env" <<EOF
 SERVICE_NAME=drillfiles
 RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/drillfiles
 RESTIC_PASSWORD=drill-files-password
 BACKUP_PATHS=${files_dir}
+SQLITE_REQUIRED=${files_dir}
+SQLITE_SNAPSHOT=true
 EOF
   SQLITE_STAGING_DIR="$stage" run_backup --service drillfiles > /dev/null 2>&1
 
-  # A drill with room: PASS, and the scratch restore is cleared afterwards.
-  local exit_code=0
-  BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$drill_state" \
-    "$DRILL_SCRIPT" --service drillfiles > /dev/null 2>&1 || exit_code=$?
+  # A backup can finish after the drill measures the snapshot. Record the
+  # real Restic arguments so a second lookup of "latest" fails this test.
+  cat > "$drill_state/restic" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  stats|restore) echo "$*" >> "$DRILL_STATE_DIR/selected" ;;
+esac
+exec "$DRILL_RESTIC" "$@"
+EOF
+  chmod +x "$drill_state/restic"
+  local exit_code=0 snapshot
+  snapshot="$(RESTIC_PASSWORD=drill-files-password "$REAL_RESTIC" -r "$RESTIC_REPO_DIR/drillfiles" snapshots --json --tag drillfiles-files \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])')"
+  PATH="$drill_state:$PATH" DRILL_RESTIC="$REAL_RESTIC" BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$drill_state" \
+    SQLITE_STAGING_DIR="$stage" "$DRILL_SCRIPT" --service drillfiles > /dev/null 2>&1 || exit_code=$?
+  local report
+  report="$(cat "$drill_state/latest.txt" 2>/dev/null || true)"
   local leftover
   leftover="$(find "$drill_state/scratch" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
 
@@ -981,8 +978,10 @@ EOF
 
   if [[ "$exit_code" -ne 0 ]]; then
     fail "drill_files_only: drill with room exited $exit_code"
-  elif ! grep -Eq '^drillfiles \| mode=files \| snapshot=\S+ \| rpo=\S+ \| rto=\S+ \| PASS$' "$drill_state"/drill-*.txt 2>/dev/null; then
-    fail "drill_files_only: no files-mode PASS row for drillfiles"
+  elif ! grep -Eq "^stats (.* )?$snapshot( |$)" "$drill_state/selected" ||
+       ! grep -Eq "^restore (.* )?$snapshot( |$)" "$drill_state/selected" ||
+       ! grep -Eq "^drillfiles [|] mode=files [|] snapshot=${snapshot:0:8} [|] rpo=[^ ]+ [|] rto=[^ ]+ [|] PASS$" <<< "$report"; then
+    fail "drill_files_only: size, restore and report should use the measured snapshot"
   elif [[ "$leftover" -ne 0 ]]; then
     fail "drill_files_only: $leftover item(s) left in $drill_state/scratch"
   elif [[ "$(stat -c %a "$drill_state/scratch" 2>/dev/null || stat -f %Lp "$drill_state/scratch")" != "700" ]]; then
@@ -1406,29 +1405,27 @@ for d, dirs, files in os.walk(root):
 PY
 }
 
-# The pinned restic, and the floor the role enforces, are at least 0.20.0,
-# with a checksum for each architecture the servers run.
+# The pinned restic, and the floor the role enforces, are at least 0.20.0.
+# host-tools.py refuses a pin that lacks an architecture or a checksum.
 test_restic_version_floor() {
   header "test_restic_version_floor"
   local out
-  if out="$(python3 - "$REPO_ROOT/ansible/roles/backup/defaults/main.yml" <<'PY'
-import re, sys
-text = open(sys.argv[1]).read()
+  if out="$(python3 - "$REPO_ROOT" <<'PY'
+import re, runpy, sys
+root = sys.argv[1]
 def ver(s):
     return tuple(int(x) for x in s.split("."))
-pin = re.search(r'^backup_restic_version: "([0-9.]+)"$', text, re.M)
-floor = re.search(r'^backup_restic_minimum_version: "([0-9.]+)"$', text, re.M)
-if not pin or not floor:
-    sys.exit("backup_restic_version or backup_restic_minimum_version is missing")
+tools = runpy.run_path(root + "/scripts/host-tools.py")
+pin = tools["parse"](open(root + "/pins/host-tools.yml").read())["restic"]["amd64"][0][1:]
+floor = re.search(r'^backup_restic_minimum_version: "([0-9.]+)"$',
+                  open(root + "/ansible/roles/backup/defaults/main.yml").read(), re.M)
+if not floor:
+    sys.exit("backup_restic_minimum_version is missing")
 if ver(floor.group(1)) < (0, 20, 0):
     sys.exit(f"the floor {floor.group(1)} is below 0.20.0 (restic #22180)")
-if ver(pin.group(1)) < ver(floor.group(1)):
-    sys.exit(f"the pin {pin.group(1)} is below the floor {floor.group(1)}")
-block = re.search(r'^  "' + re.escape(pin.group(1)) + r'":\n((?:    .*\n)+)', text, re.M)
-for arch in ("amd64", "arm64"):
-    if not block or not re.search(r'^    ' + arch + r': "sha256:[0-9a-f]{64}"$', block.group(1), re.M):
-        sys.exit(f"no sha256 checksum pinned for {pin.group(1)} {arch}")
-print(pin.group(1))
+if ver(pin) < ver(floor.group(1)):
+    sys.exit(f"the pin {pin} is below the floor {floor.group(1)}")
+print(pin)
 PY
 )"; then
     pass "version_floor: restic $out is pinned, at or above the 0.20.0 floor, with both checksums"
@@ -1679,7 +1676,7 @@ EOF
       grep -qxF "$files_dir/$f" <<< "$listing" || ok=false
     done
     if [[ "$exit_code" -ne 0 ]]; then
-      fail "crafted_names $label: backup exited $exit_code: $(tail -3 <<< "$out" | tr '\n' ' ')"
+      fail "crafted_names $label: backup exited $exit_code:"$'\n'"$out"
     elif ! "$ok"; then
       fail "crafted_names $label: a plain file is missing from the snapshot"
     elif [[ "$label" == G1 || "$label" == G2 || "$label" == G4 ]] && { grep -qxF "$files_dir/uploads/$name" <<< "$listing" \
@@ -1698,6 +1695,365 @@ EOF
     rm -rf "$files_dir" "$stage"
   done
   rm -rf "${notifier%/notify}"
+}
+
+# Each database under BACKUP_PATHS is left out of the upload by four exclusions,
+# whatever its name. When an argument does not reach restic, there is no upload.
+test_every_exclusion_reaches_restic() {
+  header "test_every_exclusion_reaches_restic"
+  local files_dir tmp out exit_code=0 got want=0 name
+  files_dir="$(real_tmpdir exclusions)"; tmp="$(real_tmpdir exclusions-tmp)"
+  mkdir "$tmp/bin"
+  for name in 'plain.db' 'a b.db' '*' $'x\xff*' $'y\xc3'; do
+    python3 -c 'import os,sqlite3,sys; c=sqlite3.connect(os.fsencode(sys.argv[1])); c.execute("create table t(x)"); c.commit()' \
+      "$files_dir/$name" 2>/dev/null || continue  # macOS refuses a name that is not valid UTF-8
+    want=$((want + 4))
+  done
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\n[[ "$1" != backup ]] || printf "%%s\\0" "$@" > %q\nexec %q "$@"\n' "$tmp/args" "$(command -v restic)" > "$tmp/bin/restic"
+  # Used by with-limit alone: its last argument is lost.
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf 'case "$0" in */with-limit) printf() { local f="$1"; shift; builtin printf "$f" "${@:1:$#-1}"; } ;; esac\n' > "$tmp/lose"
+  chmod +x "$tmp/bin/restic"
+  cat > "$CONFIG_DIR/services/exclusions.env" <<EOF
+SERVICE_NAME=exclusions
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/exclusions
+RESTIC_PASSWORD=exclusions-password
+BACKUP_PATHS=${files_dir}
+EOF
+  out="$(LC_ALL=C.UTF-8 PATH="$tmp/bin:$PATH" SQLITE_STAGING_DIR="$tmp/stage" run_backup --service exclusions 2>&1)" || exit_code=$?
+  got="$(python3 -c 'import sys
+a = open(sys.argv[1], "rb").read().split(b"\0")
+print(sum(x == b"--exclude" and y.startswith(sys.argv[2].encode()) for x, y in zip(a, a[1:])))' "$tmp/args" "$files_dir/" 2>/dev/null)" || got=none
+  if [[ "$exit_code" -eq 0 && "$got" == "$want" ]]; then
+    pass "exclusions: all $want exclusions of the databases reach restic"
+  else
+    fail "exclusions: $got of $want reached restic (exit $exit_code): $out"
+  fi
+  rm -f "$tmp/args"; exit_code=0
+  out="$(BASH_ENV="$tmp/lose" PATH="$tmp/bin:$PATH" SQLITE_SNAPSHOT=false run_backup --service exclusions 2>&1)" || exit_code=$?
+  if [[ "$exit_code" -ne 0 && ! -e "$tmp/args" ]] && grep -q 'arguments arrived, so the command was not run' <<< "$out" \
+     && grep -q 'File backup failed' <<< "$out"; then
+    pass "exclusions: when an argument is lost, there is no upload and the service fails"
+  else
+    fail "exclusions: an argument was lost, but the upload ran or the service did not fail (exit $exit_code): $out"
+  fi
+  rm -f "$CONFIG_DIR/services/exclusions.env"
+  rm -rf "$files_dir" "$tmp"
+}
+
+# Each path in a service's settings, and each guard volume's pattern, is a
+# value of its own, whatever bytes it ends with.
+test_settings_with_unusual_file_names() {
+  header "test_settings_with_unusual_file_names"
+  local files_dir tmp odd=$'\xc3' out exit_code=0 got want
+  files_dir="$(real_tmpdir oddsettings)"; tmp="$(real_tmpdir oddsettings-tmp)"
+  if ! mkdir "$files_dir/one$odd" 2>/dev/null; then
+    echo "[SKIP] unusual_settings: this file system refuses the name"
+    rm -rf "$files_dir" "$tmp"; return 0
+  fi
+  mkdir "$tmp/bin" "$files_dir/two" "$tmp/volumes$odd"
+  echo kept > "$files_dir/one$odd/kept.txt"; echo kept > "$files_dir/two/kept.txt"
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\n[[ "$1" != backup ]] || printf "%%s\\0" "$@" > %q\nexec %q "$@"\n' "$tmp/args" "$(command -v restic)" > "$tmp/bin/restic"
+  chmod +x "$tmp/bin/restic"
+  odd_run() {  # odd_run PATHS EXCLUDES OPTIONAL
+    rm -f "$tmp/args"; exit_code=0
+    printf 'SERVICE_NAME=oddsettings\nRESTIC_REPOSITORY=%q\nRESTIC_PASSWORD=odd-password\nBACKUP_PATHS=%q\nBACKUP_EXCLUDE=%q\nOPTIONAL=%s\n' \
+      "${RESTIC_REPO_DIR}/oddsettings" "$1" "$2" "$3" > "$CONFIG_DIR/services/oddsettings.env"
+    out="$(LC_ALL=C.UTF-8 PATH="$tmp/bin:$PATH" BACKUP_DOCKER_VOLUMES_DIR="$tmp/volumes$odd" run_backup --service oddsettings 2>&1)" || exit_code=$?
+  }
+  sent() {  # sent VALUE...: did each reach restic as an argument of its own?
+    python3 -c 'import os, sys
+a = open(sys.argv[1], "rb").read().split(b"\0")
+sys.exit(not all(os.fsencode(v) in a for v in sys.argv[2:]))' "$tmp/args" "$@" 2>/dev/null
+  }
+  odd_run "$files_dir/two" "$files_dir/a$odd:$files_dir/b" false
+  if sent "$files_dir/a$odd" "$files_dir/b"; then
+    pass "unusual_settings: each exclusion reaches restic"
+  else
+    fail "unusual_settings: an exclusion did not reach restic: $out"
+  fi
+  if sent "$tmp/volumes$odd/*_guard"; then
+    pass "unusual_settings: the guard volumes' pattern reaches restic"
+  else
+    fail "unusual_settings: the guard volumes' pattern did not reach restic: $(tr '\0' ' ' < "$tmp/args" 2>/dev/null)"
+  fi
+  odd_run "$files_dir/two:$files_dir/one$odd" "" false
+  if [[ "$exit_code" -eq 0 ]] && sent "$files_dir/two" "$files_dir/one$odd"; then
+    pass "unusual_settings: each path reaches restic"
+  else
+    fail "unusual_settings: a path did not reach restic (exit $exit_code): $out"
+  fi
+  odd_run "$files_dir/missing:$files_dir/one$odd" "" true
+  if [[ "$exit_code" -eq 0 ]] && sent "$files_dir/one$odd"; then
+    pass "unusual_settings: an OPTIONAL service finds the path that is there"
+  else
+    fail "unusual_settings: an OPTIONAL service missed a path that is there (exit $exit_code): $out"
+  fi
+  rm -f "$CONFIG_DIR/services/oddsettings.env"
+  rm -rf "$files_dir" "$tmp"
+}
+
+# One service's file backup, copies and upload together, has a time limit, and a
+# database that had gone when it came to be copied is sent as an alert.
+test_files_limit_and_missing_database() {
+  header "test_files_limit_and_missing_database"
+  local files_dir tmp out began took exit_code=0 restic_bin
+  files_dir="$(real_tmpdir fileslimit)"; tmp="$(real_tmpdir fileslimit-tmp)"
+  echo data > "$files_dir/a.txt"
+  restic_bin="$(command -v restic)"
+  mkdir "$tmp/bin"
+  printf 'import time\ntime.sleep(60)\n' > "$tmp/slow.py"
+  printf 'import os\nwith open(os.environ["SQLITE_SNAPSHOT_GONE_LIST"], "wb") as f:\n    f.write(b"/srv/app.db\\0")\n' > "$tmp/gone.py"
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\n[[ "$1" != backup ]] || exec sleep 60\nexec %q "$@"\n' "$restic_bin" > "$tmp/bin/restic"
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> %q\n' "$tmp/sent" > "$tmp/notify"
+  chmod +x "$tmp/bin/restic" "$tmp/notify"
+  limit_run() {  # limit_run HELPER LIMIT PATH-PREFIX
+    cat > "$CONFIG_DIR/services/fileslimit.env" <<EOF
+SERVICE_NAME=fileslimit
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/fileslimit
+RESTIC_PASSWORD=fileslimit-password
+BACKUP_PATHS=${files_dir}
+BACKUP_FILES_LIMIT=$2
+EOF
+    exit_code=0; began=$SECONDS
+    out="$(PATH="$3$PATH" SQLITE_SNAPSHOT_HELPER="$1" SQLITE_STAGING_DIR="$tmp/stage" BACKUP_NOTIFY="$tmp/notify" \
+      BACKUP_ALERT_STATE_DIR="$tmp/alerts" run_backup --service fileslimit 2>&1)" || exit_code=$?
+    took=$((SECONDS - began))
+  }
+  limit_run "$tmp/slow.py" 2 ""
+  if [[ "$exit_code" -ne 0 && "$took" -lt 45 ]] && grep -q 'SQLite copy failed at its limit of 2 seconds' <<< "$out"; then
+    pass "files_limit: copies that take longer than the limit are stopped, and the service fails"
+  else
+    fail "files_limit: the copies were not stopped (exit $exit_code after ${took}s): $out"
+  fi
+  limit_run "$tmp/gone.py" 2 "$tmp/bin:"
+  if [[ "$exit_code" -ne 0 && "$took" -lt 45 ]] && grep -q 'File backup failed at its limit of 2 seconds' <<< "$out"; then
+    pass "files_limit: an upload that takes longer than the limit is stopped, and the service fails"
+  else
+    fail "files_limit: the upload was not stopped (exit $exit_code after ${took}s): $out"
+  fi
+  limit_run "$tmp/gone.py" 600 ""
+  if [[ "$exit_code" -eq 0 && "$(grep -c 'missing from a backup' "$tmp/sent")" -eq 1 ]]; then
+    pass "files_limit: a database that had gone is sent as an alert once a day"
+  else
+    fail "files_limit: expected one alert (exit $exit_code): $(cat "$tmp/sent" 2>/dev/null) $out"
+  fi
+  rm -f "$CONFIG_DIR/services/fileslimit.env"
+}
+
+# The services take turns: whatever one of them costs, each of the others is
+# reached within a few runs. A run has 14 seconds here instead of 55 minutes, and
+# restic and docker are stand-ins that take as long as the case says.
+test_services_take_turns() {
+  header "test_services_take_turns"
+  local tmp name case out got status longest run_id=0 pids=""
+  tmp="$(real_tmpdir turns)"
+  mkdir -p "$tmp/bin" "$tmp/data"
+  echo data > "$tmp/data/a.txt"
+  cat > "$tmp/bin/restic" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == backup ]] || { [[ "$1" != snapshots ]] || echo '[]'; exit 0; }
+tag="$(printf '%s\n' "$@" | grep -A1 -x -e --tag | sed -n 2p)"
+if [[ " $* " == *" --stdin "* ]]; then cat > /dev/null; [[ ! -f "$CASE/dump-fails" ]] || exit 1; fi
+[[ "$tag" != "$(cat "$CASE/refused" 2>/dev/null)" ]] || exit 1
+[[ ! -f "$CASE/sleep/$tag" ]] || sleep "$(cat "$CASE/sleep/$tag")"
+echo "$tag" >> "$CASE/done"
+EOF
+  cat > "$tmp/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  ps) echo a-db ;;
+  exec) sleep "$(cat "$CASE/sleep/dump")"; [[ ! -f "$CASE/dump-fails" ]] || exit 1; echo dump ;;
+esac
+EOF
+  chmod +x "$tmp/bin/restic" "$tmp/bin/docker"
+  # run.py SECONDS LOG COMMAND...: stop every process of the command after that
+  # time, as systemd does, and then kill what is left.
+  cat > "$tmp/run.py" <<'EOF'
+import os, signal, subprocess, sys, time
+def family(top):
+    rows = [tuple(map(int, r.split())) for r in
+            subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines()]
+    found = [top]
+    for pid in found:
+        found += [p for p, parent in rows if parent == pid]
+    return found
+with open(sys.argv[2], "wb") as log:
+    p = subprocess.Popen(sys.argv[3:], stdout=log, stderr=log)
+try:
+    p.wait(float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    group = family(p.pid)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in group:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        try:
+            p.wait(5)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+sys.exit(p.returncode & 0xFF)
+EOF
+  turns_case() {  # turns_case NAME SERVICE...: a case with these services
+    local dir="$tmp/$1" service; shift
+    mkdir -p "$dir/config/services" "$dir/sleep"
+    printf 'BACKUP_FILES_LIMIT=60\nKEEP_DAILY=7\n' > "$dir/config/config.env"
+    for service in "$@"; do
+      printf 'SERVICE_NAME=%s\nRESTIC_REPOSITORY=/repo-%s\nRESTIC_PASSWORD=x\nBACKUP_PATHS=%s\n' \
+        "$service" "$service" "$tmp/data" > "$dir/config/services/$service.env"
+      echo 4 > "$dir/sleep/$service-files"
+    done
+  }
+  turns_run() {  # turns_run NAME SECONDS: one run of the case
+    local dir="$tmp/$1"
+    : > "$dir/done"
+    run_id=$((run_id + 1))
+    CASE="$dir" PATH="$tmp/bin:$PATH" BACKUP_CONFIG_DIR="$dir/config" BACKUP_TURNS_FILE="$dir/state/turns" \
+      SQLITE_STAGING_DIR="$dir/stage" BACKUP_ALERT_STATE_DIR="$dir/alerts" BACKUP_STAMP_DIR="$dir/stamps" \
+      BACKUP_LOCK="$dir/lock" BACKUP_CLOSING_FILE="$dir/closing" INVOCATION_ID="${BY_HAND-run$run_id}" python3 "$tmp/run.py" "$2" "$dir/log" "$BACKUP_SCRIPT"
+  }
+
+  # One slow dump, two services that are slow within their limit, and a slow dump
+  # that also fails. The healthy b and c do not fit into a run beside them.
+  turns_case slow-dump a b c
+  turns_case two-slow a1 a2 b c
+  turns_case failing-dump a b c
+  for case in slow-dump failing-dump; do
+    printf 'CONTAINER_NAME=a-db\nDB_NAME=x\nDB_USER=x\nSTDIN_FILENAME=x.sql\n' >> "$tmp/$case/config/services/a.env"
+    echo 11 > "$tmp/$case/sleep/dump"
+  done
+  : > "$tmp/failing-dump/dump-fails"
+  echo 6 > "$tmp/two-slow/sleep/a1-files"; echo 6 > "$tmp/two-slow/sleep/a2-files"
+  for case in slow-dump two-slow failing-dump; do
+    ( for _ in 1 2 3 4 5 6 7 8; do
+        turns_run "$case" 14 || true
+        { tr '\n' ' ' < "$tmp/$case/done"; echo; } >> "$tmp/$case/history"
+        cat "$tmp/$case/log" >> "$tmp/$case/logs"
+      done ) &
+    pids="$pids $!"
+  done
+  # shellcheck disable=SC2086  # one argument for each process
+  wait $pids
+  for case in slow-dump two-slow failing-dump; do
+    # The most runs in a row without b, or without c.
+    longest="$(awk '{ for (i = 1; i <= 2; i++) { n = i == 1 ? "b-files" : "c-files"
+      if (index($0, n)) gap[i] = 0; else if (++gap[i] > most) most = gap[i] } } END { print most + 0 }' "$tmp/$case/history")"
+    if [[ "$longest" -le 2 ]] && grep -q 'was stopped' "$tmp/$case/logs"; then
+      pass "turns ($case): the healthy services miss at most $longest runs in a row"
+    else
+      fail "turns ($case): a healthy service missed $longest runs in a row, or no run was stopped: $(cat "$tmp/$case/history")"
+    fi
+  done
+
+  # What a stopped run says. a fails, b takes long, c is running, d is not reached.
+  turns_case says a b c d
+  echo 60 > "$tmp/says/sleep/c-files"; echo a-files > "$tmp/says/refused"
+  status=0; turns_run says 14 || status=$?
+  out="$(cat "$tmp/says/log")"; got="$(tr '\n' ' ' < "$tmp/says/state/turns")"
+  if [[ "$status" -eq 143 && "$got" == "c d a b " ]] \
+     && grep -q 'stopped while it backed up c\.' <<< "$out" && grep -qE 'took the longest was c: [0-9]+ seconds' <<< "$out" \
+     && grep -q 'had failed before: a$' <<< "$out" && grep -q 'not reached: d$' <<< "$out"; then
+    pass "turns: a stopped run names the running, the longest, the failed and the unreached services"
+  else
+    fail "turns: a stopped run (exit $status, order '$got'): $out"
+  fi
+
+  # The record. Only the exact names of the service files count in it.
+  echo 0 > "$tmp/says/sleep/c-files"; echo none > "$tmp/says/refused"
+  for name in a b d; do echo 0 > "$tmp/says/sleep/$name-files"; done
+  sed -i.bak 's/^SERVICE_NAME=c/SERVICE_NAME=d/' "$tmp/says/config/services/c.env"; rm "$tmp/says/config/services/c.env.bak"
+  printf '\0\377../b\nd.env\nD\nc\nc\n\n*\na\n' > "$tmp/says/state/turns"
+  status=0; turns_run says 120 || status=$?
+  if [[ "$status" -eq 0 ]] && grep -q 'order of this run: b d c a$' "$tmp/says/log"; then
+    pass "turns: only the exact names of service files count in the record"
+  else
+    fail "turns: a damaged record was misread (exit $status): $(cat "$tmp/says/log")"
+  fi
+  rm "$tmp/says/state/turns"; mkdir "$tmp/says/state/turns"
+  status=0; turns_run says 120 || status=$?
+  if [[ "$status" -eq 0 ]] && grep -q 'order of this run: a b c d$' "$tmp/says/log" \
+     && grep -q 'order of the services could not be saved' "$tmp/says/log"; then
+    pass "turns: without a record, the order is that of the names"
+  else
+    fail "turns: an unreadable record (exit $status): $(cat "$tmp/says/log")"
+  fi
+
+  # A stopped run and a failed one both end with that warning.
+  local warning="The order of the services could not be saved in $tmp/says/state/turns."
+  echo 60 > "$tmp/says/sleep/b-files"
+  status=0; turns_run says 14 || status=$?
+  out="$(tail -n 1 "$tmp/says/log")"; got="$(tail -n 1 "$tmp/says/closing")"
+  echo 0 > "$tmp/says/sleep/b-files"; echo a-files > "$tmp/says/refused"
+  local failed=0; turns_run says 120 || failed=$?
+  echo none > "$tmp/says/refused"
+  if [[ "$status" -eq 143 && "$out" == *"$warning" && "$got" == "$warning" && "$failed" -eq 1 ]] \
+     && [[ "$(tail -n 1 "$tmp/says/log")" == *"$warning" ]] \
+     && [[ "$(cat "$tmp/says/closing")" == "run$run_id"$'\n'"These services failed: a"$'\n'"$warning" ]]; then
+    pass "closing: a stopped run and a failed one end with the order that could not be saved"
+  else
+    fail "closing: exit $status and $failed, last lines '$out', '$got', closing: $(cat "$tmp/says/closing") log: $(cat "$tmp/says/log")"
+  fi
+
+  # The missing space comes from the helper's own file, never from its messages.
+  cat > "$tmp/nospace.py" <<'EOF'
+import os, sys
+with open(os.environ["SQLITE_SNAPSHOT_SPACE_FILE"], "w") as f:
+    f.write("973")
+sys.exit("could not copy '/a the disk needs 9000 MB more free space.db'")
+EOF
+  status=0; SQLITE_SNAPSHOT_HELPER="$tmp/nospace.py" turns_run says 120 || status=$?
+  if [[ "$status" -ne 0 ]] \
+     && grep -q 'detail: consistent SQLite copy failed: the disk needs 973 MB more free space$' "$tmp/says/log" \
+     && ! grep -q 'detail:.*9000' "$tmp/says/log"; then
+    pass "space: the alert says how much space is missing"
+  else
+    fail "space: exit $status: $(cat "$tmp/says/log")"
+  fi
+  mv "$tmp/says/closing" "$tmp/closing"
+  SQLITE_SNAPSHOT_HELPER="$tmp/nospace.py" BY_HAND="" turns_run says 120 || true
+  if [[ ! -e "$tmp/says/closing" ]] && grep -q 'disk is too full' "$tmp/says/log"; then
+    pass "closing: a run that a person started leaves no lines for a later alert"
+  else
+    fail "closing: a run by hand left lines, or did not print them: $(cat "$tmp/says/log")"
+  fi
+  mv "$tmp/closing" "$tmp/says/closing"
+  # One plain line for each of the four services, after everything else.
+  local plain
+  plain="$(grep -c 'were not backed up, because the server.s disk is too full. Free at least 973 MB .* The server tries again at the next backup\.$' "$tmp/says/closing" || true)"
+  if [[ "$plain" -eq 4 && "$(tail -n 1 "$tmp/says/log")" == *"The files of "*" were not backed up, because the server's disk is too full."* ]]; then
+    pass "space: a service without space gets a plain line at the very end"
+  else
+    fail "space: $plain plain lines: $(cat "$tmp/says/closing") log: $(cat "$tmp/says/log")"
+  fi
+  # A disk so full that the staging folder cannot be made.
+  printf '#!/usr/bin/env bash\n[[ "$*" != *stage* ]] || { echo "mkdir: No space left on device" >&2; exit 1; }\nexec /bin/mkdir "$@"\n' > "$tmp/bin/mkdir"
+  printf '#!/usr/bin/env bash\nprintf "h\\nd 9 9 204800 9%%%% /\\n"\n' > "$tmp/bin/df"
+  chmod +x "$tmp/bin/mkdir" "$tmp/bin/df"
+  status=0; turns_run says 120 || status=$?
+  if [[ "$status" -eq 1 ]] && grep -q 'The files of a were not backed up.* Free at least 824 MB' <<< "$(tail -n 4 "$tmp/says/log")"; then
+    pass "space: a disk that is full already gets the same line"
+  else
+    fail "space: a full disk, exit $status: $(cat "$tmp/says/log")"
+  fi
+  # The same without free inodes: 200 MB are free, but freeing more does not help.
+  # shellcheck disable=SC2016  # for the script that it writes
+  printf '#!/usr/bin/env bash\n[[ "$1" == *i* ]] && free=0 || free=204800\nprintf "h\\nd 9 9 $free 9%%%% /\\n"\n' > "$tmp/bin/df"
+  status=0; turns_run says 120 || status=$?
+  if [[ "$status" -eq 1 ]] && ! grep -q 'disk is too full' "$tmp/says/log"; then
+    pass "space: a disk without free inodes does not get that line"
+  else
+    fail "space: no inodes, exit $status: $(cat "$tmp/says/log")"
+  fi
+  rm "$tmp/bin/mkdir" "$tmp/bin/df"
+  unset -f turns_case turns_run
+  rm -rf "$tmp"
 }
 
 # A database backed up as it stands is named in an alert once a day for each
@@ -1790,43 +2146,52 @@ test_dump_size_warning() {
 # ---------------------------------------------------------------------------
 
 check_deps
+python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$PG_IMAGE"
+trap teardown EXIT
 setup
 
-test_dry_run_exits_zero
-test_backup_creates_snapshot
-test_restore_drill
-test_retention_runs_clean
-test_verify_runs_retention_prune
-test_verify_only_does_not_create_snapshot
-test_retention_retries_on_lock_contention
-test_retention_selfheals_stale_lock
-test_restore_into_alternate_db
-test_verify_passes
-test_restore_rollback_on_failure
-test_restore_live_db_with_active_session_fails_cleanly
-test_partial_failure_continues
-test_failure_sends_no_mail
-test_optional_service_skips_stopped_container
-test_list_snapshots
-test_backup_paths
-test_restore_no_files_skips_file_restore
-test_files_only_service
-test_restore_drill_files_only
-test_sqlite_consistent_copy
-test_files_only_optional_skips_when_paths_missing
-test_multi_service_restore
-test_stopped_family_ages_out
-test_stopped_family_newest_goes
-test_stopped_family_retired_optional
-test_other_family_ages_out
-test_dump_size_warning
-test_restic_version_floor
-test_restore_drill_refuses_crafted_snapshot
-test_restore_stays_inside_target
-test_optional_service_backs_up_present_paths
-test_sqlite_named_database_path
-test_sqlite_crafted_names
-test_sqlite_odd_name_alert_once_a_day
+if [[ $# -gt 0 ]]; then
+  for one in "$@"; do "$one"; done
+else
+  test_dry_run_exits_zero
+  test_backup_creates_snapshot
+  test_restore_drill
+  test_retention_runs_clean
+  test_verify_runs_retention_prune
+  test_verify_only_does_not_create_snapshot
+  test_retention_retries_on_lock_contention
+  test_retention_selfheals_stale_lock
+  test_restore_into_alternate_db
+  test_verify_passes
+  test_restore_rollback_on_failure
+  test_restore_live_db_with_active_session_fails_cleanly
+  test_partial_failure_continues
+  test_failure_sends_no_mail
+  test_optional_service_skips_stopped_container
+  test_list_snapshots
+  test_backup_paths
+  test_files_only_service
+  test_restore_drill_files_only
+  test_sqlite_consistent_copy
+  test_files_only_optional_skips_when_paths_missing
+  test_multi_service_restore
+  test_stopped_family_ages_out
+  test_stopped_family_newest_goes
+  test_stopped_family_retired_optional
+  test_other_family_ages_out
+  test_dump_size_warning
+  test_restic_version_floor
+  test_restore_drill_refuses_crafted_snapshot
+  test_restore_stays_inside_target
+  test_optional_service_backs_up_present_paths
+  test_sqlite_named_database_path
+  test_sqlite_crafted_names
+  test_every_exclusion_reaches_restic
+  test_settings_with_unusual_file_names
+  test_sqlite_odd_name_alert_once_a_day
+  test_files_limit_and_missing_database
+  test_services_take_turns
+fi
 
 header "Results"
 printf "  Passed: %d\n" "$PASS"

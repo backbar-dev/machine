@@ -57,12 +57,15 @@ def main(argv=None):
         copies = [lib.check_copy(root, n, validator) for n in names]
     refused = 0
     for c in copies:
+        name = c.name
+        if not name and args.files:
+            name = lib.clean(args.files[0])
         if c.ok:
-            print(f"check-backbar: {c.name}: OK")
+            print(f"check-backbar: {name}: OK")
             continue
         refused += 1
         for e in c.errors:
-            print(f"check-backbar: refused: {c.name}: {lib.clean(e)}")
+            print(f"check-backbar: refused: {name}: {lib.clean(e)}")
     return 1 if refused else 0
 
 

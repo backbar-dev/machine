@@ -340,7 +340,7 @@ These Maturity Level Two requirements recur under several strategies.
 - **Incidents are reported and the response plan is enacted.** docs/11 is the
   response plan, and docs/22 adds the quarantine of a single app. Reporting to
   the CISO and to ASD is the organisation's duty, and the per-server incident
-  runbook (docs/templates/incident-response-runbook.md) holds its contacts.
+  runbook holds its contacts.
 
 ## Keeping this page current
 

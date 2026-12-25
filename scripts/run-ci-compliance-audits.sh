@@ -189,7 +189,44 @@ git clone --depth 1 https://github.com/backbar-dev/theatre "$STACK_DIR"
 git -C "$STACK_DIR" -c url."https://github.com/".insteadOf=git@github.com: \
   submodule update --init --recursive
 echo "DOMAIN=ci.invalid" > "$STACK_DIR/.env"
-(cd "$STACK_DIR" && sudo docker compose up -d --wait)
+# The sign-in gateway starts only with a full set of settings. These are for
+# this run alone, and its mail relay does not exist.
+install -m 600 /dev/null "$STACK_DIR/apps/auth/.env"
+{
+  printf '%s\n' ADMIN_EMAILS=ci@ci.invalid EMAIL_BACKEND=smtp EMAIL_FROM=ci@ci.invalid \
+    SMTP_HOST=smtp.ci.invalid SMTP_PORT=587
+  for key in SESSION_SECRET DATA_ENCRYPTION_KEY; do
+    printf '%s=%s\n' "$key" "$(openssl rand -hex 32)"
+  done
+} > "$STACK_DIR/apps/auth/.env"
+# Some of GitHub's runners have a listener of their own on 127.0.0.2:443, and
+# a port published on every address cannot share it
+# (https://github.com/actions/runner-images/issues/15496).
+cat > "$STACK_DIR/docker-compose.override.yml" <<'EOF'
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
+      - "127.0.0.1:443:443/udp"
+EOF
+if ! (cd "$STACK_DIR" && sudo docker compose up -d --wait); then
+  # Compose names one container at most, and not the reason.
+  cd "$STACK_DIR"
+  sudo docker compose ps -a
+  for id in $(sudo docker compose ps -aq); do
+    case "$(sudo docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}} {{.State.ExitCode}}' "$id")" in
+      "running  0"|"running healthy 0"|"running starting 0"|"exited "*" 0") continue ;;
+    esac
+    sudo docker inspect -f '--- the last lines of {{.Name}} ({{.State.Status}}, exit code {{.State.ExitCode}})' "$id"
+    sudo docker logs --tail 30 "$id" 2>&1
+  done
+  echo "--- sockets on ports 80 and 443"
+  sudo ss -anptu '( sport = :80 or sport = :443 )' || true
+  echo "--- the last lines of Docker"
+  sudo journalctl -u docker --no-pager -n 30 || true
+  exit 1
+fi
 
 ansible-playbook -i "$INVENTORY_FILE" ansible/audit-compose.yml
 ansible-playbook -i "$INVENTORY_FILE" ansible/audit-vuln.yml

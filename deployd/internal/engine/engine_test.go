@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/engine"
 	"github.com/backbar-dev/machine/deployd/internal/fake"
 	"github.com/backbar-dev/machine/deployd/internal/journal"
+	"github.com/backbar-dev/machine/deployd/internal/snapshot"
 )
 
 var (
@@ -41,7 +43,22 @@ func newRig(t *testing.T) *rig {
 func (r *rig) engine() *engine.Engine {
 	c := engine.DefaultConfig(r.out)
 	c.ReadyTimeout = 20 * time.Second
-	return &engine.Engine{W: r.h.World(), J: r.j, C: c}
+	e := &engine.Engine{W: r.h.World(), J: r.j, C: c}
+	withData(e, r.h, r.dir)
+	return e
+}
+
+// withData gives an engine the snapshot store and ledgers when the host has
+// an app with data.
+func withData(e *engine.Engine, h *fake.Host, dir string) {
+	if h.S.VolumeRoot == "" {
+		return
+	}
+	s, err := snapshot.Open(filepath.Join(dir, "docker", "backbar-snapshots"))
+	if err != nil {
+		panic(err)
+	}
+	e.Snapshots, e.Ledgers = s, &appdata.Ledgers{Dir: filepath.Join(dir, "appdata")}
 }
 
 func (r *rig) run(action string) int {
@@ -213,10 +230,9 @@ func TestComposeVariablesAndOverridesRefused(t *testing.T) {
 
 func TestPlanRefusals(t *testing.T) {
 	cases := map[string]func(s *fake.Svc){
-		"ports":     func(s *fake.Svc) { s.Ports = []string{`{"target":8080,"published":"8080"}`} },
-		"strategy":  func(s *fake.Svc) { s.Labels = map[string]string{"vps-scaffold.deploy.strategy": "rolling"} },
-		"drain":     func(s *fake.Svc) { s.Labels["vps-scaffold.deploy.drain"] = "5" },
-		"migration": func(s *fake.Svc) { s.Labels["vps-scaffold.deploy.migration"] = "maybe" },
+		"ports":    func(s *fake.Svc) { s.Ports = []string{`{"target":8080,"published":"8080"}`} },
+		"strategy": func(s *fake.Svc) { s.Labels = map[string]string{"vps-scaffold.deploy.strategy": "rolling"} },
+		"drain":    func(s *fake.Svc) { s.Labels["vps-scaffold.deploy.drain"] = "5" },
 	}
 	for name, mut := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -233,20 +249,6 @@ func TestPlanRefusals(t *testing.T) {
 				t.Fatalf("expected a refusal before anything changed:\n%s", r.out)
 			}
 		})
-	}
-}
-
-func TestIncompatibleMigrationIsStopFirst(t *testing.T) {
-	r := newRig(t)
-	s := r.h.S.Releases[fake.Dir(B)].Services["web"]
-	s.Labels = map[string]string{"vps-scaffold.deploy.strategy": "blue-green", "vps-scaffold.deploy.migration": "incompatible"}
-	r.h.S.Releases[fake.Dir(B)].Services["web"] = s
-	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitOK {
-		t.Fatalf("exit %d\n%s", code, r.out)
-	}
-	if r.h.S.CandidateRuns != 0 || !strings.Contains(r.out.String(), "web: changed, stop-first (the service declares an incompatible migration") {
-		t.Fatalf("expected stop-first with its reason:\n%s", r.out)
 	}
 }
 
@@ -496,6 +498,19 @@ func TestExternalLayerFailureFailsTheDeploy(t *testing.T) {
 	r.h.S.Fail["external"] = true
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitLiveChecksFailed || !strings.Contains(r.last().Verifying["external"], "502") {
+		t.Fatalf("exit %d layers %v", code, r.last().Verifying)
+	}
+}
+
+// A new server whose certificates are not there yet cannot pass the public
+// check. vps-dns-arrival watches for that, so the deploy does not fail on it.
+func TestExternalLayerWaitsForTheServersDNS(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Fail["external"] = true
+	r.h.Save()
+	e := r.engine()
+	e.C.AwaitsDNS = true
+	if code := e.Run(engine.Options{Action: "deploy"}); code != engine.ExitOK || !strings.Contains(r.last().Verifying["external"], "vps-dns-arrival still waits") {
 		t.Fatalf("exit %d layers %v", code, r.last().Verifying)
 	}
 }

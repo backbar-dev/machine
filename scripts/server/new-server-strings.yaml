@@ -1,7 +1,7 @@
 # Every string that scripts/server/new-server shows a person, in one file, so
 # that the wording can be read and approved in one place. The program reads
 # this file at start-up and refuses to run if a key it needs is missing.
-# {name} marks a value the program fills in. Keep the owner's register:
+# {hostname} marks a value the program fills in. Keep the owner's register:
 # Australian English, full and calm sentences, each naming who acts.
 # Every string in this file, the guide: section included, was approved by
 # the owner on 15 December 2026. A line added or changed since then is marked
@@ -12,107 +12,146 @@
 #   Hetzner API token: https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/
 #   aws login:         https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html
 #   Homebrew install:  https://brew.sh
-#   1Password item:    https://support.1password.com/getting-started-mac/
-#   Bitwarden item:    https://bitwarden.com/help/managing-items/
+#   gh on Linux:       https://github.com/cli/cli/blob/trunk/docs/install_linux.md
+#
+# Terms: a domain is what the person registered or chose, and a hostname is
+# each address under it. A record resolves to an address. A string never says
+# name for either, never names a platform outside a command that differs, and
+# gives what was found beside what was expected, for a reader with an LLM.
 
 questions:
   domain:
-    prompt: "The domain the server will answer on:"
-    help: "Give the bare domain, such as clinic.example.org. Each app is served on a name under it."
+    prompt: "The server's domain:"  # approved by the owner, 24 December 2026
+    help: "Give the domain on its own, such as clinic.example.org. Each app gets a hostname under that domain, such as auth.clinic.example.org."  # approved by the owner, 24 December 2026
   owner_email:
     prompt: "The owner's email address:"
-    help: "The owner is the server's first administrator. If this repository has no commit email set, new-server also uses this address for commits."
+    help: "The owner is the server's first administrator. If git has no user.email in this repository, new-server also uses this address for commits."  # approved by the owner, 24 December 2026
   data_class:
-    prompt: "What the server will hold:"
-    help: "Choose public if the server holds nothing about identifiable people, personal if it holds names, email addresses or rosters, and health if it holds identifiable health information. A health server must be in an Australian region with its disk encrypted at rest."
+    prompt: "The class of data that the server will hold:"  # approved by the owner, 24 December 2026
+    help: "Choose public if the server holds nothing about identifiable people, personal if it holds people's names, email addresses or rosters, and health if it holds identifiable health information. A server with the class health needs a disk that is encrypted at rest."  # approved by the owner, 24 December 2026
     choices:
       public: "nothing about identifiable people"
-      personal: "names, email addresses, rosters and the like"
+      personal: "people's names, email addresses, rosters and the like"  # approved by the owner, 24 December 2026
       health: "identifiable health information"
+  australian_health_rules:
+    prompt: "Do Australian health-record rules apply to this server (yes or no)?"  # approved by the owner, 24 December 2026
+    help: "Answer yes if the server holds health information about people in Australia, or if you work for an Australian health service. Answer no if only another country's rules apply."  # approved by the owner, 24 December 2026
+  health_hosting_confirmed:
+    prompt: "The server must be in an Australian region, and its disk must be encrypted at rest. Are both true (yes or no)?"  # approved by the owner, 24 December 2026
+    help: "Under Australian health-record rules, new-server only sets up a server that meets both conditions. You choose the region and the disk when you rent the server, and neither can be changed afterwards."  # approved by the owner, 24 December 2026
+  health_rules_checked:
+    prompt: "The server's disk must be encrypted at rest, and you must have checked the health-record rules that apply to you. Are both true (yes or no)?"  # approved by the owner, 24 December 2026
+    help: "Check where those rules allow health information to be kept before you rent the server. new-server does not check another country's rules. You choose the region and the disk when you rent the server, and neither can be changed afterwards."  # approved by the owner, 24 December 2026
   server:
     prompt: "Where the server comes from:"
     help: "Choose hetzner if new-server should create the server at Hetzner Cloud. Choose existing if you have already rented an Ubuntu 24.04 server from any provider."
     choices:
-      hetzner: "new-server creates it at Hetzner Cloud"
-      existing: "you have already rented it"
+      hetzner: "new-server creates the server at Hetzner Cloud"  # approved by the owner, 24 December 2026
+      existing: "you have already rented the server"  # approved by the owner, 24 December 2026
   ip:
-    prompt: "The server's IPv4 address:"
-    help: "The provider's control panel shows the address once the server exists."
+    prompt: "The server's public IPv4 address:"  # approved by the owner, 24 December 2026
+    help: "Your provider's control panel shows the address once the server exists."  # approved by the owner, 24 December 2026
+  login_account:  # approved by the owner, 24 December 2026
+    prompt: "The user that the provider set up for SSH sign-in:"  # approved by the owner, 24 December 2026
+    help: "Most providers set up root, and some set up another user with sudo rights, such as ubuntu. new-server uses another user once, to add its own administrator key for root, and later deletes that user and its home directory."  # approved by the owner, 24 December 2026
+    where: "Your provider shows the user beside the server's IP address or in the email about the new server."  # approved by the owner, 24 December 2026
   root_login:
-    prompt: "How the root account signs in:"
-    help: "Choose key if the provider installed your SSH key for root. Choose password if the provider gave you a root password; you then type it once at the terminal during the first run."
+    prompt: "How that user signs in over SSH:"  # approved by the owner, 24 December 2026
+    help: "With auto, new-server asks the server which SSH authentication methods it accepts. Choose key if the provider installed your public key, or password if the provider gave you a password. new-server asks for the password at the terminal during the first run."  # approved by the owner, 24 December 2026
     choices:
-      key: "with an SSH key"
+      auto: "new-server asks the server"  # approved by the owner, 24 December 2026
+      key: "with an SSH private key"  # approved by the owner, 24 December 2026
       password: "with a password"
   root_key_file:
-    prompt: "The private key that signs in as root:"
-    help: "This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key."
-    where: "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub. If the provider gave you a root password instead, answer password to the previous question."  # approved by the owner, 15 December 2026
+    prompt: "The path of the SSH private key for that user:"  # approved by the owner, 24 December 2026
+    help: "new-server asks for this path only if it cannot tell which private key the server accepts. new-server uses the key once, to add its own administrator key for root."  # approved by the owner, 24 December 2026
+    where: "Give the private key whose public key you gave the provider, which is often ~/.ssh/id_ed25519. The command below lists the keys on this computer. A file that ends in .pub is a public key."  # approved by the owner, 24 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "ls ~/.ssh"
   host_key_fingerprint:
-    prompt: "The server's SSH host key fingerprint, if the provider shows it:"
-    help: "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty, new-server trusts the key the server presents on the first connection."
-    where: "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty."  # approved by the owner, 15 December 2026
+    prompt: "The server's SSH host key fingerprint, if the provider shows one:"  # approved by the owner, 24 December 2026
+    help: "The fingerprint starts with SHA256:. If you leave this empty and the server needs a password, new-server shows the fingerprint of the host key that the server presents, and asks you to compare it before any password is sent."  # approved by the owner, 24 December 2026
+    where: "Some providers show the SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in, and run the command below there. The fingerprint is the part of the output that starts with SHA256:. If you cannot find it, leave the answer empty."  # approved by the owner, 24 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
   location:
     prompt: "The Hetzner location:"
-    help: "fsn1, nbg1 and hel1 are in Europe, and ash and hil are in the United States. Hetzner has no Australian location, so a health server cannot be created there."
+    help: "Choose the location closest to the people who will use the server."  # approved by the owner, 24 December 2026
+    choices:  # approved by the owner, 24 December 2026
+      hel1: "Helsinki, Finland"
+      fsn1: "Falkenstein, Germany"
+      nbg1: "Nuremberg, Germany"
+      ash: "Ashburn, Virginia, United States"
+      hil: "Hillsboro, Oregon, United States"
   type:
     prompt: "The Hetzner server type:"
-    help: "cpx12 has 2 GB of memory and suits a server with a few small apps. cpx22 has 4 GB. cx23 and cax11 are offered in fewer locations, and cax11 is an Arm server."
+    help: "cpx12 suits a server with a few small apps. Hetzner offers some server types in only some locations, and lists the current types and prices at https://www.hetzner.com/cloud."  # approved by the owner, 24 December 2026
+    choices:  # approved by the owner, 24 December 2026
+      cpx12: "2 GB of memory"
+      cpx22: "4 GB of memory"
+      cx23: "4 GB of memory"
+      cax11: "4 GB of memory, with an Arm processor"
   hetzner_token_file:
-    prompt: "The file that holds your Hetzner Cloud API token:"
-    help: "Save the token in a file that only you can read (chmod 600), and give its path here. new-server reads the token from the file and never shows it. HCLOUD_TOKEN_FILE, when set, gives the default."
-    where: "In the Hetzner Console (console.hetzner.com), open the project the server will belong to, choose Security in the left-hand menu, then API tokens at the top, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once. While the token is still copied, run the two commands below in Terminal, one at a time. The second command saves the token in a file that only you can read."  # approved by the owner, 15 December 2026
+    prompt: "The path of the file that holds your Hetzner Cloud API token:"  # approved by the owner, 24 December 2026
+    help: "The file must not be readable by other users of this computer, so set its mode with chmod 600. new-server reads the token from the file and never shows it. The environment variable HCLOUD_TOKEN_FILE, if set, gives the default."  # approved by the owner, 24 December 2026
+    where: "In the Hetzner Console (console.hetzner.com), open the project that the server will belong to, choose Security, then API tokens, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once."  # approved by the owner, 24 December 2026
+    where_macos: "On macOS, these two commands save the copied token in a file with mode 600."  # approved by the owner, 24 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "mkdir -p ~/.config/backbar"
       - "(umask 077; rm -f ~/.config/backbar/hcloud-token; pbpaste > ~/.config/backbar/hcloud-token)"
-    where_linux: "This computer runs Linux, so the two commands are these. After the second, paste the token, press Return, then press Control-D."  # approved by the owner, 15 December 2026
+    where_linux: "On Linux, these two commands save the token in a file with mode 600. After the second, paste the token, press Return, then press Control-D."  # approved by the owner, 24 December 2026
     where_linux_commands:  # approved by the owner, 15 December 2026
       - "mkdir -p ~/.config/backbar"
       - "(umask 077; rm -f ~/.config/backbar/hcloud-token; cat > ~/.config/backbar/hcloud-token)"
-  health_hosting_confirmed:
-    prompt: "Is the server in an Australian region, with its disk encrypted at rest (yes or no)?"
-    help: "Identifiable health information may only be held on such a server. The region and the disk are chosen when the server is bought and cannot be changed afterwards."
   aws_profile:
-    prompt: "The AWS profile for backups, off-host logs and the heartbeat, or empty for none:"
-    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. Without one, the server still works, but it has no backups, no off-host logs and no dead-man heartbeat, and the final strict check reports all three as missing."
-    where: "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty."  # approved by the owner, 15 December 2026
+    prompt: "The AWS CLI profile to use:"  # approved by the owner, 24 December 2026
+    help: "new-server uses this profile to create an S3 bucket for backups, an S3 bucket for logs, and a CloudWatch alarm for when the server's heartbeat stops. A new server needs all three. Leave this empty only if this repository already holds the settings for all three."  # approved by the owner, 24 December 2026
+    where: "If you have no profile yet, the command below creates one called backbar and opens a browser for the sign-in. If the command asks for a region, give the AWS region closest to your server, such as eu-north-1. The IAM user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user."  # approved by the owner, 24 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "aws login --profile backbar"
   aws_region:
-    prompt: "The AWS region for backups and logs:"
-    help: "ap-southeast-2 is Sydney and ap-southeast-4 is Melbourne. A health server keeps its backups in one of those two regions."
+    prompt: "The AWS region for backups, logs and email:"  # approved by the owner, 24 December 2026
+    help: "Examples are ap-southeast-2 for Sydney, eu-north-1 for Stockholm, eu-west-2 for London and us-east-1 for Virginia. Choose a region in a country where your data may be kept."  # approved by the owner, 24 December 2026
+    where: "The menu at the top right of the AWS console lists each region with its code."  # approved by the owner, 24 December 2026
+  smtp_host:
+    prompt: "The SMTP server that sends sign-in codes, or empty for Amazon SES:"  # approved by the owner, 24 December 2026
+    help: "The sign-in gateway emails each person a code. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the hostname of its SMTP server, such as smtp.example.org. The server's firewall allows outgoing email on port 587 only. new-server asks for the SMTP username and password during the run."  # approved by the owner, 24 December 2026
+    where: "Your mail service shows the SMTP server, username and password on its SMTP settings page. Some services issue a separate password for SMTP."  # approved by the owner, 24 December 2026
+  email_from:
+    prompt: "The sender address for sign-in codes:"  # approved by the owner, 24 December 2026
+    help: "The default is auth@ at your domain. new-server asks for another address only if the SMTP server refuses that one. Give an address that your mail service allows you to send from."  # approved by the owner, 24 December 2026
   dns:
-    prompt: "Who sets the server's DNS records:"
-    help: "Choose route53 if the domain's DNS is in Amazon Route 53 under the AWS profile above, and new-server sets the records itself. Choose manual if you set them at your DNS host; new-server then tells you which records to add."
-    where: "Your DNS host is usually the company you bought the domain from, such as Crazy Domains, VentraIP, GoDaddy or Cloudflare. Sign in there and open the domain's DNS records, on a page often called DNS, DNS records or Manage DNS."  # approved by the owner, 15 December 2026
+    prompt: "How the server's DNS records are set:"  # approved by the owner, 24 December 2026
+    help: "Choose route53 if the domain's hosted zone is in Amazon Route 53, in the AWS account above, and new-server sets the records. Choose manual for any other DNS host, and new-server shows the records for you to add."  # approved by the owner, 24 December 2026
+    where: "Your DNS host is usually the company where you registered the domain, such as Cloudflare, GoDaddy or Namecheap. Sign in there and open the domain's DNS records."  # approved by the owner, 24 December 2026
     choices:
-      manual: "you set them at your DNS host"
-      route53: "new-server sets them in Route 53"
+      manual: "you add the records at your DNS host"  # approved by the owner, 24 December 2026
+      route53: "new-server sets the records in Route 53"  # approved by the owner, 24 December 2026
   deadman_url:
-    prompt: "The ping address of a hosted heartbeat monitor, or empty for none:"
-    help: "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here. If you leave this empty, nobody is told when the server goes down."
+    prompt: "The ping URL of your monitoring service:"  # approved by the owner, 24 December 2026
+    help: "Without AWS, a monitoring service such as healthchecks.io alerts you when the server stops requesting this URL. The service shows the ping URL on the page of the check that you create there. Leave this empty only if this repository already holds a ping URL."  # approved by the owner, 24 December 2026
 
 check:
   required: "{id} needs an answer."
-  placeholder: "{id} still holds the example's placeholder; replace it with a real answer."
+  placeholder: "{id} still holds the example's placeholder. Replace the placeholder with a real answer."  # approved by the owner, 24 December 2026
   not_string: "{id} must be text."
   not_boolean: "{id} must be yes or no."
   pattern: "{id} is not in the expected form: {why}"
   choice: "{id} must be one of {choices}."
-  unknown: "{id} is not a question new-server asks; remove it from the file."
-  health_hetzner: "A health server cannot be created at Hetzner, because Hetzner has no Australian location. Rent a server in an Australian region with an encrypted disk, then answer existing."
-  health_unconfirmed: "A health server must be in an Australian region with its disk encrypted at rest, so health_hosting_confirmed must be yes."
-  health_region: "A health server keeps its backups in Australia, so aws_region must be ap-southeast-2 or ap-southeast-4."
-  route53_needs_aws: "dns is route53, which needs an aws_profile."
-  ip_not_public: "{id} must be the server's public address. A loopback, private, link-local, reserved or documentation address cannot be a rented server's."
-  alias_too_long: "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain, or answer aws_profile with nothing."
-  hosting_record: "A health server needs compliance/hosting-jurisdiction-record.md in this repository, which records where the server and its backups are kept. Fill it from the template in scaffold/docs/templates/ before the run."
+  unknown: "{id} is not a question that new-server asks. Remove {id} from the file."  # approved by the owner, 24 December 2026
+  health_hetzner: "new-server cannot create a health server at Hetzner, because it cannot give that server a disk encrypted at rest. Rent a server with an encrypted disk from a provider that offers one, then answer existing."  # approved by the owner, 24 December 2026
+  health_unconfirmed: "Under Australian health-record rules, the server must be in an Australian region with its disk encrypted at rest. Nothing has been bought. Rent a server that meets both conditions, then answer yes to health_hosting_confirmed."  # approved by the owner, 24 December 2026
+  health_rules_unchecked: "A server for health information needs a disk encrypted at rest, and you need to have checked the health-record rules that apply to you. Nothing has been bought. Ask your privacy officer or adviser where those rules allow health information to be kept, rent a server there with an encrypted disk, then answer yes to health_rules_checked."  # approved by the owner, 24 December 2026
+  health_region: "Under Australian health-record rules, backups stay in Australia, so aws_region must be ap-southeast-2 or ap-southeast-4."  # approved by the owner, 24 December 2026
+  route53_needs_aws: "dns is route53, which needs an answer to aws_profile."  # approved by the owner, 24 December 2026
+  email_needs_service: "The server needs an SMTP server for sign-in codes. Without aws_profile, smtp_host needs the hostname of an SMTP server."  # approved by the owner, 24 December 2026
+  aws_needed: "This repository does not hold every setting that a server without AWS needs, so aws_profile needs an answer. The missing settings are: {settings}."  # approved by the owner, 24 December 2026
+  monitor_needed: "Without aws_profile, deadman_url needs the ping URL of your monitoring service."  # approved by the owner, 24 December 2026
+  ip_not_public: "{id} must be the server's public IPv4 address. A loopback, private, link-local, reserved or documentation address cannot be a rented server's."  # approved by the owner, 24 December 2026
+  alias_too_long: "The server's alias, which new-server makes from the domain, is {length} characters long. AWS limits bucket and IAM user names, so the alias can have at most {most}. Use a shorter domain."  # approved by the owner, 24 December 2026
+  hosting_record: "A server with the class health needs compliance/hosting-jurisdiction-record.md in this repository, which records where the server and its backups are kept. Copy the template from scaffold/docs/templates/ and fill it in before the run."  # approved by the owner, 24 December 2026
   file_unreadable: "new-server could not read {path}: {why}"
-  file_not_mapping: "{path} must hold one answer per line, as name: value."
+  file_not_mapping: "{path} must hold one answer per line, as id: value."  # approved by the owner, 24 December 2026
   ok: "{path} holds a complete set of answers."
   problems: "{path} has {count} problem(s):"
   why:
@@ -121,40 +160,51 @@ check:
     ipv4: "a public IPv4 address, four numbers separated by dots."
     path: "a file path, such as ~/.ssh/id_ed25519."
     fingerprint: "a fingerprint that starts with SHA256:."
-    aws_profile: "letters, digits, dots, hyphens and underscores."
+    aws_profile: "an AWS CLI profile of up to 64 letters, digits, dots, hyphens and underscores."  # approved by the owner, 24 December 2026
+    login_account: "a user such as root or ubuntu. admin and deploy are refused, because the setup creates both."  # approved by the owner, 24 December 2026
     aws_region: "an AWS region such as ap-southeast-2."
-    url: "an address that starts with https://."
+    url: "a URL that starts with https://."  # approved by the owner, 24 December 2026
+    smtp_host: "the hostname of an SMTP server, such as smtp.example.org. The server's firewall allows outgoing email on port 587 only."  # approved by the owner, 24 December 2026
 
 init:
-  intro: "new-server asks a few questions, then writes the answers to {path}. The file holds no secrets. Press Enter to accept the value in brackets."
+  ready: "Have these ready before you answer the questions:"  # approved by the owner, 24 December 2026
+  intro: "new-server asks a few questions, then writes the answers to {path}. The file holds no secrets. Press Return to accept the value in brackets."  # approved by the owner, 24 December 2026
   exists: "{path} already holds answers, which are offered as the defaults."
-  written: "The answers have been written to {path}. Run scripts/new-server run when you are ready."
+  written: "The answers have been written to {path}. Run scripts/new-server run --dry-run to check them without buying or changing anything, then run scripts/new-server run."  # approved by the owner, 24 December 2026
   needs_terminal: "init asks its questions at a terminal. Without one, write the answers file from scripts/new-server example, then run scripts/new-server run --answers FILE."
   retry: "That answer cannot be used: {problem}"
   yes_no: "Please answer yes or no."
   where: "Where to find it:"  # approved by the owner, 15 December 2026
 
 setup:
-  start: "new-server is checking this laptop for the tools it needs."  # approved by the owner, 15 December 2026
+  start: "new-server is checking this computer for the tools it needs."  # approved by the owner, 24 December 2026
   homebrew: "Homebrew is installed in {prefix}."  # approved by the owner, 15 December 2026
   present: "{tool} is installed."  # approved by the owner, 15 December 2026
   installing: "Homebrew is installing {formulas}. This can take several minutes."  # approved by the owner, 15 December 2026
   upgrading: "Homebrew is upgrading {formula}, because new-server needs version {need} or later."  # approved by the owner, 15 December 2026
-  pyyaml: "Python's YAML module is being installed for {python}."  # approved by the owner, 15 December 2026
-  gh_signed_out: "The GitHub command gh is not signed in yet. Run gh auth login in Terminal, and choose GitHub.com, then SSH, then Login with a web browser."  # approved by the owner, 15 December 2026
-  done: "Every tool new-server needs is installed on this laptop."  # approved by the owner, 15 December 2026
+  python_module: "new-server is installing the Python module {module} for {python}."  # approved by the owner, 24 December 2026
+  gh_signed_out: "gh is not signed in to GitHub yet. Run gh auth login, and choose GitHub.com, then SSH, then Login with a web browser."  # approved by the owner, 24 December 2026
+  done: "Every tool new-server needs is installed on this computer."  # approved by the owner, 24 December 2026
   linux_intro: "On Linux, install the tools with these commands, as a user who can use sudo:"  # approved by the owner, 15 December 2026
-  linux_commands:  # approved by the owner, 15 December 2026
-    - "sudo apt-get update && sudo apt-get install -y git openssh-client openssl python3-yaml pipx"
+  linux_commands:  # approved by the owner, 24 December 2026
+    - "sudo apt-get update && sudo apt-get install -y git openssh-client openssl curl apache2-utils qrencode python3-yaml python3-boto3 pipx"
     - "pipx install --include-deps ansible"
   linux_release: "Install sops 3.12 or later from https://github.com/getsops/sops/releases, age 1.3 or later from https://github.com/FiloSottile/age/releases, gh from https://cli.github.com, and the AWS CLI from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html."  # approved by the owner, 15 December 2026
-  needs_pyyaml: "new-server needs Python's YAML module, which is not installed. Run scripts/new-server setup-laptop in Terminal to install it."  # approved by the owner, 15 December 2026
+  linux_path: "pipx and new-server install programs in ~/.local/bin, which must be on your PATH. The command pipx ensurepath adds the folder for new login sessions."  # approved by the owner, 24 December 2026
+  compose: "new-server is installing the program docker-compose in ~/.local/bin."  # approved by the owner, 24 December 2026
+  needs_pyyaml: "new-server needs the Python module PyYAML, which is not installed. Run scripts/new-server setup-laptop to install it."  # approved by the owner, 24 December 2026
 
 run:
   start: "new-server is setting up {alias} ({domain})."
   dry_run: "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else."
   ask_missing: "One answer is missing, so new-server asks for it now."
-  done: "{alias} has been provisioned, and the site answers at https://{domain}."
+  done: "{alias} is set up, and https://{domain} answers with a trusted TLS certificate."  # approved by the owner, 24 December 2026
+  done_waiting: "{alias} is built and secured, but these hostnames are not ready yet: {hostnames}. Each hostname must resolve only to {ip} before Caddy can obtain its TLS certificate. The server checks every five minutes, and sends an alert to your phone when every hostname answers over HTTPS. If a browser shows a certificate warning for one of these hostnames, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}"  # approved by the owner, 24 December 2026
+  site_fault: "At least one of these hostnames resolves to the server, but this computer's HTTPS request failed or returned a 5xx status. This command shows the status of each container on the server: {command}"  # approved by the owner, 24 December 2026
+  first_sign_in: "Open https://auth.{domain}/admin/ and sign in as {email}. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page asks once for a setup code, which this command shows on this computer: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app."  # approved by the owner, 24 December 2026
+  sign_in_off: "The sign-in gateway, apps/auth, is switched off in docker-compose.yml, so nobody can sign in to this server. Every site that needs a sign-in refuses requests until you switch the gateway on."  # approved by the owner, 24 December 2026
+  alert_unproved: "Nobody has confirmed that an alert from this server reaches a phone, so a failure could go unnoticed. To subscribe your phone to the ntfy topic, run scripts/heartbeat-setup.py qr."  # approved by the owner, 24 December 2026
+  monitor_unproved: "Nobody has confirmed that an alert from this server reaches a phone, so a failure could go unnoticed. Check on your monitoring service's page that the server's pings arrive and that the service can send you an alert."  # approved by the owner, 24 December 2026
   dry_run_done: "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way."
   stopped_heading: "new-server has stopped."
   stopped_action: "What to do:"
@@ -164,70 +214,131 @@ run:
 steps:
   answers: "The answers are complete."
   repo: "This repository is a server repository, and its origin is {slug} on GitHub."
+  repo_taken_over: "The last run of new-server ended while it was writing these files: {paths}. new-server keeps what they hold and goes on from there."  # approved by the owner, 24 December 2026
   tools:
     done: "Every tool new-server needs is installed."
-    dry_run_missing: "A real run would stop here, because these tools are not installed: {tools}."
   github: "gh is signed in as an administrator of {slug}."
   signing:
     done: "Commits in this repository are signed with {key}."
     setting_up: "Commit signing is not set up, so new-server runs bash scripts/setup.sh signing. You choose the key's passphrase."
     unlocking: "The signing key needs its passphrase, so new-server runs ssh-add. Type the passphrase when ssh-add asks for it."
   age_key:
-    done: "This laptop holds the owner's age key."
-    would: "A real run creates the owner's age key on this laptop."
+    done: "This computer holds the owner's age key."  # approved by the owner, 24 December 2026
+    would: "A real run creates the owner's age key on this computer."  # approved by the owner, 24 December 2026
   recovery_key:
-    done: "The recovery key is in .sops.yaml and is not on this laptop."
-    made: "new-server has made a recovery key and saved it in {path}."
+    done: "The recovery public key is in .sops.yaml, and the private key is not on this computer."  # approved by the owner, 24 December 2026
+    made: "new-server has created the recovery age key and saved the private key in {path}."  # approved by the owner, 24 December 2026
     ask: "Have you stored the whole of {path} in your password manager (yes or no)?"
-    confirmed: "The recovery key file has been deleted from this laptop."
-    would: "A real run makes a recovery key and asks you to store it in your password manager."
+    confirmed: "new-server has deleted the recovery key file from this computer."  # approved by the owner, 24 December 2026
+    would: "A real run creates the recovery age key and asks you to store the private key in your password manager."  # approved by the owner, 24 December 2026
   ssh_keys:
-    made: "new-server has made the {role} SSH key {path}."
+    made: "new-server has created the {role} SSH key {path}."  # approved by the owner, 24 December 2026
     done: "The administrator and deploy SSH keys are in place."
-    would: "A real run makes the SSH key {path}."
-    passphrase: "ssh-keygen now asks for a passphrase for the administrator key {path}. Choose one and keep it in your password manager, because the key reaches root on the server."
-    no_passphrase: "The administrator key {path} has no passphrase, because no one was at a terminal to give it one. To add one, run ssh-keygen -p -f {path} at a terminal."
+    would: "A real run creates the SSH key {path}."  # approved by the owner, 24 December 2026
+    passphrase: "ssh-keygen now asks for a passphrase for the administrator's private key {path}. Choose one and keep it in your password manager, because the key gives root access to the server."  # approved by the owner, 24 December 2026
+    no_passphrase: "The administrator's private key {path} has no passphrase, because this run had no terminal to ask for one. To add a passphrase, run ssh-keygen -p -f {path}."  # approved by the owner, 24 December 2026
   server:
     existing: "The server is the existing one at {ip}."
     found: "Hetzner server {id} already exists for {alias}, at {ip}."
     creating: "new-server is creating a {type} server in {location} at Hetzner."
     created: "Hetzner has created server {id} for {alias}, at {ip}."
     would: "A real run creates a {type} server in {location} at Hetzner, named {alias}."
-    waiting: "new-server is waiting for the server to answer on SSH."
+    waiting: "new-server is waiting for the server to answer on SSH, port 22."  # approved by the owner, 24 December 2026
+    token: "Hetzner accepts the API token."  # approved by the owner, 24 December 2026
   host_key:
-    pinned: "The server's host key is recorded in {path}."
-    done: "The server's host key is already recorded in {path}."
-    trusted_first: "No fingerprint was given, so new-server has trusted the key the server presented on the first connection."
-    would: "A real run records the server's host key in this laptop's known_hosts."
+    pinned: "The server's SSH host key is recorded in {path}."  # approved by the owner, 24 December 2026
+    done: "The server's SSH host key is already recorded in {path}."  # approved by the owner, 24 December 2026
+    trusted_first: "host_key_fingerprint is empty, so new-server has recorded the SSH host key that the server presented on the first connection, without comparing it."  # approved by the owner, 24 December 2026
+    compare: "new-server is about to use the server's password, so first check that the server at {ip} is yours. The server presented an SSH host key with this fingerprint: {fingerprint} Compare it with the SSH host key fingerprint that your provider shows. If the provider does not show one, open the provider's web console for the server, sign in there, and run this command: {command}"  # approved by the owner, 24 December 2026
+    compare_question: "Type same if the two fingerprints are the same. Press Return if they differ or if you cannot compare them:"  # approved by the owner, 24 December 2026
+    confirmed: "You have confirmed the server's SSH host key fingerprint."  # approved by the owner, 24 December 2026
+    would: "A real run records the server's SSH host key in this computer's known_hosts."  # approved by the owner, 24 December 2026
   root_access:
+    account: "The administrator key can sign in as root. Once the user admin can sign in, the setup deletes the user {account} and its home directory."  # approved by the owner, 24 December 2026
+    account_password: "The next prompts come from the server, and ask for the password of the user {account}."  # approved by the owner, 24 December 2026
     done: "The administrator key can sign in as root."
-    installed: "The administrator key has been added for root, using {key}."
-    bootstrapped: "The server has already been bootstrapped, so root access is not needed."
-    password: "provision.sh asks for the root password once, at the start of the first bootstrap."
+    installed: "new-server has added the administrator key for root, using {key}."  # approved by the owner, 24 December 2026
+    bootstrapped: "The server has already been bootstrapped, so new-server does not sign in as root."  # approved by the owner, 24 December 2026
+    password: "provision.sh asks for root's password once, before it bootstraps the server."  # approved by the owner, 24 December 2026
+    unclear: "The server accepts more than one SSH authentication method, or this computer has more than one private key, so new-server asks which one to use."  # approved by the owner, 24 December 2026
     would: "A real run adds the administrator key for root."
   ssh_alias:
     done: "The SSH alias {alias} is in {path}."
     would: "A real run writes the SSH alias {alias} to {path}."
   settings:
-    done: "The domain, ntfy's admin password and the alert token are in SOPS."
-    would: "A real run writes the domain into secrets/.env.sops and generates ntfy's admin password and alert token into SOPS, unseen."
+    done: "The domain, ntfy's admin password and alert token, and the sign-in gateway's keys are encrypted with SOPS in secrets/."  # approved by the owner, 24 December 2026
+    sign_in_off: "The sign-in gateway, apps/auth, is switched off in docker-compose.yml, so nobody can sign in to this server. The gateway's settings are ready for when you switch it on."  # approved by the owner, 24 December 2026
+    would: "A real run writes the domain into secrets/.env.sops, generates ntfy's admin password and alert token and the sign-in gateway's keys, and encrypts them with SOPS without showing them."  # approved by the owner, 24 December 2026
   aws:
-    none: "No AWS profile was given, so the server runs without backups, off-host logs or the CloudWatch heartbeat."
-    done: "The backup bucket, the log bucket and the heartbeat are set up in AWS."
-    would: "A real run sets up the backup bucket, the log bucket and the heartbeat in AWS with the profile {profile}."
+    none: "aws_profile is empty, so new-server changes nothing in AWS. The run keeps the log export and monitoring settings that this repository holds."  # approved by the owner, 24 December 2026
+    early_alerts: "Alerts can reach your phone before the server's domain resolves. They go through ntfy.sh, a public service, which receives the server's hostname and the title of each alert."  # approved by the owner, 24 December 2026
+    phone_alerts: "Alerts reach your phone through ntfy.sh, a public service, which receives the server's hostname and the title of each alert. The server keeps the full text of each alert."  # approved by the owner, 24 December 2026
+    alert_scan: "Install the ntfy app on your phone. In the app, choose the plus sign and scan the QR code below, or type the topic URL under the code."  # approved by the owner, 24 December 2026
+    alert_type: "Install the ntfy app on your phone. In the app, choose the plus sign and type the topic URL below."  # approved by the owner, 24 December 2026
+    alert_earlier: "The app may show an earlier alert with the title {alias} has stopped sending its heartbeat. new-server sent that alert to test the CloudWatch alarm."  # approved by the owner, 24 December 2026
+    alert_ready: "Press Return when the app shows the new topic, and new-server sends a test alert."  # approved by the owner, 24 December 2026
+    alert_title: "Test alert from new-server"  # approved by the owner, 24 December 2026
+    alert_body: "Alerts from your new server will arrive here."  # approved by the owner, 24 December 2026
+    alert_question: "Did the test alert arrive on your phone? Answer yes, or press Return to send another. Answer skip to go on without one."  # approved by the owner, 24 December 2026
+    alert_not_sent: "new-server could not send the test alert to ntfy.sh. Press Return to try again, or answer skip to go on without one."  # approved by the owner, 24 December 2026
+    alert_seen: "The test alert arrived on your phone."  # approved by the owner, 24 December 2026
+    alert_unproved: "Nobody has confirmed that an alert arrives. To subscribe your phone later, run scripts/heartbeat-setup.py qr."  # approved by the owner, 24 December 2026
+    no_early_alerts: "The repository holds no notify_fallback_url, so alerts wait on the server until its first deploy has finished and its domain resolves."  # approved by the owner, 24 December 2026
+    ready: "The AWS CLI profile {profile} works, and can use the region {region}."  # approved by the owner, 24 December 2026
+    start: "new-server is setting up the S3 buckets, the IAM users and the CloudWatch alarm. This can take several minutes."  # approved by the owner, 24 December 2026
+    done: "AWS now holds an S3 bucket for backups, an S3 bucket for logs, and a CloudWatch alarm for when the server's heartbeat stops."  # approved by the owner, 24 December 2026
+    would: "A real run uses the AWS CLI profile {profile} to create the S3 buckets for backups and logs, and the CloudWatch alarm for when the server's heartbeat stops."  # approved by the owner, 24 December 2026
+  email:  # approved by the owner, 24 December 2026
+    would_smtp: "A real run asks for the SMTP username and password for {host}, and signs in once to check them."  # approved by the owner, 24 December 2026
+    password: "The next two prompts ask for the SMTP username and password for {host}."  # approved by the owner, 24 December 2026
+    smtp: "The SMTP server {host} accepts the username and password."  # approved by the owner, 24 December 2026
+    unchecked: "new-server has not checked the SMTP username and password, because its connection to {host} on port 587 failed ({why}). Some networks block outgoing connections on port 587. Check smtp_host, the username and the password yourself."  # approved by the owner, 24 December 2026
+    sender: "The SMTP server {host} refused {address} as the sender or {recipient} as the recipient, so new-server asks for another sender address."  # approved by the owner, 24 December 2026
+    ses: "Amazon SES is set up, and your email address is verified, so you can receive sign-in codes."  # approved by the owner, 24 December 2026
+    verify: "Amazon has sent a verification message to {email}. Open the link in that message within 24 hours, so that you can receive sign-in codes."  # approved by the owner, 24 December 2026
+    sandbox: "Your Amazon SES account is in the sandbox, so it can send email only to verified addresses. Before other people sign in, open Amazon SES in the AWS console, choose the region {region}, open Account dashboard and choose Request production access."  # approved by the owner, 24 December 2026
+  server_alert:
+    title: "Test alert from your new server"  # approved by the owner, 24 December 2026
+    body: "The server sends every alert in the same way."  # approved by the owner, 24 December 2026
+    done: "The server has sent a test alert, and ntfy.sh has received it for your phone."  # approved by the owner, 24 December 2026
+    missing: "The server's test alert has not reached ntfy.sh. This command shows the reason on the server: ssh {alias} sudo journalctl -t vps-notify-retry -n 20"  # approved by the owner, 24 December 2026
+  backup:  # approved by the owner, 24 December 2026
+    done: "The backup settings are in SOPS for these apps: {apps}."
+    would: "A real run writes the backup settings into SOPS for these apps: {apps}."
   inventory:
     written: "The inventory has been written to ansible/inventory.yml and passes check-inventory.sh."
+    not_carried: "The server's alias has changed, so these settings of the earlier server are no longer in ansible/inventory.yml: {settings}. Add any that the new server needs."  # approved by the owner, 24 December 2026
     unchanged: "ansible/inventory.yml already holds these answers and passes check-inventory.sh."
     would_check: "check-inventory.sh runs once the AWS settings exist, which a dry run does not create."
-  hosts: "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this laptop."
+  hosts: "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this computer."  # approved by the owner, 24 December 2026
   commit:
     done: "The settings have been committed, signed."
     nothing: "There was nothing new to commit."
     would: "A real run commits the inventory and the encrypted settings, signed."
+  mail_relay:
+    done: "The sign-in gateway may send email through {host} on port 587."  # approved by the owner, 24 December 2026
+    would: "A real run allows the sign-in gateway to send email through {host} on port 587."  # approved by the owner, 24 December 2026
   dns:
-    done: "Every site name points at {ip}."
+    done: "Every hostname resolves only to {ip}."  # approved by the owner, 24 December 2026
     route53: "new-server has set the records in Route 53."
-    would: "A real run checks that every site name points at the server."
+    would: "A real run shows the DNS records to add, or sets them in Route 53."  # approved by the owner, 24 December 2026
+    waiting: "These hostnames do not resolve only to {ip} yet: {hostnames}. Add the records below at your DNS host, and turn off any proxy or CDN for these hostnames. If one of these hostnames still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. The run carries on while you do this. Nobody can open the sites or sign in until every hostname resolves only to {ip}."  # approved by the owner, 24 December 2026
+    spreading: "These hostnames do not resolve only to {ip} yet: {hostnames}. Route 53 holds the records, and a public resolver can keep an earlier answer until its TTL ends. The run carries on."  # approved by the owner, 24 December 2026
+    route53_refused: "new-server could not set the records in Route 53: {why}"  # approved by the owner, 24 December 2026
+    mail: "Amazon SES cannot send sign-in codes until these records resolve, so nobody can sign in before then. Add any that are missing at your DNS host within three days."  # approved by the owner, 24 December 2026
+    free: "None of the server's hostnames has a DNS record that another service uses."  # approved by the owner, 24 December 2026
+    not_in_use: "You have confirmed that no service uses the DNS records that these hostnames have now."  # approved by the owner, 24 December 2026
+    in_use: "These hostnames already have DNS records: {hostnames}. When the hostnames resolve to the new server instead, a website or an email service that uses those records stops working."  # approved by the owner, 24 December 2026
+    in_use_question: "Have you checked that no website, email service or other service still uses these records (yes or no)?"  # approved by the owner, 24 December 2026
+    in_use_dry_run: "These hostnames already have DNS records: {hostnames}. A real run asks whether any service still uses them before it creates a server."  # approved by the owner, 24 December 2026
+    unknown: "The public resolvers 1.1.1.1 and 8.8.8.8 did not both give a valid answer for these hostnames: {hostnames}. new-server cannot tell whether the hostnames have DNS records."  # approved by the owner, 24 December 2026
+    unknown_question: "Have you checked at your DNS host that no website, email service or other service uses these hostnames (yes or no)?"  # approved by the owner, 24 December 2026
+    not_in_use_unknown: "You have confirmed that no service uses the hostnames that could not be looked up."  # approved by the owner, 24 December 2026
+    dmarc_unknown: "new-server could not look up the DMARC record of {domain}. Add the TXT record for _dmarc.{domain} only if that hostname has no TXT record that begins with v=DMARC1."  # approved by the owner, 24 December 2026
+    dmarc_kept: "{domain} already has a DMARC record, and new-server leaves that record as it is."  # approved by the owner, 24 December 2026
+    type: "Type:"  # approved by the owner, 24 December 2026
+    name: "Name:"  # approved by the owner, 24 December 2026
+    value: "Value:"  # approved by the owner, 24 December 2026
   push:
     done: "This run's commits have been pushed to main."
     nothing: "main already holds this run's commits."
@@ -247,20 +358,20 @@ stops:
     message: "{why}"
     action: "{fix}"
   tools-missing:
-    message: "These tools are not installed on this laptop: {tools}."
-    action: "Install them by running this command in Terminal: scripts/new-server setup-laptop"  # approved by the owner, 15 December 2026
+    message: "These tools are not installed on this computer: {tools}."  # approved by the owner, 24 December 2026
+    action: "Install them with this command: scripts/new-server setup-laptop"  # approved by the owner, 24 December 2026
   github-refused:
     message: "{why}"
     action: "{fix}"
   signing-not-set-up:
     message: "Commits in this repository are not signed yet, and choosing the signing key's passphrase needs a person at a terminal."
-    action: "Run bash scripts/setup.sh signing in Terminal and choose a passphrase. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    action: "Run bash scripts/setup.sh signing and choose a passphrase. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   signing-passphrase:
     message: "The signing key needs its passphrase before new-server can commit, and new-server does not ask for passphrases itself."
-    action: "In Terminal, run ssh-add --apple-use-keychain {key} on a Mac, or ssh-add {key} on Linux, and type the passphrase. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    action: "On macOS, run ssh-add --apple-use-keychain {key}. On Linux, run ssh-add {key}. Type the passphrase when ssh-add asks for it. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   recovery-key-unconfirmed:
-    message: "new-server has made a recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way back into the secrets if this laptop is lost."
-    action: "Copy the key with this command, and paste it into a new secure note in your password manager straight away, before you copy anything else: {copy} The run that makes the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this laptop: {rerun}"  # approved by the owner, 15 December 2026
+    message: "new-server has created the recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way to decrypt the server's secrets if this computer is lost."  # approved by the owner, 24 December 2026
+    action: "Copy the key with this command, and save it as a secure note in your password manager straight away, before you copy anything else: {copy} The run that creates the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this computer: {rerun}"  # approved by the owner, 24 December 2026
   hetzner-token:
     message: "{why}"
     action: "Save the Hetzner Cloud API token in {path} and run chmod 600 {path}, or name another file in hetzner_token_file. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
@@ -269,16 +380,16 @@ stops:
     action: "Correct the cause in the Hetzner Console or in the answers. A server that already exists for {alias} is used rather than created twice. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   host-key-mismatch:
     message: "{why} new-server has not connected to the server."
-    action: "Check the server's fingerprint in the provider's console. If the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    action: "First compare the server's SSH host key fingerprint with the one that your provider shows. If they differ, stop here and ask your provider for help. If they are the same, and {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   server-unreachable:
     message: "{why}"
     action: "{fix}"
   root-password:
-    message: "The first bootstrap needs the root password, and new-server is not running at a terminal where you can type it."
-    action: "Run scripts/new-server run in a terminal and type the root password when provision.sh asks for it."
+    message: "The first SSH sign-in needs the server's password, and this run has no terminal where you can type it."  # approved by the owner, 24 December 2026
+    action: "Run this command at a terminal, and type the server's password at the prompt: {rerun}"  # approved by the owner, 24 December 2026
   aws-signin:
-    message: "The AWS profile {profile} has no current sign-in on this laptop, so new-server has not changed anything in AWS."
-    action: "Run aws login --profile {profile} in Terminal and choose the account in the browser window that opens. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    message: "The AWS CLI profile {profile} has no valid credentials on this computer, so new-server has not changed anything in AWS."  # approved by the owner, 24 December 2026
+    action: "Run aws login --profile {profile} and choose the account in the browser. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   aws-refused:
     message: "{script} did not finish: {why}"
     action: "Read the message above, and correct the cause in AWS or in the answers. The steps already done are not repeated. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
@@ -286,17 +397,68 @@ stops:
     message: "new-server could not write the server's keys or settings: {why}"
     action: "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   inventory-invalid:
-    message: "The inventory new-server wrote does not pass check-inventory.sh: {problems}"
-    action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate."
-  dns-not-pointing:
-    message: "These names do not point at the server yet: {problems}."
-    action: "At your DNS host, add an A record for each of {hosts} with the address {ip}, unproxied (no CDN), and no AAAA record. New records can take a few minutes to appear. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  hosting-record-missing:
-    message: "A health server needs compliance/hosting-jurisdiction-record.md, which records that the server is in Australia with its disk encrypted at rest."
-    action: "Copy scaffold/docs/templates/hosting-jurisdiction-record.md to compliance/, fill it in and commit it. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    message: "These settings in the server repository are missing or invalid: {problems}"  # approved by the owner, 24 December 2026
+    action: "Correct the listed settings. scaffold/docs/03-provisioning-a-server.md explains each one. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  dns-names-in-use:  # approved by the owner, 24 December 2026
+    message: "These hostnames already have DNS records, or could not be checked: {hostnames}. A website or an email service that uses those records would stop working. No server has been created by this run."  # approved by the owner, 24 December 2026
+    action: "If a service still uses one of these records, choose another domain for the server, such as a new subdomain of your own domain, and correct domain in the answers. If you have checked that no service uses them, run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  dns-names-unknown:
+    message: "The public resolvers 1.1.1.1 and 8.8.8.8 did not both give a valid answer for these hostnames: {hostnames}. new-server cannot tell whether the hostnames have DNS records. No server has been created by this run."  # approved by the owner, 24 December 2026
+    action: "Check that the domain's name servers answer, and run new-server again. If you have checked at your DNS host that no service uses these hostnames, use this command: {rerun}"  # approved by the owner, 24 December 2026
+  login-account-changed:  # approved by the owner, 24 December 2026
+    message: "new-server has already used the user {old} on the server at {ip}, and login_account in the answers is now {new}. This run has not deleted any user."  # approved by the owner, 24 December 2026
+    action: "Put {old} back as login_account in the answers. Then run new-server again with this command: {rerun}"
+  server-has-another-name:  # approved by the owner, 24 December 2026
+    message: "new-server created server {id} at Hetzner, at {ip}, for {old}, and the domain in the answers is now {new}. This run has not created a server."  # approved by the owner, 24 December 2026
+    action: "To go on with that server, put its domain back as domain in the answers. To use {new} instead, first check that nobody uses server {id} and that it holds nothing you need, then delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  server-without-labels:
+    message: "new-server created server {id} at Hetzner earlier, and that server no longer has the labels backbar-server and backbar-alias, which record the domain that it is for. This run has not created a server."  # approved by the owner, 24 December 2026
+    action: "If server {id} is for {domain}, add the labels backbar-server=1 and backbar-alias={alias} to it in the Hetzner Console. Otherwise, first check that nobody uses server {id} and that it holds nothing you need, then delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  server-without-ipv4:
+    message: "Server {id} at Hetzner is running and has no public IPv4 address, which new-server needs."  # approved by the owner, 24 December 2026
+    action: "In the Hetzner Console, turn off server {id}, add a primary IPv4 address to it, and turn it on. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  host-key-unconfirmed:  # approved by the owner, 24 December 2026
+    message: "Nobody has confirmed the SSH host key fingerprint of the server at {ip}, so new-server has not used the server's password."  # approved by the owner, 24 December 2026
+    action: "If your provider shows the server's SSH host key fingerprint, put it in the answers as host_key_fingerprint. Otherwise, run this command at a terminal, where new-server shows the fingerprint and how to compare it: {rerun} If the fingerprints differ, do not type the password, and ask your provider for help."  # approved by the owner, 24 December 2026
+  backup-failed:  # approved by the owner, 24 December 2026
+    message: "The server is running, but backup.service could not save a backup of {what}."  # approved by the owner, 24 December 2026
+    action: "This command shows the last lines of the log of backup.service: {command} Correct the cause, then run new-server again with this command: {rerun} The full log of the run is in {log}."  # approved by the owner, 24 December 2026
+  aws-leftovers:  # approved by the owner, 24 December 2026
+    message: "Your AWS account already holds access keys or backups for the alias {alias} that this repository has no secrets for. {found} No server has been created by this run."  # approved by the owner, 24 December 2026
+    action: "{todo} Then run new-server again with this command: {rerun}"
+  root-login-unclear:  # approved by the owner, 24 December 2026
+    message: "new-server cannot tell which SSH private key the server accepts."  # approved by the owner, 24 December 2026
+    action: "Run this command at a terminal, where new-server asks which private key to use: {rerun}"  # approved by the owner, 24 December 2026
+  email-sender:  # approved by the owner, 24 December 2026
+    message: "The SMTP server {host} refused {address} as the sender or {recipient} as the recipient. No server has been created by this run."  # approved by the owner, 24 December 2026
+    action: "Add email_from to the answers file, with an address that your mail service allows you to send from. Then run new-server again with this command: {rerun}"
+  not-backed-up:  # approved by the owner, 24 December 2026
+    message: "The server is running, but {what}"
+    action: "To set backups up, run this command, with your AWS CLI profile in place of NAME if NAME is shown: {command} The full log is in {log}."  # approved by the owner, 24 December 2026
+  render-failed:
+    message: "render-caddy-routes.sh could not write the Caddy routes and the network settings. The script reported: {why} No server has been created by this run."  # approved by the owner, 24 December 2026
+    action: "Correct what the script reported. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  mail-relay-refused:  # approved by the owner, 24 December 2026
+    message: "The server's egress rules would not allow email through {host}. The check reported: {why}. No server has been created by this run."  # approved by the owner, 24 December 2026
+    action: "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}"
+  sign-in-no-app:  # approved by the owner, 24 December 2026
+    message: "The sign-in gateway, apps/auth, is switched on, but no app in this repository declares a role, and the gateway does not start without one. Nothing has been created."  # approved by the owner, 24 December 2026
+    action: "Add an app that declares its roles, as scaffold/docs/04-server-repo.md describes, and commit the change. If you do not have an app yet, set the server up once you have one. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  sign-in-incomplete:  # approved by the owner, 24 December 2026
+    message: "The sign-in gateway cannot start with the settings in this repository, so new-server has not started the deploy. These settings are missing from secrets/apps/auth/.env.sops: {settings}."  # approved by the owner, 24 December 2026
+    action: "Run new-server again with this command, which writes the missing settings: {rerun} If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."  # approved by the owner, 24 December 2026
+  hosting-record-missing:  # approved by the owner, 24 December 2026
+    message: "A server with the class health needs compliance/hosting-jurisdiction-record.md, which records where the server and its backups are kept and that the disk is encrypted at rest. Nothing has been created."  # approved by the owner, 24 December 2026
+    action: "Copy scaffold/docs/templates/hosting-jurisdiction-record.md into compliance/ and fill it in. The file only needs to be on this computer during setup. Git ignores compliance/ until you remove that line from .gitignore. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  email-password:  # approved by the owner, 24 December 2026
+    message: "new-server needs the SMTP username and password for {host}, and this run has no terminal where you can type them. No server has been created by this run."  # approved by the owner, 24 December 2026
+    action: "Run this command at a terminal, and type the SMTP username and password at the prompts: {rerun}"  # approved by the owner, 24 December 2026
+  email-refused:  # approved by the owner, 24 December 2026
+    message: "new-server could not sign in to the SMTP server {host}: {why} No server has been created by this run."  # approved by the owner, 24 December 2026
+    action: "Check the username and password on your mail service's SMTP settings page, and correct smtp_host if it is wrong. new-server asks for the username and password again. Run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   image-finding:
-    message: "Image verification found something on the new server that did not come from Ubuntu's archive, so nothing has been built on it. The report is in {report}."
-    action: "Read the report. If you do not look after the security of this server yourself, send it to the person who looks after the Backbar estate and wait for their answer. When every finding is understood, run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    message: "Image verification reported at least one finding on the new server that Ubuntu's archive does not explain, so nothing has been built on the server. The report is in {report}."  # approved by the owner, 24 December 2026
+    action: "Read the report. If you do not understand a finding, do not carry on. Send the report to someone who looks after servers, or ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address. When every finding is understood, run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   provision-failed:
     message: "provision.sh stopped at {stage}: {why}"
     action: "Read the end of {log} and correct the cause. The stages already done are not repeated. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
@@ -304,188 +466,231 @@ stops:
     message: "provision.sh found {count} problem(s) before changing the server, so the server is as it was: {gates}"
     action: "Correct each problem. The full list is also in {log}. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   homebrew-missing:
-    message: "new-server installs its tools with Homebrew, which is not installed on this laptop."  # approved by the owner, 15 December 2026
-    action: "Install Homebrew by pasting this command into Terminal and pressing Return. The installer asks for your Mac's password, and it can take ten minutes. When it has finished, run the commands it prints under Next steps, close Terminal, open it again, and run scripts/new-server setup-laptop: {command}"  # approved by the owner, 15 December 2026
+    message: "new-server installs its tools with Homebrew on macOS, and Homebrew is not installed."  # approved by the owner, 24 December 2026
+    action: "Install Homebrew with the command below, and run the commands that the installer prints under Next steps. Then start a new shell and run scripts/new-server setup-laptop. {command}"  # approved by the owner, 24 December 2026
   homebrew-not-on-path:
-    message: "Homebrew is installed in {prefix}, but Terminal cannot find it yet."  # approved by the owner, 15 December 2026
-    action: "Paste this command into Terminal and press Return, then close Terminal, open it again, and run scripts/new-server setup-laptop: {command}"  # approved by the owner, 15 December 2026
+    message: "Homebrew is installed in {prefix}, but brew is not on your PATH."  # approved by the owner, 24 December 2026
+    action: "Add Homebrew to your PATH with the command below. Then start a new shell and run scripts/new-server setup-laptop. {command}"  # approved by the owner, 24 December 2026
   install-failed:
-    message: "Homebrew could not install {formulas}: {why}"  # approved by the owner, 15 December 2026
-    action: "Check that this laptop is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, send it to the person who looks after the Backbar estate."  # approved by the owner, 15 December 2026
+    message: "{installer} could not install {formulas}: {why}"  # with Homebrew, approved by the owner, 15 December 2026; with new-server on Linux, 24 December 2026
+    action: "Check that this computer is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."  # approved by the owner, 24 December 2026
+  another-run:
+    message: "Another run of new-server is still working in this clone."  # approved by the owner, 24 December 2026
+    action: "Wait until that run has ended, then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  interrupted:
+    message: "You ended the run. new-server keeps what it has written. {why}"  # approved by the owner, 24 December 2026
+    action: "To go on from where the run ended, use this command: {rerun}"  # approved by the owner, 24 December 2026
   tools-linux:
-    message: "These tools are not installed on this computer: {tools}. new-server installs tools by itself only on a Mac."  # approved by the owner, 15 December 2026
+    message: "These tools are not installed on this computer: {tools}. On Linux, new-server installs only docker-compose by itself."  # approved by the owner, 24 December 2026
     action: "Install them with the commands listed above, then run scripts/new-server setup-laptop to check."  # approved by the owner, 15 December 2026
   admin-key-locked:
-    message: "The administrator key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"
-    action: "In Terminal, run ssh-add --apple-use-keychain {path} on a Mac, or ssh-add {path} on Linux, and type its passphrase. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    message: "The administrator's private key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"  # approved by the owner, 24 December 2026
+    action: "On macOS, run ssh-add --apple-use-keychain {path}. On Linux, run ssh-add {path}. Type the passphrase when ssh-add asks for it. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   internal-error:
-    message: "new-server met a fault it does not handle: {why}"
-    action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate. The steps already done are not repeated, so you can safely run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    message: "new-server stopped on an error that it does not handle: {why}"  # approved by the owner, 24 December 2026
+    action: "This is a bug in new-server. If this message has appeared before, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address. Otherwise, run new-server again with this command. The steps already done are not repeated: {rerun}"  # approved by the owner, 24 December 2026
 
 why:
-  not_server_repo: "This folder is not a server repository: new-server needs scaffold/, scripts/, docker-compose.yml and .sops.yaml at its top."
+  not_server_repo: "This folder is not a server repository: new-server needs scaffold/, scripts/, apps/auth/, docker-compose.yml and .sops.yaml at its top."  # approved by the owner, 24 December 2026
   fix_server_repo: "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules."
   no_origin: "This repository has no origin on GitHub, which the server fetches its releases from."
   fix_origin: "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   stray_commits: "This clone has commits that new-server did not make, and new-server pushes only its own."
-  fix_stray_commits: "Push or remove those commits yourself. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  fix_stray_commits: "Run git log origin/main..HEAD to list those commits, and push them to main yourself with git push origin HEAD:main. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   behind_main: "main on GitHub has commits that this clone does not have."
   fix_behind_main: "Run git pull --rebase origin main. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  gh_missing: "gh is not signed in on this laptop, or is not installed, so new-server cannot register the server's deploy key."
-  fix_gh_missing: "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login in Terminal. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  gh_missing: "gh is not installed on this computer, or is not signed in, so new-server cannot register the server's deploy key."  # approved by the owner, 24 December 2026
+  fix_gh_missing: "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   gh_not_admin: "The account gh is signed in as is not an administrator of {slug}, which registering the deploy key needs."
   fix_gh_not_admin: "Sign gh in as an administrator of {slug} with gh auth login, or ask an administrator to make you one. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  push_refused: "GitHub refused the push of this run's commits to main: {detail}"
+  push_refused: "GitHub refused the push of this run's commits: {detail}"
+  fix_merge_signing_policy: "Check the repository and the server's signing policy. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   fix_push_refused: "Correct the cause GitHub gives. new-server pushes only the commits it made itself. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  fix_push_dry_run: "Check that this laptop's SSH key can push to the repository by running git push --dry-run origin main. Nothing has been created yet. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  fix_push_dry_run: "Check that this computer's SSH key can push to the repository by running git push --dry-run origin HEAD:refs/heads/{target}. If a provisioning branch remains after a squash merge, delete that branch only after checking that its tip is the reviewed commit. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   protection_unreadable: "new-server could not read the branch protection of main: {detail}"
-  main_needs_review: "main in {slug} needs an approving review before a pull request can merge, and no one gives one during an unattended run. Nothing has been created yet."
-  fix_main_needs_review: "In the repository's settings on GitHub, set the required approvals for main to none, or allow your account to bypass the rule. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   not_on_main: "This clone is not on the main branch, and new-server commits and pushes only on main."
   fix_not_on_main: "Run git switch main. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  dirty_paths: "These files have changes that new-server did not make, so new-server has not started: {paths}."
-  fix_dirty_paths: "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  dirty_paths: "These files have changes that are not committed, and new-server has no record of making them: {paths}. They may hold the only copy of keys and passwords, so do not undo the changes or delete the files."  # approved by the owner, 24 December 2026
+  fix_dirty_paths: "Commit and push these files with this command: {command} Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
   commit_unverified: "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it."
   fix_commit_unverified: "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  host_key_stale: "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}."
-  host_key_other: "The server at {ip} did not present the expected host key {expected}."
-  admin_key_not_loaded: "ssh-add could not load the key without a person at a terminal."
-  token_missing: "There is no Hetzner token file at {path}."
-  token_mode: "{path} can be read by other users of this laptop, so new-server has not used it."
-  token_shape: "{path} does not hold a Hetzner Cloud API token."
-  ssh_timeout: "The server at {ip} did not answer on SSH within {minutes} minutes."
-  fix_ssh_timeout: "Check in the provider's console that the server is running and that port 22 is open. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  root_refused: "The server at {ip} refused root's sign-in with {key}."
-  fix_root_refused: "Check that root_key_file names the key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  fail2ban: "The server refused the sign-in, which can mean it has banned this laptop for an hour after failed attempts."
+  host_key_stale: "known_hosts ({path}) holds an SSH host key for {ip} with the fingerprint {found}, and new-server expects only {expected}."  # approved by the owner, 24 December 2026
+  stale_render: "These generated files do not match the apps in this repository: {paths}."  # approved by the owner, 24 December 2026
+  fix_stale_render: "Run bash scaffold/docker/render-caddy-routes.sh, commit the files that change, signed, and push them. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  host_key_changed: "known_hosts ({path}) holds an SSH host key for {ip} with the fingerprint {found}, and the server now presents {shown}."  # approved by the owner, 24 December 2026
+  host_key_other: "The server at {ip} did not present the expected SSH host key, whose fingerprint is {expected}."  # approved by the owner, 24 December 2026
+  admin_key_not_loaded: "ssh-add could not load the key without a terminal to ask for the passphrase."  # approved by the owner, 24 December 2026
+  token_missing: "There is no file at {path} to read the Hetzner Cloud API token from."  # approved by the owner, 24 December 2026
+  token_mode: "{path} has mode {mode}. new-server uses the file only if no other user of this computer can read or change it."  # approved by the owner, 24 December 2026
+  token_shape: "{path} does not hold a Hetzner Cloud API token, which is 32 to 256 letters and digits with no other characters."  # approved by the owner, 24 December 2026
+  ssh_timeout: "The server at {ip} did not answer on SSH, port 22, within {minutes} minutes."  # approved by the owner, 24 December 2026
+  fix_ssh_timeout: "Check in the provider's console that the server is running and that its firewall allows TCP port 22. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  root_refused: "The server at {ip} refused the SSH sign-in as {user} with {key}. ssh reported: {said}"  # approved by the owner, 24 December 2026
+  ssh_failed: "ssh could not connect to {user}@{ip} with {key}. ssh reported: {said}"  # approved by the owner, 24 December 2026
+  ssh_silent: "no message, exit status {status}"  # approved by the owner, 24 December 2026
+  server_perhaps: "new-server was asking Hetzner to create the server {alias}, so the server may exist and be charged for. Look for it in the Hetzner Cloud Console. If it is there, the next run finds it and goes on with it."  # approved by the owner, 24 December 2026
+  server_kept: "The server at {ip} exists and is charged for until you delete it at the provider."  # approved by the owner, 24 December 2026
+  fix_root_refused: "If ssh reported Permission denied, check that root_key_file is the private key whose public key you gave the provider, or answer password for root_login. Otherwise correct what ssh reported. Then run new-server again with this command: {rerun}"  # approved by the owner, 24 December 2026
+  fail2ban: "The server refused the SSH connection. After failed sign-ins, fail2ban bans a computer's IP address for an hour."  # approved by the owner, 24 December 2026
+  mail_password: "the SMTP server did not accept the username and password."  # approved by the owner, 24 December 2026
+  mail_encryption: "the SMTP server did not offer STARTTLS with a trusted TLS certificate, or offered no password sign-in."  # approved by the owner, 24 December 2026
+  dns_unknown: "{hostname} (1.1.1.1 and 8.8.8.8 did not both give a valid answer)"  # approved by the owner, 24 December 2026
+  left_key: "The IAM user {user} has an access key, and this repository does not hold its secret access key. An earlier run of new-server may have created the access key just before it was interrupted, or an earlier server may still use it."  # approved by the owner, 24 December 2026
+  fix_left_key: "If an earlier server still uses the access key, stop here, because the two servers would share one IAM user. If no server uses the access key, open IAM in the AWS console, choose Users, then the user named above, then Security credentials, and delete the access key there. new-server then creates a new one."  # approved by the owner, 24 December 2026
+  fix_left_backup: "The backups may be the only copy of an earlier server's data, its sign-ins included. To keep them, use another domain for the new server. Deleting them loses that data for good, so delete the folder only if you are certain that nobody will ever need it."  # approved by the owner, 24 December 2026
+  no_answer: "{hostname} (the HTTPS request failed, curl exit {status})"  # approved by the owner, 24 December 2026
+  site_fault: "{hostname} (HTTP status {status})"  # approved by the owner, 24 December 2026
+  no_certificate: "{hostname} (no trusted TLS certificate yet, curl exit {status})"  # approved by the owner, 24 December 2026
+  account_refused: "new-server could not add the administrator key for root on the server at {ip} through the user {account}."  # approved by the owner, 24 December 2026
+  fix_account_refused: "Check in your provider's console that the user {account} can sign in and use sudo, and that sshd allows root to sign in with a key."  # approved by the owner, 24 December 2026
+  domain_of_alias: "the domain that gave the alias {alias}"  # approved by the owner, 24 December 2026
+  no_address: "an IP address that new-server has not recorded"  # approved by the owner, 24 December 2026
+  left_backup: "The S3 bucket {bucket} holds backups under {folder}, encrypted with a restic password that this repository does not hold."  # approved by the owner, 24 December 2026
+  ses_key_unknown: "The IAM user {user} already has an access key, and this repository does not hold its secret access key. An earlier run of new-server may have created the access key just before it was interrupted. If nothing else sends email with that access key, delete it in the AWS console."  # approved by the owner, 24 December 2026
 
 # Theatre's SETTING-UP.md, the guide for a person, is printed from this
-# section by scripts/new-server guide, and was approved by the owner on
-# 15 December 2026. A step's where: names a question whose where: line and
-# where_commands are shown in the step, so the two never differ. Each command
-# is printed alone in its own grey box.
+# section by scripts/new-server guide. Every line in it awaits the owner's
+# approval (24 December 2026). A step's where: names a question whose where:
+# line and commands are shown in the step, so the two never differ. Each
+# command is printed alone in its own grey box. A step refers to another by its
+# title, never by its number.
 guide:
   title: "Setting up a new server"
   intro:
-    - "This guide takes a Mac with nothing installed to a running server. Each step says what to do, what you see when the step has worked, and what to do if it has not. The whole guide takes about an hour and a half, most of it waiting."
-    - "Each command is shown on its own in a grey box. To use one, select the text in the box and press Command-C, then click in the Terminal window, press Command-V and press Return. When Terminal asks for a password or a passphrase, nothing appears as you type it; type it and press Return."
-    - "If a step does not work and the guide does not say what to do, select everything in the Terminal window, copy it, and send it to the person who looks after the Backbar estate."
+    - "This guide sets up a server from a private repository on GitHub that you create from Theatre. Each step gives the commands to run, the result to expect, and what to do if the result is different. The whole guide takes about an hour and a half, most of it waiting."
+    - "If a step fails and the guide does not say what to do, copy the command and the last lines of its output, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."
   before_title: "Before you start"
-  before_intro: "You need these things before the first step."
+  before_intro: "Have these ready before the first step."
   before:
-    - "This guide is written for a Mac."
-    - "You need a GitHub account. The person who looks after the Backbar estate gives that account access to the server's repository, and tells you the repository's name, in the form OWNER/NAME."
-    - "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month."
-    - "You need a domain that you control, and the sign-in for the company that hosts its DNS."
-    - "You need a password manager, such as 1Password or Bitwarden."
-    - "An AWS account is optional. Without one, the server works, but it has no backups, no off-host logs and no heartbeat that warns when it stops."
-  worked: "When this step has worked:"
-  not_worked: "If it has not worked:"
+    - "You need a computer that runs macOS or Linux."
+    - "You need a GitHub account, and a private repository for the server that your account administers. To make one, open https://github.com/backbar-dev/theatre, choose Use this template, then Create a new repository, and choose Private."
+    - "You need a server. new-server can create one if you have a Hetzner Cloud account with a payment method; Hetzner lists its prices at https://www.hetzner.com/cloud. You can also rent an Ubuntu 24.04 server with at least 1 GB of memory from any provider. Have its public IPv4 address ready, with either the password or the SSH private key that signs in to it."
+    - "For health information, rent the server yourself, with a disk that is encrypted at rest. Check first where the health-record rules that apply to you allow the information to be kept. Australian rules need an Australian region."
+    - "You need a domain that you control, and access to its DNS records."
+    - "You need an AWS account with a payment method, and an IAM user that can administer it. new-server keeps the server's backups and logs in S3. A CloudWatch alarm tells you when the server's heartbeat stops."
+    - "You need an SMTP service for sign-in codes. Amazon SES comes with the AWS account. To use another service, choose one that accepts email on port 587, and have the hostname of its SMTP server, the username and the password ready."
+    - "You need a phone with the ntfy app, which shows the server's alerts, and an authenticator app."
+    - "You need a password manager."
+  worked: "Expected result:"
+  not_worked: "If the result is different:"
   steps:
-    - title: "Open Terminal"
+    - title: "Install git, gh and Python, and sign in to GitHub"
       text:
-        - "Press Command and the space bar together to open Spotlight, type Terminal, then press Return. A window opens with a line that ends in a % sign, which is where you type commands."
-      worked: "A Terminal window is open, and it shows a line ending in %."
-      not_worked: "If Spotlight does not find Terminal, open Finder, choose Applications, then Utilities, and double-click Terminal."
-    - title: "Install Homebrew"
-      text:
-        - "Homebrew installs the other tools that new-server needs. Run this command. The installer asks for the password you use to sign in to this Mac, and it can take ten minutes. If it offers to install Apple's Command Line Tools, agree."
+        - "The server's settings are kept in your private repository on GitHub, so this computer needs git and GitHub's command-line tool, gh. new-server needs Python 3.9 or later. On macOS, install Homebrew from https://brew.sh, then run this command."
       commands:
-        - '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
+        - "brew install git gh python"
       after:
-        - "When the installer has finished, it prints a heading, Next steps, with two or three commands under it. Run each of those commands in turn, then close Terminal and open it again."
-      worked: "This command prints a version number, such as Homebrew 4.6.0."
-      worked_commands:
-        - "brew --version"
-      not_worked: "If that command says that brew is not found, run the commands under Next steps again, then close Terminal and open it again."
-    - title: "Sign in to GitHub"
-      text:
-        - "The server's settings are kept in a private repository on GitHub, and this laptop signs in to it. Install GitHub's command-line tool, gh, with this command."
-      commands:
-        - "brew install gh"
-      after:
-        - "Then start the sign-in with this command. Choose GitHub.com, then SSH. When gh offers to generate a new SSH key, answer yes, and give the key a new passphrase that you save in your password manager. Then choose Login with a web browser, copy the code that gh shows, press Return, and paste the code into the browser page that opens."
+        - "On Linux, install git and Python 3.9 or later with your package manager, and gh as https://github.com/cli/cli/blob/trunk/docs/install_linux.md describes."
+        - "Then sign in with the command below. Choose GitHub.com, then SSH. Let gh generate a new SSH key, give the key a passphrase, and store the passphrase in your password manager. Then choose Login with a web browser."
       commands_after:
         - "gh auth login"
       worked: "This command says that you are logged in to github.com."
       worked_commands:
         - "gh auth status"
-      not_worked: "If the browser page does not open, open https://github.com/login/device yourself and paste the code there."
-    - title: "Copy the server's repository to this laptop"
+      not_worked: "If the browser does not open, open https://github.com/login/device and enter the code that gh shows."
+    - title: "Clone the server's repository"
       text:
-        - "Run this command with the repository's name in place of OWNER/NAME."
+        - "Run this command with your repository in place of OWNER/REPOSITORY."
       commands:
-        - "gh repo clone OWNER/NAME -- --recurse-submodules"
+        - "gh repo clone OWNER/REPOSITORY -- --recurse-submodules"
       after:
-        - "Then move into the repository's folder with this command, using the NAME part on its own. Every later step runs in this folder. A new Terminal window starts outside it, so run this command again whenever you open one."
+        - "Run every later command from the top of the cloned repository."
       commands_after:
-        - "cd NAME"
+        - "cd REPOSITORY"
       worked: "This command lists files that include RUNBOOK.md and SETTING-UP.md."
       worked_commands:
         - "ls"
-      not_worked: "If gh says that the repository could not be found, check its name with the person who gave it to you, and check that your GitHub account has been given access to it."
-    - title: "Install the tools new-server needs"
+      not_worked: "If gh cannot find the repository, check the owner and the repository in the command, and check that your GitHub account has access to it."
+    - title: "Install the tools that new-server needs"
       text:
-        - "Run this command. new-server checks each tool, and Homebrew installs any that are missing."
+        - "Run this command. On macOS, new-server installs any missing tool with Homebrew. On Linux, new-server prints the commands that install them."
       commands:
         - "scripts/new-server setup-laptop"
-      worked: "The last line says that every tool new-server needs is installed on this laptop."
-      not_worked: "If the command stops, it says what to do. Do that, then run the command again; it installs only what is still missing."
-    - title: "Get a Hetzner token"
+      worked: "The last line says that every tool new-server needs is installed on this computer."
+      not_worked: "The command prints what to do. Do that, then run the command again, which installs only what is still missing."
+    - title: "Create a Hetzner Cloud API token"
       text:
-        - "If the server has already been rented from another provider, skip this step. Otherwise new-server creates the server at Hetzner Cloud, and it needs a token from your Hetzner account to do that."
+        - "Skip this step if you have rented a server yourself. new-server needs a token only to create a server at Hetzner Cloud."
       where: hetzner_token_file
-      worked: "This command shows the file, with -rw------- at the start of the line."
+      worked: "This command lists the file with the permissions -rw-------."
       worked_commands:
         - "ls -l ~/.config/backbar/hcloud-token"
-      not_worked: "If the token was lost before you saved it, delete it in the Hetzner Console, generate a new one, and run the two commands again."
+      not_worked: "If the token was lost before you saved it, delete it in the Hetzner Console, generate a new one, and save the new one with the same commands."
+    - title: "Name the code owner and set up commit signing"
+      text:
+        - "Edit .github/CODEOWNERS and replace each @your-github-handle with @ and your GitHub username. GitHub then asks that person to review changes that run as root on the server."
+        - "Leave scripts/update-pipeline-state.json as it is until you add an app of your own. That file records which app repositories get automatic updates."
+        - "Set up commit signing with this command. Choose a new passphrase, different from the one for your GitHub SSH key, and store it in your password manager."
+      commands:
+        - "bash scripts/setup.sh signing"
+      after:
+        - "Then commit and push the change to CODEOWNERS."
+      commands_after:
+        - "git add .github/CODEOWNERS && git commit -m 'Name the code owner' && git push origin main"
+      worked: "The last line of the output shows main -> main."
+      not_worked: "If git says that there is nothing to commit, check that you have saved .github/CODEOWNERS, and run the last command again."
     - title: "Answer the questions"
       text:
-        - "Run this command. new-server asks each question in turn, shows where to find the answer, and offers a default in brackets, which you accept by pressing Return."
+        - "Run this command. new-server asks each question, shows where to find the answer, and shows any default in brackets. Press Return to accept the default."
       commands:
         - "scripts/new-server init"
-      worked: "new-server says that the answers have been written to new-server.answers.yaml."
-      not_worked: "If an answer cannot be used, new-server says why and asks again. You can run the same command again at any time, and it offers your earlier answers."
+      after:
+        - "new-server writes the answers to new-server.answers.yaml. Then check them with the command below, which also checks your GitHub and AWS credentials and the Hetzner Cloud API token. The dry run buys nothing."
+      commands_after:
+        - "scripts/new-server run --dry-run"
+      worked: "The last line says that the dry run has finished, and that the inventory is in ansible/inventory.yml."
+      not_worked: "new-server prints the reason, a stop code and what to do. To change an answer, run scripts/new-server init again, which offers your earlier answers as defaults, or edit new-server.answers.yaml."
     - title: "Start the first run"
       text:
-        - "Run this command. new-server may ask you to choose a passphrase for the key that signs this repository's changes. That passphrase is a new one, different from the one in step 3, and it also goes in your password manager."
-        - "new-server keeps this Mac awake while it runs. Keep the lid open, and keep the Mac connected to power and to the internet until the run has finished."
+        - "Run this command from a terminal, because new-server asks for some passphrases and passwords. Keep the computer connected to power and to the internet until the run has finished, and stop it from going to sleep. On macOS, provision.sh keeps the computer awake with caffeinate."
       commands:
-        - "scripts/new-server run --answers new-server.answers.yaml"
-      worked: "The first run always stops to ask you to store the recovery key. That stop is expected, and step 9 follows from it."
-      not_worked: "If the run stops for another reason, it prints what to do and the exact command to run next."
+        - "scripts/new-server run"
+      after:
+        - "On a Linux desktop or laptop, start this run and every later one with systemd-inhibit, as in this command, and keep the lid open. If the command reports Access denied, prevent the computer from suspending in its power settings, and use the command above."
+      commands_after:
+        - "systemd-inhibit --what=sleep:idle scripts/new-server run"
+      worked: "The first run creates the recovery key, then stops with the stop code recovery-key-unconfirmed. Go on with the next step, Store the recovery key. If the recovery key is already stored and confirmed, go on with the step after it, Add the DNS records and verify your email address."
+      not_worked: "If the run stops with another stop code, new-server prints what to do and the exact command to run next."
     - title: "Store the recovery key"
       text:
-        - "The recovery key is the only way back into the server's secrets if this laptop is lost, so it must be in your password manager before the run goes on. The run printed two commands. Run the first, which begins with pbcopy, to copy the key."
-        - "Paste the key into your password manager straight away, before you copy anything else. In 1Password, choose New Item, then Secure Note, name it Backbar recovery key followed by your domain, paste into the note, and choose Save. In Bitwarden, choose Add, then Secure note, name it the same way, paste into the notes, and save it."
-        - "Once the note is saved, run the second command that the run printed, which ends in --recovery-key-stored. new-server then deletes the key file from this laptop and carries on."
-      worked: "The run carries on past the recovery key. If you answered manual to the DNS question in step 7, it next stops and lists the DNS records to add."
-      not_worked: "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Tell the person who looks after the Backbar estate, who can make a new recovery key."
-    - title: "Add the DNS records"
+        - "The recovery key is the only way to decrypt the server's secrets if this computer is lost, so it must be in your password manager before the run goes on. The stop message gives two commands. The first copies the key with pbcopy on macOS, and prints the key with cat on Linux."
+        - "Save the whole of the key as a secure note in your password manager straight away, before you copy anything else. Call the note Backbar recovery key, followed by your domain."
+        - "Only after the note is saved, run the second command, which ends in --recovery-key-stored. new-server then deletes the key file from this computer and carries on."
+      worked: "The run continues, and shows any DNS records that you need to add."
+      not_worked: "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Create a new recovery key before you rely on the server, by following Rotation in scaffold/docs/13-secrets.md."
+    - title: "Add the DNS records and verify your email address"
       text:
-        - "If you answered route53 to the DNS question in step 7, new-server sets the records itself, so skip this step."
-        - "The run's stop message lists each name that must point at the server, and the server's address. At your DNS host, add an A record for each name with that address. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Set no AAAA record for those names, and turn off any proxy or CDN for them."
+        - "Do this step while the run carries on. If you answered route53, new-server sets the records itself."
+        - "If you answered manual, the run shows the type, name and value of each record. Add each one at your DNS host. For example, the A record for the hostname requests.example.org has the value 203.0.113.10. Some DNS hosts want the full hostname, requests.example.org, in the Name field, and others want only requests. Turn off any proxy or CDN for the A records. If a hostname still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it."
       where: dns
       after:
-        - "New records can take a few minutes to appear. Then run new-server again with this command."
+        - "If you use Amazon SES, Amazon sends a verification message to your email address. Open the link in that message within 24 hours."
+        - "A public resolver can keep an earlier answer until its TTL ends, which can take from a few minutes to a day or more. If the server is built before every hostname resolves only to the server's IP address, the run ends and lists the hostnames that are not ready. The server then checks every five minutes, and sends an alert to your phone when every hostname answers over HTTPS. After the alert, run new-server again with the command below, which shows the next step."
+        - "If a browser shows a certificate warning for one of the server's hostnames, close the page and wait. Never choose to continue past the warning."
       commands_after:
-        - "scripts/new-server run --answers new-server.answers.yaml"
-      worked: "The run carries on past DNS and starts provision.sh, which prints numbered stages from 0/11 to 11/11. It takes between half an hour and an hour."
-      not_worked: "If the run stops at DNS again, wait ten minutes, check the records at your DNS host, and run the same command again."
+        - "scripts/new-server run"
+      worked: "provision.sh runs stages 0/11 to 11/11, which takes between half an hour and an hour. If branch protection on main needs a review, the run pauses until the pull request is approved."
+      not_worked: "If the alert has not come after an hour, compare the records at your DNS host with the ones that the run listed. The server sends an alert after a day if a hostname still does not resolve only to the server's IP address."
     - title: "Finish"
       text:
-        - "When the run has finished, its last message says that the server has been provisioned and gives the site's address. The same message names the server, in the form clinic-example-org, which the commands below use in place of ALIAS."
-        - "Restart the server once, so that it runs its new kernel, with this command. sudo does not ask for a password."
+        - "When every hostname is ready, the last message gives the server's https:// address. If the message lists hostnames that are not ready, wait for the alert that the previous step describes. The message begins with the server's SSH alias, such as clinic-example-org. Use the alias in place of ALIAS below."
+        - "Restart the server once, so that it runs its new kernel."
       commands:
         - "ssh ALIAS sudo reboot"
       after:
-        - "Wait about two minutes. The command below prints nothing and returns to the % line once the server has restarted; if it reports that the connection was refused or timed out, wait another minute and run it again."
+        - "Wait about two minutes. The command below exits with status 0 and no output once the server has restarted. If ssh reports that the connection was refused or timed out, wait another minute and run it again."
       commands_after:
         - "ssh ALIAS true"
       more:
         - text:
-            - "Then run the final check with this command. If you left the AWS question empty in step 7, leave out --require-backup, because the server then has no backups to check."
+            - "Then run the final check."
           commands:
             - "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
-      worked: "The final check ends without a failed line, and the site's address opens in a browser with a page titled This server is being set up."
-      not_worked: "If the final check lists a failure, select everything in the Terminal window, copy it, and send it to the person who looks after the Backbar estate."
+        - text:
+            - "Open https://auth.example.org/admin/ in a browser, with your domain in place of example.org, and sign in with your email address. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page then asks for the setup code, which this command shows on this computer."
+          commands:
+            - "sops --decrypt --input-type dotenv --extract '[\"TOTP_SETUP_CODE\"]' secrets/apps/auth/.env.sops"
+        - text:
+            - "Enter the code, then scan the QR code that the page shows with an authenticator app. The setup code stops working as soon as any administrator has an authenticator. The administration page then opens. Choose Give access there to let people, yourself included, open each app."
+      worked: "The final check ends without a [FAIL] line, and https:// followed by your domain opens a page titled This server is being set up. The administration page opens once you have signed in."
+      not_worked: "If the final check lists a failure, copy the [FAIL] lines, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."

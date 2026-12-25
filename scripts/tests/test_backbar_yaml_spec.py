@@ -22,25 +22,23 @@ or "tool" must pass it, and check-backbar.py must refuse it. The schema is
 chosen by the file name: *.backbar.yaml for backbar.yaml, and
 *.backbar-decisions.yaml for backbar-decisions.yaml.
 
-Machine's CI has no jsonschema package, so this test carries a small
-validator for the draft 2020-12 keywords the two schemas use. The validator
-refuses any other keyword, so the schemas cannot use one that goes unchecked.
+Exercise Machine's schema reader even without jsonschema installed. Check
+also that the shared patterns use no lookaround, which Circuit cannot read.
 When jsonschema is installed, the test also runs it and requires the same
 verdict for every example.
 
 Patterns are read as ECMA-262 reads them, which JSON Schema requires: "$"
 matches only at the end of the string. Python's re also lets "$" match before
-a final newline, so this validator reads each "$" anchor as "\\Z". jsonschema
+a final newline, so Machine reads each "$" anchor as "\\Z". jsonschema
 uses re as it is, and accepts a value such as "/**\\n". An invalid example that
 records this with the line "# known-gap: jsonschema-dollar" may pass
-jsonschema while this validator refuses it; the test reports each such case
+jsonschema while Machine refuses it; the test reports each such case
 rather than failing on the disagreement.
 """
 
 from __future__ import annotations
 
-import functools
-import json
+import importlib.util
 import re
 import sys
 import unittest
@@ -50,18 +48,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = ROOT / "spec" / "backbar-yaml" / "v1"
-SCHEMAS = {
-    ".backbar.yaml": "backbar.schema.json",
-    ".backbar-decisions.yaml": "backbar-decisions.schema.json",
-}
-
-ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description"}
-KEYWORDS = ANNOTATIONS | {
-    "$defs", "$ref", "type", "enum", "const", "required", "properties",
-    "additionalProperties", "propertyNames", "items", "prefixItems",
-    "minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength", "maxLength", "minimum", "maximum",
-    "allOf", "anyOf", "not", "if", "then", "else",
-}
+spec = importlib.util.spec_from_file_location("backbarlib", ROOT / "scripts" / "server" / "backbarlib.py")
+lib = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lib)
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -83,151 +72,22 @@ UniqueKeyLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 
-class Validator:
-    """The draft 2020-12 keywords the two schemas use, and no others."""
-
-    def __init__(self, schemas: dict[str, dict]):
-        self.by_id = {s["$id"]: s for s in schemas.values()}
+class SharedValidator(lib.Validator):
+    """Check portability to Circuit as Machine visits each subschema."""
 
     def check_keywords(self, node, where="#"):
-        if isinstance(node, bool):
-            return
-        if not isinstance(node, dict):
-            raise ValueError(f"{where}: a schema must be an object")
-        for key, value in node.items():
-            if key not in KEYWORDS:
-                raise ValueError(f"{where}: keyword {key!r} is not supported")
-            # Circuit reads these same schemas with Go's regexp package.
-            if key == "pattern" and re.search(r"\(\?<?[=!]", value):
-                raise ValueError(f"{where}: Circuit cannot read a lookaround in a pattern")
-            if key in ("$defs", "properties"):
-                for name, sub in value.items():
-                    self.check_keywords(sub, f"{where}/{key}/{name}")
-            elif key in ("allOf", "anyOf", "prefixItems"):
-                for i, sub in enumerate(value):
-                    self.check_keywords(sub, f"{where}/{key}/{i}")
-            elif key in ("additionalProperties", "propertyNames", "items",
-                         "contains", "not", "if", "then", "else"):
-                self.check_keywords(value, f"{where}/{key}")
-
-    def resolve(self, ref: str, base: str) -> tuple[dict, str]:
-        target, _, fragment = ref.partition("#")
-        if target:
-            base = base.rsplit("/", 1)[0] + "/" + target
-        node = self.by_id[base]
-        for part in [p for p in fragment.split("/") if p]:
-            node = node[part]
-        return node, base
-
-    def errors(self, instance, schema, base, path="$"):
-        if schema is True:
-            return []
-        if schema is False:
-            return [f"{path}: no value is allowed here"]
-        out = []
-        if "$ref" in schema:
-            target, target_base = self.resolve(schema["$ref"], base)
-            out += self.errors(instance, target, target_base, path)
-        if "type" in schema and not _is_type(instance, schema["type"]):
-            return out + [f"{path}: expected {schema['type']}"]
-        if "enum" in schema and not any(_same(instance, v) for v in schema["enum"]):
-            out.append(f"{path}: {instance!r} is not one of {schema['enum']}")
-        if "const" in schema and not _same(instance, schema["const"]):
-            out.append(f"{path}: expected {schema['const']!r}")
-        if isinstance(instance, str):
-            if len(instance) < schema.get("minLength", 0):
-                out.append(f"{path}: too short")
-            if "maxLength" in schema and len(instance) > schema["maxLength"]:
-                out.append(f"{path}: longer than {schema['maxLength']} characters")
-            if "pattern" in schema and not re.search(ecma(schema["pattern"]), instance):
-                out.append(f"{path}: {instance!r} does not match {schema['pattern']}")
-        if _is_type(instance, "number"):
-            if "minimum" in schema and instance < schema["minimum"]:
-                out.append(f"{path}: below {schema['minimum']}")
-            if "maximum" in schema and instance > schema["maximum"]:
-                out.append(f"{path}: above {schema['maximum']}")
-        if isinstance(instance, dict):
-            for key in schema.get("required", []):
-                if key not in instance:
-                    out.append(f"{path}: {key!r} is required")
-            props = schema.get("properties", {})
-            for key, value in instance.items():
-                where = f"{path}.{key}"
-                if "propertyNames" in schema:
-                    out += self.errors(key, schema["propertyNames"], base, f"{where} (name)")
-                if key in props:
-                    out += self.errors(value, props[key], base, where)
-                elif "additionalProperties" in schema:
-                    extra = schema["additionalProperties"]
-                    if extra is False:
-                        out.append(f"{path}: unknown key {key!r}")
-                    else:
-                        out += self.errors(value, extra, base, where)
-        if isinstance(instance, list):
-            if len(instance) < schema.get("minItems", 0):
-                out.append(f"{path}: needs at least {schema['minItems']} items")
-            if len(instance) > schema.get("maxItems", len(instance)):
-                out.append(f"{path}: has more than {schema['maxItems']} items")
-            if schema.get("uniqueItems"):
-                seen = [json.dumps(v, sort_keys=True) for v in instance]
-                if len(seen) != len(set(seen)):
-                    out.append(f"{path}: items are not unique")
-            prefix = schema.get("prefixItems", [])
-            for i, (item, sub) in enumerate(zip(instance, prefix)):
-                out += self.errors(item, sub, base, f"{path}[{i}]")
-            if "items" in schema:
-                for i, item in enumerate(instance[len(prefix):], start=len(prefix)):
-                    out += self.errors(item, schema["items"], base, f"{path}[{i}]")
-            if "contains" in schema and not any(
-                    not self.errors(item, schema["contains"], base) for item in instance):
-                out.append(f"{path}: contains no matching item")
-        for sub in schema.get("allOf", []):
-            out += self.errors(instance, sub, base, path)
-        if "anyOf" in schema and all(
-                self.errors(instance, sub, base, path) for sub in schema["anyOf"]):
-            out.append(f"{path}: matches none of the allowed forms")
-        if "not" in schema and not self.errors(instance, schema["not"], base, path):
-            out.append(f"{path}: matches a form that is refused")
-        if "if" in schema:
-            if not self.errors(instance, schema["if"], base, path):
-                if "then" in schema:
-                    out += self.errors(instance, schema["then"], base, path)
-            elif "else" in schema:
-                out += self.errors(instance, schema["else"], base, path)
-        return out
-
-
-def _is_type(value, name) -> bool:
-    if isinstance(name, list):
-        return any(_is_type(value, n) for n in name)
-    if name == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if name == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    return isinstance(value, {
-        "string": str, "boolean": bool, "object": dict, "array": list,
-        "null": type(None)}[name])
-
-
-def _same(a, b) -> bool:
-    if isinstance(a, bool) != isinstance(b, bool):
-        return False
-    return a == b
+        super().check_keywords(node, where)
+        if isinstance(node, dict) and re.search(r"\(\?<?[=!]", node.get("pattern", "")):
+            raise ValueError(f"{where}: Circuit cannot read a lookaround in a pattern")
 
 
 def schema_for(path: Path) -> str:
-    for suffix, name in SCHEMAS.items():
-        if path.name.endswith(suffix):
-            return name
+    if path.name.endswith("." + lib.DECLARATION):
+        return "backbar"
+    if path.name.endswith("." + lib.DECISIONS):
+        return "decisions"
     raise AssertionError(f"{path.name}: the name ends in neither .backbar.yaml "
                          "nor .backbar-decisions.yaml")
-
-
-@functools.lru_cache(maxsize=None)
-def ecma(pattern: str) -> str:
-    """A pattern with each "$" anchor read as the end of the string, as in
-    ECMA-262. The schemas use "$" only as an anchor, never in a class."""
-    return re.sub(r"(?<!\\)\$", r"\\Z", pattern)
 
 
 def header(path: Path) -> dict[str, str]:
@@ -282,9 +142,8 @@ def single_file_problems(app: dict) -> list[str]:
 class BackbarYamlSpecTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.schemas = {name: json.loads((SPEC / name).read_text(encoding="utf-8"))
-                       for name in SCHEMAS.values()}
-        cls.validator = Validator(cls.schemas)
+        cls.validator = SharedValidator(SPEC)
+        cls.schemas = cls.validator.schemas
         try:
             import jsonschema
             from referencing import Registry, Resource
@@ -305,8 +164,7 @@ class BackbarYamlSpecTest(unittest.TestCase):
 
     def verdict(self, path: Path, data) -> list[str]:
         name = schema_for(path)
-        schema = self.schemas[name]
-        errors = self.validator.errors(data, schema, schema["$id"])
+        errors = self.validator.validate(data, name)
         if self.reference is not None:
             reference = [e.message for e in self.reference[name].iter_errors(data)]
             if (errors and not reference
@@ -314,7 +172,7 @@ class BackbarYamlSpecTest(unittest.TestCase):
                 self.known_gaps.append(path.name)
                 return errors
             self.assertEqual(bool(errors), bool(reference),
-                             f"{path.name}: this test's validator and jsonschema disagree: "
+                             f"{path.name}: Machine and jsonschema disagree: "
                              f"{errors or reference}")
         return errors
 
@@ -327,9 +185,11 @@ class BackbarYamlSpecTest(unittest.TestCase):
         for pattern in (r"/(?![.])", r"(?=a)b", r"(?<=a)b", r"(?<!a)b"):
             with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, "lookaround"):
                 self.validator.check_keywords({"pattern": pattern})
+            with self.subTest(nested=pattern), self.assertRaisesRegex(ValueError, "lookaround"):
+                self.validator.check_keywords({"anyOf": [True, {"pattern": pattern}]})
 
     def test_storage_folder_segments(self):
-        schema = self.schemas["backbar.schema.json"]
+        schema = self.schemas["backbar"]
         for segment in (".", "..", "...", ".tmp", "..tmp", "a.", "a..", ".a.b", "tmp"):
             for path in (f"/{segment}", f"/{segment}/data", f"/app/{segment}/data", f"/app/{segment}"):
                 with self.subTest(path=path):
@@ -375,9 +235,11 @@ class BackbarYamlSpecTest(unittest.TestCase):
                                      "but the schema already refuses it; mark it schema")
 
     def test_dollar_is_the_end_of_the_string(self):
-        self.assertIsNone(re.search(ecma("^a$"), "a\n"))
-        self.assertIsNotNone(re.search(ecma("^a$|^b$"), "b"))
-        self.assertEqual(ecma(r"^\$x$"), r"^\$x\Z")
+        pattern = self.validator.pattern
+        self.assertIsNone(pattern("^a$").search("a\n"))
+        self.assertIsNotNone(pattern("^a$|^b$").search("b"))
+        self.assertEqual(pattern(r"^\$x$").pattern, r"^\$x\Z")
+        self.assertIsNotNone(pattern("^[$]$").search("$"))
 
     @classmethod
     def tearDownClass(cls):
@@ -399,7 +261,7 @@ class BackbarYamlSpecTest(unittest.TestCase):
                 self.assertTrue(path.with_name(path.name.replace(".backbar.yaml", ".backbar-decisions.yaml")).is_file(),
                                 f"{path.name}: the pair has no decisions file")
                 data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
-                schema = self.schemas["backbar.schema.json"]
+                schema = self.schemas["backbar"]
                 self.assertEqual(self.validator.errors(data, schema, schema["$id"]), [])
                 self.assertEqual(single_file_problems(data), [],
                                  f"{path.name}: the backbar.yaml half fails on its own")

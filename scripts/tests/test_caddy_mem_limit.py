@@ -26,8 +26,10 @@ class CaddyLimit(unittest.TestCase):
         self.host = self.project / "installed.yml"
         shutil.copy(ROOT / "docker/caddy.host.yml", self.host)
         self.meminfo = self.project / "meminfo"
+        self.isolated = self.project / "restore-isolated"
         self.launcher = self.project / "launcher"
         self.launcher.write_text(LAUNCHER.read_text()
+                                 .replace('"/etc/vps-scaffold"', repr(str(self.project)))
                                  .replace('"/usr/bin/docker"', repr(shutil.which("docker")))
                                  .replace('Path("/proc/meminfo")', f"Path({str(self.meminfo)!r})")
                                  .replace('"/usr/local/lib/vps-scaffold/caddy.host.yml"', repr(str(self.host))))
@@ -44,9 +46,56 @@ class CaddyLimit(unittest.TestCase):
         return subprocess.check_output([*args, "docker", "compose", "config", "--format", "json"],
                                        cwd=self.project, env=self.env)
 
+    def test_a_release_is_always_the_stack_named_deploy(self):
+        """The live stack is a link to a folder named after its commit, and a
+        caller that names no project must not make a second stack of it."""
+        releases, link = self.project / "deploy-releases", self.project / "deploy"
+        commit = "7dba6facf08a0807040e2f7a7650054b42c5c3d7"
+        shutil.copytree(self.project, releases / commit, ignore=shutil.ignore_patterns("deploy-releases"))
+        link.symlink_to(releases / commit)
+        self.launcher.write_text(self.launcher.read_text().replace('"/opt/deploy-releases"', repr(str(releases))))
+        self.meminfo.write_text("MemTotal: 4194304 kB\n")
+        config = ["docker", "compose", "config", "--format", "json"]
+
+        def name(argv, cwd, **env):
+            env = {k: v for k, v in os.environ.items() if k != "COMPOSE_PROJECT_NAME"} | env
+            return json.loads(subprocess.check_output(argv, cwd=cwd, env=env))["name"]
+        launch = ["python3", "-I", str(self.launcher)]
+        self.assertEqual(name(config, link), commit)  # what Compose does by itself
+        for stack in (link, releases / commit):
+            self.assertEqual(name([*launch, str(stack), *config], stack), "deploy")
+        self.assertEqual(name([*launch, str(link), *config], link, COMPOSE_PROJECT_NAME="own"), "deploy")
+        # A checkout, the older layout, keeps the name that Compose gives it.
+        for args in ([], ["--checkout-overrides"]):
+            self.assertEqual(name([*launch, *args, str(self.project), *config], self.project), name(config, self.project))
+        main_file = self.project / "docker-compose.yml"
+        main_file.write_text("name: chosen\n" + main_file.read_text())
+        for args in ([], ["--checkout-overrides"]):
+            self.assertEqual(name([*launch, *args, str(self.project), *config], self.project), "chosen")
+
     @staticmethod
     def memory(config):
         return int(json.loads(config)["services"]["caddy"]["mem_limit"]) // 1048576
+
+    def test_only_the_host_chooses_recovery_tls(self):
+        def setting(mib, checkout=False):
+            return json.loads(self.config(mib, checkout=checkout))["services"]["caddy"]["environment"]["VPS_RESTORE_LOCAL_TLS"]
+
+        with (self.project / ".env").open("a") as env:
+            env.write("VPS_RESTORE_LOCAL_TLS=1\n")
+        for mib in (956, 4096):
+            self.assertEqual(setting(mib), "0")
+            self.isolated.touch()
+            self.assertEqual(setting(mib), "1")
+            self.assertEqual(setting(mib, checkout=True), "0")
+            self.isolated.unlink()
+            self.assertEqual(setting(mib), "0")
+            # A new server that waits for its DNS records asks for no public certificate.
+            waiting = self.project / "dns-waiting"
+            waiting.touch()
+            self.assertEqual(setting(mib), "1")
+            self.assertEqual(setting(mib, checkout=True), "0")
+            waiting.unlink()
 
     def test_thresholds_and_project_networks(self):
         baseline = self.config(legacy=True)

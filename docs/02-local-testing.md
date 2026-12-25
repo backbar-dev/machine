@@ -19,7 +19,18 @@ Two test layers cover different things:
 ## Molecule — role deployment tests
 
 Molecule tests the Ansible roles against real containerised OS images before
-running anything on a real server. No VPS needed.
+running anything on a real server.
+
+Molecule uses Docker. The [test box script](../scripts/drillbox/molecule-on-box.sh)
+installs the test tools from [requirements.txt](../requirements.txt) and the
+collections that this repository carries (`scripts/install-collections.py --molecule`).
+To run these checks on a Mac with Molecule installed, start Docker Desktop
+first.
+
+```bash
+docker info
+molecule --version
+```
 
 ### What the `default` scenario covers
 
@@ -155,6 +166,20 @@ bash backup/tests/integration/run_tests.sh
 The `test_restore_rollback_on_failure` and `test_partial_failure_continues`
 tests are the most important — they validate the reliability fixes in the
 backup scripts (rollback on failure, per-service failure accumulation).
+
+### The version recorded with each backup
+
+`backup/tests/test-version-tags.sh` backs up real containers and reads the
+image and data definition back from each snapshot. The test then runs
+retention and pruning on the same history with and without those tags, and
+checks that the same snapshots are kept. It needs Docker and restic.
+`test-version-tags-stub.sh` covers a Docker that does not answer and a
+container replaced during the backup. That test needs only restic.
+
+```bash
+bash backup/tests/test-version-tags.sh
+bash backup/tests/test-version-tags-stub.sh
+```
 
 ### A declared copy's methods, live
 

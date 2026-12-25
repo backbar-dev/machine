@@ -115,19 +115,21 @@ because it previews from `ansible/inventory.yml` without decrypting
 anything, and it does not sign in to the box before bootstrap, so it spends
 none of fail2ban's five failed sign-ins (docs/03, Step 4). `restore.sh`
 records in `.restore-decrypted` that it has bootstrapped the box, and only
-then asks the box whether the `deploy` account answers. The script is
-resumable: re-run the same command after a
-checkpoint or a failure, and completed stages skip. A clone part way through
-a drill cannot carry on as a real rebuild, or the other way round. Delete
-`ansible/hosts` once the box serves, because it holds the host secrets in
-plain text.
+then asks the box whether the `deploy` account answers. Resume with the
+same clone and mode. Remove `--force-data` after a successful restore, even
+when DNS or verification still needs work. The box records the branch and
+restore phase in `/var/lib/vps-deploy/restore-data-done`. Leave that file in
+place. If a forced replacement stopped partway through, inspect the data
+before repeating `--force-data`. Once activation starts the script refuses
+to replace data. Delete `ansible/hosts` after verification because it holds
+the host secrets in plain text.
 
-Two options help a drill. `--stop-before-deploy` stops after the site play
-and the backup units, before the first deploy starts any app, and reports
-whether the drill box is cut off from production: the drill-box marker, no
-deploy trigger, log export, dead-man heartbeat or backup timer running, and
-container egress blocked. Re-run the same command without the option to
-carry on. `--scaffold <commit>` drills a scaffold commit that `main` does not
+In either mode `--stop-before-deploy` stops after the site play and the
+backup units. The script checks that the box is isolated before preparing
+the release and reports whether a release is already in place. Omit the
+option to continue.
+
+`--scaffold <commit>` drills a scaffold commit that `main` does not
 pin yet, such as an unmerged pull request's: `restore.sh` checks the commit
 out in the submodule, runs that commit's own `restore.sh`, and carries the
 submodule pointer in the drill commit, so the box exports the scaffold under
@@ -192,27 +194,53 @@ orchestrator enforces it).
    so the key must exist before that play.
 6. Run `site-first-run.yml` (full hardening, docs/03). With the release tree
    on, it installs `vps-release` and copies the deploy key.
-7. **Install the backup units**: `ansible-playbook -i ansible/hosts
-   ansible/backup.yml`. Site-first-run (step 6) has already installed
-   restic, the backup scripts and the units from the SOPS backup set, and
-   the play applies the same role again. The first deploy renders
-   `/etc/restic` from `secrets/backup/`, so `/etc/restic` exists only once
-   step 8 has run. On a drill box the timers are installed and left off.
-8. **The first deploy**: `ssh <host> sudo vps-deploy`, as admin in restricted
-   mode. Root fetches the branch, verifies its signature, exports the release,
-   renders the secrets and `/etc/restic`, and brings the stack up. Confirm
-   the repository is reachable after that: `ssh <host> 'sudo restic …
-   snapshots'`.
-9. Restore app data from restic into the named volumes where an app has a
-   database (`sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh`; the
-   restore-drill unit exercises the same mechanism). TLS certificates
-   re-issue through ACME once DNS points at the box. Alert history that is
-   not backed up (ntfy, for example) starts empty, which is expected.
-10. For a real rebuild, cut DNS over to the new IP. Lower TTLs ahead of time
-    if you want a faster drill number. For a drill, leave DNS on production.
-11. Verify: post-provision smoke test, `audit-all.yml`, and, for a real
-    rebuild, confirm the dead-man's switch and ntfy alerts point at the new
-    host.
+7. **Check the backup units.** The site play installs restic, the scripts
+   and the units for a SOPS backup set. For an older setup `restore.sh`
+   also runs `ansible/backup.yml`. Keep both modes isolated as described
+   below. Confirm that the timers are off before starting any app.
+8. **Prepare the signed release.** The rebuild verifies and exports the
+   release with `vps-deploy --prepare-restore`. The command renders the
+   settings in `/etc/restic` and creates volumes and stopped containers.
+   Check that Restic sees the snapshots.
+9. **Restore the data.** The rebuild starts the PostgreSQL containers needed
+   for the dumps, with their volume initialisers. The recovery script records
+   the restore and applies the gateway restore guard where configured. The
+   rebuild then runs `vps-deploy` to start the stack with temporary local
+   certificates. If startup fails after the data was restored, the box keeps
+   the phase at `loaded`. Resume without `--force-data` to retry startup using
+   the restored data.
+
+   The rebuild selects the latest snapshot for each PostgreSQL dump and for
+   the files separately. The snapshots can come from different backup runs.
+   Check that the restored records agree with the files before moving DNS.
+
+   For a standalone restore with `/opt/backup/restore.sh`, keep the
+   PostgreSQL containers running. The script reads the snapshot into a
+   private folder while the apps still run. It then stops every running
+   container that uses the files, names each one, moves the files into place
+   and starts the containers again. A file that the snapshot does not hold
+   stays as it is. The disk needs free space for the whole snapshot, and the
+   script says how much is missing before it stops anything. `--dry-run`
+   reports what a restore would refuse. If a restore fails or is killed, see
+   [below](#a-restore-that-did-not-finish). For a declared app, [match the
+   dump and file
+   snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host and
+   UTC timestamp tag. A restore into a different database with
+   `/opt/backup/restore.sh --target` leaves live files alone. Alert history
+   outside the backup starts empty.
+10. **Check access before moving DNS.** Leave DNS alone for a drill. For a
+    real rebuild wait for the access check, then point the apex and all the
+    deployed site names at the replacement. Both public resolvers must see
+    only its IPv4 address and either its IPv6 address or no IPv6 record.
+    If port 53 is unreachable, the script checks the same resolver over
+    HTTPS. A stale or invalid answer still stops cutover. If either resolver
+    cannot confirm the move, the script stops with exit code 2. Resume
+    without `--force-data`. Only then can the normal site play and signed
+    deploy resume scheduled work and public certificate issuance.
+11. **Verify.** Both modes run the smoke test with `--require-backup
+    --strict`. Check `audit-all.yml` and, for a real rebuild, confirm the
+    heartbeat and ntfy alerts point at the new host. A failed final check
+    can be repeated without restoring the data again.
 
 > **Order matters.** The re-key (step 4) must be on the deployed branch and
 > the deploy key (step 5) must exist before the first site play and deploy,
@@ -228,61 +256,157 @@ box must not back up to production's restic repository or prune it, and its
 apps must not send production's mail, webhooks or alerts. A drill box is in
 the same position for its whole life.
 
-Set these in the rebuild's inventory before site-first-run (`restore.sh
---drill` writes them into the drill branch's tracked inventory):
+Use `restore.sh` for the whole rebuild. It passes the isolation settings
+to bootstrap and the site and backup plays. For a drill, it also saves
+them on the drill branch with `vps_drill_box=true`. A drill keeps
+`/etc/vps-scaffold/drill-box` until you destroy the box. A real rebuild
+uses `main` with `vps_drill_box=false` and keeps the temporary overrides
+out of the production inventory.
 
-- `vps_drill_box=true` marks the box as a drill box. Bootstrap and the site
-  play write `/etc/vps-scaffold/drill-box`, and while that file exists the
-  backup timers stay off, containers cannot reach the internet, and the
-  deploy-trigger subscriber, the log export and the dead-man heartbeat do not
-  run. Their units carry `ConditionPathExists=!/etc/vps-scaffold/drill-box`,
-  so systemd will not start them even by hand, and each script stops when it
-  sees the marker. The marker stays on the box, so a later play from
-  production's tracked inventory, including the nightly `vps-host-apply`,
-  leaves all of this in force.
-- `notify_deadman_url=''` with `notify_deadman_accept_none=true` stops the
-  box pinging production's dead-man check. The ping leaves from the host, not
-  from a container, so the egress block does not stop it, and a drill box
-  pinging production's check would hide a real outage of production.
-  `notify_heartbeat_cloudwatch=false` does the same for the CloudWatch
-  heartbeat: the play removes the heartbeat's key from the box, and the
-  drill box never puts production's metric.
-- `deploy_push_trigger=false` stops the box subscribing to production's
-  deploy topic. During drill 2 bootstrap started the subscriber before any
-  other setting could stop it.
-- `log_export_s3_uri=''` with `log_export_accept_none=true` stops the box
-  writing its logs into production's Object-Locked bucket, where nobody can
-  remove them.
+- `backup_timers_enabled=false` stops scheduled writes and pruning. The
+  host can still read restic snapshots. Avoid manual backups here.
+- `docker_firewall_block_egress=true` keeps containers from calling
+  outside services. The script checks the live Docker firewall rules.
+- `deploy_auto_update=false`, `deploy_push_trigger=false` and
+  `host_auto_apply=false` keep other deploys and plays from starting.
+  `deploy_engine_verify_external=false` defers public checks.
+- Empty `notify_deadman_url` and `log_export_s3_uri` with the corresponding
+  `notify_deadman_accept_none` and `log_export_accept_none` set to true,
+  and `notify_heartbeat_cloudwatch=false`, keep the host from reporting
+  to production. The container firewall alone cannot do that.
 
-Two narrower settings do one half each. `backup_timers_enabled=false` keeps
-the backup, verify (`restic check` and prune), freshness and restore-drill
-timers installed but disabled and stopped. `docker_firewall_block_egress=true`
-blocks container egress and changes nothing else.
+While `/etc/vps-scaffold/restore-isolated` exists, Caddy uses local
+certificates and stores their data under `/tmp` in the container. For a
+drill check the site with `curl -k --resolve <host>:443:<new-ip>
+https://<host>/`. A real rebuild replaces this container at cutover.
+Check public TLS without `-k` after that deploy.
 
-`vps-conformance` does not expect the dead-man or log-export timers on a
-drill box, and the smoke test reports both, and the deploy trigger, as off
-on purpose.
+### A restore that did not finish
 
-With the backup timers off, the box makes no scheduled backup, check, prune
-or restore drill, and sends no freshness alert. The backup role records this
-in `/etc/vps-scaffold/backup-timers-off`; `vps-conformance` then does not
-expect the four timers, and the smoke test reports them as switched off
-rather than failing. `/opt/backup/restore.sh` still restores from the
-repository. Do not start `backup.service` by hand on a drill box, because it
-writes to production's repository like any other backup.
+`/opt/backup/restore.sh` keeps a record while it restores a service, in
+`/var/lib/vps-backup/restore-unfinished/`. A restore that fails or is killed
+leaves the record there, and its apps stopped. While the record is there:
 
-With container egress blocked, containers reach other containers on their own
-network and answer connections made to them, and nothing else. The host's own
-traffic is unchanged, so restic still reaches the backup repository and apt
-still updates. Caddy cannot obtain certificates, and an app that calls an
-outside service reports errors; both are expected during a drill. Check the
-sites with the smoke test, or with `curl -k --resolve <host>:443:<new-ip>`.
+- the service is not backed up, and each backup run fails and says why;
+- the server deploys nothing, urgent updates included, and sends an alert at
+  once and then once a day.
 
-At the cutover of a real rebuild, run a site play with `vps_drill_box=false`,
-which removes the marker; the backup timers start and containers can reach
-the internet again. Put the real `notify_heartbeat_cloudwatch: true` (or
-`notify_deadman_url`) back in the same play.
-A drill box is destroyed instead, and needs neither step.
+There are two ways on:
+
+- `sudo /opt/backup/restore.sh --service NAME` repeats the same restore and
+  starts the apps. It can be repeated as often as needed. When the first run
+  had already put all of its data in place, the repeat moves nothing, and only
+  starts the containers and checks the gateway. The part, the snapshots, the
+  host and the folder of the gateway's ledger come from the record, and the
+  script refuses other options. If a snapshot is no longer in
+  the repository, the script says so and says how to restore another one.
+- `sudo /opt/backup/restore.sh --service NAME --give-up` leaves the folders
+  and databases as they are. It puts back the `-wal`, `-shm` and `-journal`
+  files of each database that was not replaced, and a PostgreSQL database
+  that has no live one in its place gets its name back. It says what state
+  the data is in, and prints the command that starts the apps. It does not
+  start them. A different restore can be started afterwards.
+
+A restore of a PostgreSQL database alone keeps such a record only while it
+renames the databases. When the ledger copy of a sign-in gateway had still to
+be put in place, `--give-up` says so and prints the command that restores the
+gateway again, because access that was removed since the backup can otherwise
+come back. A path whose links cannot be resolved is neither backed up nor
+restored.
+
+A restored PostgreSQL database takes the place of the live one, which is kept
+as `NAME_pre_restore_` and the time. When a restore is repeated, every copy is
+kept, and the script says that the oldest is the database as it was before the
+restore. A restore that is killed can also leave
+a half-filled database named `restore_` and the time, which can be dropped.
+
+A container with `restart: always` that the restore had stopped starts again
+when Docker or the server restarts, on data that is only partly restored. A
+repeat names each such container and says that what it has saved since then is
+replaced. The repeat goes on only when a person types the service's name, or
+`RESTORE_NO_CONFIRM=true` is set.
+
+A restore writes only to the folders that the service backs up now
+(`BACKUP_PATHS`), whichever snapshot is chosen. When the snapshot also holds
+other folders, for example those of another app, the script names them and
+does not restore them. When the snapshot does not hold a folder that the
+service backs up now, the script names it and says that it keeps its present
+data. The restore goes on once a person has typed the service's name, or with
+`--keep-missing-folders`. A repeated restore does not ask. Neither does a
+rebuild, which names these folders again at its end.
+`--dry-run` names the folders of both kinds.
+
+When a service with one database has no snapshot of its files at all, the
+script treats all its folders as missing ones and restores the database. A
+service with several dumps is refused then: add `--no-files` to restore the
+databases alone.
+
+If one of an app's volumes was renamed after the backup, a rebuild restores the
+others, starts the app with the renamed volume empty, and names it at its end
+as a folder that the snapshot does not hold. Before anyone uses the app, stop it
+and move the data by hand, as in "A snapshot of other folders" below. The old
+data can replace whatever is saved in the app before that.
+
+If an update of the app's data did not finish, the next deploy can put the
+data back as it was before the update (docs/deploy-engine.md, section 7,
+"Updates that change data"). `restore.sh` then refuses to restore the app's
+folders until `sudo vps-deploy` has finished the update or put the old data
+back. If the deploy can do neither, for example because its snapshot is gone,
+add `--replace-unfinished-update` to the restore. The present data is then
+copied first, into a folder of `backbar-snapshots` in Docker's root directory
+whose name ends in `.before-restore`. The folder is kept for up to 7 days.
+Once the restored files are in place, the engine's own snapshot is moved into
+the same folder, and `sudo vps-deploy` starts the app on the restored data. A
+repeat does not need the option again. If such a restore is given up before
+that, the next deploy tries to put the data back as it was before the update.
+
+If the update also changed a volume that the restore does not replace, the
+script names the volume and asks, as it does for a missing folder. A new
+server has no such update.
+
+A restore has these limits:
+
+- The script does not follow links in the folders that it restores or that a
+  container can write to. A link above them is followed when only root can
+  change it.
+- Files that are hard links to each other become separate files when the
+  private folder is on another file system than the files.
+- The space for a file with holes is counted as if it had none, because
+  restic does not report them. The restored file has its holes again.
+- Folders more than 1000 deep are refused before anything stops.
+
+### A snapshot of other folders
+
+`restore.sh` refuses a snapshot that holds none of the folders that the
+service backs up now, for example after its volume was renamed. The data can
+be moved by hand:
+
+1. Restore the snapshot into a folder of its own. `ID` is its ID in
+   `sudo /opt/backup/restore.sh --service NAME --list`:
+
+   ```bash
+   sudo bash -c 'set -a; . /etc/restic/config.env; . /etc/restic/services/NAME.env; restic restore ID --target /root/NAME-snapshot'
+   ```
+
+2. Stop every container that uses the folder (`sudo docker stop`), and copy
+   the files into it with `sudo cp -a`.
+3. The copies of the SQLite databases are under
+   `/root/NAME-snapshot/var/lib/vps-backup/sqlite/NAME/`, each with the path
+   that it had. Copy each one to its place, with the owner and mode of the
+   other files, and remove the `-wal`, `-shm` and `-journal` files beside it.
+4. Start the containers again, check the data, and then remove
+   `/root/NAME-snapshot`.
+
+Do not move the data of a sign-in gateway in this way, because access that was
+removed since the backup would come back
+([gateway-restores.md](gateway-restores.md)).
+
+During a rebuild the other services are still restored. The rebuild then stops
+before it starts the apps, and names each service that was not restored. Set
+the volume or folder back to its old name in the server repository, push the
+signed commit, and run the rebuild again. The script says when it stops
+whether `--force-data` is needed. The second run restores every service again
+from its snapshot. Rename the folder once the server is live.
 
 ### RTO log
 
@@ -371,8 +495,9 @@ marker). Whether the region survives a reboot on this hypervisor is proven at
 the second boot: the module says `found existing empty buffer` when it finds
 the header it wrote last time, and `no valid data in buffer` when the region
 came up blank. The check sends one message either way ("Crash record survives
-a reboot", or "did NOT survive"), and the second is the signal to stop relying
-on the record and reconsider a network console.
+a reboot", or "No crash record was kept over the last restart"). After a
+power-off the second is normal. After an ordinary reboot it is the signal to
+stop relying on the record and reconsider a network console.
 
 **Testing a real panic.** Not on the production box. `kernel.sysrq` is 0
 here, and even a controlled panic takes the services down for the reboot and

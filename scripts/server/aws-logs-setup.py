@@ -40,7 +40,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from aws_setup_common import BOLD, GREEN, RESET, create_iam_user as _create_iam_user, ok, section, server_root, skip, warn  # noqa: E402
+from aws_setup_common import BOLD, GREEN, RESET, claim_bucket, create_iam_user as _create_iam_user, ok, section, server_root, skip, warn  # noqa: E402
 
 
 def logs_policy(bucket: str) -> dict:
@@ -57,41 +57,36 @@ def logs_policy(bucket: str) -> dict:
     }
 
 
-def create_bucket(s3, bucket: str, region: str, retention_days: int, mode: str) -> None:
+def create_bucket(s3, bucket: str, region: str, retention_days: int, mode: str,
+                  account_id: str) -> None:
     section("S3 bucket (Object Lock)")
-    try:
-        kwargs = {"Bucket": bucket, "ObjectLockEnabledForBucket": True}
-        if region != "us-east-1":
-            kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
-        s3.create_bucket(**kwargs)
-        ok(f"Created bucket with Object Lock: {bucket}")
-    except ClientError as exc:
-        code = exc.response["Error"]["Code"]
-        if code in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
-            skip(f"Bucket already exists: {bucket} (will apply/verify Object Lock config)")
-            # Object Lock on an existing bucket requires versioning first.
-            s3.put_bucket_versioning(
-                Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
-            )
-            # Object Lock can ONLY be enabled at bucket creation. If this
-            # pre-existing bucket was made without it, the put_object_lock_
-            # configuration below fails with a cryptic InvalidBucketState —
-            # detect it here and fail with an actionable message instead.
-            try:
-                s3.get_object_lock_configuration(Bucket=bucket)
-            except ClientError as lock_exc:
-                if lock_exc.response["Error"]["Code"] == "ObjectLockConfigurationNotFoundError":
-                    sys.exit(
-                        f"Bucket {bucket} already exists WITHOUT Object Lock. Object Lock "
-                        "cannot be added to an existing bucket — choose a new --bucket name "
-                        "(a dedicated *-logs bucket is recommended) or delete and recreate it."
-                    )
-                raise
-        else:
+    kwargs = {"ObjectLockEnabledForBucket": True}
+    if region != "us-east-1":
+        kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
+    existed, owned = claim_bucket(s3, bucket, account_id, kwargs)
+    if existed:
+        skip(f"Bucket already exists: {bucket} (will apply/verify Object Lock config)")
+        # Object Lock on an existing bucket requires versioning first.
+        s3.put_bucket_versioning(**owned, VersioningConfiguration={"Status": "Enabled"})
+        # Object Lock can ONLY be enabled at bucket creation. If this
+        # pre-existing bucket was made without it, the put_object_lock_
+        # configuration below fails with a cryptic InvalidBucketState —
+        # detect it here and fail with an actionable message instead.
+        try:
+            s3.get_object_lock_configuration(**owned)
+        except ClientError as lock_exc:
+            if lock_exc.response["Error"]["Code"] == "ObjectLockConfigurationNotFoundError":
+                sys.exit(
+                    f"Bucket {bucket} already exists WITHOUT Object Lock. Object Lock "
+                    "cannot be added to an existing bucket — choose a new --bucket name "
+                    "(a dedicated *-logs bucket is recommended) or delete and recreate it."
+                )
             raise
+    else:
+        ok(f"Created bucket with Object Lock: {bucket}")
 
     s3.put_object_lock_configuration(
-        Bucket=bucket,
+        **owned,
         ObjectLockConfiguration={
             "ObjectLockEnabled": "Enabled",
             "Rule": {"DefaultRetention": {"Mode": mode, "Days": retention_days}},
@@ -100,7 +95,7 @@ def create_bucket(s3, bucket: str, region: str, retention_days: int, mode: str) 
     ok(f"Default Object Lock retention: {mode} {retention_days} days")
 
     s3.put_public_access_block(
-        Bucket=bucket,
+        **owned,
         PublicAccessBlockConfiguration={
             "BlockPublicAcls": True,
             "IgnorePublicAcls": True,
@@ -111,7 +106,7 @@ def create_bucket(s3, bucket: str, region: str, retention_days: int, mode: str) 
     ok("Enabled block public access")
 
     s3.put_bucket_encryption(
-        Bucket=bucket,
+        **owned,
         ServerSideEncryptionConfiguration={
             "Rules": [
                 {
@@ -128,7 +123,7 @@ def create_bucket(s3, bucket: str, region: str, retention_days: int, mode: str) 
     # hash-chain.log) age out on the same clock.
     expire_days = retention_days + 30
     s3.put_bucket_lifecycle_configuration(
-        Bucket=bucket,
+        **owned,
         LifecycleConfiguration={
             "Rules": [
                 {
@@ -266,7 +261,15 @@ def set_inventory_vars(path: Path, updates: dict) -> None:
             end += 1
         else:
             lines[hit] = line
-    path.write_text("\n".join(lines) + "\n")
+    # In one step, so that a run that is killed leaves no half of the inventory.
+    path = path.resolve()
+    new = path.with_name(path.name + ".new")
+    with open(new, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    new.chmod(path.stat().st_mode & 0o777)
+    new.replace(path)
 
 
 def set_host_secret(root: Path, name: str, value: str) -> None:
@@ -398,7 +401,7 @@ def main(argv=None) -> int:
         sys.exit(f"AWS authentication failed: {exc}")
 
     try:
-        create_bucket(s3, args.bucket, args.region, args.retention_days, mode)
+        create_bucket(s3, args.bucket, args.region, args.retention_days, mode, account_id)
         creds = create_iam_user(iam, args.iam_user, policy_name, logs_policy(args.bucket))
     except ClientError as exc:
         sys.exit(f"AWS error: {exc}")

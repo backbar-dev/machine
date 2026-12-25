@@ -61,9 +61,19 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/curl" <<STUB
 #!/bin/bash
 printf '%s\n' "\${@: -1}" >> "$TMP/posted"
+printf '%s\n' "\${@: -2:1}" > "$TMP/last-payload"
 exit "\${CURL_RC:-0}"
 STUB
-chmod +x "$TMP/bin/curl"
+# Observe the retry timer's glob before the writer gets the new file back.
+cat > "$TMP/bin/mktemp" <<'STUB'
+#!/bin/bash
+file="$(command -p mktemp "$@")" || exit 1
+for item in "$VPS_NOTIFY_SPOOL"/*; do
+  if [[ -f "$item" ]]; then touch "$VPS_NOTIFY_SPOOL.early"; fi
+done
+printf '%s\n' "$file"
+STUB
+chmod +x "$TMP/bin/curl" "$TMP/bin/mktemp"
 PATH="$TMP/bin:$PATH" VPS_NOTIFY_CONF="$TMP/notify.env" bash "$HERE/vps-notify" "Test" "body" >/dev/null 2>&1
 [[ "$(cat "$TMP/posted")" == "$NTFY" ]] && ok "vps-notify posts to the URL unchanged" \
   || bad "vps-notify posted to: $(cat "$TMP/posted")"
@@ -72,6 +82,21 @@ PATH="$TMP/bin:$PATH" CURL_RC=7 VPS_NOTIFY_SPOOL="$TMP/spool" VPS_NOTIFY_CONF="$
   bash "$HERE/vps-notify" "Test" "body" >/dev/null 2>&1
 [[ "$(tail -n 1 "$TMP/posted")" == "$FALLBACK" ]] && ok "vps-notify falls back to the URL unchanged" \
   || bad "vps-notify fell back to: $(tail -n 1 "$TMP/posted")"
+[[ ! -f "$TMP/spool.early" && "$(tail -n 1 "$TMP/spool"/*)" == body ]] \
+  && ok "retry sees only the completed alert" || bad "alert missing, incomplete or visible too soon"
+: > "$TMP/no-directory"
+: > "$TMP/last-payload"
+PATH="$TMP/bin:$PATH" CURL_RC=7 VPS_NOTIFY_SPOOL="$TMP/no-directory" VPS_NOTIFY_CONF="$TMP/notify.env" \
+  bash "$HERE/vps-notify" "Test" "body" >/dev/null 2>&1
+[[ "$(cat "$TMP/last-payload")" == "The usual alert channel could not be reached." ]] \
+  && ok "fallback reports the outage" || bad "unexpected fallback when the alert could not be saved"
+report() { PATH="$TMP/bin:$PATH" VPS_NOTIFY_SPOOL="$TMP/spool" bash "$HERE/vps-notify" "Test" "body" 2>/dev/null; }
+[[ "$(VPS_NOTIFY_REPORT=1 VPS_NOTIFY_CONF="$TMP/notify.env" report)" == sent ]] \
+  && ok "vps-notify says sent when asked, once the server has the alert" || bad "vps-notify did not say that the alert was sent"
+[[ -z "$(VPS_NOTIFY_CONF="$TMP/notify.env" report)" ]] && ok "vps-notify says nothing unasked" || bad "vps-notify printed something unasked"
+[[ -z "$(CURL_RC=7 VPS_NOTIFY_REPORT=1 VPS_NOTIFY_CONF="$TMP/notify.env" report)" \
+   && -z "$(VPS_NOTIFY_REPORT=1 VPS_NOTIFY_CONF="$TMP/absent" NTFY_URL='' report)" ]] \
+  && ok "vps-notify does not say sent for a failed or unconfigured alert" || bad "vps-notify claimed an alert that did not go out"
 ran="$(cd "$TMP" && ls ran-* 2>/dev/null || true)"
 [[ -z "$ran" ]] && ok "vps-notify ran nothing" || bad "vps-notify ran a command: $ran"
 

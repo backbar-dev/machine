@@ -51,6 +51,7 @@ import fnmatch
 import json
 import os
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -227,7 +228,7 @@ def scaffold_state(repo, tree):
     return commit, None
 
 
-def export_tree(repo, tree, scaffold_commit, base, dest):
+def export_tree(repo, tree, scaffold_commit, dest):
     """Write the staged tree, and the scaffold at its recorded commit, to dest."""
     a = subprocess.Popen(["git", *SAFE, "-C", repo.root, "archive", "--format=tar", tree],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_env())
@@ -249,16 +250,13 @@ def export_tree(repo, tree, scaffold_commit, base, dest):
         if code != 0:
             raise Refuse(f"could not export the scaffold: {(er or out).strip()[:300]}")
 
-    # The export needs only the two gitlinks to compare a ring update.
-    # Keep repository history and unrelated staged objects out of the export.
-    run(["git", "init", "-q", dest], env=git_env(), check=True)
-    exported = Repo(dest)
-    previous = repo.out("ls-tree", base, "--", "scaffold")
-    if not previous.startswith("160000 commit "):
-        previous = ""
-    base_tree = exported.out("mktree", stdin=previous.encode()).strip()
-    exported.git("update-index", "--add", "--cacheinfo", "160000", scaffold_commit, "scaffold")
-    return base_tree
+    # Some checks ask git about the export, such as whether .env is ignored.
+    # check-server-files also needs scaffold recorded as the submodule it is.
+    for args in (["init", "-q", dest],
+                 ["-C", dest, "update-index", "--add", "--cacheinfo", f"160000,{scaffold_commit},scaffold"]):
+        code, out, er = run(["git", *SAFE, *args], env=git_env())
+        if code != 0:
+            raise Refuse(f"could not prepare the export for the checks: {(er or out).strip()[:300]}")
 
 
 def write_new(path, text):
@@ -312,7 +310,7 @@ def step(name, ok, detail="", warn=False):
     return ok
 
 
-def run_scaffold_check(tmp, script, label, results, base_tree=None):
+def run_scaffold_check(tmp, script, label, results):
     """A scaffold check, run on the export exactly as a server's CI runs it."""
     path = os.path.join(tmp, "scaffold", "scripts", "server", script)
     if not os.path.isfile(path):
@@ -321,8 +319,6 @@ def run_scaffold_check(tmp, script, label, results, base_tree=None):
         return
     env = clean_env()
     env["SERVER_ROOT"] = tmp
-    if base_tree is not None:
-        env["SCAFFOLD_BASE_COMMIT"] = base_tree
     code, out, er = run(["bash", path], cwd=tmp, env=env)
     results.append(step(label, code == 0, trim(er + out)))
 
@@ -351,7 +347,7 @@ def do_check():
     aux = tempfile.mkdtemp(prefix="server-push-aux-")
     try:
         os.chmod(tmp, 0o700)
-        base_tree = export_tree(repo, tree, commit, head, tmp)
+        export_tree(repo, tree, commit, tmp)
         make_stubs(tmp)
         env = clean_env()
         env["SERVER_ROOT"] = tmp
@@ -365,7 +361,7 @@ def do_check():
         for script, label in (("check-inventory.sh", "inventory"), ("check-server-files.sh", "server files"),
                               ("check-template-consistency.sh", "template consistency"),
                               ("check-image-pins.sh", "image pins")):
-            run_scaffold_check(tmp, script, label, results, base_tree if script == "check-server-files.sh" else None)
+            run_scaffold_check(tmp, script, label, results)
         mode, exceptions, gate_source = stack_gate_settings(repo, "HEAD")
         results.append(compose_and_gate(tmp, aux, env, mode, exceptions))
     finally:
@@ -402,7 +398,15 @@ def stack_gate_settings(repo, ref):
 
 
 def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
-    code, out, er = run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=tmp, env=env)
+    # As the server's launcher does (vps-compose-project). PATH, HOME and what
+    # names the local Docker are this computer's own.
+    env = {**env, "LANG": "C.UTF-8", "COMPOSE_PROJECT_NAME": "deploy", "VPS_RESTORE_LOCAL_TLS": "0",
+           "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false", "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false"}
+    tool = runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "docker", "compose_tool.py"))
+    compose, found = tool["find"](env)
+    if not compose:
+        return step("docker compose resolves the stack", False, "    " + tool["problem"](found))
+    code, out, er = run([*compose, "-p", "deploy", "config", "--format", "json"], cwd=tmp, env=env)
     if code != 0:
         return step("docker compose resolves the stack", False, trim(er))
     try:
@@ -415,13 +419,6 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
     step("docker compose resolves the stack", True)
     cfg_path = os.path.join(aux, "config.json")
     write_new(cfg_path, out)
-    # The daemon's version only tunes one rule; a daemon that does not answer
-    # in a few seconds must not stall the check.
-    try:
-        _, ver, _ = run(["docker", "version", "-f", "{{.Server.Version}}"], env=env, timeout=8)
-    except subprocess.TimeoutExpired:
-        ver = ""
-    ver = ver.strip() or "0"
     ok = True
     # The privilege check, as vps-deploy-stack-gate runs it: from the scaffold's
     # copy of the checker, with the inventory's exceptions, and refusing only
@@ -432,12 +429,22 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
     own = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", rel)
     checker = own if os.path.isfile(own) else os.path.join(tmp, "scaffold", rel)
     if os.path.isfile(checker):
-        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--exception-key", "image",
-                "--compose-config", cfg_path, "--compose-project", "deploy"]
+        common = ["--exception-key", "image", "--compose-project", "deploy"]
         if exceptions:
             exc_path = os.path.join(aux, "stack-exceptions.json")
             write_new(exc_path, json.dumps(exceptions))
-            args += ["--exceptions", exc_path]
+            common += ["--exceptions", exc_path]
+        # The settings of every profile's services, refused in warn mode too.
+        code, every, e = run([*compose, "-p", "deploy", "--profile", "*", "config", "--format", "json"],
+                             cwd=tmp, env=env)
+        if code == 0:
+            every_path = os.path.join(aux, "config-every-profile.json")
+            write_new(every_path, every)
+            code, o, e = run(["python3", "-I", "-B", checker, "--only", "settings", "--compose-config", every_path,
+                              "--release", tmp, *common], cwd=tmp, env=env)
+            e = "\n".join(ln for ln in (o + e).splitlines() if not ln.startswith("[INFO]"))
+        ok = step("stack gate: Compose settings", code == 0, trim(e))
+        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--compose-config", cfg_path, *common]
         code, o, e = run(args, cwd=tmp, env=env)
         label = "stack gate: privileges"
         text = o + e
@@ -460,7 +467,9 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
     else:
         CHECKS.append({"name": "stack gate: privileges", "ok": True, "skipped": True})
         say("  stack gate: privileges            skipped (this scaffold has no check-compose-hardening.py)")
-    gate = [("render-egress.py", ["--verify", tmp, ver], "stack gate: outbound access"),
+    # The Docker on this computer says nothing about the server's, whose own
+    # version vps-deploy-stack-gate checks at every deploy.
+    gate = [("render-egress.py", ["--verify", tmp], "stack gate: outbound access"),
             ("render-app-uids.py", ["--verify", tmp, "--images"], "stack gate: volume owners")]
     for script, args, label in gate:
         path = os.path.join(tmp, "scaffold", "docker", script)

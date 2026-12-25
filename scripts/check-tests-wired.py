@@ -59,6 +59,18 @@ def code(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
 
 
+def is_file(path: Path) -> bool:
+    """Whether path is a file. A path this user may not look at is not one.
+
+    A script can name a path outside the repository, such as /root/memory.sh,
+    and Path.is_file raises PermissionError for it in Python 3.12.
+    """
+    try:
+        return path.is_file()
+    except PermissionError:
+        return False
+
+
 def invoked_text() -> str:
     """The run: commands, plus the scripts they name, and those scripts' scripts."""
     corpus = code("\n".join(run_commands()))
@@ -67,7 +79,7 @@ def invoked_text() -> str:
     while queue:
         for tok in re.findall(r"[\w./-]+\.(?:sh|py)\b", queue.pop()):
             f = ROOT / tok
-            if tok in seen or not f.is_file():
+            if tok in seen or not is_file(f):
                 continue
             seen.add(tok)
             body = code(f.read_text(errors="replace"))

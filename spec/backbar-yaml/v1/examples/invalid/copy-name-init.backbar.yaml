@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.6, the platform reserves the -init suffix.
+backbar: 1
+name: rota-init
+title: Records
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

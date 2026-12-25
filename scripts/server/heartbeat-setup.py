@@ -15,7 +15,7 @@ one commit of the files it changed. The server then applies the setting by
 itself once the commit is pushed. A second run changes nothing and sends no
 test alarm. --server defaults to the inventory's one host.
 
-Run it from the server repository, on the laptop that holds the owner's age
+Run it from the server repository, on the computer that holds the owner's age
 key, after `aws login`. It uses the AWS CLI v2 and Python's standard library.
 
 setup does each of the following only when it is not done already, so a
@@ -125,7 +125,7 @@ def sops_dotenv(root, rel):
     p = subprocess.run(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", rel],
                        cwd=root, capture_output=True, text=True)
     if p.returncode != 0:
-        raise Refusal(f"sops could not decrypt {rel}; check that this laptop holds the owner's age key")
+        raise Refusal(f"sops could not decrypt {rel}; check that this computer holds the owner's age key")
     values = {}
     for line in p.stdout.splitlines():
         if "=" in line and not line.lstrip().startswith("#"):
@@ -204,20 +204,22 @@ def ini_set(path, key, value):
     return changed
 
 
-def enable_in_inventory(root):
-    """Turn the heartbeat on in the tracked inventory and the local INI one.
+def enable_in_inventory(root, region):
+    """Turn the heartbeat on in the tracked inventory and the local INI one,
+    in the region that holds the alarm.
     Returns the paths (relative to root) that changed and are tracked."""
     changed = []
     yml = os.path.join(root, INV_YML)
     if os.path.isfile(yml):
         setter = os.path.join(SCAFFOLD, "scripts", "server", "inventory-set.py")
-        p = subprocess.run([sys.executable, "-I", setter, yml, f"{FLAG}=true"], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, "-I", setter, yml, f"notify_heartbeat_region={region}", f"{FLAG}=true"], capture_output=True, text=True)
         if p.returncode != 0:
             raise Refusal(f"could not set {FLAG} in {INV_YML}: {p.stderr.strip() or p.stdout.strip()}")
         if "unchanged" not in p.stdout:
             changed.append(INV_YML)
     ini = os.path.join(root, INV_INI)
     if os.path.isfile(ini):
+        ini_set(ini, "notify_heartbeat_region", region)
         ini_set(ini, FLAG, "true")
         recovery = sops_dotenv(root, "secrets/recovery.sops")
         if "ANSIBLE_HOSTS_B64" in recovery:
@@ -238,7 +240,7 @@ def enable(args):
     if not isinstance(result, dict) or result.get("holds") is not True:
         raise Refusal("the test alarm did not reach the ntfy.sh topic, so the heartbeat is not turned on; run this "
                       "again in a few minutes")
-    changed = enable_in_inventory(root)
+    changed = enable_in_inventory(root, args.region)
     paths = [p for p in (INV_YML, "secrets/host/vars.env.sops", "secrets/recovery.sops",
                          "commissioning/evidence/heartbeat.json") if os.path.exists(os.path.join(root, p))]
     for p in changed:
@@ -580,7 +582,10 @@ def setup(args):
     # enable also stops here while the alarm still waits for the first heartbeat,
     # so running it twice before the push does not page anyone twice.
     waiting = getattr(args, "proven_is_enough", False) and current[0].get("StateValue") in ("OK", "ALARM")
-    if earlier.get("holds") is True and (current[0].get("StateValue") == "OK" or waiting) and not args.retest:
+    # The proof is of one alarm: a server with another alias has another.
+    proven = earlier.get("holds") is True and any(
+        o.get("check") == "test-alarm" and o.get("alarm") == alarm for o in earlier.get("observations") or [])
+    if proven and (current[0].get("StateValue") == "OK" or waiting) and not args.retest:
         say("the heartbeat path was proven before and the alarm is OK, so no test alarm was sent "
             "(use --retest to send one).")
         return earlier
@@ -625,18 +630,19 @@ def setup(args):
     return evidence
 
 
-def show_qr(_args):
+def show_qr(args):
     root = server_root()
     url = read_url(root)
     if not url:
         raise Refusal(f"there is no {URL_KEY} in secrets/recovery.sops yet; run setup first")
-    print("Subscribe to this topic in the ntfy app (tap +, then scan or paste the address):")
-    if shutil.which("qrencode"):
+    code = shutil.which("qrencode")
+    if not args.address_only:  # new-server has said it in its own words
+        print("In the ntfy app, choose the plus sign and " + ("scan the QR code below, or type the topic URL under the code."
+                                                              if code else "type this topic URL:"))
+    if code:
         subprocess.run(["qrencode", "-t", "ansiutf8"], input=url, text=True, check=False)
-    else:
-        print("qrencode is not installed, so the address is shown as text only.")
     print(url)
-    print("Anyone with this address can read the topic, so keep it in the vault and nowhere else.")
+    print("Anyone with this URL can read the topic, so keep it private.")
     return None
 
 
@@ -658,7 +664,7 @@ def main(argv=None):
             p.add_argument("--retest", action="store_true",
                            help="send a test alarm even though the path was proven before and the alarm is OK")
             p.add_argument("--wait", type=float, default=float(os.environ.get("HEARTBEAT_WAIT_SECS", "300")))
-    sub.add_parser("qr")
+    sub.add_parser("qr").add_argument("--address-only", action="store_true", help="the QR code and the URL, without the instruction")
     args = ap.parse_args(argv)
     JSON_OUT = bool(getattr(args, "json", False))
     try:

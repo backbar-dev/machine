@@ -35,22 +35,21 @@ backup_schedule: "hourly"
 # schedule so weekly prune/check work is less likely to overlap.
 backup_verify_schedule: "Sun *-*-* 03:17:00"
 
-# Restic version to install from the official GitHub releases.
-# Check https://github.com/restic/restic/releases for the latest. The
-# checksums are those of the release's SHA256SUMS, whose signature by the
-# restic maintainer (key CF8F18F2844575973F79D4E191A6868BD3F7A907) was
-# checked when the pin moved.
+# The restic release to install, from pins/host-tools.yml. Renovate moves the
+# pin there, and CI checks that the maintainer signed its checksums and that a
+# backup made by the version before it still restores
+# (scripts/host-tools.py, backup/tests/integration/test-restic-update.sh).
 #
 # 0.20.0 is the floor (backup_restic_minimum_version): a restore by an older
 # restic follows a symlink in a crafted snapshot and writes outside its target
 # (restic #22180), and the monthly drill restores as root. The role refuses an
 # older pin.
-backup_restic_version: "0.20.0"
+backup_restic_pins: "{{ (lookup('ansible.builtin.file', role_path ~ '/../../../pins/host-tools.yml') | from_yaml).restic }}"
+backup_restic_version: "{{ backup_restic_pins.amd64.version[1:] }}"
 backup_restic_minimum_version: "0.20.0"
-backup_restic_checksums:
-  "0.20.0":
-    amd64: "sha256:0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7"
-    arm64: "sha256:1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef"
+backup_restic_checksums: >-
+  {{ {backup_restic_pins.amd64.version[1:]: {'amd64': 'sha256:' ~ backup_restic_pins.amd64.sha256,
+                                             'arm64': 'sha256:' ~ backup_restic_pins.arm64.sha256}} }}
 
 # Restore drill: periodically restore the latest snapshot of every service
 # into a throwaway target and record achieved RPO/RTO to /var/lib/backup-drill.

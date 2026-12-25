@@ -28,7 +28,8 @@ answer supplied never prompts. With an answer missing, it asks that one
 question at a terminal; with no terminal, or with `--json`, it stops at once
 with the code `answer-missing` and names the missing ids. No secret is ever
 a question or a flag: the Hetzner token is read from a file
-(`hetzner_token_file`, or `HCLOUD_TOKEN_FILE`).
+(`hetzner_token_file`, or `HCLOUD_TOKEN_FILE`), and the password for an SMTP
+server other than Amazon SES is typed unseen at the terminal during `run`.
 
 `run` derives everything else. It makes the laptop's age key if there is
 none, the recovery key, the administrator and deploy SSH keys, and ntfy's
@@ -43,17 +44,140 @@ whose sudo runs only the deploy wrapper, has none. It creates the server at Hetz
 hands it a first host key in its cloud-init and pins that key, or, for an
 existing server from any provider, pins the key it presents (checked against
 the fingerprint, when one is given) and puts the administrator key on root.
+Every check that can run before a server is bought does so, and `--dry-run`
+makes the same checks: the Hetzner token, the AWS CLI profile and region, Amazon
+SES, and the protection on `main`. The dry run reads from Hetzner and AWS and
+changes nothing there.
+
+`new-server` works some answers out, and `init` does not ask for them. It
+offers Route 53 only when the AWS account holds the hosted zone that serves
+the domain. For an existing server it asks the server which SSH authentication
+methods it accepts, tries at most one key, and asks the person only when that
+does not settle the matter. Sign-in codes come from `auth@` at the domain,
+unless the SMTP server refuses that address.
+
+An earlier server for the same domain leaves access keys and backups in the
+AWS account that a new repository cannot use: access keys for the users `<alias>-backup`,
+`<alias>-log-writer`, `<alias>-ses-smtp` and `backbar-heartbeat-<alias>`, whose
+secrets AWS shows only once, and backups under a password that only the
+earlier repository holds. `run` stops with `aws-leftovers` and names them,
+before it buys a server. An interrupted run can leave a key behind in the same
+way. It reuses the log bucket and the Amazon SES domain, whose MAIL FROM name
+and DMARC policy it keeps.
+Some providers set up a user such as `ubuntu` in place of root. Give that user
+as `login_account`. `run` uses it once, to give the administrator key
+access to root, and passes `--provider-account` to `provision.sh`. Image
+verification then expects that account, and stage 6 deletes it, its files and
+its sudo rights, once `vps-access-guard check --sign-in` has proved that `admin`
+can sign in. It also stops cloud-init from creating accounts, because cloud-init
+would otherwise make the account again on a new instance ID, as after a restored
+snapshot. A rule for the account in `/etc/sudoers` itself stops the run until a
+person deletes it. If the account needs a password, `ssh` and `sudo` ask for it at the
+terminal themselves.
+
+If the server at the same address was installed again, `run` stops with
+`host-key-mismatch` until the old entry is removed from `known_hosts`.
+
+`run` records its progress for one alias and one address. A run for another
+address starts again from the first step on the server. If `run` has already
+created a server at Hetzner and the domain in the answers changes, it stops
+with `server-has-another-name`. `run` reads the domain's alias from the labels
+that it gave the server, `backbar-server` and `backbar-alias`. If a recorded
+server no longer has them, `run` stops with `server-without-labels`.
+
+When the domain changes, `run` removes the inventory settings that belong to the
+earlier server, such as its CloudWatch alarm and its monitoring check, and names
+those that a person must add again. The other settings stay.
+
+Before `run` buys or makes anything, it looks up every site's A, AAAA and CNAME
+records, and for Amazon SES the MX, TXT and CNAME records of `mail.<domain>`.
+If a hostname already resolves to another address, or cannot be looked up,
+`run` asks whether any service still uses the record. Without a terminal it stops with
+`dns-names-in-use`. A hostname in `deploy-probes.skip` is served elsewhere on
+purpose, so `run` neither checks it nor asks for a record for it.
+
+When a provider gives a root password, `run` first needs to know that the
+server is the person's own: from `host_key_fingerprint`, or from the person,
+who compares the fingerprint at the terminal and types `same`. Otherwise it
+stops with `host-key-unconfirmed`.
+
+The sign-in service needs an SMTP server, because every first sign-in needs
+an emailed code. If you leave `smtp_host` empty, `run` sets up Amazon SES
+under the same AWS profile, and Amazon emails the administrator a link that
+lets that address receive codes. To use another service, give its SMTP server.
+`run` asks for the username and the password at the terminal, unseen, and
+stores both encrypted. It then signs in to that service once to check them
+and the sender address, and sends no email. The server's firewall lets email
+out on port 587 only, so `new-server` accepts no other port. The sign-in
+service does not start until an app declares its roles, so a repository that
+switches the service on with no such app stops with `sign-in-no-app` before
+anything is bought.
+
+`run` writes a backup service for each enabled app that holds data, the
+sign-in service included. Without an AWS CLI profile it sets no backups up, so it
+stops before a purchase unless the repository already holds those files. The
+final check fails while the sign-in data is in no backup service's
+`BACKUP_PATHS`, or while nothing is backed up. `run` then stops with
+`not-backed-up` and gives the command that sets the backups up. The final
+check also needs a recent backup of every service in storage, and makes one
+when there is none. If that backup fails, `run` stops with `backup-failed`.
+
+Outbound access is limited on a new server, so `run` also adds the SMTP
+server to the `scaffold-egress` marker in `apps/auth/docker-compose.yml` and
+renders it. If the server cannot be added, `run` stops with
+`mail-relay-refused` before anything is bought. Without that marker,
+`apps/auth/deploy.sh` would stop the whole first deploy.
+
+The server's own ntfy has no public route, so a new server sends its alerts to
+the ntfy.sh topic that the heartbeat already uses. `run` stores that address,
+encrypted, as `notify_fallback_url`, and writes `notify_phone_titles: true` into
+the new server's entry in `ansible/inventory.yml`. ntfy.sh receives the server's
+hostname and the title of each alert, never its text. The server keeps the full
+alert in its journal and in its own ntfy. To read it, run
+`ssh <alias> sudo journalctl -t vps-notify -n 50`. When ntfy.sh does not answer,
+the server tries again every ten minutes for a day. `run` ends with an alert that
+the finished server sends itself, and reads it back from ntfy.sh. An existing
+server sends titles to ntfy.sh only while its own ntfy does not answer, until
+you add the setting to its entry. The person subscribes
+with `scripts/heartbeat-setup.py qr`, which `run` shows at a terminal before it
+sends a test alert and asks whether the alert arrived. The person can go on
+without one. Without AWS there is no such topic, and
+early alerts wait on the server.
+
+`run` writes the backup settings for each enabled template app that holds
+data (ntfy, and the sign-in service when it is enabled) from
+`backup/services/<app>.env.example` into
+`secrets/backup/services/<app>.env.sops`. Do not write those files by hand
+before the first run. A later run never changes a repository password.
+
+If you leave `aws_profile` empty, `run` checks the log destination, the
+heartbeat monitor, the backup settings and their required settings before it
+buys a server, and `init` and `check` report the same gaps.
+The check uses the server's inventory and the names of populated settings
+in `secrets/host/vars.env.sops`. A hosted monitor's ping address can also
+come from `deadman_url`. An empty profile skips AWS setup, including backup
+setup. The final checks still apply.
+
 It writes the tracked inventory and checks it with `check-inventory.sh`,
 writes the SSH alias (`~/.ssh/backbar/<alias>.conf`, included from
-`~/.ssh/config`), commits only the files it wrote, signed, checks DNS,
+`~/.ssh/config`), commits only the files it wrote, signed, sets or shows the DNS records,
 pushes that commit by its SHA through provision's own guard and push
 (`push_rekey_commit`, below, with its pull-request path for a protected
 `main`), and then runs `provision.sh`, which stays the one path below it.
-Before anything is created it checks that GitHub accepts a push to `main`
-(`git push --dry-run`) and that `main` needs no approving review, and it
-refuses to start over changes to those files that it did not make. An
+Before creating anything, it checks the protection on `main` and tries a
+dry push to the intended branch. If `main` is protected, it checks the
+provisioning branch even for an administrator. Required approvals still
+apply to the pull request. It refuses to start over changes to those files
+that it did not make. An
 address that cannot be a rented server's (loopback, private, link-local,
-reserved or documentation) is refused with the other answers. A rerun
+reserved or documentation) is refused with the other answers. Missing DNS records do not hold the run up. Caddy waits for them
+(below), and the run ends with the list of hostnames that are not ready yet.
+The server then finishes by itself and sends an alert. After it, the same
+command shows how to sign in for the first time, and repeats no stage. `run`
+says that the sites answer only when every hostname resolves only to the server and
+this computer trusts each site's TLS certificate. `new-server` asks 1.1.1.1 and 8.8.8.8 whether a
+hostname resolves to the server, never this computer's own resolver. An AAAA
+record with another address counts as missing, because Let's Encrypt prefers IPv6. A rerun
 continues where the last one stopped, and `--dry-run` writes the inventory
 for reading and changes nothing else.
 
@@ -70,9 +194,42 @@ Each stop has a stable code, one sentence and one action, all of them in
 `scripts/server/new-server-strings.yaml` with every other string the command
 shows. The codes a person meets most are `signing-passphrase` (run `ssh-add`
 on the signing key), `recovery-key-unconfirmed` (store the key, then rerun
-with `--recovery-key-stored`), `dns-not-pointing` (add the A records it
-lists) and `image-finding` (read the report, then rerun with
+with `--recovery-key-stored`), `email-password` (rerun in a terminal and type
+the SMTP username and password), and `image-finding` (read the report, then rerun with
 `--image-findings-reviewed`). Theatre's `RUNBOOK.md` has the full table.
+
+### A server that is ready before its DNS records
+
+Asking Let's Encrypt for a certificate before the DNS records exist can only
+fail. Let's Encrypt allows five failures an hour for each hostname, and each start
+of Caddy uses up one or more. `sudo vps-dns-arrival hold <IPv4> [IPv6]`, run
+before the first deploy, therefore makes Caddy wait. While
+`/etc/vps-scaffold/dns-waiting` exists, Caddy makes its own certificates and
+asks no certificate authority for anything, however long the wait and however
+often it restarts. The deploy's probes still test every site.
+
+`vps-container-watch.service` runs `vps-dns-arrival check` every five minutes.
+The check asks 1.1.1.1 and 8.8.8.8 for each site's A and AAAA records. When
+every hostname resolves only to the server, it starts Caddy once without the hold,
+waits for the certificates, runs the probes and sends an alert that the server
+is ready. If a site has no certificate an hour later, it sends an alert that
+says so. If a hostname still does not resolve only to the server after a day, or the check itself has
+been failing for a day, it sends an alert that says why. Each of these alerts
+is repeated once a week. The check leaves out the hostnames in
+`deploy-probes.skip`, and waits for the bare domain only when the server has a
+site there. A server that has already deployed is never held.
+`docker/tests/test-dns-arrival-acme.sh` shows the certificate requests against
+Pebble, Let's Encrypt's test server.
+
+`provision.sh` runs `vps-dns-arrival hold` on every new server, before its first site play,
+because an automatic deploy can follow that play at once. After the first
+deploy it asks the server to check. If the records are in place, the server
+gets its certificates then and the run goes on. If not, the run still goes on:
+the final check prints `[WAIT] waiting for DNS` in place of the tests that need
+the public hostnames, and the run ends well. `sudo vps-dns-arrival status` says
+`waiting`, `certificates`, `fault` (a site did not pass the deploy's probes, and an
+alert has named its hostname) or `done`. Never continue past a browser's
+certificate warning while the server waits.
 
 The rest of this document is the reference: what `new-server` and
 `provision.sh` do, step by step.
@@ -89,7 +246,7 @@ stops at those and asks.
 ```bash
 bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
 bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
-bash scripts/setup.sh gateway-keys   # the sign-in gateway's two keys, generated unseen into SOPS
+bash scripts/setup.sh gateway-keys   # the sign-in gateway's keys and setup code, generated unseen into SOPS
 bash scripts/setup.sh ntfy-password  # ntfy's admin password and alert token, generated unseen into SOPS
 bash scripts/setup.sh --json     # the same checklist as one JSON object, for an assistant
 ```
@@ -144,8 +301,23 @@ root's key again, and a preflight that has already found a fault tries nothing.
 Each check has its own time limit, and a check that outlives it is stopped and
 reported with what it was waiting for, such as the signing key waiting for a
 touch or a passphrase. A real run holds a Mac awake with `caffeinate` until it
-ends. On Linux the script cannot do this, so turn off suspend or start it
-under `systemd-inhibit --what=sleep:idle`.
+ends. On Linux the script cannot do this, so start it under
+`systemd-inhibit --what=sleep:idle` and keep the lid open, because that command
+does not prevent the suspend that closing the lid causes. If `systemd-inhibit`
+reports `Access denied`, as it does for a user signed in over SSH, prevent the
+computer from suspending in its power settings, and start the script without it.
+
+The longest stage, the first site play (stage 6), runs on the server itself.
+Once the run says that this computer may sleep or disconnect, you can close
+the laptop. Run the same command later to follow the play and finish the
+remaining stages. If the play failed, that command says so and names the
+task. Correct the cause, then add `--retry-first-run` to the command.
+
+The server reads its settings for that play from `ansible/inventory.yml` and
+`secrets/host/` on `main`. The preflight therefore refuses a new server whose
+repository has no `ansible/inventory.yml`, and names any setting in
+`ansible/hosts` that differs from them. Stage 6 stops before it starts the
+play if `main` does not have this clone's copy of those files.
 
 The run prompts for the root credential on the first bootstrap only, and only
 if the provider gave a root password. The image is verified in the same call
@@ -167,13 +339,23 @@ bootstrap, and the run takes both itself:
   checked, and waits up to ten minutes. After the merge, the run stops if
   the files on `main` differ from that commit. If the pull request has not
   been merged within ten minutes, the run turns its auto-merge off, stops
-  and names it; merge it, then re-run the same command.
+  and names it. Squash-merge the approved change. If the provisioning
+  branch remains, check that its tip is the reviewed commit before
+  deleting that branch. Then re-run the same command.
+
+  Without `gh`, first check that the pull request shows the same head
+  and the squash on `main`. Run `git fetch origin main`. Check that
+  `origin/main` is that squash, `git status --short` is clean and
+  `git diff --exit-code HEAD origin/main` shows no changes. Stop if any
+  check fails. Otherwise, from `main` save your current branch under
+  an unused name (`git branch -m saved-rekey`), then run
+  `git switch -c main --track origin/main` before resuming provision.
 - Bootstrap makes a read-only deploy key on the server. The run registers it
   on the repository with your `gh` sign-in, then reads it back from GitHub
   and refuses to go on unless GitHub reports it as read-only. A key that
   GitHub reports as able to write is removed from the repository, and the
-  run stops. The first site play copies the key to root's configuration, so
-  this step comes before hardening.
+  run stops. Stage 6 copies the key to root's configuration, so this step
+  comes before it.
 
 The deploy key needs the GitHub CLI, signed in (`gh auth login`) as an
 administrator of the server repository. If `gh` is missing or the account is
@@ -215,12 +397,12 @@ exists. Record the decision in the inventory as `provision_data_class`:
 |---|---|---|
 | `public` | nothing about identifiable people | any region |
 | `personal` | names, email addresses, rosters and the like | any region the organisation's privacy obligations allow; record it in `compliance/hosting-jurisdiction-record.md` |
-| `health` | identifiable health information | an Australian region, with the disk encrypted at rest; record both in `compliance/hosting-jurisdiction-record.md` before provisioning |
+| `health` | identifiable health information | the disk encrypted at rest, and a region that the health-record rules which apply to you allow (an Australian region under Australian rules); record both in `compliance/hosting-jurisdiction-record.md` before provisioning |
 
 Under `health`, administrators also sign in with a second factor (TOTP, on by
 default in the gateway). `provision.sh` refuses `health` without the hosting
-record. The record and the rest of the evidence pack are copied from
-[templates/](templates/).
+record. Copy the [hosting record](templates/hosting-jurisdiction-record.md)
+to `compliance/` in the server repository and fill it in.
 
 At your hosting provider:
 
@@ -352,7 +534,7 @@ access exceptions").
 If you haven't already:
 
 ```bash
-ansible-galaxy collection install -r scaffold/ansible/requirements.yml
+python3 scaffold/scripts/install-collections.py
 ```
 
 ## Step 4 — Verify the image, then run the bootstrap playbook (once, as root)
@@ -436,19 +618,31 @@ exit
 
 ## Step 6 — Run the first-run site playbook
 
-Before this play, do the first two parts of Step 8: put the re-key commit on
-`main`, and register the read-only deploy key that bootstrap made. The play
+Before this step, do the first two parts of Step 8: put the re-key commit on
+`main`, and register the read-only deploy key that bootstrap made. This step
 copies the deploy key to root's configuration and refuses to run without it.
 
 This applies SSH hardening, OS hardening, installs Docker, configures the
 firewall, and enables the slower first-run/compliance tasks.
 
 ```bash
+ansible-playbook -i ansible/hosts scaffold/ansible/prepare-first-run.yml
+ssh myserver-admin 'sudo vps-host-apply --first-run'
+ssh myserver-admin 'sudo vps-host-apply --follow'
+```
+
+The first command prepares the server. The second starts the play on the
+server, which goes on when you disconnect, and the third shows its progress
+([12-applying-scaffold-updates.md](12-applying-scaffold-updates.md), "The
+first site play"). A server that does not verify commit signatures, or whose
+inventory is not in its repository, needs the play run from your computer:
+
+```bash
 ansible-playbook -i ansible/hosts scaffold/ansible/site-first-run.yml -e trim_apply=true
 ```
 
-`-e trim_apply=true` removes the packages a new server does not need (docs/08,
-"Least functionality: the trim"). Later plays follow the inventory's
+The first play removes the packages a new server does not need (docs/08,
+"Least functionality: the trim"; `trim_apply=true`). Later plays follow the inventory's
 `trim_apply`, which defaults to a weekly report only.
 
 Use the quick path for routine updates later:
@@ -536,7 +730,7 @@ Do not edit `.env` on the box: the next deploy overwrites it.
 
 Root fetches the private server repo with a read-only deploy key. Bootstrap
 makes the key on the box at `/home/deploy/.ssh/github-deploy`
-(`deploy_release_key_source`), and the first site play copies it to
+(`deploy_release_key_source`), and Step 6 copies it to
 `/etc/vps-scaffold/deploy-key`. Register the key on the repository, then
 confirm that GitHub holds it as read-only. In restricted mode, run the first
 command as the admin alias with `sudo -u deploy` in front of the command on
@@ -560,10 +754,10 @@ ssh myserver 'sudo vps-deploy'
 
 ## Step 9 — Backups and off-host logs
 
-Both need an AWS account with an administrator profile on the laptop
-(`aws configure --profile <name>`). For Australian data, use the Sydney
-region, `ap-southeast-2`, which is the scripts' default. The AWS resources
-are created from your laptop:
+Both need an AWS account with an administrator profile on this computer
+(`aws configure --profile <name>`). `new-server` asks for the region. The
+scripts below use Sydney, `ap-southeast-2`, unless you give another with
+`--region`. The AWS resources are created from your computer:
 
 ```bash
 pip install boto3
@@ -572,6 +766,9 @@ python3 scripts/aws-backup-setup.py --profile my-aws-admin --bucket myserver-bac
 # Object-locked log bucket + WRITE-ONLY IAM user; the key goes into ansible/hosts
 python3 scripts/aws-logs-setup.py --profile my-aws-admin --bucket myserver-logs --iam-user myserver-log-writer
 ```
+
+Each script checks that the bucket belongs to your account before it writes
+any setting or key.
 
 Neither script prints a secret. The backup key is written straight into the
 encrypted restic settings, and the log-export key into the inventory, which
@@ -727,9 +924,9 @@ that is set in the repo but not deployed is reported as a failure
 container's environment is printed. On a server without the gateway the
 section is a warning that the check does not apply.
 
-Copy [templates/](templates/) into the server repo's `compliance/` directory
-and fill them in — that pack plus the `reports/` bundle is what you hand a
-reviewer (see [compliance-plan-vic-health.md](compliance-plan-vic-health.md)).
+Give the reviewer the server's completed `compliance/` records and the
+`reports/` bundle. See the [Victorian health plan](compliance-plan-vic-health.md)
+for deployments that use it.
 
 ## Step 14 — Restricted access mode
 

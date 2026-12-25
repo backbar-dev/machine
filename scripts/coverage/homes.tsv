@@ -30,6 +30,7 @@ setting	internal/config/member_readers.go
 setting	internal/config/parse.go	
 setting	main.go	
 route	cmd/benchload/e2e.go	
+route	conformance/standin/world.go	Directory page in the stand-in
 route	internal/server/admin.go	
 route	internal/server/decision_log.go	
 route	internal/server/members_api.go	
@@ -46,6 +47,7 @@ header	conformance/standin/standin.go
 header	internal/breakglass/notify.go	
 header	internal/email/resend.go	
 header	internal/server/address_form.go	
+header	internal/server/address_signout.go	Sign-out response
 header	internal/server/admin_cards.go	
 header	internal/server/admin_label.go	
 header	internal/server/admin_search.go	
@@ -57,9 +59,11 @@ header	internal/server/app_roles_signin.go
 header	internal/server/card_scan.go	
 header	internal/server/code_entry.go	
 header	internal/server/decision_log.go	
+header	internal/server/features.go	Extension list
 header	internal/server/group_feed_sync.go	
 header	internal/server/group_feeds.go	
 header	internal/server/handlers.go	
+header	internal/server/handoff.go	App host hand-off
 header	internal/server/members_api.go	
 header	internal/server/passkeys.go	
 header	internal/server/passkeys_page.go	
@@ -116,6 +120,7 @@ generated-reference	deployd/internal/engine/answers_test.go
 generated-reference	deployd/internal/engine/engine_test.go	
 generated-reference	deployd/internal/engine/relay.go	
 generated-reference	deployd/internal/engine/stack_gate_test.go	
+generated-reference	deployd/internal/engine/stopped_deploy_test.go	
 generated-reference	deployd/internal/fake/fake.go	
 generated-reference	deployd/internal/plan/plan_test.go	
 generated-reference	docker/Caddyfile.example	
@@ -133,6 +138,7 @@ generated-reference	scripts/complexity-ledger.py
 generated-reference	scripts/containment/box.sh	
 generated-reference	scripts/containment/fixture/apps/auth/docker-compose.yml	
 generated-reference	scripts/containment/fixture/docker-compose.yml	
+generated-reference	scripts/drillbox/upgrade-test.sh	
 generated-reference	scripts/security-lab/fixture/docker-compose.yml	
 generated-reference	scripts/server/check-caddy-adapt.sh	
 generated-reference	scripts/server/check-card-roles.sh	
@@ -148,4 +154,7 @@ generated-reference	scripts/server/quarantine-plan.sh
 generated-reference	scripts/server/register-app.py	
 generated-reference	scripts/server/server-push	
 generated-reference	server-files/docker-compose.override.yml.example	
+generated-reference	scripts/server/render-links.py	Refuses a link at .generated before a renderer writes there
+generated-reference	scripts/server/render-server.py	Installs the finished render in a scaffold update
 other-name	<app>_app	the volume of a copy's data
+generated-reference	ansible/roles/deploy-user/files/vps-dns-arrival	Reads the site names, as vps-deploy-probes does, to know when their DNS records have arrived

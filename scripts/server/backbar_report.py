@@ -435,13 +435,22 @@ def build_rows(d, x, rt):
     # Public parts.
     publics = [r for r in d.get("routes", []) if r["who"] == "public" and r is not whole]
     if publics:
-        why = {e["path"]: e["why"] for e in grants.get("public", [])}
-        paths = [r["path"] for r in publics]
-        because = "; ".join(f"{why.get(p, '')} ({p})" if why.get(p) else p for p in paths)
+        # Several methods at one address can have separate approved reasons.
+        public_grants = {r["path"]: [] for r in publics}
+        for grant in pick("public"):
+            if grant["target"] in public_grants:
+                public_grants[grant["target"]].append(grant)
+        reasons = []
+        for path, matching in public_grants.items():
+            if not matching:
+                reasons.append(path)
+            for grant in matching:
+                scope = path if len(matching) == 1 else f"{path}, {join(grant['methods'])}"
+                reasons.append(f"{grant['why']} ({scope})" if grant["why"] else scope)
         add("public-parts", "Public parts",
-            f"These parts are public: {join(paths)}, because {because}. Only the exact spelling of each path "
-            "is public.", "E", request={"routes": publics},
-            grant=need(*[pick("public", lambda g, p=p: g["target"] == p) for p in paths]))
+            f"These parts are public: {join(public_grants)}, because {'; '.join(reasons)}. Only the exact "
+            "spelling of each path is public.", "E", request={"routes": publics},
+            grant=need(*public_grants.values()))
 
     for r, c in opening_context(d, x):
         add("openings", "Openings for a role",
@@ -484,14 +493,13 @@ def build_rows(d, x, rt):
     # proxy lets a frame load through (A2.5; round 22, T1). A product cannot ask framable (owner,
     # 17 December 2026), so the proxy refuses another site's frame load and a same-site one on every part
     # that is not public (A9).
-    public_picks = [pick("public", lambda g, p=p: g["target"] == p["path"]) for p in publics]
     if third and whole is not None and whole["who"] == "public":
         add("framing", "Framing", "May be framed wherever the product's own policy allows.", "A",
             request={"routes": [whole]}, grant=need(pick("public", lambda g: g["target"] == whole["path"])))
     elif third and publics:
         add("framing", "Framing", "Its sign-in parts cannot be framed by another site in browsers that send "
             "fetch metadata; its public parts may be framed wherever the product's own policy allows.", "E/A",
-            request={"routes": publics}, grant=need(*public_picks))
+            request={"routes": publics}, grant=need(*public_grants.values()))
     elif framable:
         add("framing", "Framing", f"May be framed by: {join(framable['copies'])}.", "E",
             **(frame or {"grant": need(pick("framing"))}))
@@ -500,17 +508,8 @@ def build_rows(d, x, rt):
             **frame)
 
     # Webhooks.
-    checks = {}
-    for e in grants.get("webhooks", []):
-        checks[e["path"]] = e["check"]
     for r in d.get("routes", []):
-        if r["who"] != "webhook":
-            continue
-        check = checks.get(r["path"])
-        if isinstance(check, dict):
-            add("webhooks", "Webhooks", f"Accepts deliveries at {r['path']} checked by a shared header.", "E",
-                request={"routes": [r]}, grant=route_grant(r))
-        else:
+        if r["who"] == "webhook":
             add("webhooks", "Webhooks",
                 f"Accepts deliveries at {r['path']}; the sender is not checked by the platform.", "A",
                 request={"routes": [r]}, grant=route_grant(r))
@@ -615,12 +614,12 @@ def build_rows(d, x, rt):
     web_health = {"request": {"site": {"health": site_health}}} if site_health else {}
     if "command" not in site_health:
         path = site_health.get("path", "/")
-        add("health", "Health", "Docker does not check whether the app is healthy. The deploy waits until the "
-            f"app answers {path} with a status below 500.", "E", **web_health)
+        add("health", "Health", "Docker runs any health check built into the app image. "
+            f"The Go deploy engine waits until the app answers {path} with a status below 500.", "E", **web_health)
     for s in d.get("services", []):
         # An image whose repository is exactly postgres gets a check from Machine (A5), so it needs no line.
         if "health" not in s and lib.repository_name(s["image"]) != "postgres":
-            add("health", "Health", f"Docker does not check whether container {s['name']} is healthy.", "E",
+            add("health", "Health", f"Docker runs any health check built into the image for container {s['name']}.", "E",
                 request=service_scope(s["name"], image=s["image"]))
 
     # Memory: every container's ceiling, at the default or above it (round 23, L4).
@@ -717,6 +716,37 @@ def report(d, x, rt, copy):
             "rows": [r.as_json() for r in build_rows(d, x, rt)]}
 
 
+def release_copies(root, schemas):
+    """Report the selected release's decisions, without inferring enforcement.
+
+    Use the host's reader, schemas and formatter. The release supplies only
+    data. Keep a refused or unreadable copy visible without printing its input.
+    """
+    apps = root / "apps"
+    if apps.is_symlink():
+        return None
+    validator = lib.Validator(schemas)
+    copies = []
+    for folder in sorted(apps.iterdir()) if apps.exists() else []:
+        if folder.is_symlink() or lib.app_name_issue(folder.name):
+            continue
+        declaration = folder / lib.DECLARATION
+        if not declaration.is_file() and not declaration.is_symlink():
+            continue
+        item = {"copy": folder.name, "image_digest": None, "report": None}
+        copies.append(item)
+        try:
+            c = lib.check_copy(root, folder.name, validator)
+            if c.ok:
+                image = c.decisions["image"]
+                item["report"] = report(c.declaration, c.decisions, {}, folder.name)
+                item["image_digest"] = image.rsplit("@", 1)[-1] if "@" in image else None
+        except Exception as exc:
+            # Preserve other copies and keep free-text input out of job logs.
+            print(type(exc).__name__, file=sys.stderr)
+    return copies
+
+
 def render_text(rep):
     out = []
     if rep["server"]:
@@ -748,10 +778,12 @@ def grant_items(x):
         put("data class", g["data"])
     if "loopback" in g:
         put("local port", g["loopback"])
-    for e in g.get("public", []):
-        put(f"public {e['path']}", e)
-    for e in g.get("webhooks", []):
-        put(f"deliveries at {e['path']}", e)
+    for key, label in (("public", "public"), ("webhooks", "deliveries at")):
+        by_path = {}
+        for e in g.get(key, []):
+            by_path.setdefault(e["path"], []).append(e)
+        for path, entries in by_path.items():
+            put(f"{label} {path}", entries)
     if "network" in g.get("readers", {}):
         put("network readers", g["readers"]["network"])
     if "card" in g.get("readers", {}):
@@ -844,15 +876,10 @@ def pair_parts(name, new, old):
         parts.append("a change to the routes in backbar.yaml")
     default, ceilings = memory_ceilings(d, x)
     _, old_ceilings = memory_ceilings(od, ox)
-    raised = any(v > old_ceilings.get(k, default) for k, v in ceilings.items())
+    raised = {k for k, v in ceilings.items() if v > old_ceilings.get(k, default)}
     caps_added = sorted(capabilities_of(d, x) - capabilities_of(od, ox))
     new_items, old_items = grant_items(x), grant_items(ox)
     moved = set()
-    for e in x.get("grants", {}).get("webhooks", []):
-        before = next((o for o in ox.get("grants", {}).get("webhooks", []) if o["path"] == e["path"]), None)
-        if before and isinstance(before["check"], dict) and e["check"] == "app":
-            parts.append("a webhook check moved from a header to app")
-            moved.add(f"deliveries at {e['path']}")
     if raised:
         parts.append("a raised memory ceiling")
         moved.add("memory")
@@ -867,10 +894,18 @@ def pair_parts(name, new, old):
         parts.append(f"changes the grant {join(changed)}")
     if removed:
         parts.append(f"removes the grant {join(removed)}")
-    rest = lambda dd: without(dd, "routes", "capabilities", "resources", "services")  # noqa: E731
-    svc = lambda dd: [without(sv, "memory", "capabilities") for sv in dd.get("services", [])]  # noqa: E731
-    if rest(d) != rest(od) or svc(d) != svc(od) or without(d.get("resources", {}), "memory") != \
-            without(od.get("resources", {}), "memory"):
+
+    def other_settings(dd):
+        # Only a raise already has a phrase. Keep lower ceilings in the comparison.
+        web = dd.get("resources", {})
+        services = [without(sv, "capabilities") for sv in dd.get("services", [])]
+        for sv in services:
+            if sv["name"] in raised:
+                sv.pop("memory", None)
+        return (without(dd, "routes", "capabilities", "resources", "services"),
+                without(web, "memory") if "web" in raised else web, services)
+
+    if other_settings(d) != other_settings(od):
         parts.append("a change to backbar.yaml")
     return parts
 

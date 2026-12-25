@@ -59,7 +59,6 @@ writable:
 memory: 256m
 pids: 128
 data_class: none
-migration: incompatible
 guard:
   site: user
   paths:
@@ -84,7 +83,7 @@ notes:
 BASE = yaml.safe_load(DOC_YAML)
 
 REQUIRED = ["handover", "app", "label", "image", "host", "port", "user", "health", "memory", "pids",
-            "data_class", "migration", "guard", "roles", "outbound", "settings", "accounts"]
+            "data_class", "guard", "roles", "outbound", "settings", "accounts"]
 OPTIONAL = ["repository", "entrypoint", "command", "writable", "tier", "environment", "notes"]
 EXPECTED_FILES = [".env.example", "accounts.yaml", "backup.env.example", "docker-compose.yml", f"{APP}.caddy"]
 
@@ -245,7 +244,7 @@ class Harness(unittest.TestCase):
         self.assertIsInstance(c, dict)
         for k in c:
             self.assertTrue(k in ("services", "volumes", "networks") or str(k).startswith("x-"), k)
-        self.assertLessEqual(set(c["services"]), {APP, f"{APP}-init"})
+        self.assertLessEqual(set(c["services"]), {APP, f"{APP}--init"})
 
         def keys(o):
             if isinstance(o, dict):
@@ -330,7 +329,7 @@ class Accepts(Harness):
     def test_init_service_is_narrow(self):
         self.accepted(self.h())
         c = self.compose()
-        init = c["services"][f"{APP}-init"]
+        init = c["services"][f"{APP}--init"]
         self.assertIn("@sha256:", init["image"])
         self.assertEqual(init.get("network_mode"), "none")
         self.assertLessEqual(set(init.get("cap_add") or []), {"CHOWN", "DAC_OVERRIDE"})
@@ -355,7 +354,7 @@ class Accepts(Harness):
         h["writable"] = [{"path": "/tmp", "as": "tmpfs", "size": "64m"}]
         self.accepted(h)
         self.assertFalse((self.appdir() / "backup.env.example").exists())
-        self.assertNotIn(f"{APP}-init", self.compose()["services"])
+        self.assertNotIn(f"{APP}--init", self.compose()["services"])
 
     def test_each_optional_field_may_be_left_out(self):
         for f in OPTIONAL:
@@ -453,11 +452,6 @@ class YamlTricks(Harness):
             with self.subTest(key=k):
                 text = DOC_YAML + (f"{k}: x\n" if not k.startswith("?") else f"{k}\n: x\n")
                 self.refused(text, codes=(1, 2))
-
-    def test_migration_no_coerced_to_false(self):
-        for v in ["no", "off", "false", "n", "No"]:
-            with self.subTest(v=v):
-                self.refused(self.text_edit("migration: incompatible", f"migration: {v}"))
 
     def test_data_class_null(self):
         for v in ["null", "~", ""]:
@@ -704,6 +698,7 @@ class Image(Harness):
 class AppName(Harness):
     def test_bad_names(self):
         for name in ["auth", "auth-x", "auth-uptime", "caddy", "ci-smoke", "Uptime-Kuma", "UPTIME",
+                     "egress", "egress-mail", "rota-init", "rota-uid-init", "trailing-", "two--parts",
                      "../x", "../../outside", "x/y", "x\\y", "/abs", ".", "..", "-x", "1x", "", "x_y",
                      "x y", "x\n", "x.y", "ü", "x\x00", None, 7]:
             with self.subTest(app=name):
@@ -771,7 +766,7 @@ class SettingsAndAccounts(Harness):
 
 class Enumerations(Harness):
     def test_migration(self):
-        for v in ["yes", "", "maybe", "Incompatible", "none ", 0, None, ["none"]]:
+        for v in ["none", "compatible", "incompatible", "", 0, None]:
             with self.subTest(v=v):
                 self.refused(self.edit(lambda h: h.__setitem__("migration", v)))
 

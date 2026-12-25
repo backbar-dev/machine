@@ -57,6 +57,8 @@ capabilities:
       - ansible/roles/deploy-user/files/auto-deploy
       - ansible/roles/deploy-user/files/vps-release
       - ansible/roles/deploy-user/files/vps-deploy-poll
+      - ansible/roles/deploy-user/files/vps-first-play-gate
+      - ansible/roles/deploy-user/files/vps-restore-gate
       - ansible/roles/deploy-user/templates/vps-deploy.j2
     tests:
       - ansible/roles/deploy-user/files/test_vps_deploy_poll.sh
@@ -87,23 +89,27 @@ capabilities:
       - ansible/roles/deploy-user/files/vps-deploy-precheck
       - ansible/roles/deploy-user/files/vps-deploy-probes
       - ansible/roles/deploy-user/files/vps-deploy-stack-gate
+      - ansible/roles/deploy-user/files/vps-deploy-stale-mounts
       - ansible/roles/deploy-user/files/vps-deploy-smoke
     tests:
       - ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
       - ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
       - ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
+      - docker/tests/test-caddy-config-gate.sh
       - ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
 
   - id: machine.deploy-engine
     name: Blue/green deploy engine
     kind: capability
-    summary: An opt-in Go engine starts a candidate container beside the old one, checks it, switches the proxy upstream and keeps a crash-safe journal of each step.
-    aka: [deployd, blue green, zero downtime deploy, crash safe deploy]
+    summary: An opt-in Go engine starts a candidate container beside the old one, checks it, switches the proxy upstream and keeps a crash-safe journal of each step. An update that changes an app's data is rehearsed on a copy, and the data can be put back until the app opens.
+    aka: [data fingerprint, snapshot before update, safe migration, deployd, blue green, zero downtime deploy, crash safe deploy]
     code:
       - deployd/internal/engine
       - deployd/internal/plan
       - deployd/internal/journal
       - deployd/internal/system
+      - deployd/internal/appdata
+      - deployd/internal/snapshot
       - deployd/cmd
       - deployd/internal/fake
       - deployd/build.sh
@@ -112,7 +118,11 @@ capabilities:
       - deployd/internal/engine/engine_test.go
       - deployd/internal/plan/plan_test.go
       - deployd/internal/journal/journal_test.go
+      - deployd/internal/engine/safedata_test.go
+      - deployd/internal/snapshot/snapshot_test.go
+      - deployd/e2e/data/test-data-updates.sh
       - deployd/e2e/test_check_continuity.py
+      - molecule/engine/files/first-deploy.sh
     docs: [docs/deploy-engine.md]
     decision: [design-docs/decisions/proxy-engine-and-socket-transport.md]
 
@@ -199,7 +209,11 @@ capabilities:
       - ansible/roles/host-apply/files/test_vps_host_apply.sh
       - ansible/roles/host-apply/files/test_vps_access_guard.py
       - ansible/roles/host-apply/files/test_vps_site_lock.sh
-    decision: [design-docs/decisions/host-plays-apply-themselves.md]
+      - scripts/tests/test_access_widening.py
+      - scripts/tests/test_machine_release.py
+      - scripts/drillbox/upgrade-test.sh
+      - scripts/tests/test_upgrade_test.py
+    decision: [design-docs/decisions/2026-12-22-official-releases-apply-themselves.md]
 
   - id: machine.minimal-host
     name: Minimal host trim
@@ -230,22 +244,13 @@ capabilities:
     aka: [release, tag, upgrading, upgrade notes, changelog]
     code:
       - scripts/release-tag.sh
+      - scripts/server/presets.py
       - scripts/upgrading-notes.py
       - .github/workflows/release.yml
     tests:
       - scripts/tests/test_upgrading_notes.py
       - scripts/tests/test_upgrading_migration.py
-
-  - id: machine.release-rings
-    name: Release rings
-    kind: capability
-    summary: A release moves through ring branches, and a server follows the ring it is assigned to.
-    aka: [ring, staged rollout, canary]
-    code:
-      - scripts/advance-rings.py
-      - .github/workflows/rings.yml
-    tests:
-      - scripts/tests/test_advance_rings.py
+      - scripts/tests/test_release_selection.py
 
   # ---- secrets and backup ----
   - id: machine.sops-secrets
@@ -275,6 +280,8 @@ capabilities:
     tests:
       - backup/tests/integration/run_tests.sh
       - ansible/roles/backup/files/test_sqlite_snapshot.py
+      - ansible/roles/backup/files/test_restore_files.py
+      - backup/tests/integration/test_restore_stops_apps.sh
       - molecule/backup/verify.yml
     docs: [docs/09-recovery.md]
     assurance: [Recovery]
@@ -360,6 +367,7 @@ capabilities:
       - ansible/roles/notify/files/test_vps_container_watch.sh
       - ansible/roles/notify/files/test_vps_boot_check.sh
       - ansible/roles/notify/files/test_vps_job_freshness.py
+      - ansible/roles/notify/files/test_vps_sqlite_watch.py
 
   - id: machine.gateway-alerts
     name: Gateway panic and break-glass alerts
@@ -555,11 +563,15 @@ capabilities:
       - scripts/server/cloud-server
       - scripts/server/dns-route53.py
       - scripts/server/site-play.sh
+      - ansible/roles/deploy-user/files/vps-dns-arrival
     tests:
+      - ansible/roles/deploy-user/files/test_vps_dns_arrival.py
+      - docker/tests/test-dns-arrival-acme.sh
       - docker/tests/test-provision-preflight.sh
       - docker/tests/test-setup-json.sh
       - docker/tests/test-setup-age-keys.sh
       - scripts/tests/test_dns_route53.py
+      - scripts/tests/test_new_server_setup.py
     docs: [docs/03-provisioning-a-server.md]
 
   - id: machine.tracked-inventory
@@ -582,12 +594,17 @@ capabilities:
     code:
       - server-files
       - scripts/server/check-server-files.sh
+      - scripts/server/server-file.py
       - scripts/server/check-update-pipeline.sh
       - scripts/server/check-template-consistency.sh
       - scripts/server/check-generated-sync.sh
+      - scripts/server/render-server.py
+      - scripts/server/render-links.py
     tests:
       - docker/tests/test-check-server-files.sh
+      - docker/tests/test-server-file-writes.sh
       - docker/tests/test-scaffold-bump-command.sh
+      - docker/tests/test-scaffold-update-renders.sh
 
   - id: machine.renovate-pipeline
     name: Renovate presets and staged automerge
@@ -641,11 +658,12 @@ capabilities:
     assurance: [Containers]
 
   - id: machine.compliance-pack
-    name: Victorian health compliance pack
+    name: Compliance evidence
     kind: capability
-    summary: Templates and a renderer produce a deployment's compliance evidence pack and its evidence dashboard.
+    summary: The audit playbook collects evidence for each server. The dashboard shows reports from CI.
     aka: [compliance, Victorian health, HPP, evidence pack]
     code:
+      - ansible/audit-all.yml
       - docs/templates
       - scripts/render-compliance-pages.sh
       - docs/compliance-plan-vic-health.md

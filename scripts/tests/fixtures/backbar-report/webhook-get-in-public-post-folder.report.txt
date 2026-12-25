@@ -3,7 +3,7 @@ Copy webhook-get-in-public-post-folder: Notices
   [A] Who may read each record is not checked.
   [E] These parts are public: /hooks/**, because public pages and their forms (/hooks/**). Only the exact spelling of each path is public.
   [E] Cannot be framed by another site in browsers that send fetch metadata.
-  [E] Accepts deliveries at /hooks/verify checked by a shared header.
+  [A] Accepts deliveries at /hooks/verify; the sender is not checked by the platform.
   [E] Reaches no outside host.
   [E] Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.
   [E] Memory each container may use: web 256 MB.

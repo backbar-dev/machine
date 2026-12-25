@@ -74,10 +74,9 @@
 # carries that script's header on its first line. Its gates are written out
 # from the checked backbar.yaml, so the guard checks below for a hand-written
 # snippet do not apply to it; the bundle defines A9's cookie rename once for
-# every such copy, and its "# scaffold-log-delete: <Header>" lines leave each
-# webhook's check header out of its site's access log, and its
-# "# scaffold-framable" line keeps the X-Frame-Options default off a copy that
-# another copy may frame.
+# every such copy. Older snippets may carry "# scaffold-log-delete: <Header>"
+# lines that leave named headers out of the access log. The "# scaffold-framable"
+# line keeps the X-Frame-Options default off a copy that another copy may frame.
 #
 # All of them are derived purely from committed sources, so they are committed
 # like lockfiles: run this after adding/changing apps and commit the result.
@@ -93,6 +92,11 @@ set -euo pipefail
 # the C collation everywhere.
 export LC_ALL=C
 
+# --without-compose leaves out the restore guard check, which runs Docker
+# Compose. Only render-server.py passes it, for the scaffold update, whose
+# result the server's CI renders again with the check.
+with_compose=1
+if [[ "${1:-}" == --without-compose ]]; then with_compose=0; shift; fi
 repo_root="${1:-$(pwd)}"
 out_dir="${2:-$repo_root/.generated/caddy}"
 routes_file="$out_dir/apps.caddy"
@@ -129,11 +133,18 @@ if [[ -d "$repo_root/apps" ]]; then
   fi
 fi
 
+# The same holds at every other path this script reads or writes, from the
+# folders apps and .generated down (render-links.py).
+if ! python3 -I -B "$script_dir/../scripts/server/render-links.py" "$repo_root" "$out_dir"; then
+  echo "ERROR: the check for links did not pass (above); nothing was rendered" >&2
+  exit 1
+fi
+
 # --- the gateways' restore guards ---------------------------------------------
 # RESTORE_GUARD_DIR without its own named volume would make every recreate
 # look like a rebuild and sign everyone out (check-restore-guard.py says why).
 # Checked before anything is written, so a refusal leaves the bundle as it was.
-if ! python3 "$script_dir/check-restore-guard.py" "$repo_root"; then
+if [[ $with_compose -eq 1 ]] && ! python3 -I -B "$script_dir/check-restore-guard.py" "$repo_root"; then
   echo "ERROR: a gateway's restore guard is not mounted as it must be; nothing was rendered" >&2
   exit 1
 fi
@@ -378,8 +389,7 @@ if [[ -d "$repo_root/apps" ]]; then
         if (depth == 0) {
           if (substr(trimmed, 1, 1) == "#") {
             if (trimmed ~ /scaffold-lint: public/) { pending_public = 1 }
-            # A request header the site'"'"'s access log leaves out, such as a
-            # webhook'"'"'s check header, which carries its secret (A9).
+            # Keep honoring access log exclusions in older generated snippets.
             if (backbar_copy && trimmed ~ /^#[[:space:]]*scaffold-log-delete:[[:space:]]*[A-Za-z][A-Za-z0-9-]*[[:space:]]*$/) {
               hdr = trimmed; sub(/^#[[:space:]]*scaffold-log-delete:[[:space:]]*/, "", hdr); sub(/[[:space:]]*$/, "", hdr)
               log_delete[++nlog_delete] = hdr
@@ -662,13 +672,19 @@ if [[ -d "$repo_root/apps" ]]; then
 fi
 
 # --- enabled apps: checked against their compose files ------------------------
+# Match the service key's quoting in the network overlay, including names like "null".
+service_keys=()
 for app in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do
   compose_file="$repo_root/apps/$app/docker-compose.yml"
   if [[ ! -f "$compose_file" ]]; then
     echo "ERROR: docker-compose.yml includes apps/$app/docker-compose.yml but it does not exist" >&2
     exit 1
   fi
-  if ! grep -Eq "^  ${app}:[[:space:]]*$" "$compose_file"; then
+  if grep -Eq "^  ${app}:[[:space:]]*$" "$compose_file"; then
+    service_keys+=("$app")
+  elif grep -Eq "^  (\"${app}\"|'${app}'):[[:space:]]*$" "$compose_file"; then
+    service_keys+=("\"$app\"")
+  else
     echo "ERROR: apps/$app/docker-compose.yml has no service named '$app'." >&2
     echo "The web-facing service must be named after the app directory so the" >&2
     echo "scaffold can attach it to its private proxy network." >&2
@@ -1096,8 +1112,9 @@ is_members_app() {
         fi
       done
     fi
-    for app in "${enabled_apps[@]}"; do
-      printf '  %s:\n' "$app"
+    for i in "${!enabled_apps[@]}"; do
+      app="${enabled_apps[i]}"
+      printf '  %s:\n' "${service_keys[i]}"
       printf '    networks:\n'
       gw_members=()
       for m in "${members_apps[@]+"${members_apps[@]}"}"; do

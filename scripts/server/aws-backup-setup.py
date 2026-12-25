@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from aws_setup_common import BOLD, GREEN, RESET, create_iam_user as _create_iam_user, ok, section, server_root, skip, warn  # noqa: E402
+from aws_setup_common import BOLD, GREEN, RESET, claim_bucket, create_iam_user as _create_iam_user, ok, section, server_root, skip, warn  # noqa: E402
 
 
 def backup_policy(bucket: str) -> dict:
@@ -50,23 +50,19 @@ def backup_policy(bucket: str) -> dict:
     }
 
 
-def create_bucket(s3, bucket: str, region: str) -> None:
+def create_bucket(s3, bucket: str, region: str, account_id: str) -> None:
     section("S3 bucket")
-    try:
-        kwargs = {"Bucket": bucket}
-        if region != "us-east-1":
-            kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
-        s3.create_bucket(**kwargs)
+    kwargs = {}
+    if region != "us-east-1":
+        kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
+    existed, owned = claim_bucket(s3, bucket, account_id, kwargs)
+    if existed:
+        skip(f"Bucket already exists: {bucket}")
+    else:
         ok(f"Created bucket: {bucket}")
-    except ClientError as exc:
-        code = exc.response["Error"]["Code"]
-        if code in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
-            skip(f"Bucket already exists: {bucket}")
-        else:
-            raise
 
     s3.put_public_access_block(
-        Bucket=bucket,
+        **owned,
         PublicAccessBlockConfiguration={
             "BlockPublicAcls": True,
             "IgnorePublicAcls": True,
@@ -77,13 +73,13 @@ def create_bucket(s3, bucket: str, region: str) -> None:
     ok("Enabled block public access")
 
     s3.put_bucket_versioning(
-        Bucket=bucket,
+        **owned,
         VersioningConfiguration={"Status": "Enabled"},
     )
     ok("Enabled bucket versioning")
 
     s3.put_bucket_encryption(
-        Bucket=bucket,
+        **owned,
         ServerSideEncryptionConfiguration={
             "Rules": [
                 {
@@ -96,7 +92,7 @@ def create_bucket(s3, bucket: str, region: str) -> None:
     ok("Enabled default SSE-S3 encryption")
 
     s3.put_bucket_lifecycle_configuration(
-        Bucket=bucket,
+        **owned,
         LifecycleConfiguration={
             "Rules": [
                 {
@@ -220,7 +216,7 @@ def main(argv=None) -> int:
         sys.exit(f"AWS authentication failed: {exc}")
 
     try:
-        create_bucket(s3, args.bucket, args.region)
+        create_bucket(s3, args.bucket, args.region, account_id)
         creds = create_iam_user(iam, args.iam_user, policy_name, backup_policy(args.bucket))
     except ClientError as exc:
         sys.exit(f"AWS error: {exc}")
@@ -243,7 +239,8 @@ def main(argv=None) -> int:
     section("Manual next steps")
     print("  1. Commit secrets/backup/ signed and push; the deploy installs it into /etc/restic.")
     print("  2. Add a secrets/backup/services/<service>.env.sops for each database (above).")
-    print("  3. Run: ansible-playbook -i ansible/hosts ansible/backup.yml (provision.sh does this)")
+    print("  3. Run: ansible-playbook -i ansible/inventory.yml ansible/backup.yml (provision.sh does this)")
+    print("     The credentials stay in the encrypted secrets/backup/ files, never in a tracked file or on a command line.")
 
     print(f"\n{GREEN}Done.{RESET}")
     return 0

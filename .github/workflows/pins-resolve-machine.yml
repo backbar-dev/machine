@@ -12,6 +12,8 @@ on:
       - "**/Dockerfile*"
       - "**/go.mod"
       - ".gitmodules"
+      - "server-files/.scaffold-server.yml"
+      - "pins/interlock.json"
       - "scripts/check-pins-resolve.py"
       - "scripts/tests/test_check_pins_resolve.py"
   schedule:

@@ -35,10 +35,12 @@ cat > "$B/systemctl" <<STUB
 #!/bin/bash
 case "\$1" in
   is-enabled) [ ! -e "$TMP/timer-off" ] ;;
-  show) cat "$TMP/active" 2>/dev/null || echo inactive ;;
+  show) [[ "\$*" != *ExecMainStatus* ]] || { cat "$TMP/status" 2>/dev/null || echo 0; exit 0; }
+        cat "$TMP/active" 2>/dev/null || echo inactive ;;
   start)
     echo "systemctl \$*" >> "$TMP/calls"
     [ -e "$TMP/start-sleep" ] && sleep "\$(cat "$TMP/start-sleep")"
+    [ -e "$TMP/start-finishes" ] && rm -f "$TMP"/j/*
     [ -e "$TMP/start-fails" ] && exit 1
     [ -e "$TMP/start-moves" ] && cp "$TMP/remote" "$TMP/live"
     exit 0 ;;
@@ -51,13 +53,16 @@ STUB
 chmod +x "$B"/*
 touch "$TMP/release.env"
 
-reset() { rm -f "$TMP"/{remote,live,held,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-moves,calls,sent,s/*}; : > "$TMP/calls"; : > "$TMP/sent"; }
+reset() { rm -f "$TMP"/{remote,live,held,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-moves,start-finishes,status,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
 poll() {
   env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_NOTIFY="$B/vps-notify" \
     VPS_DEPLOY_POLL_STATE="$TMP/s/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/s/run-state" VPS_DEPLOY_POLL_FAILS="$TMP/s/fails" VPS_DEPLOY_POLL_LOCK="$TMP/lock" VPS_DEPLOY_POLL_CONF="$TMP/release.env" \
+    VPS_DEPLOY_POLL_JOURNAL="$TMP/j" VPS_DEPLOY_POLL_DEPLOY_LOCK="$TMP/deploy.lock" VPS_DEPLOY_POLL_ENGINE_OFF="$TMP/engine-off" \
+    VPS_DEPLOY_POLL_RESUME_STATE="$TMP/s/resume" VPS_DEPLOY_POLL_RESUME_RUN_STATE="$TMP/s/run-resume" \
     VPS_DRILL_MARKER="$TMP/drill" "$@" bash "$HERE/vps-deploy-poll" > "$TMP/out" 2>&1 || bad "the poll exited non-zero: $(cat "$TMP/out")"
 }
 starts() { grep -c '^systemctl start auto-deploy.service' "$TMP/calls" || true; }
+resumes() { grep -c '^systemctl start vps-deploy-resume.service' "$TMP/calls" || true; }
 alerts() { grep -c '^ALERT ' "$TMP/sent" || true; }
 
 # 1. Nothing to do when the branch is where the server is.
@@ -203,5 +208,113 @@ for _ in 1 2 3 4 5; do : > "$TMP/net-down"; poll; done
 rm -f "$TMP/net-down"; echo "$A" > "$TMP/remote"; poll
 for _ in 1 2 3 4 5; do : > "$TMP/net-down"; poll; done
 [ "$(alerts)" -eq 0 ] && ok "five silent polls, an answer, then five more send no alert" || bad "count not reset: $(alerts)"
+
+# 15. A deploy that was not finished, while the branch is at the live release:
+# the unit that finishes one is started, also when the repository does not answer.
+cut_off() { reset; echo "$A" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$1" > "$TMP/j/$2"; }
+for f in current converge; do
+  cut_off 20261224T000000Z-0123abcd "$f"; : > "$TMP/start-finishes"; : > "$TMP/net-down"; : > "$TMP/deploy.lock"
+  poll
+  [ "$(resumes)" -eq 1 ] && [ "$(starts)" -eq 0 ] && ok "journal/$f starts the finish of the deploy" || bad "journal/$f: $(cat "$TMP/calls" "$TMP/out")"
+  rm -f "$TMP/net-down"; poll
+  [ "$(resumes)" -eq 1 ] && [ ! -e "$TMP/s/resume" ] && [ ! -e "$TMP/s/run-resume" ] && ok "journal/$f: once finished, nothing is started and no record is left" || bad "journal/$f: started again or left a record"
+done
+# A deploy that is at work holds the lock, and is left alone.
+cut_off 20261224T000000Z-0123abcd current
+( flock 9; : > "$TMP/s/locked"; sleep 2 ) 9>"$TMP/deploy.lock" & holder=$!
+while [ ! -e "$TMP/s/locked" ]; do sleep 0.1; done
+poll
+[ "$(resumes)" -eq 0 ] && ok "a deploy that holds the lock is left alone" || bad "started beside a running deploy"
+wait "$holder"; poll
+[ "$(resumes)" -eq 1 ] && ok "and is finished once the lock is free" || bad "not started after the lock was free: $(cat "$TMP/out")"
+# One that stays unfinished is started twice, not at every poll, and the
+# branch is still looked at.
+cut_off 20261224T000000Z-0123abcd current; : > "$TMP/start-fails"
+poll; poll
+[ "$(resumes)" -eq 1 ] && ok "no second start inside the wait" || bad "starts: $(resumes)"
+for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 2 ] && ok "one more start after the wait, and no third" || bad "starts: $(resumes)"
+echo 20261224T000100Z-0123abcd > "$TMP/j/current"; poll VPS_DEPLOY_POLL_RETRY_AFTER=0
+[ "$(resumes)" -eq 2 ] && ok "a new name within the day is not counted afresh" || bad "starts: $(resumes)"
+printf '%s\tstarted\t2\t%s\n' 20261223T000000Z-0123abcd "$(($(date +%s) - 90000))" | tee "$TMP/s/resume" > "$TMP/s/run-resume"; poll
+[ "$(resumes)" -eq 3 ] && ok "another unfinished deploy later is counted afresh" || bad "starts: $(resumes)"
+rm -f "$TMP/start-fails"; echo "$Bc" > "$TMP/remote"; : > "$TMP/start-moves"; poll
+[ "$(starts)" -eq 1 ] && ok "a new commit is still deployed while one is unfinished" || bad "a new commit was not started: $(cat "$TMP/out")"
+# A start that waited for a busy lock is no try.
+cut_off 20261224T000000Z-0123abcd current; echo 75 > "$TMP/status"
+for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 3 ] && ok "a start that waited for a busy lock does not count" || bad "starts: $(resumes)"
+rm "$TMP/status"; for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 5 ] && ok "and two that did run do" || bad "starts: $(resumes)"
+# The shell path cannot finish one, and an unwritable record starts nothing.
+cut_off 20261224T000000Z-0123abcd current; : > "$TMP/engine-off"; poll
+[ "$(resumes)" -eq 0 ] && ok "nothing is started with the engine switched off" || bad "started with the engine off"
+cut_off 20261224T000000Z-0123abcd current; echo DEPLOY_ENGINE=shell > "$TMP/release.env"; poll
+[ "$(resumes)" -eq 0 ] && ok "nothing is started when the shell deploys" || bad "started with the shell path"
+cut_off 20261224T000000Z-0123abcd current
+poll VPS_DEPLOY_POLL_RESUME_STATE="$TMP/no/x" VPS_DEPLOY_POLL_RESUME_RUN_STATE="$TMP/no/y"
+[ "$(resumes)" -eq 0 ] && ok "nothing is started when its record cannot be written" || bad "started with no record"
+reset
+
+# A new server whose first site play has not finished: nothing is asked,
+# recorded or started, and the commit is taken up once it has.
+printf '#!/bin/sh\ncat "%s/first-state"\n' "$TMP" > "$B/vps-host-apply"; chmod +x "$B/vps-host-apply"
+cp "$HERE/vps-first-play-gate" "$B/gate"; chmod +x "$B/gate"
+gated() { poll VPS_DEPLOY_POLL_GATE="$B/gate" VPS_FIRST_PLAY_RECORD="$TMP/first" VPS_FIRST_PLAY_APPLIED="$TMP/applied" VPS_FIRST_PLAY_HOST_APPLY="$B/vps-host-apply" VPS_FIRST_PLAY_NOTIFY="$B/vps-notify" VPS_FIRST_PLAY_TOLD="$TMP/s/told"; }
+first_poll() { : > "$TMP/first"; gated; }
+for state in running failed interrupted unknown ""; do
+  reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$state" > "$TMP/first-state"
+  first_poll
+  [ ! -s "$TMP/calls" ] && [ ! -e "$TMP/s/state" ] && ok "a first play that is '$state' holds the poll" || bad "polled during a first play ('$state'): $(cat "$TMP/calls")"
+done
+echo finished > "$TMP/first-state"; first_poll
+[ "$(starts)" -eq 1 ] && ok "a finished first play lets the poll go on" || bad "the poll is held after a finished first play"
+
+# When the question fails the poll waits, and one alert says so until there is an answer.
+question() { echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; }
+reset; question; : > "$TMP/first-state"
+for _ in 1 2 3; do first_poll; done
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && ok "a question that fails sends one alert" || bad "a question that fails three times: $(starts) deploys, $(alerts) alerts"
+echo unknown > "$TMP/first-state"; first_poll
+[ "$(alerts)" -eq 1 ] && ok "and none again while it lasts" || bad "the alert was repeated"
+echo failed > "$TMP/first-state"; first_poll; echo unknown > "$TMP/first-state"; first_poll
+[ "$(alerts)" -eq 2 ] && ok "an answer in between lets the next one through" || bad "$(alerts) alerts after an answer"
+rm "$B/vps-host-apply"; reset; question; first_poll
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && ok "a missing vps-host-apply sends the alert too" || bad "a missing vps-host-apply: $(starts) deploys, $(alerts) alerts"
+# A record that says "succeeded" needs no answer.
+reset; question; echo "2 succeeded $Bc $Cc - " > "$TMP/first"; gated
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 0 ] && ok "a first play that succeeded never holds a deploy" || bad "held after a first play that succeeded: $(cat "$TMP/out")"
+
+# With no record, a site play must have recorded what it applied. Nobody is
+# told of a wait until it has lasted two hours, and then once.
+unrecorded() { reset; question; rm -f "$TMP/first"; }
+unrecorded; rm -f "$TMP/applied"; touch "$B/gate"; gated
+: > "$TMP/applied"; gated
+[ ! -s "$TMP/calls" ] && [ "$(alerts)" -eq 0 ] && ok "a server that no site play has finished on waits, and says nothing at first" || bad "before any site play: $(cat "$TMP/calls"), $(alerts) alerts"
+touch -t "$(date -d '3 hours ago' +%Y%m%d%H%M 2>/dev/null || date -v-3H +%Y%m%d%H%M)" "$B/gate"
+mv "$B/vps-notify" "$B/held"; gated; mv "$B/held" "$B/vps-notify"
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 0 ] || bad "a server with no vps-notify: $(starts) deploys, $(alerts) alerts"
+gated; gated
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && grep -q 'provision.sh or restore.sh' "$TMP/sent" && ok "one alert after two hours says how to finish the setup" || bad "a long wait: $(starts) deploys, $(cat "$TMP/sent")"
+echo "$A" > "$TMP/applied"; gated
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 1 ] && [ ! -e "$TMP/s/told" ] && ok "a server where a site play has finished deploys with no record of a first one" || bad "a finished server is held: $(cat "$TMP/out")"
+
+# A restore that did not finish: the poll starts nothing, and sends one alert
+# a day until its record is gone.
+mkdir -p "$TMP/records"; cp "$HERE/vps-restore-gate" "$B/restore-gate"; chmod +x "$B/restore-gate"
+held() { poll VPS_DEPLOY_POLL_RESTORE_GATE="$B/restore-gate" VPS_RESTORE_RECORDS="$TMP/records" VPS_RESTORE_GATE_LOCK="$TMP/deploy.lock" VPS_RESTORE_GATE_NOTIFY="$B/vps-notify" VPS_RESTORE_GATE_TOLD="$TMP/s/restore-told"; }
+day_later() { touch -t "$(date -d '1 day ago' +%Y%m%d%H%M 2>/dev/null || date -v-1d +%Y%m%d%H%M)" "$TMP/s/restore-told"; }
+reset; question; : > "$TMP/records/photos"
+held; held
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && grep -q -- '--service photos --give-up' "$TMP/sent" && ok "a restore that did not finish holds the poll, and one alert says what to do" || bad "after a restore that did not finish: $(starts) deploys, $(alerts) alerts"
+day_later; held
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 2 ] && ok "a day later the alert is sent again" || bad "a day later: $(alerts) alerts"
+rm "$TMP/records/photos"; held
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 2 ] && [ ! -e "$TMP/s/restore-told" ] && ok "once the record is gone the poll deploys" || bad "after the record: $(starts) deploys, $(alerts) alerts"
+if command -v flock >/dev/null && flock --version 2>/dev/null | grep -q util-linux; then
+  reset; question; : > "$TMP/records/photos"
+  exec 8>"$TMP/deploy.lock"; flock 8; held; exec 8>&-
+  [ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 0 ] && ok "while a restore runs the poll waits, and sends no alert" || bad "during a restore: $(starts) deploys, $(alerts) alerts"
+fi
 
 [ "$fails" -eq 0 ] && echo "all vps-deploy-poll tests passed" || { echo "$fails failed"; exit 1; }

@@ -1,0 +1,66 @@
+---
+# prepare-first-run.yml — make a bootstrapped server ready to run its own
+# first site play (docs/12, "The first site play").
+#
+# scripts/provision.sh runs it over SSH, as the account the plays connect as,
+# once the server's deploy key is registered and that account has just signed
+# in with its key and used sudo. It is safe to run again. Three of the site
+# play's own roles run here, and the site play then finds their work done:
+#   - deploy-user gives root its copy of the deploy key and the tools that
+#     fetch, verify and export a commit;
+#   - host-apply installs the pinned Ansible, vps-host-apply, the access guard
+#     and the site-play lock;
+#   - ssh-hardening goes last, once the administrator's account and keys are in
+#     place. The access guard signs in through a line that it writes to
+#     sshd_config, before the play as well as after it. It also moves sshd off
+#     socket activation, which can need a restart of the server that a play on
+#     the server cannot make. The access guard does not cover this play.
+# Each run then restarts sshd and checks the running service.
+
+- name: Prepare the server to run its first site play
+  hosts: all
+  gather_facts: true
+  become: true
+  # As in site-common.yml: an sshd_config that was written is also loaded when
+  # a later task fails.
+  force_handlers: true
+  pre_tasks:
+    - name: Take the site-play lock
+      ansible.builtin.import_tasks: tasks/site-lock-acquire.yml
+      tags: [always]
+  roles:
+    - role: deploy-user
+    - role: host-apply
+    - role: ssh-hardening
+  tasks:
+    # The notify role runs last in the site play, and a first play that fails
+    # needs a way to say so.
+    - name: Install what sends an alert
+      ansible.builtin.import_role:
+        name: notify
+        tasks_from: send.yml
+  post_tasks:
+    # The service reads its configuration only when it starts, so every run ends
+    # with a restart, and with proof from the service that is running.
+    - name: Check the SSH configuration before the restart
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Restart SSH
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: ssh
+        systemd_unit_state: restarted
+
+    - name: Prove that the running SSH service admits admin and refuses root and passwords
+      ansible.builtin.command: /usr/local/sbin/vps-access-guard check --sign-in
+      register: prepare_sign_in
+      changed_when: false
+      until: prepare_sign_in.rc == 0
+      retries: 2
+      delay: 20
+
+    - name: Release the site-play lock
+      ansible.builtin.import_tasks: tasks/site-lock-release.yml
+      tags: [always]

@@ -61,7 +61,9 @@ deploy.
    - On a SOPS server, `bash scripts/setup.sh gateway-keys` writes
      `SESSION_SECRET` and `DATA_ENCRYPTION_KEY` into
      `secrets/apps/auth/.env.sops` without showing them, and leaves a key
-     that is already set unchanged. Write the other settings with
+     that is already set unchanged. For a gateway that has never run, it also
+     writes `TOTP_SETUP_CODE`. It writes them all in one step. `scripts/new-server run` does all of this, and
+     writes the address, the administrator and the email settings too. Write the other settings with
      `set-app-secret.sh`, or edit the file with `sops` on your laptop, then
      commit signed and push. The deploy renders it to
      `apps/auth/.env` on the box, and an edit made on the box is overwritten
@@ -84,6 +86,23 @@ deploy.
 4. Point a DNS record for `auth.<your-domain>` at the server (so Caddy can issue
    its certificate), then deploy (`~/deploy` on the server, or
    `docker compose up -d` locally).
+
+The first administrator opens `https://auth.<your-domain>/admin/`, signs in by
+email, and gives `TOTP_SETUP_CODE` once to set up an authenticator. The
+administration page then opens. An administrator holds no role in an app until
+someone gives them one, so the first administrator chooses "Give access" there
+before opening an app. This command shows the code on
+your computer, and nothing else prints it:
+
+```bash
+sops --decrypt --input-type dotenv --extract '["TOTP_SETUP_CODE"]' secrets/apps/auth/.env.sops
+```
+
+The code has no expiry date. It stops working as soon as any address in
+`ADMIN_EMAILS` has an authenticator, and the gateway records it as used in the
+same step that saves that authenticator. It does not work again, even if every
+authenticator is later removed. The gateway then logs a warning at each start
+until the setting is removed from the file.
 
 `apps/auth/.env` is gitignored and reset to mode 600 by the deploy helper.
 
@@ -582,11 +601,11 @@ tier TOTP is required by default (`TOTP_ENABLED=true` in the template
 at login** — otherwise an attacker who only controls the inbox could bootstrap
 the second factor. An un-enrolled admin is refused at login and told to ask an
 administrator. Bootstrap the first admin from the box (prints the `otpauth://`
-URL and setup key once — treat as a secret). On a restricted-mode server the
-deploy account cannot run `docker compose`, so connect as the admin account:
+URL and setup key once — treat as a secret). Connect as the admin account, because
+the deploy account of a restricted-mode server cannot run Docker:
 
 ```bash
-cd /opt/deploy && docker compose exec -T auth /app -totp-enroll admin@example.org
+sudo docker exec deploy-auth-1 /app -totp-enroll admin@example.org
 ```
 
 Subsequent admins are minted from the `/admin/totp` page by an already
@@ -594,8 +613,8 @@ signed-in admin (or the same CLI); `-totp-remove` is the lost-device
 break-glass. Enrolled admins are challenged for a code at every login.
 Regular users stay code-only.
 
-The resulting factor posture — cite it this way in a security review (and in
-the SSP template, `docs/templates/system-security-plan.md`):
+Use the following summary of sign-in factors in the server's security
+plan and at each security review.
 
 - **Host administration:** key-only SSH (possession factor; passphrase-protect
   the key so it is possession + knowledge), root login disabled.
@@ -684,8 +703,17 @@ of someone probing the login wall.
 
 ## Operator alerts from the gateway
 
-A gateway sends its own operator alerts (a held or failed group feed, for
-example) to ntfy. It reads `NTFY_URL` and `NTFY_TOKEN` from
+A gateway has two operator alerts of its own, both about a group that a feed
+fills: the feed needs attention, or it has changed the members. **On a new
+server these alerts reach nobody.** The gateway sends them to the address in
+`GROUP_FEED_ALERT_URL`, with the token in `GROUP_FEED_ALERT_TOKEN`, and nothing
+sets either. It also cannot reach the server's own ntfy, because its outbound
+access is limited to the hosts in its `scaffold-egress` marker. If you set up a
+feed, look at **Groups** in the gateway's admin pages for the state of the feed.
+The page names each feed that has not answered.
+
+The server also prepares `NTFY_URL` and `NTFY_TOKEN` for a gateway, which the
+gateway does not read yet. They come from
 `/etc/vps-scaffold/gateway-alerts.env`, which the notify role writes on the
 server from the server's own settings: the address is
 `https://ntfy.<DOMAIN>/alerts` and the token belongs to `gateway-bot`, an ntfy user that may only write to the `alerts` topic (the notify role makes it, and it is not the admin token). The file

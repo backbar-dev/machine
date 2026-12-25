@@ -22,33 +22,33 @@ renderer are live, and what a role installs waits for the host lane.
 
 ## What the scaffold bump runs
 
-A scaffold bump is a Renovate pull request that moves the `scaffold`
-submodule. Three things in the server repository name the scaffold's commit or
-release, and the pull request moves all three itself, so that its CI passes
-without anyone running `check-server-files.sh --fix`:
+A scaffold bump is a Renovate pull request that moves a server to a newer
+Machine release (see "How a server follows Machine"). Renovate changes only
+the release tag on the shared preset in `renovate.json5`
+(`…/renovate/server.json5#vYYYY.MM.DD`). The preset's post-upgrade step
+then runs the command below, which runs `check-server-files.sh --fix` from
+the scaffold's own checkout. That fix moves the `scaffold` submodule to
+exactly the commit of the new tag, runs again from the new checkout, and
+writes everything else that names the scaffold:
 
 - the `uses: …/server-ci.yml@<commit>` line in `.github/workflows/ci.yml`;
 - the same line in `.github/workflows/secret-scan.yml`;
-- the release tag on the shared preset in `renovate.json5`
-  (`…/renovate/server.json5#vYYYY.MM.DD`).
+- the shared files and `scripts/` shims the release changes;
+- each `backbar.yaml` copy's rendered files and `.generated/caddy`, as the new
+  release's renderers write them ("The rendered files", below).
 
-The shared preset holds two custom managers that do this, and a rule that gives
-the three the group name `scaffold`, so that Renovate makes one branch,
-`renovate/scaffold`, and one pull request for them. A GitHub workflow's `uses:`
-cannot be an expression, so the commit has to be written in the file; the
-manager writes it. The commit stays pinned, as the supply chain requires. The
-hosted Renovate app cannot run a post-upgrade command, which is why a bump that
-relied on one never went green there. `check-server-files.sh` still insists
-that the commit equal the submodule's, and it fails a server whose Renovate
-config ignores a caller or lacks the manager (see "The shared Renovate preset").
-The decision is recorded in
-`design-docs/decisions/2026-12-09-the-scaffold-bump-carries-its-own-pins.md`.
-
-The command below is what remains for the fleet runner: the other files a
-scaffold release may change (the `scripts/` shims, for instance) are written by
-it. A server on the hosted app does without it until a release changes one of
-those files, and then runs `bash scripts/check-server-files.sh --fix` by hand,
-which the failing check says.
+Before it runs any code from the new release, the fix checks that the tag's
+commit is on Machine's `main`, fetched from its fixed address whatever
+`.gitmodules` names, that it descends from the current commit, and that
+GitHub records the tag as a stable, immutable release which Machine's Release
+workflow published for exactly that commit at least 3 days earlier (or at
+once, for the demo server or an urgent release; see "How a server follows
+Machine"). A release made or promoted by
+hand is refused, and the pointer stays where it is ("When a bump is refused",
+below). The server's CI fails when the scaffold is not at the commit
+of the preset tag, so the pointer, the callers and the preset stay at one
+release. The hosted Renovate app cannot run a post-upgrade command, so the
+fleet's Renovate runner is the one that updates servers.
 
 The post-upgrade task runs inside the fleet's Renovate runner, with the
 servers pass's token, so it must run only the scaffold's own code at the
@@ -59,27 +59,134 @@ pointed `.gitmodules` at another repository, and had their code run with a
 token that also reaches the owner's other server repositories.
 
 The task is now the command below. Before it runs any scaffold code, it
-checks three things:
+checks these things in order:
 
-- `scaffold` is a real directory and the root of its own git checkout;
+- the working folder is the top of the server repository;
+- `scaffold` is a submodule of that repository, not a link or an ordinary
+  folder, and is the root of its own git checkout;
 - the checkout has no modified, untracked or ignored file;
 - the checkout's commit is on the `main` branch of
   `backbar-dev/machine`, which the command fetches from its fixed
-  address, whatever `.gitmodules` names.
+  address, whatever `.gitmodules` names;
+- the checkout contains `scripts/server/server-file.py`, so the command runs no
+  release older than that file.
+
+`safe.bareRepository=explicit` makes Git use only an ordinary checkout. The
+command needs Git 2.38 or later and stops on an older one.
+`check-server-files.sh` makes the same checks of the folder and the submodule
+before its first Git command, because people also run it by hand.
+
+**The first update from a release older than v2026.12.23 is made by hand.** Such
+a server's scaffold has no `scripts/server/server-file.py`, so it cannot use the
+command. The steps below do not run the release check, so first confirm on
+Machine's releases page that `<tag>` is a published, immutable release, and that
+it is at least 3 days old unless its upgrade note says `Urgent: yes`. Then, in
+the server repository, on a new branch, with the release's tag in place of
+`<tag>`:
+
+```bash
+git -C scaffold fetch https://github.com/backbar-dev/machine.git main tag <tag>
+git -C scaffold checkout --detach <tag>
+bash scaffold/scripts/server/check-server-files.sh --fix
+git status
+```
+
+`--fix` also renders the app copies and the Caddy files ("The rendered files",
+below). Review what changed, commit it and open a pull request. Renovate makes
+the later updates.
 
 If any check fails, the task stops before running anything else. The bump
 branch then lacks the rewritten files, the drift check fails its CI, and
 the pull request is not merged. Otherwise the command runs `scaffold/scripts/server/check-server-files.sh --fix`
 from that checkout. The server's `scripts/` shim is never run, and the
 script runs its Python with `-I`, so a module file in the server's tree
-cannot be imported in place of a standard one. `--fix` refuses to write
-through a symbolic link.
+cannot be imported in place of a standard one.
+
+`--fix` writes server files only to ordinary paths. `server-file.py` makes
+every change: the path must be a regular file, or absent, in folders that are
+not links, and the new content replaces the file in one step. `--fix` names
+any other path as `refused` and writes the rest, and the drift check fails
+until a person puts an ordinary file there. `--fix` also stops, with exit
+status 1, if a file in `scaffold/` is not as it was checked out. It checks
+this at the start, before each program it runs from the scaffold and at the
+end, and the message gives the command that puts the scaffold back.
 
 <!-- scaffold-bump-command:begin -->
 ```
-bash -c 'set -eu; test ! -L scaffold; prefix="$(git -C scaffold rev-parse --show-prefix)"; test -z "$prefix"; dirty="$(git -C scaffold status --porcelain --ignored --untracked-files=all)"; test -z "$dirty"; git -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'
+bash -c 'set -eu; g() { git -c safe.bareRepository=explicit "$@"; }; top="$(g rev-parse --show-toplevel)"; test "$top" = "$(pwd -P)"; test ! -L scaffold; entry="$(g ls-files --format="%(objectmode) %(path)" -- scaffold)"; test "$entry" = "160000 scaffold"; prefix="$(g -C scaffold rev-parse --show-prefix)"; test -z "$prefix"; dirty="$(g -C scaffold status --porcelain --ignored --untracked-files=all)"; test -z "$dirty"; g -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; g -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; test -f scaffold/scripts/server/server-file.py; exec bash scaffold/scripts/server/check-server-files.sh --fix'
 ```
 <!-- scaffold-bump-command:end -->
+
+### The rendered files
+
+`--fix` ends with `scripts/server/render-server.py`, which runs the new
+release's `render-backbar-compose.py` and then `render-caddy-routes.sh`. The
+second also writes the app roles. Rendered files that change are part of the
+pull request, so its diff shows them and CI renders them again to check them.
+If nothing has changed, the pull request carries no rendered file.
+
+The renderers read files that anyone who can write to the server repository
+can change, so four rules hold:
+
+- The programs that run are the scaffold's, as they were checked out. `--fix`
+  writes only to the server's own ordinary files, and it stops if a file in
+  `scaffold/` has changed ("What the scaffold bump runs"). Python starts with
+  `-I -B`, the environment holds nothing but a search path and temporary
+  folders, and the working folder is outside the server repository.
+- The renderers refuse a symbolic link at any path that they read or write.
+- The renderers work on a copy, and the repository changes only when both have
+  succeeded. `server-file.py` then writes the results, under the same rules as
+  the shared files.
+- No Docker command runs. The restore guard check, which needs Docker Compose,
+  is left to the server's CI.
+
+**When a renderer refuses,** `--fix` keeps the scaffold move and the shared
+files, changes no rendered file and exits 1. Renovate commits what the command
+changed even when the command fails. It then opens the pull request, comments on
+it with the reason, and sets the failing status `renovate/artifacts`. The
+merge gate refuses a pull request with a failing status, and the server's CI
+fails on the rendered files as well. Correct the fault on `main`, then tick the
+rebase box in the pull request. For a release less than 2 hours old, which only
+the demo server and an urgent release can meet, Renovate opens the pull request
+at a later run instead.
+
+**When an update changes the access summary** (`route-access.tsv` or an
+`app-roles.tsv`, under `.generated/`), a person merges it. `--fix` writes every
+file and then exits 1, so the pull request opens with the complete change and a
+comment names the files to review. The merge gate holds any Renovate pull
+request that changes, adds, removes or renames one of these files, whatever its
+statuses say and even after a new commit. If the change is right, merge the pull
+request by hand.
+
+Any other update that changes rendered files merges by itself once CI passes,
+except in these cases, when a person merges it:
+
+- an app's rendered `docker-compose.yml` names another version of an image, and
+  the app has no update test (docs/04, "An update test"). An image that Machine
+  pins itself, such as the one in `.generated/caddy/app-users.yml`, does not
+  wait;
+- GitHub leaves out the diff of an app's rendered `docker-compose.yml` because
+  it is too large, and the app has no update test;
+- the update changes a rendered file of the sign-in gateway, under `apps/auth`.
+
+`--fix` still exits 0 when it leaves other work for a person, such as a setting
+in `.scaffold-server.yml`. The server's CI fails on that work and names it.
+
+**When this takes effect.** A server renders in its update to the first release
+that contains the upgrade note of 23 December 2026, "A scaffold update renders
+the app copies and Caddy files". A server on a release older than v2026.12.23
+cannot run Renovate's command, because its scaffold has no
+`scripts/server/server-file.py`. It needs one update by hand ("What the scaffold
+bump runs"), and that update renders as well.
+
+**A server under the two-signature rule** (`deploy_two_signature: true`,
+docs/15) still holds an update that changes a rendered file until a commit
+carries the owner's signature. The rule counts only the scaffold's own
+shared files as part of a platform update.
+
+**What the runner needs.** `--fix` needs Python 3, and PyYAML for a server with
+a copy. Renovate's own image has both in version 44. Its version 45 has no
+Python, so a runner on 45 needs Python and PyYAML added before `--fix` can run.
 
 Two places hold the command, and they change together:
 
@@ -96,9 +203,8 @@ Two places hold the command, and they change together:
      : [],
    ```
 
-2. **Each server's `renovate.json5`.** In the scaffold submodule rule, set
-   `postUpgradeTasks.commands` to the command above. In JSON5, write the
-   command in double quotes, with each `"` inside it written as `\"`.
+2. **The shared preset.** `renovate/server.json5` holds the command in the
+   Machine release rule's `postUpgradeTasks`, so a server sets nothing.
 
 Once every server uses the new command, remove the old pattern
 (`^bash scripts/check-server-files\.sh --fix$`) from the allow-list.
@@ -108,6 +214,23 @@ the old command.
 The checks do not protect against the scaffold's own `main` being
 compromised. Every server already runs that code as root through the host
 lane, so it is trusted to the same degree everywhere.
+
+### When a bump is refused
+
+The refusal is in the log of the Renovate run, after
+`check-server-files: refused:`. The scaffold has not moved, and the server keeps
+running as it was. What to do depends on the message:
+
+- "is less than 3 days old": wait. The message gives the time from which the
+  release may be used.
+- "could not be checked with GitHub": wait for the next Renovate run, which asks
+  again. If the message says that GitHub keeps this record for 90 days, move to
+  a newer release instead.
+- "is not eligible": do not move the server to that release by hand. Move to a
+  newer one, and tell whoever maintains Machine, because a release that Machine
+  published in the usual way passes.
+- any other message: correct what the message names, in the server repository or
+  its `scaffold` checkout.
 
 ## What Renovate's credentials reach
 
@@ -155,9 +278,12 @@ maintenance window. In order, it:
    `/opt/deploy/.release`) and `ansible/inventory.yml` and `secrets/host/`
    are as they were at the server repo commit the last play applied
    (`/var/lib/vps-site-applied-repo`, against `commit=`). A change to either
-   file alone, such as a new `deploy_admin_public_key`, plans a play even with
-   the scaffold unchanged: `--plan` says `auto`, the nightly apply runs it
-   under the access guard, and `--notes-done` runs it at once;
+   file alone plans a play even with the scaffold unchanged: `--plan` says
+   `auto`, the nightly apply runs it under the access guard, and `--notes-done`
+   runs it at once. A change that adds access, such as a new
+   `deploy_admin_public_key`, waits for a person, and `--plan` then says
+   `person`. So does any apply while the commit that the last play applied is
+   not known;
 2. stops when `host_auto_apply` is false or `/etc/vps/host-auto-apply.hold`
    exists. This is checked before anything below, so a server that is on
    hold or switched off never sends a "Host play needs you" alert;
@@ -171,19 +297,34 @@ maintenance window. In order, it:
      `Auto-apply: no — <action>`;
    - the host layer (`ansible/`) changed and no new note says whether it
      may be applied unattended;
-   - the inventory fails `scripts/check-inventory.sh`;
+   - the server repo holds a file under `ansible/` that is not on the list in
+     `scripts/check-inventory.sh`, such as one in `host_vars/` or
+     `group_vars/` (docs/05, "Where the inventory lives"). Being there is
+     enough, whether or not it has changed;
+   - the inventory holds something no play may run with, or the released
+     inventory or secret file is not the one in the commit (docs/05).
+     `--notes-done` waives neither this reason nor the one above: correct the
+     server repo, and deploy;
+   - the inventory fails `scripts/check-inventory.sh` in another way;
    - the inventory change adds access: a new or changed
      `deploy_admin_public_key` or `deploy_user_public_key`, an entry added to
      `deploy_access_exceptions` or `deploy_allowed_signers`,
-     `deploy_restricted_mode` or `deploy_verify_signature` turned off, or
+     `deploy_restricted_mode`, `deploy_verify_signature` or
+     `deploy_two_signature` turned off, any change to `deploy_repo_url`,
+     `deploy_branch` or `deploy_trust_github_merges`, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
-     to `deploy_allowed_app_manage_commands`
+     to `deploy_allowed_app_manage_commands`, or a new address or checksum for
+     a tool that root runs, such as `host_apply_collections`
      (`scripts/server/inventory-widening.py`, from the scaffold the last play
      applied). A reduction, such as removing a key, and any other inventory
      change still apply by themselves; `sudo vps-host-apply --notes-done`
      applies an addition once a person has looked at it;
-   - a file that enforces the deploy boundary, or that sets who may sudo or
-     which groups they belong to, changed (`TRUST_FILES` in `vps-host-apply`).
+   - the new scaffold itself adds access, such as a new account, key, group
+     member or sudoers rule (`scripts/host/access-widening.py`, from the
+     scaffold the last play applied);
+   - a file that enforces the deploy boundary changed, and the deployed
+     scaffold is not an official Machine release ("Changes to the deploy
+     boundary", below);
 
    A change to SSH, sudoers, the deploy and admin accounts, the Docker
    daemon or the firewall's SSH rule no longer waits for a person.
@@ -225,7 +366,7 @@ release the play runs from, and a shutdown inhibitor refuses a scheduled
 reboot where logind is available. The unattended upgrade schedules its own
 reboot only when it finishes, so the reboot window cannot fall inside a
 play. The lock is held for twice the play's time limit plus half an hour,
-and the service waits twice the limit plus an hour.
+and the service waits twice the limit plus an hour and a half.
 
 The window, 13:10 UTC (23:10 AEST, 00:10 AEDT), falls after the hourly
 backup's start, clear of the weekly backup verify, the monthly restore drill,
@@ -239,7 +380,8 @@ What to do about each alert, and the commands on the box (as admin):
 
 | Situation | What to do |
 |---|---|
-| **"Host play needs you"** | Settle what the alert names: an upgrade note's `Auto-apply: no` action (a decision or a prerequisite only a person can supply), an inventory that fails its check, or a rolled-back scaffold. Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`, which is the break-glass override and runs under the access guard like the nightly apply. |
+| **"Host play needs you"** | Settle what the alert names: an upgrade note's `Auto-apply: no` action (a decision or a prerequisite only a person can supply), an inventory that fails its check, a file under `ansible/` that has to move into the inventory, or a rolled-back scaffold. Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`, which is the break-glass override and runs under the access guard like the nightly apply. |
+| **"Urgent host change is waiting"** | Read the upgrade note that the alert names. To apply the fix now, run `sudo vps-host-apply --notes-done` on the box. Otherwise the server applies it once the release is 3 days old ("Changes to the deploy boundary", below). |
 | **"Host apply reverted to protect access"** | Nothing is urgent: the box has already put its old configuration back, and says in the alert whether the access checks pass again. Read `sudo cat /var/lib/vps-access-guard/last.json` for the checks that failed and the newest log in `/var/lib/vps-host-apply/logs`, fix the cause in the scaffold or the inventory, and leave the box to try again, or `sudo vps-host-apply --retry`. If the alert says checks still fail after the revert, use the provider's console. |
 | **"Host play failed"** or **"Host play still failing"** | Read the newest log in `/var/lib/vps-host-apply/logs` and fix the cause. Then run `sudo vps-host-apply --retry`, or leave the server to try again on its own, nightly at first and then weekly. |
 | **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
@@ -248,12 +390,103 @@ What to do about each alert, and the commands on the box (as admin):
 | A play from a laptop refuses to start because another play holds the lock | Wait for it. If no play is running (one failed part-way), `sudo vps-site-lock release --force`. |
 | **"A deploy did not run"** | A play or another heavy job held the lock for the whole of the deploy's wait. Nothing was changed. `sudo vps-heavy-lock status` names the holder; once it has finished, run the deploy again, or wait for the next push or the daily auto-deploy. |
 
+## The first site play
+
+A new server runs its own first site play, from the commit on `main` that
+root fetched and verified. `scripts/provision.sh` prepares the server from the
+operator's computer with `ansible/prepare-first-run.yml`, starts the play in
+stage 6 and shows its task names. The computer may then sleep or lose its
+connection. The same `provision.sh` command follows the play again, and goes
+on to the later stages once it has finished.
+
+The preparation runs the site play's `deploy-user`, `host-apply` and
+`ssh-hardening` roles over SSH, so it closes root's SSH login. The access
+guard is not armed yet. `provision.sh` therefore proves on a new connection
+that admin can sign in with its key and use sudo, just before the preparation
+and again after it. If the preparation fails, correct the cause and run the
+same command again. It repeats the preparation as admin and does not need
+root's login. If admin can no longer sign in after three tries, the message says
+what to check at the provider's console.
+
+Every preparation ends by restarting sshd and checking the running service.
+`sudo vps-access-guard check --sign-in` makes that check: admin can sign in with
+a key, sshd refuses root because `AllowUsers` does not list root, and sshd offers
+no sign-in with a password. The check never authorises a key for root. It tries
+to sign in as root once, and requires the line that the running sshd writes in
+the journal when it refuses. It fails when the journal cannot be read. The
+server refuses to start the play until it passes, and the smoke test at the end
+of `provision.sh` runs it again. The preparation also installs what sends an
+alert, so a first play that fails raises one. The server's own ntfy does not
+run until the first deploy. Until then an alert waits on the server, and is
+sent once ntfy answers. Where `notify_fallback_url` is set, a notice with the
+title alone goes there at once.
+
+These commands run on the server as admin:
+
+| Command | What it does |
+|---|---|
+| `sudo vps-host-apply --first-run` | Starts the play and returns. When the play is already running, it says so and starts nothing. |
+| `sudo vps-host-apply --follow` | Shows the task names and the recap until the play ends. Stopping this command does not stop the play. It exits 0 when the play finished and 1 when it failed. |
+| `sudo vps-host-apply --first-run --retry` | Starts the play again after an attempt that failed or was interrupted. |
+| `sudo vps-host-apply --first-run-state` | Prints `none`, `running`, `failed`, `interrupted`, `finished` or `unknown`. |
+
+`--follow` shows the names of the tasks and the recap, which a small Ansible
+plug-in writes to a file of their own as the play runs. It reads nothing from
+the play's output, which can hold secret values. A task's name is shown with its
+variables filled in, so a task's name must never hold a secret, or a variable
+that can hold one. The whole output is in
+`/var/lib/vps-host-apply/logs`, which only root can read.
+
+**The server refuses to start the play** when:
+
+- the person is not the administrator, or not the deploy account on a server
+  that declares the `unrestricted-deploy` exception;
+- a site play has already finished on this server;
+- the last attempt failed or was interrupted, and `--retry` was not given;
+- the server does not verify commit signatures (`deploy_verify_signature`).
+  Run the first play from a computer there ("Running the play by hand");
+- the running SSH service does not pass `vps-access-guard check --sign-in`. Run
+  the preparation again;
+- `/etc/vps-scaffold/host-apply.env` names no inventory host;
+- the records of the last attempt cannot be read. The message names the files
+  to check.
+
+**An attempt fails** when `vps-release` cannot verify the commit, when
+`check-inventory.sh` refuses the inventory on `main`, when a task fails, or
+when the access guard puts the old settings back. A failed attempt is never
+started again by itself, and the nightly run applies nothing until the first
+play has finished. To retry through `provision.sh`, correct the cause, push
+any change to `main`, and add `--retry-first-run` to the same command. That
+prepares the server again before it starts the play. A retry first finishes any
+package step that was cut off (`dpkg --configure -a`), and waits up to ten
+minutes for a package job that is still running.
+
+**No automatic deploy runs** until the first play has finished. `auto-deploy`,
+the deploy poll and `vps-deploy --auto` then do nothing, and the next one after
+the play takes up the newest commit. An administrator can still run
+`sudo vps-deploy`. If the server cannot tell whether the first play has
+finished, automatic deploys wait and it sends one alert. It also sends one when
+no site play has finished two hours after the preparation and none was started
+on the server. A site play that a
+person runs from a computer, in full, settles an attempt that did not finish
+and clears its record. While a server has such a record, a play limited with
+`--tags`, `--skip-tags` or `--start-at-task` records nothing as applied.
+
+The play counts as finished only when it ended without an error and recorded
+both the scaffold and the server commit that it applied. It runs under the
+access guard and within the nightly run's memory limits, and it has no check
+run, because a new server has nothing to compare with.
+
+`restore.sh` does not use this path. It runs the first site play from the
+operator's computer, with the settings that isolate a rebuilt server.
+
 ## The access guard
 
 `vps-access-guard` (installed by the host-apply role, root only) is what lets
 a change to access apply with no person at a terminal. The real run of the
 nightly apply is started through `vps-access-guard protect`, and the break-glass
-`--notes-done` run goes the same way. A site play run from a laptop is not
+`--notes-done` run goes the same way. A server's first site play is
+under it too ("The first site play", above). A site play run from a laptop is not
 under it, and keeps its own rule: open a second session first.
 
 **Before the run** the guard snapshots, under `/var/lib/vps-access-guard`
@@ -286,12 +519,13 @@ minutes, with an alert.
 | Check | What it proves |
 |---|---|
 | `sshd-config`, `ssh-listening` | `sshd -t` accepts the configuration and something listens on the SSH port |
-| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). sshd reads the key from a root-owned file, `/etc/ssh/vps-guard-probe/<user>` (an `AuthorizedKeysFile` line the ssh-hardening role adds), that exists only while the check runs, with `restrict,command="/usr/bin/id -un"`, so it can run nothing else. The guard writes nothing into a home directory, and never follows a `.ssh` that is a symbolic link (it opens the directory without following links, checks the owner on the descriptor, and reads and writes through that descriptor) |
+| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). sshd reads the key from a root-owned file, `/etc/ssh/vps-guard-probe/<user>` (an `AuthorizedKeysFile` line the ssh-hardening role adds), that exists only while the check runs (a stop signal removes it, and so does the next boot after a kill), with `restrict,command="/usr/bin/id -un"`, so it can run nothing else. The guard writes nothing into a home directory, and never follows a `.ssh` that is a symbolic link (it opens the directory without following links, checks the owner on the descriptor, and reads and writes through that descriptor) |
 | `keys-admin`, `keys-deploy` | each account still holds a real key, not counting the probe key (the probe would otherwise hide a wiped file) |
 | `sudo-admin`, `sudo-deploy` | `sudo -n true` works for admin, and the deploy account's sudo is the wrapper alone when `deploy_restricted_mode` was on before the run (unrestricted when it was off). The posture is the one recorded at the start, never the one the play has just written |
 | `firewall-ssh`, `firewall-web` | the firewall's first matching rule for the SSH port, 80 and 443 is an allow |
 | `firewall-closed` | the default for incoming traffic is deny, and no rule opens a database or Docker API port |
 | `docker`, `caddy` | `docker.service` is active and Caddy answers on 127.0.0.1 |
+| `probe-removed` | the probe key is authorised for nobody once the check is over |
 
 A login to the box's own address arrives on the loopback interface, which
 the firewall always admits, so the firewall is judged from its rules and not
@@ -301,7 +535,7 @@ against it, so a box whose stack is down can still apply.
 **A revert restores reachability, never authority.** Only the access checks
 (`sshd-config`, `ssh-listening`, `ssh-*`, `keys-*`, `sudo-admin` and
 `firewall-ssh`) can trigger one. A regression in `docker`, `caddy`,
-`firewall-web`, `firewall-closed` or `sudo-deploy` sends a "Host apply
+`firewall-web`, `firewall-closed`, `sudo-deploy` or `probe-removed` sends a "Host apply
 finished with a failing check" alert and nothing is put back, so a key
 rotation or a sudoers tightening is never undone because Caddy was down. When
 an access check does fail, the guard puts back only what it needs. An SSH
@@ -339,9 +573,10 @@ a change you make by hand on the box, run it as
 `sudo vps-access-guard protect -- <command>`.
 
 What a person still decides: whether to apply at all (`host_auto_apply`, the
-hold file), an upgrade note that says `Auto-apply: no`, a first play, an
-inventory change that adds access, and a change to a file that enforces the
-deploy boundary or sets who may sudo.
+hold file), an upgrade note that says `Auto-apply: no`, a first play, and any
+change that adds access, whether the inventory or Machine makes it. A person
+also decides about a change to the deploy boundary that does not come from an
+official Machine release.
 
 **What the guard does not see.** A note about any of these stays
 `Auto-apply: no`, because a failure here would not trigger a revert:
@@ -354,9 +589,8 @@ deploy boundary or sets who may sudo.
 - sysctl, the boot configuration, the release tree and its signature gate,
   and auditd and AIDE.
 - Any widening of access. The checks look for access that has been lost; a
-  broader sudoers, an extra key or a group member passes them, which is why an
-  inventory change that adds access and a change to the files that set sudo
-  wait for a person.
+  broader sudoers, an extra key or a group member passes them, which is why a
+  change that adds access waits for a person.
 - The apps, the backups, and whether the apps work after a Docker restart
   beyond Caddy answering.
 
@@ -381,7 +615,7 @@ Each job waits for the lock for a bounded time, and then does the following:
 | Job | Wait | When the wait runs out |
 |---|---|---|
 | A deploy | 45 minutes (`deploy_heavy_lock_wait_sec`) | changes nothing, exits 75 and sends "A deploy did not run" |
-| A site play | 30 minutes for a shorter job; it refuses at once while another play runs | refuses, naming the holder; `vps-host-apply` tries again in the next window |
+| A site play | 30 minutes for a shorter job; it refuses at once while another play runs | refuses, naming the holder; `vps-host-apply` tries again in the next window, and a command run by hand ends with exit code 75 |
 | The hourly backup | 25 minutes | skips that hour; `vps-job-freshness` alerts if runs keep being skipped |
 | The backup verify and the restore drill | 2 hours | fails, so the usual failure alert is sent |
 | The daily AIDE check and the re-baseline | 4 hours | runs without the lock |
@@ -456,13 +690,28 @@ because `/var/lib/vps-deploy` is root's alone.
 Read it with `sudo cat /var/lib/vps-deploy/version-manifest.json`, or print
 a fresh one without writing it with `sudo vps-version-manifest --print`.
 
+The same writer saves the selected release’s decisions for administrators in
+`/var/lib/vps-deploy/decision-report.json` (mode `0600`). The file lists
+each Backbar copy’s requested image digest and [decisions report](../spec/backbar-yaml/v1/REPORT.md).
+A missing report appears as `null`. The host reads the two YAML files with
+its installed tools. It leaves runtime observations unknown.
+
+Match the commit and observation time in both files before comparing a
+request with a running container. An update can hold one app on its earlier
+image. A running container alone cannot tell you which version answered a
+request. The report records
+`runtime_observed: false` because it has no runtime input. An empty server
+list leaves enforcement unknown. The `--print` command still prints just
+the version manifest.
+
 ## Job records and freshness
 
 After each run of a scheduled job, `vps-job-result` writes the job's record
 to `/var/lib/vps-notify/job-results/<unit>.json`. The record holds when the
 run started, how it ended (systemd's result, and one sentence saying why it
-failed), when the job last succeeded, when it runs next, and whether a person
-is needed. Every timer in `ansible/host-expectations.tsv` has its service in
+failed), when the job last succeeded and whether a person is needed. The
+record includes the next run if systemd knows the time as the job ends.
+Every timer in `ansible/host-expectations.tsv` has its service in
 `notify_job_result_units`, and CI fails while one is missing. A drop-in on
 each service runs the recorder, and a failure to record never fails the job.
 
@@ -478,23 +727,156 @@ succeeded within its limit:
 | Vulnerability scan, backup verify and CIS scan | 8 days |
 | Restore drill (`restore-drill.service`) | 40 days |
 
-The alert names each overdue job, when it last succeeded, why its last run
-failed, and when it runs next. The alert is repeated each day while any job
-stays overdue, and one notice is sent when all are back on time. A job whose
-unit or timer is not on the server is skipped; the conformance check says
-whether it should be there. To change a limit, set `notify_job_freshness`
-in the inventory.
+The alert names each overdue job, when it last succeeded and why its last
+run failed. The check reads the next run from the current timer schedule.
+The alert repeats each day while any job stays overdue. One notice goes
+out when all jobs are back on time. The check skips jobs whose unit or
+timer is missing. The conformance check says whether that unit or timer
+should be there. To change a limit, set `notify_job_freshness` in the
+inventory.
 
 Until a job's first record exists, the check reads a state file the job
 already writes as its last success: the backup success stamps, the log
 export's stamp, the vulnerability scan's reports, the CIS scan's summary and
-the restore drill's reports. A seed can count a failed run as a success, and
-the first record replaces it. A job with neither is measured from when the
-check began watching it, so a new server is not alerted about jobs that have
-not had time to run.
+the restore drill's latest completed report. For a drill, the check uses
+`latest.txt` only if its final line is `RESULT: PASS`. The first job record
+replaces the estimate even if the job failed. A failed first run keeps an
+overdue alert open. For a new job with no recorded success, the clock starts
+when monitoring begins.
 
-On the box, `sudo vps-job-freshness` prints every job's state, and
-`sudo cat /var/lib/vps-notify/job-results/<unit>.json` shows one record.
+On the box, `sudo vps-job-freshness` prints every job's state. A recent
+success can keep a job within its limit even if the latest run failed.
+The same line shows that failure and the next run if systemd knows it.
+Use `sudo cat /var/lib/vps-notify/job-results/<unit>.json` for the record.
+
+## Changes to the deploy boundary
+
+Some files decide what may run as root on a server: the signature gate, the
+stack gate, the access guard, the sudoers and signer templates, the programs
+that sudo lets the deploy account run (`vps-deploy`, `vps-app-manage` and
+`vps-app-logs`), the deploy engine, `vps-host-apply` itself and the tools that
+read these rules. They are listed as
+`TRUST_FILES` in `vps-host-apply`. A server applies a change to one of them by
+itself only when it has confirmed all of these with GitHub
+(`scripts/server/machine-release.py`):
+
+- the deployed scaffold is exactly the commit that a Machine release tag names,
+  and that commit is on Machine's `main`. The server asks
+  `backbar-dev/machine` itself, whatever address `.gitmodules` gives;
+- the tag has a published GitHub release that is stable and immutable, and that
+  the Release workflow on Machine's `main` published. When several
+  release tags name the commit, one that passes every rule is enough;
+- GitHub published the release at least 3 days earlier, by GitHub's clock and by
+  the server's own. An `Urgent: yes` note and the demo server's shorter wait
+  change when a server receives a release, and neither shortens this wait. The
+  demo server therefore also waits 3 days for these files.
+
+Machine's Release workflow publishes a release only after the upgrade test has
+passed ("What the upgrade test covers", below). The server confirms that by
+reading GitHub's record of the workflow's run, and refuses a release that was
+published in any other way. This does not guard against a harmful
+change that reaches `main`: anyone who can merge there, including the fleet
+bot, can change what is released and how it is tested. GitHub deletes the
+record of a run after 90 days, so a server that is applying an older release
+asks a person after five nights.
+
+The server judges the change with the list and the checks that its last play
+installed, so a new scaffold cannot shorten the list for its own arrival. The
+real run is made under the access guard, as every unattended apply is.
+
+While the release is less than 3 days old, the server applies nothing and checks
+again the next night. When GitHub cannot be reached, or a server that shares its
+address with others finds GitHub's limit on requests already spent, the server
+asks again every 10 minutes for half an hour, and then the next night. It holds
+no lock while it waits, so a deploy or a backup can run. If a deploy, a site
+play, a hold or a command from a person comes during the wait, the server judges
+the change again from the beginning. `sudo vps-host-apply --status` gives the
+reason for a wait.
+
+After five nights without an answer the server sends "Host play needs you". A
+night on which the release was only too young does not count, unless the release
+replaced another that was also too young, or this is at least the sixth night on
+which the server has found the same release too young. A server that receives a
+newer release every night would otherwise wait without an alert, and so would one
+whose clock is days behind, for that many days. If a hold, a deploy or a site play comes before the server has the
+site-play lock, or before the real play begins, the server applies nothing and judges again the next night. A
+commit that is not an official release raises that alert on the first night. When
+a waiting upgrade note says `Urgent: yes`, the server sends "Urgent host change
+is waiting" on the first night. In each case `sudo vps-host-apply --notes-done` applies the change once a
+person has reviewed it. The command approves the release that is deployed when
+it is run, and no later one.
+
+**What counts as new access.** `access-widening.py` compares the two scaffolds
+and asks for a person when a change under `ansible/` does any of these:
+
+- adds or alters a task that creates an account a person could use, joins an
+  account to a group, authorises a key, opens the firewall, makes Docker listen
+  on the network, or writes sudoers rules, sshd settings, polkit rules or
+  trusted signers;
+- adds or alters a task that gives a program in `/usr/local/sbin`, or Docker's
+  socket, an owner other than root or a mode that other accounts may write, with
+  a module or with `chown`, `chmod` or `install`;
+- removes or alters a task that takes such access away, or that refuses a weaker
+  access setting;
+- adds, alters or removes a setting that decides access, such as
+  `deploy_restricted_mode`, `ssh_allow_users` or `docker_firewall_enabled`.
+  Shortening a list of what is allowed is not reported;
+- alters a sudoers file, or the trusted signer, app command or `release.env`
+  template, in any way;
+- alters the rules that decide when a person is asked.
+
+The rule guards against an honest mistake, such as a grant that nobody noticed in
+review. It is not a defence against a malicious official release. It does not
+see:
+
+- a program that has become more permissive;
+- a grant reached through another variable, a loop, or an `include` whose
+  condition changed;
+- a script that writes keys or sudoers rules itself, beyond a line that creates
+  an account or changes its groups;
+- PAM, `/etc/group` edited as text, setuid bits and capabilities, and cron jobs
+  and units that run as root;
+- a program in `/usr/local/sbin` whose group changes, with `chgrp` or otherwise,
+  unless the same task lets the group write to it;
+- a program in `/usr/local/sbin` that is replaced by a link, or opened to an
+  account with an ACL;
+- `/etc/systemd/system` given to another account;
+- firewall rules written with iptables or nftables directly, or with
+  `ufw prepend`;
+- Docker's socket opened with `dockerd -H` and an address that does not begin
+  with `tcp://`, or with a group in `docker_daemon_config`;
+- the setting `ssh_gss_api_authentication`;
+- a sudoers template whose new name does not begin with `sudoers`;
+- anything outside `ansible/`.
+
+**What neither check covers.** The release conditions apply only when a file on
+the `TRUST_FILES` list changes. Every other host file, including other programs
+that run as root, applies as soon as it is deployed when its upgrade note says
+`Auto-apply: yes` and the change adds no access that the rule above sees.
+
+**What the upgrade test covers.** `scripts/drillbox/upgrade-test.sh` builds a
+virtual Ubuntu 24.04 server with the last release. The server takes the new
+commit through its own `vps-release` and `vps-host-apply`, with the check run
+and the access guard. The test passes when all of these hold:
+
+- the new commit is recorded as applied, and every access and conformance check
+  that passed before is still there and still passes;
+- the new commit's own release checker can read the last release from GitHub;
+- the new commit's own `vps-release` and `vps-host-apply` take a change to the
+  inventory and apply it with no override, and its stack gate accepts a Caddy
+  with no app;
+- the checks pass again after a restart.
+
+It does not cover:
+
+- a server acting on the confirmation above, because the release does not exist
+  yet. The test passes `--notes-done`, and `test_vps_host_apply.sh` covers the
+  confirmation with a stand-in for GitHub;
+- the actions that upgrade notes ask a person to take;
+- `vps-deploy`, because the test calls `vps-release` and the stack gate itself;
+- a server that moves across several releases at once;
+- running containers, including apps and Caddy, and backups and stored data;
+- a provider's own network and image.
 
 ## Writing an upgrade note
 
@@ -531,26 +913,32 @@ from root's mirror, never with the tools and list in the scaffold it is about
 to apply: a scaffold must not be able to rewrite the rule that judges it. The
 incoming scaffold's notes are read only as data. A second list is built into
 `vps-host-apply` itself (`TRUST_FILES`): the files that enforce the deploy
-boundary (`vps-release`, the stack gate, the access guard, `vps-deploy.j2`, the signature
-settings, the sudoers and allowed-signers templates, `vps-host-apply`, the
-compose audit the gate runs, and the tools that read these rules). A change to
-any of them waits for a person, and no check run or `Auto-apply: yes` waives
-it.
+boundary. A change to any of them applies unattended only from an official
+Machine release ("Changes to the deploy boundary", above), and no check run or
+`Auto-apply: yes` waives that.
 
-Choose `no` only when a person must supply something the play cannot: a new
-required inventory variable, a server-repo change that
-`check-server-files.sh --fix` does not write, or a decision. Choose `yes`
-when the play alone carries the change, including one that restarts SSH or
-Docker. CI (`scripts/upgrading-notes.py`) refuses a note without the
-line, a changed or removed heading, and a host-layer change without a new
-note. A pull request opened by Renovate (its author is one of the Renovate
+A note for a fix that must not wait 3 days also carries the line
+`Urgent: yes`, exactly so ("How a server follows Machine"). Any other line
+that starts with `Urgent:`, in any case or indented, fails CI.
+
+Choose `no` only for an action that a person alone can take: approving new
+access, a data change that cannot be undone, spending, a new required inventory
+variable, a server-repo change that `check-server-files.sh --fix` does not
+write, or another decision about one server. Choose `yes` when the play alone
+carries the change, including one that restarts SSH or Docker and one that
+alters the deploy boundary. Reviewing the change and running
+`sudo vps-host-apply --notes-done` is not an action of this kind.
+
+CI (`scripts/upgrading-notes.py`) refuses a note without the line, a changed or
+removed heading, a new `no` note that asks only for a review and the apply, and
+a change to the host layer or the deploy boundary without a new note. It also
+refuses a change that adds access unless a new note says `Auto-apply: no`. A pull request opened by Renovate (its author is one of the Renovate
 identities in the CI job), which moves pins only, is exempt from the new-note rule. The box applies the same
 rule again: a host-layer change with no new note waits for a person.
 
 ## Running the play by hand
 
-Run the play by hand for a first play, after a "Host play needs you" alert,
-or on a server that does not apply its own host layer.
+Run the play by hand after a "Host play needs you" alert, or on a server that does not apply its own host layer.
 
 1. **See the drift**, from the alert or with `sudo vps-host-apply --status`.
    In the server repo, `git -C scaffold log --oneline <applied>..HEAD` lists
@@ -567,8 +955,28 @@ or on a server that does not apply its own host layer.
    `bash scaffold/docker/render-caddy-routes.sh`, review `git status`, and
    commit everything the check wrote.
 
-4. **Dry-run, then apply**, from the server repo root, with the repo's own
-   inventory and its secret variables (decrypted with your key for the run):
+4. **Dry-run, then apply.** The faster way is on the server itself, once the
+   change is pushed and deployed. This command runs the dry run and then the
+   apply, under the access guard:
+   ```bash
+   sudo vps-host-apply --notes-done
+   ```
+   The command prints how to follow the play and then nothing more until it ends,
+   about 20 minutes later on a small server. If your SSH session ends in the
+   meantime, the play goes on. After a successful play the output says "the host
+   layer now matches" and lists the conformance checks.
+
+   While another heavy job runs on the server, such as the AIDE baseline that
+   follows a deploy, the play first waits for up to 30 minutes, and the command
+   names the job. If the job takes longer, the output says that nothing was
+   applied and the exit code is 75. The command still counts for the deployed
+   release: run it again, or the server applies the change in the next
+   maintenance window.
+   `sudo vps-host-apply --status` says at any time whether the host layer matches
+   the deployed scaffold. When it already matches, `--notes-done` runs nothing.
+
+   The other way is from your computer, in the server repo root, with the repo's
+   own inventory and its secret variables (decrypted with your key for the run):
    ```bash
    bash scripts/site-play.sh scaffold/ansible/site-quick.yml --check
    bash scripts/site-play.sh scaffold/ansible/site-quick.yml
@@ -576,8 +984,16 @@ or on a server that does not apply its own host layer.
    A server whose inventory still lives in a gitignored `ansible/hosts` runs
    `ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml` as
    before. On a restricted-mode server the inventory connects as `admin`.
-   Expect **0 failed**. Over a slow link, `sudo vps-host-apply --notes-done`
-   runs the same play on the box itself.
+   Expect **0 failed**.
+
+   Almost every task is several round trips to the server, so the distance
+   decides how long the second way takes. Measured on 24 December 2026, with a
+   server in Finland that had 2 GB of memory and little to change:
+
+   | | Dry run | Apply |
+   |---|---|---|
+   | On the server | 9 minutes | 11 minutes, with the access checks |
+   | From a computer in Australia | 51 minutes | 48 minutes |
 
 5. **Verify.** `sudo vps-conformance` on the box, and the audit bundle when
    the change touches controls:
@@ -608,104 +1024,155 @@ documented, deliberate acceptance, not a default you can drift into.
 
 ## Rollback
 
-The submodule pointer is just a git ref. If an update misbehaves:
+Read the upgrade notes first. Changes to data on disk may need separate
+recovery. If the update was a single commit, start with a clean branch in
+the server repository. Run `git revert --no-commit <bump-commit>` at the
+root. Check that the staged scaffold pointer and Renovate preset both
+refer to the intended previous release.
+
+Git can leave the newer scaffold checked out. Update the checkout before
+running the previous release's tools.
+
 ```bash
-git revert <the bump commit>          # or: git -C scaffold checkout <old sha>
+git submodule update --init --checkout -- scaffold
 bash scaffold/scripts/server/check-server-files.sh --fix
-git add -A && git commit
-```
-The compose layer rolls back with the revert's deploy. The host layer does
-not follow by itself: `vps-host-apply` refuses a deployed scaffold that does
-not descend from the applied one, so a person runs the play
-(`bash scripts/site-play.sh scaffold/ansible/site-quick.yml`). The roles are
-idempotent, so re-applying the previous scaffold restores the previous
-posture, except where a change altered on-disk data; those notes say so.
-On a release-tree server `sudo vps-deploy --rollback` as admin switches to
-the previous release without a commit.
-
-## Rings
-
-A ring lets a server take a scaffold change only after other servers have
-run it for some days. The scaffold keeps two ring branches, `ring-3` and
-`ring-7`. Once a day, before the servers' Renovate run, the Rings workflow
-(`.github/workflows/rings.yml`, `scripts/advance-rings.py`) moves each one
-to the newest commit on `main` whose release GitHub published at least 3 or
-7 days earlier. The Release workflow publishes a release only after CI has
-passed on the commit, and the age is GitHub's publication time, never the
-commit's own date, which whoever made the commit can set. A commit with no
-release never becomes a ring head, so the rings stand still while releases
-are not being cut. A ring branch only ever moves forward: the workflow
-leaves a ring that is already newer than its pick, refuses one that is not
-on `main`, and never forces a push.
-
-The repository's rulesets hold the same line on GitHub's side, whoever
-pushes. `ring-3` and `ring-7` can be created and fast-forwarded but not
-force-pushed or deleted. Release tags (`v*` and `deployd-v*`) can be created
-but not moved or deleted, so a release's commit cannot be swapped after it
-is published. `main` takes changes only through pull requests, with no
-force-push or deletion. A ring push that is not a fast-forward is refused
-with "push declined due to repository rule violations".
-
-A server on a dedicated Renovate runner can follow a ring once its scaffold
-and the ring both contain the release that introduced the ring preset. The
-runner must already allow the [verified scaffold command](#what-the-scaffold-bump-runs).
-Keep a hosted runner on the default branch and the ordinary server preset.
-
-For a dedicated runner, set the branch under `[submodule "scaffold"]` in
-`.gitmodules` to `ring-3` or `ring-7`. Extend these two presets in this
-order in the server's Renovate config. Replace both example tags with the
-release tag on the server's scaffold commit.
-
-```json
-{
-  "extends": [
-    "config:recommended",
-    "github>backbar-dev/machine//renovate/server.json5#vYYYY.MM.DD",
-    "github>backbar-dev/machine//renovate/server-ring.json5#vYYYY.MM.DD"
-  ]
-}
+bash scaffold/docker/render-caddy-routes.sh
+git status
 ```
 
-The gitlink then selects the release. The ring preset disables the separate
-Machine caller and preset lookups, and the existing post-upgrade command
-writes the callers, every Machine preset tag and the shared files from the
-selected checkout. The server's CI checks the gitlink against the server's
-base revision, the published Git ring branch and its exact remote release
-tag. The target must descend from the base gitlink and be reachable from
-the ring. A later advance of the ring can therefore leave an open update
-eligible. A missing tag, unavailable upstream or backward move fails the
-check. Check both caller SHAs and the tag on every Machine preset in the first
-pull request. Existing image, action and gateway policies continue to come
-from the server preset and the server's own config.
+Review and stage the generated files with the revert. Commit, sign and
+deploy through the usual review process. The Compose layer rolls back
+when that commit deploys.
 
-A server without an explicit branch follows `main` with the ordinary server
-preset. For an urgent update ahead of a ring, remove the branch and the
-ring preset together and review the update on `main`. Rejoin once the ring
-contains the server's scaffold release. The weekly `scaffold-drift-check`
-continues to count commits behind `main` for every server.
+The host needs a separate play. `vps-host-apply` refuses a scaffold
+revision that does not descend from the one already applied.
+If the previous [deploy engine](deploy-engine.md#8-shipping-the-binary)
+is unavailable for download, keep a copy on the controller before the
+play. A server's `/usr/local/sbin/vps-deployd.prev` can supply the copy
+if the architecture, version and checksum match the reverted scaffold.
+The next engine installation replaces `/usr/local/sbin/vps-deployd.prev`
+on the server.
 
-Image digests have a waiting period of their own, shared through the preset
-`renovate/image-waits.json5`. A server adds
-`"github>backbar-dev/machine//renovate/image-waits.json5"` to its
-`extends`, and third-party image digests then wait 3 days. The server's own
-first-party image rule comes after the preset and sets
-`"minimumReleaseAge": "0 days"`, so its own images are not held.
+From the reverted checkout, [dry-run and apply the play](#running-the-play-by-hand)
+as in step 4. For a controller copy, append
+`-e 'deploy_engine_binary_src=/path/to/previous-engine'` to both commands,
+using the absolute path to the copy. The play checks the same committed
+checksum for either source. From releases dated 2026-12-21 onwards, the
+dry run checks the engine the play would install, either the controller
+copy or a fresh download, rather than the newer engine still staged on
+the server. An older release's play still checks the staged engine, so a
+dry run back to that release can fail even when the previous engine is
+correct. In that case check the copy's checksum against the reverted
+`deployd/SHA256SUMS` by hand, then run the real play, which checks the
+engine before it installs it.
+
+On a release-tree server an administrator can switch to the previous
+release without a commit using `sudo vps-deploy --rollback`. The rollback
+command leaves the host configuration and installed engine unchanged. Only the manual rollback above runs the previous play.
+
+## How a server follows Machine
+
+Every server follows Machine releases, and a server sets nothing to do so.
+The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
+one the same day), at the head of `main` once CI and the upgrade test have
+passed on it, when anything shipped has changed since the last release. The
+upgrade test takes about 45 minutes, and a commit that `main` has moved past in
+the meantime is not released. Releases therefore need a period in which nothing
+is merged, and while `main` keeps moving none is published. When the upgrade test
+does not pass, an ntfy alert says so, and says which side was probably at fault
+if the run got far enough to tell (docs/maintainers/drill-boxes.md, "When no
+release can pass"). A CI run that finishes
+for an older commit releases nothing, because the head's own run releases
+everything since the last tag. The release notes list the new upgrade notes,
+with the `Auto-apply: no` actions first.
+
+The shared preset waits until GitHub published a release 3 days earlier, the
+same wait as third-party images, before Renovate proposes it. The wait is
+measured from GitHub's publication time, never from a commit date, and a
+release without a publication time is not proposed. Renovate's own
+submodule lookup is off, so nothing moves the scaffold to a commit between
+releases. "What the scaffold bump runs" says how the update moves the
+pointer. A server's own Renovate config may not change any of this:
+`check-renovate-config.py` refuses a server rule that could match the Machine
+release or the scaffold, and a server setting for the submodule lookup or
+clone.
+
+The platform's demo server takes each release as soon as it is published,
+and production servers follow 3 days later. The demo server extends
+`renovate/server-demo.json5` in place of `server.json5`; that preset changes
+only the Machine release wait, to 0 days. The update gate in
+`check-server-files.sh --fix` reads the wait from the server's Renovate config
+on `origin/main`, never from the update branch, so a production server cannot
+drop its wait in the same pull request. Every other server extends
+`server.json5`, as the instance template does.
+
+When the gate refuses a release, its message says which of two things happened.
+"Not eligible" means that the gate read the release and it failed the rule
+named. "Could not be checked" means that GitHub could not be reached or
+verified, for the reason given, and says nothing about the release. Correct the
+cause, such as a Python with no certificate bundle, and run the command again.
+
+An urgent fix ships as a release whose own upgrade note carries the line
+`Urgent: yes`. The update gate accepts that release without the wait, and a
+mark anywhere else, or on an earlier release, changes no wait. All other
+checks still apply. The mark does not change Renovate's own wait: the preset
+still holds the update for 3 days on a production server, and running the
+fleet runner sooner does not shorten that. To take an urgent fix earlier, move
+the scaffold by hand, or tick the update in the repository's Dependency
+Dashboard, so that Renovate opens the pull request at its next run.
+
+Once an urgent release is on the server, apps and most host files follow in the
+usual window. If the release changes a file that enforces the deploy boundary,
+the server's whole host layer still waits until the release is 3 days old. The
+server sends one alert, and `sudo vps-host-apply --notes-done` applies the fix
+without the wait.
+
+The weekly `scaffold-drift-check` continues to count commits behind `main`
+for every server.
+
+Never rerun an old Release workflow run. A rerun uses the publishing rules
+from its original run, not the current ones. If a release is missing, check
+the tags and existing releases first. If a
+tag covers the head but the release is missing or still a draft, stop and
+investigate. Otherwise rerun the push CI on the head of `main`, and the
+Release workflow decides whether to publish it.
 
 ## The shared Renovate preset
 
 Every server repository used to carry its own copy of the same Renovate
 rules, and each change to them was made by hand in every repository. The
 preset `renovate/server.json5` now holds them: no Postgres major updates,
-image digests grouped and merged once CI is green, the verified command that
-runs after a scaffold bump, GitHub Actions updates staged (a digest update is
+image digests grouped and merged once CI is green, the Machine release
+update with its 3-day wait and the verified command that moves the scaffold
+to the release, GitHub Actions updates staged (a digest update is
 read by a person, a release waits 14 days), the gateway held for a reviewed
 pin in a pull request of its own, `automergeType` set to `pr-comment`,
 `recreateWhen`, the `ignorePaths` for the workflow copies the MANIFEST
-manages (not the two callers that carry the scaffold commit, which Renovate
-moves with the submodule), the two custom managers that move the scaffold commit
-and the preset tag with a scaffold bump, and the 3-day wait for third-party image digests (the same settings
-as `renovate/image-waits.json5`, written into the preset so that it extends
-nothing).
+manages (not the two callers that carry the scaffold commit, which the
+scaffold update writes), the custom manager that finds the preset tag, and the
+3-day wait for third-party image digests. A minor or patch version of an
+image on Docker Hub, pinned to a version from 1.0, also waits 3 days from the
+date Docker Hub gives it and then merges once CI passes, if the app has an
+update test (docs/04, "An update test"). A version of an image without one, a
+major version, a 0.x or calendar version, and any version on a registry that
+gives no date wait for a person. A change that Renovate makes under `.github/`
+also waits for a person, unless it only moves the pin of an action or an image,
+or is a scaffold bump that brings the scaffold's own copy of the file. A bump
+that adds or removes a workflow waits as well. Put the first-party image rule
+after the preset and set `"minimumReleaseAge": "0 days"` so a server's
+own images can move as soon as their checks pass.
+
+Two earlier options affect upgrades.
+
+- If `extends` still lists `renovate/image-waits.json5` alongside the server
+  preset, remove the extra reference before updating the tag. Keep the
+  server preset. It already supplies the third-party wait. The old file is
+  gone, so moving both references to the new tag fails validation.
+- A server that adds `staged-by-pr-age` locally still waits until the pull
+  request has been open for 14 days. The server checks it when pull request
+  CI succeeds. If CI finished early, rerun CI for the current commit once
+  the wait has elapsed. This also applies to already labelled pull requests.
+  Only Machine's own repository still runs the daily scan.
 
 A server extends it:
 
@@ -743,8 +1210,7 @@ preset to the same lessons as one that does not.
 
 A change to the preset reaches a server through its scaffold bump, after the
 change has passed this repository's pull request checks and been released, so
-it follows the ring that governs the bump and never reaches every server at
-once. An unpinned reference would be read from the main branch at each run, and
+it waits as long as the bump does. An unpinned reference would be read from the main branch at each run, and
 the check refuses it.
 
 ### Moving a server to the preset
@@ -768,48 +1234,51 @@ hand or by whoever makes the bump:
 4. Run `bash scripts/check-server-files.sh` (it runs the checker against the
    assembled config) and commit.
 
-A server that already follows the pointer to `main` needs the scaffold bump
+A server needs the scaffold bump
 first, because the checker that understands the preset arrives with it. The
 servers differ today: the Postgres hold and the gateway hold are missing from
 some, and the 3-day wait for third-party digests is missing from one server. Moving
 to the preset makes all five alike, so one server starts waiting 3 days for
 third-party digests, and the others gain whichever shared rule they lacked.
 
-## Following releases instead of main
-
-The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
-one the same day), each time CI passes on a commit on `main` that changes
-anything shipped. The release notes list the new upgrade notes,
-with the `Auto-apply: no` actions first.
-
-Renovate's `git-submodules` manager can follow tags: it updates a submodule
-to the newest tag that satisfies the versioning when the submodule's
-`branch` in `.gitmodules` names a tag. A server that wants releases rather
-than every commit on `main` sets, in its `.gitmodules`,
-
-```
-[submodule "scaffold"]
-	path = scaffold
-	url = https://github.com/backbar-dev/machine.git
-	branch = v2026.12.05
-```
-
-and adds `"versioning": "loose"` to its existing `matchManagers:
-["git-submodules"]` package rule, so that the four-part `.N` tags sort
-correctly. Renovate then rewrites `branch` and the pointer together. Two
-consequences follow: `git submodule update --remote` no longer works for
-that submodule (Renovate's documentation says so), and
-`scaffold-drift-check`'s "behind upstream" count still measures against
-`main`, so on such a server it reports commits that are not yet released.
-
 ## Cadence
 
 - The host lane applies routine and security changes the night after they
   deploy. A "Host play needs you" alert is the only one that waits for a
   person; deal with it promptly when the change is security-relevant.
+- restic, SOPS, age, Caddy and nginx are pinned in Machine. Minor and patch
+  versions merge there 3 days after they are published, once CI has moved
+  data from the earlier versions, and reach a server in the next Machine
+  release. A major version waits for a person. `pins/host-tools.yml` holds the
+  first three, and `python3 scripts/host-tools.py check` compares its
+  checksums with what each publisher signed. If you change a version by hand,
+  change both checksums and run that check. CI judges the pins with the
+  checker and keys already on `main`, so change a key or the checker in a pull
+  request of its own first, which a person merges. A pull request that moves
+  the pins merges by itself only if it changes nothing else but an upgrade
+  note.
 - Renovate proposes the pins it manages, and the scaffold's own repository
-  bumps the pinned Ansible in the host-apply role's defaults. No reminder
+  bumps the pinned Ansible in the host-apply role's defaults. "Moving an
+  Ansible collection" below covers the collections. No reminder
   issue is opened on a server repository, because an issue that a person must
   close is not an alert.
 - A quiet drift channel and a passing conformance check mean you are
   current.
+
+### Moving an Ansible collection
+
+Machine carries the archives of the Ansible collections it uses, in
+`ansible/roles/host-apply/files/collections`, so an install never waits for
+Ansible Galaxy. Every install checks each archive's checksum, and stops if one is
+missing or wrong. To move a collection to another version, run this in Machine:
+
+```bash
+python3 scripts/move-collection-pin.py community.general 14.2.0
+```
+
+The script downloads the archive from Galaxy, checks it against the checksum that
+Galaxy publishes, prints the old and the new checksum, and replaces the file and
+its pins. It says so when the version is older than the pinned one. It commits
+nothing. Read the collection's changelog, and commit the change yourself. Then update the table
+in that folder's README if the licences have changed. Each move adds the size of
+the archive to the repository's history, so move a pin when there is a reason to.

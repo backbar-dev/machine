@@ -89,11 +89,18 @@ and `auth.db-shm`, and `restore.sh` does this.
 
 The log export ships `/var/lib/docker/volumes/deploy_auth_guard/_data/ledger`
 every hour (`log_export_extra_paths`). Only `ledger/` leaves the box:
-`log-export.sh` never ships a guard's `generation` file, even when a setting
-names the whole volume or reaches the guard through a link, and it never
-follows a link out of an exported directory. A second gateway's ledger is added to
+`log-export.sh` never ships a guard's `generation` file, or its `lines` file,
+which holds the number of the last line in the ledger. That holds even when a
+setting names the whole volume or reaches the guard through a link, and
+`log-export.sh` never follows a link out of an exported directory. A second gateway's ledger is added to
 `log_export_extra_paths` in the server's inventory, with the four default
 entries kept.
+
+## Going back after an update
+
+A person's deploy that changes the form of the gateway's data keeps a snapshot
+of both volumes first. docs/deploy-engine.md, section 7, "Updates that change
+data", gives the steps to go back to it.
 
 ## Restoring on the same host
 
@@ -103,15 +110,28 @@ It takes a service's paths from the latest snapshot as well as from
 gateway's database past. It compares each path in its canonical form, with
 `./`, `//`, `..` and links resolved. When a path lies in or above the data
 volume of a compose service that sets `RESTORE_GUARD_DIR` (`/` included),
-`restore.sh` holds the deploy lock and then works through these steps:
+`restore.sh` holds the deploy lock and then works through the steps below.
 
-1. It stops the gateway, and moves the database's `-wal`, `-shm` and
-   `-journal` files aside, to a root-only directory outside the volume.
-2. It restores the files. If the restore fails, the side files go back, the
-   gateway is left stopped, and the commands that finish the job are printed.
-   Once the restore has succeeded, the side files are deleted.
-3. It runs `docker compose run --rm --no-deps auth -after-restore`.
-4. It starts the gateway with `docker compose up -d auth`.
+Before the first service is restored, `restore.sh` checks that the server has
+the record of removals that each gateway needs. It reads the gateway's lineage
+from the database in the backup, and looks for lines of that lineage in the
+guard's ledger, the first of them no later than the backup. When there are
+none, or when the backup holds no lineage or more than one, or cannot be read,
+it restores nothing, gives the reason, and asks for `--gateway-ledger-dir DIR`
+or `--no-gateway-ledger`. A copy given with `--gateway-ledger-dir` must hold
+lines of the same lineage. `restore.sh` refuses a copy that belongs to another
+gateway before it stops anything, and the server's own record is left as it is.
+
+1. It reads the snapshot into a private folder, and then stops the gateway.
+2. It moves the files into place, and deletes the `-wal`, `-shm` and
+   `-journal` files of the database that it replaces. If a file cannot be
+   placed, its side files stay, the gateway is left stopped, and the command
+   that repeats the restore is printed. A repeat uses the same snapshot and the
+   same `--gateway-ledger-dir`, which has to be there still. If the restore
+   is given up before the ledger copy is in place, `--give-up` says so. Do
+   not start the gateway then, and restore it again before the next deploy.
+3. It runs `cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T auth -after-restore`.
+4. It starts the gateway with `cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose up -d auth`.
 5. Once the gateway is healthy, it runs `-check-revocations`, which must pass.
 
 If `-check-revocations` fails, the gateway keeps serving with everyone
@@ -122,6 +142,27 @@ Stopping the gateway would close every app's sign-in, while a removed
 passkey or authenticator that works again can be removed by an
 administrator from the admin pages. The same alert is sent when the
 gateway is not healthy after the restore.
+
+The record itself can have a gap: a line that is missing or cannot be read, or
+a removal that the gateway made and could not write to it. When a gap is the
+only thing that keeps `-check-revocations` from passing, the check exits 3.
+`restore.sh` then sends its alert, finishes, and exits 93, because the data is
+restored and restoring again would not fill the gap. A rebuild with
+`scripts/restore.sh` prints a warning and carries on. First remove again, from
+the admin pages, any access whose removal the record may have lost. Then accept
+the gap on the server, as root:
+
+```bash
+cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T auth -accept-record-gap
+```
+
+The gateway adds a sealed line to its record that names the gap and the time,
+and the check passes from then on. A gap that appears later fails it again. So
+does a restore of a backup from before the gap was accepted, because that
+backup lacks what you removed by hand. A restore without the gateway's record
+leaves a gap to accept as well. If
+the lines cannot be read because `DATA_ENCRYPTION_KEY` was rotated, set the
+earlier key first (see "Rebuilding a host" below) instead of accepting the gap.
 
 A restore of every service reports each service that failed, the gateway
 included, and exits non-zero.
@@ -135,7 +176,7 @@ and `restore.sh` runs the gateway's steps only when it restores the live
 files.
 
 If `-after-restore` fails, the gateway is left stopped, and `restore.sh`
-prints the two commands that finish the job. A gateway image older than
+prints the command that repeats the restore. A gateway image older than
 0fb9a4c cannot run `-after-restore`. For one, `restore.sh` says so and starts
 it, and an administrator signs everyone out from the admin pages.
 

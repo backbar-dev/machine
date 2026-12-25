@@ -258,7 +258,7 @@ rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "${stray:0:12}"
 
 # --- --stop-before-deploy ------------------------------------------------------------
 rc=0; out="$(cd "$work/plain" && SERVER_ROOT="$work/plain" bash "$drill_scaffold/scripts/server/restore.sh" --drill --dry-run --stop-before-deploy 192.0.2.20 2>&1)" || rc=$?
-[[ "$out" == *"Stopped before the first deploy"* && "$out" != *"8/11 First deploy"* ]] \
+[[ "$out" == *"Stopped before the first deploy"* && "$out" != *"8/11 "* ]] \
   && ok "--stop-before-deploy stops before the first deploy" || bad "--stop-before-deploy (rc $rc): $out"
 
 # --- a signing key outside deploy_allowed_signers is refused before anything runs
@@ -269,5 +269,6 @@ rc=0; out="$(restore "$repo" "$here" --real 192.0.2.20)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"not in deploy_allowed_signers"* && "$out" != *"1/11 Recover"* ]] \
   && ok "a signing key the box would refuse stops the run at preflight" || bad "a signing key outside the allowed signers (rc $rc): $out"
 
+python3 -IB "$here/scripts/tests/test_rebuild.py"
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all restore mode checks passed"

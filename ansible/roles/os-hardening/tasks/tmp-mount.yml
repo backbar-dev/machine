@@ -1,0 +1,54 @@
+---
+# Activate the /tmp mount NOW, at a controlled point. devsec defers it to a
+# play-end handler, but any service (re)start with PrivateTmp sandboxing —
+# timesyncd/auditd/rsyslog postinsts during later apt runs — makes systemd
+# pull the generated tmp.mount in as a dependency, remounting /tmp MID-TASK
+# and vaporising whatever lives there, including the Ansible module payload
+# of the very task that triggered it. Must be a raw command with TMPDIR
+# steered away from /tmp: a module mounting /tmp would clobber its own
+# payload.
+#
+# The kernel is asked whether /tmp is a mount, not Ansible's facts: they leave
+# out every tmpfs, so a check against them mounted a new, empty /tmp over the
+# old one in every play. A mount that lacks an option is remounted in place,
+# which keeps its files. A /tmp with a disk of its own keeps it, and gets the
+# options without the size. A dry run only says what it would do.
+- name: Activate hardened /tmp mount
+  ansible.builtin.shell: |
+    set -euo pipefail
+    opts=rw,nosuid,nodev,noexec
+    # After several mounts on /tmp, the last line is the one in use.
+    have="$(findmnt -nb -o OPTIONS,FSTYPE,SIZE --mountpoint /tmp | tail -n 1 || true)"
+    if [ -z "$have" ]; then
+      act=mount
+    else
+      act=""
+      read -r options fstype size <<<"$have"
+      for o in nosuid nodev noexec; do
+        case ",$options," in *",$o,"*) ;; *) act=remount ;; esac
+      done
+      if [ "$fstype" = tmpfs ]; then
+        opts="$opts,size={{ oshardening_tmp_tmpfs_size }}"
+        want="{{ oshardening_tmp_bytes }}"
+        if [ -n "$want" ] && [ "$size" != "$want" ]; then act=remount; fi
+      fi
+    fi
+    if [ "{{ ansible_check_mode | bool | lower }}" = false ]; then
+      case "$act" in
+        mount) mount /tmp ;;
+        remount) mount -o "remount,$opts" /tmp ;;
+      esac
+    fi
+    printf '%s\n' "$act"
+  args:
+    executable: /bin/bash
+  environment:
+    TMPDIR: /root
+  vars:
+    # Empty for a share of the memory, such as 25%, which is not compared.
+    oshardening_tmp_bytes: >-
+      {{ (oshardening_tmp_tmpfs_size | human_to_bytes)
+         if oshardening_tmp_tmpfs_size is match('^[0-9]+[kKmMgG]?$') else '' }}
+  check_mode: false
+  register: oshardening_tmp_mount
+  changed_when: oshardening_tmp_mount.stdout | length > 0

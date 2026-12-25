@@ -13,9 +13,8 @@
 # Detection only, never repair: only the app knows whether a file is a
 # regenerable cache (safe to rebuild) or real data (restore from restic, see
 # docs/09-recovery.md). The check opens each file read-only alongside the
-# running app, which SQLite supports; when root has to create a missing
-# -wal/-shm file, SQLite gives it the database file's owner, so the app's
-# access is unchanged. A file that cannot be checked (locked, vanished
+# running app, which SQLite supports, as the database's owner, so a missing
+# -wal/-shm file that SQLite creates belongs to the app. A file that cannot be checked (locked, vanished
 # mid-run) is logged and left in its previous state.
 #
 # Candidates: *.db, *.sqlite, *.sqlite3, *.db3 in each volume's _data or up to
@@ -27,55 +26,69 @@ VOLUMES_DIR="${SQLITE_WATCH_VOLUMES_DIR:-/var/lib/docker/volumes}"
 STATE_DIR="${VPS_NOTIFY_STATE_DIR:-/var/lib/vps-notify}/sqlite"
 mkdir -p "$STATE_DIR"
 
-# Exit 0 = ok, 1 = corrupt (detail on stdout), 2 = not SQLite, 3 = could not check.
+# Prints the milliseconds that opening the database took, then what was found.
+# Exit 0 = ok, 1 = corrupt, 3 = could not check, 4 = not SQLite. The backup's own
+# program opens the database, as its owner.
+# vps-with-limit ends it with 124, or 137, when the volume's time is up.
 check() {
-  python3 - "$1" <<'PY'
-import sqlite3, sys
-path = sys.argv[1]
-try:
-    with open(path, "rb") as fh:
-        if fh.read(16) != b"SQLite format 3\x00":
-            sys.exit(2)
-except OSError as e:
-    print(e); sys.exit(3)
-CORRUPT = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
-try:
-    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
-    rows = [r[0] for r in c.execute("PRAGMA quick_check(10)")]
-    c.close()
-except sqlite3.DatabaseError as e:
-    code = getattr(e, "sqlite_errorcode", None)
-    print(e)
-    sys.exit(1 if code is not None and (code & 0xFF) in CORRUPT else 3)
-if rows == ["ok"]:
-    sys.exit(0)
-print("\n".join(rows)); sys.exit(1)
-PY
+  "${WITH_LIMIT:-/usr/local/sbin/vps-with-limit}" 5 "$2" env -i PATH="$PATH" python3 -I "${SQLITE_SNAPSHOT_HELPER:-/usr/local/sbin/vps-sqlite-snapshot}" --check "$VOLUMES_DIR" "$1"
 }
 
-checked=0; corrupt=0; skipped=0
+# Opening the databases of one volume may take this long in all. After that the
+# rest of the volume is not checked.
+OPENING_LIMIT_MS=180000
+# And all the checks of one volume together this many seconds
+# (notify_sqlite_watch_volume_limit).
+VOLUME_LIMIT="${SQLITE_WATCH_VOLUME_LIMIT:-600}"
+checked=0; corrupt=0; skipped=0; failed=0
+current=""; opening=0; told=0; began=0
 seen="$(mktemp)"
 trap 'rm -f "$seen"' EXIT
 
 while IFS= read -r -d '' f; do
-  detail="$(check "$f")"; rc=$?
-  case "$rc" in
-    2) continue ;;
-    3) skipped=$((skipped + 1)); echo "could not check $f: $detail"; continue ;;
-  esac
-  checked=$((checked + 1))
+  # find lists one volume after another.
+  volume="${f#"$VOLUMES_DIR"/}"; volume="${volume%%/*}"
+  [ "$volume" = "$current" ] || { current="$volume"; opening=0; told=0; began=$SECONDS; }
   key="$(printf '%s' "${f#"$VOLUMES_DIR"/}" | tr '/' '_')"
-  echo "$key" >> "$seen"
   state_file="$STATE_DIR/$key.state"
   prev="$(cat "$state_file" 2>/dev/null || echo ok)"
+  left=$((VOLUME_LIMIT - (SECONDS - began)))
+  if [ "$opening" -ge "$OPENING_LIMIT_MS" ] || [ "$left" -le 0 ]; then
+    [ "$told" -eq 1 ] || echo "the databases of $volume took too long, so the rest of them were not checked"
+    told=1; failed=1; skipped=$((skipped + 1)); echo "$key" >> "$seen"
+    continue
+  fi
+  detail="$(check "$f" "$left")"; rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    rc=3; failed=1; detail="0
+the databases of $volume took too long"
+  fi
+  took="${detail%%$'\n'*}"; detail="${detail#*$'\n'}"
+  case "$took:$rc" in
+    *[!0-9:]*|:*|*:[!0134]|*:??*)
+      echo "the SQLite check does not work (exit status $rc), so nothing more was checked" >&2
+      exit 1 ;;
+  esac
+  opening=$((opening + took))
+  if [ "$rc" -eq 4 ]; then
+    # A database that was corrupt, and that nothing can now read, still is.
+    [ "$prev" = corrupt ] || continue
+    rc=1
+  fi
+  echo "$key" >> "$seen"
+  [ "$rc" -eq 3 ] && { skipped=$((skipped + 1)); echo "could not check $f: $detail"; continue; }
+  checked=$((checked + 1))
   level=ok; [ "$rc" -eq 1 ] && level=corrupt
   [ "$level" = corrupt ] && { corrupt=$((corrupt + 1)); echo "CORRUPT $f: $detail"; }
   [ "$level" = "$prev" ] && continue
   echo "$level" > "$state_file"
 
-  volume="${f#"$VOLUMES_DIR"/}"; volume="${volume%%/*}"
+  # The title can go to a phone through a public service, and an upload can name
+  # the file. So the title names the volume, by a name that Docker allows.
+  where="the volume $volume"
+  [[ "$volume" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || where="a volume"
   if [ "$level" = corrupt ]; then
-    vps-notify "SQLite database corrupt: $(basename "$f")" \
+    vps-notify "SQLite database corrupt in $where" \
       "${f}
 Volume: ${volume}
 ${detail}
@@ -83,7 +96,7 @@ ${detail}
 The app keeps running, but requests that read the damaged pages will fail. If the app treats this file as a regenerable cache, stop the app, move the file and its -wal/-shm aside, and start it again. Otherwise stop the app and restore the file from its restic snapshot (docs/09-recovery.md)." \
       high rotating_light
   else
-    vps-notify "SQLite database healthy again: $(basename "$f")" \
+    vps-notify "SQLite database healthy again in $where" \
       "${f}
 Passed quick_check." \
       low white_check_mark
@@ -101,4 +114,4 @@ for state_file in "$STATE_DIR"/*.state; do
 done
 
 echo "checked ${checked} SQLite files: ${corrupt} corrupt, ${skipped} could not be checked"
-exit 0
+exit "$failed"

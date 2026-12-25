@@ -15,7 +15,8 @@ host_auto_apply: true
 # image-age check (12:20). The play's AIDE re-baseline then finishes before
 # the nightly AIDE check (14:30), and the play before the security-update run
 # (15:30) and the reboot window (17:00), so neither starts while a play holds
-# the host.
+# the host. A run that cannot ask GitHub about a release may start its play
+# half an hour later (docs/12, "Changes to the deploy boundary").
 host_apply_schedule: "*-*-* 13:10:00"
 host_apply_random_delay: 10min
 host_apply_window_text: "the next maintenance window (13:10 UTC)"
@@ -35,7 +36,7 @@ host_apply_memory_max: 900M
 host_apply_memory_swap_max: 256M
 # Each play (the check and the real run) is stopped after this many seconds.
 # The site-play lock is held for twice this plus 30 minutes, and the service
-# waits twice this plus an hour, so the three always agree.
+# waits twice this plus an hour and a half, so the three always agree.
 host_apply_runtime_max_sec: 10800
 
 # The conformance check (vps-conformance): weekly, before the Monday digest
@@ -44,13 +45,14 @@ host_conformance_schedule: "Mon *-*-* 07:35:00"
 
 # The Ansible the box runs the play with: ansible-core in a root-owned venv
 # over Ubuntu's own Jinja2, PyYAML, cryptography, packaging and resolvelib,
-# and the collections the site play uses. Every artefact is pinned by
-# checksum. Renovate does not manage these; bump them in this repository
+# and the collections the site play uses, whose archives are in
+# files/collections. Every artefact is pinned by checksum. Renovate does not manage these; bump them in this repository
 # alongside the CI pin. ansible-core 2.21 is the last series that runs on
 # Ubuntu 24.04's Python 3.12 (2.22 needs 3.13).
 host_apply_ansible_core_version: "2.21.7"
 host_apply_ansible_core_wheel_sha256: "82ceaded82b8a4de1b7a76c3eb04014b99c009bb85c5f07c0288ab58fbdb719e"
-host_apply_galaxy_artifacts: "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts"
+# This base can be a file:/// path on the managed host.
+host_apply_ansible_core_artifacts: "https://files.pythonhosted.org/packages/py3/a/ansible-core"
 host_apply_collections:
   - name: ansible.posix
     version: "2.2.2"

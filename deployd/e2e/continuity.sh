@@ -8,13 +8,13 @@
 #   sudo bash continuity.sh <loadgen> bluegreen 50    50 blue/green deploys
 #   sudo bash continuity.sh <loadgen> stopfirst 10    10 stop-first deploys
 #   sudo bash continuity.sh <loadgen> unhealthy       a candidate that never becomes ready
-#   sudo bash continuity.sh <loadgen> hb031-compatible    an added column, rolled back
-#   sudo bash continuity.sh <loadgen> hb031-incompatible  a renamed column: held, never rolled back
-#   sudo bash continuity.sh <loadgen> hb031-control       the renamed column declared compatible: must FAIL
+#   sudo bash continuity.sh <loadgen> rollback        the same data fingerprint: rolled back
+#   sudo bash continuity.sh <loadgen> hb031-added     an added column: tried on a copy, never rolled back
+#   sudo bash continuity.sh <loadgen> hb031-renamed   a renamed column: the same
+#   sudo bash continuity.sh <loadgen> hb031-control   the renamed column under a false fingerprint: must FAIL
 #   sudo bash continuity.sh <loadgen> broken 5        with the e2e_broken engine (no drain): must FAIL
 #
-# The hb031-incompatible and hb031-control scenarios leave the table in its
-# renamed form, so they run last, each after reset-records, which empties the
+# The hb031 scenarios leave the table in another form, so they run last, each after reset-records, which empties the
 # records app's volume and brings r1 back:
 #   sudo bash continuity.sh <loadgen> reset-records A scenario whose result is the expected one exits 0; the
 # two controls expect the check to fail. Results go to /root/e2e/<scenario>-<time>/.
@@ -105,37 +105,39 @@ case "$scenario" in
     set_image r1; set_env NEVER_READY 0; push "back to r1"; say "recovery: $(deploy recovery)"
     say "check: exit $rc"; exit "$rc" ;;
 
-  hb031-compatible)
-    set_label migration compatible; set_env FAIL_ROOT 0; set_env NEVER_READY 0
+  rollback)
+    set_env FAIL_ROOT 0; set_env NEVER_READY 0
     start_load
-    set_image r2a; set_env FAIL_ROOT 1; push "an added column, and a root that fails its probe"
-    say "deploy r2a: $(deploy r2a)"
-    grep -E 'rolling back|rolled back|live again' "$run/r2a.log" | cut -c1-200 | while read -r l; do say "  $l"; done
+    set_image r2; set_env FAIL_ROOT 1; push "the same data, and a root that fails its probe"
+    tip="$(git -C "$W" rev-parse HEAD)"
+    say "deploy r2: $(deploy r2)"
+    grep -E 'rolling back|rolled back|live again' "$run/r2.log" | cut -c1-200 | while read -r l; do say "  $l"; done
     sleep 20   # the restored release serves writers and readers for a while
     stop_load
+    ok=1; [[ "$(/usr/local/sbin/vps-release current)" != "$tip" ]] || { say "FAIL: the deploy was not rolled back"; ok=0; }
     check --rollback-window; rc=$?
-    say "schema seen by the restored release: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("schema"))' "$run/dump.json")"
     set_env FAIL_ROOT 0; set_image r1; push "fixed forward on r1"; say "fix forward: $(deploy fix)"
-    say "check: exit $rc"; exit "$rc" ;;
+    say "rolled back: $ok; check: exit $rc"
+    [[ $ok -eq 1 && $rc -eq 0 ]]; exit $? ;;
 
-  hb031-incompatible|hb031-control)
-    declared=incompatible; [[ "$scenario" == hb031-control ]] && declared=compatible
-    set_label migration "$declared"; set_env FAIL_ROOT 0; set_env NEVER_READY 0
+  hb031-added|hb031-renamed|hb031-control)
+    case "$scenario" in hb031-added) next=r2a ;; hb031-renamed) next=r2b ;; *) next=rlie ;; esac
+    set_env FAIL_ROOT 0; set_env NEVER_READY 0
     start_load
-    set_image r2b; set_env FAIL_ROOT 1; push "a renamed column, declared $declared, and a root that fails its probe"
+    set_image "$next"; set_env FAIL_ROOT 1; push "$scenario, and a root that fails its probe"
     tip="$(git -C "$W" rev-parse HEAD)"
-    say "deploy r2b: $(deploy r2b)"
-    grep -E 'incompatible|rolling back|live again|has not been rolled back' "$run/r2b.log" | cut -c1-260 | while read -r l; do say "  $l"; done
+    say "deploy $next: $(deploy "$next")"
+    grep -E 'snapshot|rolling back|live again|has not been rolled back' "$run/$next.log" | cut -c1-260 | while read -r l; do say "  $l"; done
     sleep 20
     stop_load
     live="$(/usr/local/sbin/vps-release current)"
-    if [[ "$scenario" == hb031-incompatible ]]; then
+    if [[ "$scenario" != hb031-control ]]; then
       ok=1
-      [[ "$live" == "$tip" ]] || { say "FAIL: the deploy was rolled back onto data the previous release cannot read"; ok=0; }
-      grep -q 'declares an incompatible migration' "$run/r2b.log" || { say "FAIL: the explicit message is missing"; ok=0; }
+      [[ "$live" == "$tip" ]] || { say "FAIL: the deploy went back to a release that may not read the data"; ok=0; }
       [[ "$(/usr/local/sbin/vps-release held)" == "$tip" ]] || { say "FAIL: the commit is not held"; ok=0; }
-      check --rollback-window; rc=$?
-      say "held live with the explicit message: $ok; check: exit $rc"
+      compgen -G '/var/lib/docker/backbar-snapshots/*--records' >/dev/null || { say "FAIL: no snapshot was kept"; ok=0; }
+      check; rc=$?
+      say "held live with a snapshot: $ok; check: exit $rc"
       [[ $ok -eq 1 && $rc -eq 0 ]]; exit $?
     fi
     say "control: live $(echo "$live" | cut -c1-7), tip $(echo "$tip" | cut -c1-7)"
@@ -147,7 +149,7 @@ case "$scenario" in
     /usr/local/sbin/vps-release unhold >/dev/null 2>&1 || true
     docker compose -p deploy rm -sf records >/dev/null 2>&1 || docker rm -f deploy-records-1 >/dev/null 2>&1 || true
     docker volume rm deploy_records_data >/dev/null
-    set_image r1; set_label migration compatible; set_label strategy blue-green
+    set_image r1; set_label strategy blue-green
     set_env FAIL_ROOT 0; set_env NEVER_READY 0; push "records reset to r1 on an empty volume"
     say "reset: $(deploy reset)"; exit 0 ;;
 

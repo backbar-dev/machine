@@ -21,8 +21,11 @@
 #                              that has come up on this server (see do_ran)
 #   vps-release current        print the commit /opt/deploy points at
 #   vps-release prune          keep the newest $KEEP releases
-#   vps-release hold COMMIT    auto-deploy skips COMMIT (set by a rollback)
+#   vps-release hold COMMIT [migration]
+#                              auto-deploy skips COMMIT, after a rollback or a failed check, or
+#                              because it declares an incompatible migration
 #   vps-release held           print the held commit, if any
+#   vps-release held-why       print "migration" when that is why it is held
 #   vps-release unhold         clear the hold
 #   vps-release scaffold-behind  commits the deployed scaffold is behind upstream main
 #
@@ -289,7 +292,7 @@ scaffold_fetch() {  # scaffold_fetch REFSPEC... : root's fetch from the pinned U
 scaffold_on_main() {
   rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$SCAFFOLD_MAIN" 2>/dev/null
 }
-# scaffold_commit_ok SHA: may this server run SHA as its scaffold? The rule
+# scaffold_commit_ok SHA [REFSPEC]: may this server run SHA as its scaffold? The rule
 # that ties the scaffold to Machine's reviewed history, and the only place that
 # says what that is. Today: SHA is an ancestor of Machine's main, as root has
 # just fetched it from the pinned URL. When Machine releases by signed tag,
@@ -298,16 +301,17 @@ scaffold_on_main() {
 # commit that is on any branch of the pinned repository.
 scaffold_commit_ok() {
   local sha="$1"
+  shift
   [[ -n "$SCAFFOLD_MAIN" ]] || return 1
   if [[ -e "$DRILL_MARKER" ]]; then
-    scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" || return 1
+    scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" "$@" || return 1
     [[ -n "$(rgit --git-dir="$SCAFFOLD_MIRROR" for-each-ref --contains="$sha" --format='%(refname)' "refs/remotes/$SCAFFOLD_REMOTE/" 2>/dev/null)" ]] || return 1
     scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
     return
   fi
   # Before the bridge, machine/main meant OLD Machine. Always refresh the
   # selected authority before judging it, overwriting that legacy cached ref.
-  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return 1
+  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" "$@" || return 1
   scaffold_on_main "$sha" && scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
 }
 
@@ -414,7 +418,10 @@ set_scaffold_args() {
   url="$(scaffold_url_of "$2" 2>/dev/null)" || return 0
   select_scaffold_repository "$url" || return 0
   init_mirror "$SCAFFOLD_MIRROR"
-  scaffold_commit_ok "$new" || return 0
+  # Refresh the selected repository's tags with the pin. Keep them out of
+  # refs/remotes, where a drill box checks branch membership, and out of
+  # refs/tags, where tags from the two authorities could collide.
+  scaffold_commit_ok "$new" "+refs/tags/v*:refs/backbar/$SCAFFOLD_REMOTE/tags/v*" || return 0
   SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
 }
 
@@ -525,7 +532,7 @@ two_signature_gate() {
   "$NOTIFY" "Commit ${tip:0:7} is waiting for your approval" \
 "The server has not deployed commit ${tip:0:7}. It widens what this server allows (${TS_SUMMARY:-no summary}), and no commit from it onward carries a signature from an administrator key.
 
-The release that is running is ${live:0:7}, and it stays running. To approve the change, run backbar approve on your Mac. The server sends this alert once for this commit." \
+The release that is running is ${live:0:7}, and it stays running. To approve the change, run backbar approve on your computer. The server sends this alert once for this commit." \
     high warning || true
   return 3
 }
@@ -576,6 +583,12 @@ do_prepare() {
   local commit scaffold url dest tmp
   commit="$(do_fetch)"
   [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: fetch returned '$commit'" >&2; exit 1; }
+  # A rebuild starts the same release whose backup set it restored.
+  # Both deploy engines still require the freshly fetched, signed tip.
+  if [[ -f /etc/vps-scaffold/restore-isolated && -f "$STATE/restore-data-done" ]] &&
+     grep -q '^loaded ' "$STATE/restore-data-done"; then
+    [[ "$(readlink "$STATE/restore-release")" == "$RELEASES/$commit" ]] || exit 1
+  fi
   refuse_rewind "$commit" || exit 1
   verify "$commit" record
   two_signature_gate "$commit" prepare || exit "$?"
@@ -838,6 +851,10 @@ do_prune() {
   while read -r d; do
     [[ -n "$d" ]] && keep+=("$d")
   done < <(mounted_releases)
+  # The last release whose bring-up completed is what the next deploy compares
+  # with, however many stopped deploys came after it.
+  d="$RELEASES/$(cat "$LAST_DEPLOYED" 2>/dev/null || true)"
+  is_release "$d" && keep+=("$d")
   # A site play running from a release (vps-host-apply runs the play from
   # /opt/deploy-releases/<commit>) keeps it while it holds the site-play lock.
   if [[ -x /usr/local/sbin/vps-site-lock ]]; then
@@ -960,9 +977,11 @@ case "${1:-}" in
   previous) do_previous ;;
   prune) do_prune ;;
   hold) [[ "${2:-}" =~ $SHA_RE ]] || { echo "vps-release: hold needs a commit" >&2; exit 2; }
-        printf '%s\n' "$2" >"$HOLD" ;;
-  held) if [[ -f "$HOLD" ]]; then cat "$HOLD"; fi ;;
+        [[ "${3:-}" == "" || "$3" == migration ]] || { echo "vps-release: the reason for a hold is migration, or none" >&2; exit 2; }
+        printf '%s\n' "$2" ${3:+"$3"} >"$HOLD" ;;
+  held) if [[ -f "$HOLD" ]]; then sed -n 1p "$HOLD"; fi ;;
+  held-why) if [[ -f "$HOLD" ]]; then sed -n 2p "$HOLD"; fi ;;
   unhold) rm -f -- "$HOLD" ;;
   scaffold-behind) do_scaffold_behind ;;
-  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|backup-set DIR [COPY...]|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
+  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|backup-set DIR [COPY...]|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT [migration]|held|held-why|unhold|scaffold-behind" >&2; exit 2 ;;
 esac

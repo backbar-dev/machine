@@ -225,9 +225,112 @@ class Render(unittest.TestCase):
         finally:
             cch.RELEASE[:] = []
 
+    @unittest.skipUnless(shutil.which("docker") and subprocess.run(
+        ["docker", "compose", "version"], capture_output=True).returncode == 0, "needs docker compose")
+    def test_the_stack_gate_knows_every_setting_as_compose_resolves_them(self):
+        names = ("container-settings", "complete", "services")
+        for name in names:
+            self.add(name)
+        (self.root / "docker-compose.yml").write_text(
+            "include:\n" + "".join(f"  - apps/{name}/docker-compose.yml\n" for name in names))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for name in names:
+            with self.subTest(copy=name):
+                folder = self.root / "apps" / name
+                (folder / ".env").touch()
+                doc = self.compose(name)
+                # The scaffold's overlay puts a web service on its proxy network.
+                doc["services"][name].setdefault("networks", [f"{name}_proxy"])
+                for extra in ("networks", "volumes"):
+                    used = {n for s in doc["services"].values() for n in s.get("networks") or [] if extra == "networks"}
+                    doc[extra] = {**{n: {"internal": True} if n.endswith(("_private", "_members")) else None for n in used}, **(doc.get(extra) or {})}
+                cfg = self.root / f"{name}.json"
+                p = subprocess.run(["docker", "compose", "-p", "deploy", "--project-directory", str(folder), "-f", "-",
+                                    "config", "--format", "json"], input=json.dumps(doc), capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                cfg.write_text(p.stdout)
+                p = subprocess.run([sys.executable, "-I", "-B",
+                                    str(REPO / "ansible/files/compose-audit/check-compose-hardening.py"), "--only", "settings",
+                                    "--compose-config", str(cfg), "--compose-project", "deploy", "--release", str(self.root)],
+                                   capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_the_stack_gate_accepts_init_the_data_tier_and_the_members_network_as_rendered(self):
+        # The release audit and the renderer agree on init: true (A5), the
+        # data tier (A7) and the members network (A10.5), and the audit stops
+        # accepting each one once its declaration or grant is gone.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "cch", REPO / "ansible" / "files" / "compose-audit" / "check-compose-hardening.py")
+        cch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cch)
+        self.add("container-settings")
+        self.add("complete")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        def merged(copy):
+            # The copy's compose file as `docker compose config` gives it,
+            # with what render-caddy-routes.sh adds for a copy granted the
+            # directory: the members network, the web service on it, and the
+            # gateway on it as auth-members.
+            doc = self.compose(copy)
+            for v, body in (doc.get("volumes") or {}).items():
+                doc["volumes"][v] = {**(body or {}), "name": f"deploy_{v}"}
+            for body in doc["services"].values():
+                if isinstance(body.get("networks"), list):
+                    body["networks"] = {n: None for n in body["networks"]}
+            web = doc["services"][copy]
+            if "scaffold-members:" in (self.root / "apps" / copy / f"{copy}.caddy").read_text():
+                web["networks"] = {**(web.get("networks") or {}), f"{copy}_proxy": None, f"{copy}_members": None}
+                doc.setdefault("networks", {})[f"{copy}_members"] = {
+                    "internal": True, "name": f"deploy_{copy}_members", "ipam": {}}
+                doc["services"]["auth"] = {"image": "auth:1", "networks": {
+                    "auth_proxy": None, f"{copy}_members": {"aliases": ["auth-members"]}}}
+            return doc
+
+        def allowed(copy, container):
+            c = cch.inspected_from_compose(merged(copy), "deploy")[f"deploy-{container}-1"]
+            return cch.evaluate(c)["copy_compose_allowed"], c.get("_copy_refusal", "")
+
+        cch.RELEASE[:] = [str(self.root)]
+        try:
+            for copy, container in (("container-settings", "container-settings"),
+                                    ("container-settings", "container-settings--worker"),
+                                    ("container-settings", "container-settings--cache"),
+                                    ("complete", "complete")):
+                with self.subTest(container=container):
+                    self.assertEqual(allowed(copy, container), (True, ""))
+            settings = self.root / "apps" / "container-settings"
+            for name, old, new, container in (
+                    ("backbar.yaml", "  init: true\n", "", "container-settings"),
+                    ("backbar.yaml", "    init: true\n", "", "container-settings--worker"),
+                    ("backbar-decisions.yaml", "deploy: { tiers: { cache: data } }\n", "",
+                     "container-settings--cache")):
+                with self.subTest(withdrawn=container):
+                    f = settings / name
+                    before = f.read_text()
+                    self.assertIn(old, before)
+                    f.write_text(before.replace(old, new, 1))
+                    try:
+                        self.assertFalse(allowed("container-settings", container)[0])
+                    finally:
+                        f.write_text(before)
+            dec = self.root / "apps" / "complete" / "backbar-decisions.yaml"
+            before = dec.read_text()
+            dec.write_text("".join(line for line in before.splitlines(True)
+                                 if not line.lstrip().startswith("directory:")))
+            try:
+                self.assertFalse(allowed("complete", "complete")[0])
+            finally:
+                dec.write_text(before)
+        finally:
+            cch.RELEASE[:] = []
+
     def test_writable_root_and_an_absent_health_drop_only_their_own_lines(self):
-        # relax: [writable_root] drops read_only; a service without a health
-        # command gets no health check, with no grant (A5).
+        # relax: [writable_root] drops read_only. Omitting the MongoDB
+        # health command leaves the image's check unchanged (A5).
         self.add_mongo_root("relax: [writable_root]", "relax: [writable_root]", health=False)
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -260,7 +363,7 @@ class Render(unittest.TestCase):
         self.assertEqual(web["environment"]["PUBLIC_URL"], "https://requests-north.${DOMAIN}")
         self.assertEqual(web["environment"]["PORT"], "8080")
         self.assertIn("SIGN_OUT_URL", web["environment"])
-        self.assertEqual(web["labels"]["vps-scaffold.deploy.migration"], "compatible")
+        self.assertEqual(web["labels"]["vps-scaffold.deploy.migration"], "incompatible")
         self.assertEqual(web["cgroup_parent"], "vps-noswap.slice")
         self.assertNotIn("networks", web)
         text = (self.root / "apps" / "complete" / "docker-compose.yml").read_text()
@@ -268,6 +371,43 @@ class Render(unittest.TestCase):
         env = (self.root / "apps" / "complete" / ".env.example").read_text()
         self.assertIn("\nSECRET_KEY=\n", env)
         self.assertIn("\nSMTP_HOST=\n", env)
+
+    def test_email_uses_the_servers_relay_for_the_app_and_its_workers(self):
+        inventory = self.root / "ansible/inventory.yml"
+        host = ("all:\n  children:\n    servers:\n      hosts:\n        test:\n"
+                "          provision_data_class: health\n          reviewed: 2026-12-18\n"
+                "          notes: |\n            first\n            second\n          mail_relay: smtp.example.org:")
+        inventory.write_text(host + "587\n")
+        club, jobs, charts = (self.add(n) for n in ("complete", "services", "browser"))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("# scaffold-egress: api.bom.gov.au smtp.example.org:587 -- the forecast; ",
+                      (club / "docker-compose.yml").read_text())
+        text = (jobs / "docker-compose.yml").read_text()
+        self.assertIn("# scaffold-egress: smtp.example.org:587 -- the nightly summary", text)
+        self.assertIn("# scaffold-egress-services: services--nightly -- ", text)
+        services = self.compose("services")["services"]
+        for name in ("services", "services--nightly"):
+            env = services[name]["environment"]
+            self.assertEqual((env["SMTP_HOST"], env["SMTP_PORT"]), ("smtp.example.org", "587"))
+        self.assertNotIn("SMTP_HOST", services["services--db"].get("environment", {}))
+        self.assertNotIn("smtp.example.org", (charts / "docker-compose.yml").read_text())
+        example = (jobs / ".env.example").read_text().splitlines()
+        self.assertEqual([v for v in example if v.startswith(("SMTP_", "MAIL_"))],
+                         ["SMTP_USERNAME=", "SMTP_PASSWORD=", "MAIL_FROM="])
+        self.assertEqual(self.run_render("--check").returncode, 0)
+        inventory.write_text(host + "465\n")
+        stale = self.run_render("--check", "services")
+        self.assertEqual(stale.returncode, 1)
+        self.assertIn("ansible/inventory.yml", stale.stderr)
+        self.assertIn("python3 scaffold/scripts/server/render-backbar-compose.py services", stale.stderr)
+        self.assertEqual(self.run_render("--check", "browser").returncode, 0)
+        for invalid in (host + "443", host.replace("smtp.example.org", "192.0.2.10") + "587"):
+            inventory.write_text(invalid + "\n")
+            r = self.run_render("services")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("mail_relay", r.stderr)
+            self.assertEqual((jobs / "docker-compose.yml").read_text(), text)
 
     def test_the_container_settings_live_apps_use(self):
         # A2.1, A5, A6: a process limit, the health check's interval and start
@@ -400,9 +540,8 @@ class Render(unittest.TestCase):
         self.assertNotIn("a$b", (self.root / "apps" / "third-party" / "docker-compose.yml").read_text())
 
     def test_a_copy_without_a_health_command_is_waited_on_by_its_answer(self):
-        # A2.1: with no health command Docker runs no check, and the deploy
-        # asks site.health.path (default /) on site.port (default 8080) from
-        # Caddy's container. The labels tell the deploy where.
+        # With no health command, Compose inherits the image's check.
+        # The labels tell deployd which path and port to request (A2.1).
         for path, want in ((None, "/"), ("/healthz", "/healthz")):
             with self.subTest(path=path):
                 d = self.root / "apps" / "minimal"
@@ -593,6 +732,16 @@ class Render(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertFalse((self.root / "apps" / "two-postgres" / "backup.plan").exists())
 
+    def test_copy_names_stay_strings_in_compose(self):
+        names = ("null", "true", "on")
+        for name in names:
+            self.add("browser").rename(self.root / "apps" / name)
+        result = self.run_render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in names:
+            with self.subTest(copy=name):
+                self.assertIn(name, self.compose(name)["services"])
+
     def test_a_copy_may_not_be_named_deploy_something(self):
         # deploy-<copy>--<service>-1 would read as another copy's container (H2).
         d = self.add("two-postgres")
@@ -671,13 +820,11 @@ class Render(unittest.TestCase):
             assert old_setting in text
             text = text.replace(old_setting, '  - { name: REPORT_FOOTER, secret: false, required: false, default: "Printed '
                                 + sec + ' ${CMS_AUTH_GATEWAY_SECRET:-x}" }')
-            assert "deploy: {" in text
-            text = text.replace("deploy: {", "run:\n  environment:\n"
+            text += ("\nrun:\n  environment:\n"
                                 '    BANNER: "' + sec + '"\n'
                                 '    GREETING: "${X:-' + sec + '}"\n'
                                 '    PRICE: "$$5"\n'
-                                '    DATABASE_URL: "postgres://app:${DATABASE_PASSWORD}@db/audits?k=' + sec + '"\n'
-                                "deploy: {")
+                                '    DATABASE_URL: "postgres://app:${DATABASE_PASSWORD}@db/audits?k=' + sec + '"\n')
             assert "POSTGRES_DB: audits," in text
             return text.replace("POSTGRES_DB: audits,", 'POSTGRES_DB: audits, POSTGRES_INITDB_ARGS: "--auth=' + sec + '",')
 
@@ -710,10 +857,9 @@ class Render(unittest.TestCase):
                                 "  - { name: REPORT_FOOTER, secret: false, required: false }\n"
                                 '  - { name: CANARY_ROOT, secret: false, required: false, default: "d" }\n'
                                 "  - { name: RESTIC_PASSWORD, secret: true, required: false }")
-            text = text.replace("deploy: {", "run:\n  environment:\n"
+            text += ("\nrun:\n  environment:\n"
                                 '    VIA_REF: "${RESTIC_PASSWORD}"\n'
-                                '    LITERAL: "${CANARY_ROOT}x"\n'
-                                "deploy: {")
+                                '    LITERAL: "${CANARY_ROOT}x"\n')
             return text.replace("POSTGRES_DB: audits,", 'POSTGRES_DB: audits, FROM_ROOT: "${RESTIC_PASSWORD}",')
         d = self.add("services", edit)
         r = self.run_render()
@@ -752,7 +898,7 @@ class Render(unittest.TestCase):
             old = "  - { name: REPORT_FOOTER, secret: false, required: false }"
             assert old in text
             text = text.replace(old, "  - { name: REPORT_FOOTER, secret: false, required: false, default: '" + gateway + "' }")
-            return text.replace("deploy: {", "run:\n  environment:\n    FOOTER_COPY: '${REPORT_FOOTER}'\ndeploy: {")
+            return text + "\nrun:\n  environment:\n    FOOTER_COPY: '${REPORT_FOOTER}'\n"
         d = self.add("services", edit)
         dec = d / "backbar-decisions.yaml"
         dec.write_text(re.sub(r"postgres:16-alpine@sha256:[0-9a-f]{64}", f"postgres:16-alpine@{digest}", dec.read_text()))

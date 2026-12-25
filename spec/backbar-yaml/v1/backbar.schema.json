@@ -283,20 +283,6 @@
         }
       }
     },
-    "deploy": {
-      "description": "The author's deploy block holds only migration (A7).",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "migration": {
-          "enum": [
-            "none",
-            "compatible",
-            "incompatible"
-          ]
-        }
-      }
-    },
     "circuit": {
       "description": "Records and libraries, for a verified app. Circuit's own published schema defines the contents.",
       "type": "object"
@@ -330,11 +316,11 @@
       "minLength": 1
     },
     "appName": {
-      "description": "A name (A2.6), with no --, and not beginning deploy-.",
+      "description": "An app or copy name, excluding platform names and separators (A2.6).",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,62}$",
       "not": {
-        "pattern": "^(auth|caddy|ci-smoke)$|^(auth|caddy|deploy|egress)-|--"
+        "pattern": "^(auth|caddy|ci-smoke|egress)$|^(auth|caddy|deploy|egress)-|-init$|--|-$"
       }
     },
     "label": {
@@ -829,11 +815,11 @@
       ]
     },
     "serviceName": {
-      "description": "A service (A2.6), which is also its host name: no --, and not app or files.",
+      "description": "The service host name (A2.6) excludes app, files, uid-init, the suffix -uid-init and any double hyphen.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,31}$",
       "not": {
-        "pattern": "^(app|files)$|--"
+        "pattern": "^(app|files)$|--|(^|-)uid-init$"
       }
     },
     "group": {
@@ -861,14 +847,6 @@
     "outboundHost": {
       "description": "A host, with no port: mail goes through email alone (A2.6).",
       "$ref": "#/$defs/host"
-    },
-    "headerName": {
-      "description": "A header name (A2.6): not a name the proxy or the sign-in service uses, and not one that A9 strips. Header names are compared without regard to case.",
-      "type": "string",
-      "pattern": "^[A-Za-z][A-Za-z0-9-]{0,63}$",
-      "not": {
-        "pattern": "^([Rr][Ee][Mm][Oo][Tt][Ee]\\-|[Xx]\\-[Aa][Uu][Tt][Hh]\\-|[Xx]\\-[Ff][Oo][Rr][Ww][Aa][Rr][Dd][Ee][Dd]\\-|[Ss][Ee][Cc]\\-|[Xx]\\-[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]\\-|[Xx]\\-[Ww][Ee][Bb][Aa][Uu][Tt][Hh]\\-|[Xx]\\-[Rr][Ee][Mm][Oo][Tt][Ee]\\-|[Xx]\\-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ee][Dd]\\-|[Xx]\\-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Kk]\\-|[Xx]\\-[Uu][Ss][Ee][Rr]|[Xx]\\-[Vv][Oo][Uu][Cc][Hh]\\-|[Xx]\\-[Pp][Oo][Mm][Ee][Rr][Ii][Uu][Mm]\\-|[Cc][Ff]\\-[Aa][Cc][Cc][Ee][Ss][Ss]\\-|[Xx]\\-[Mm][Ss]\\-[Cc][Ll][Ii][Ee][Nn][Tt]\\-[Pp][Rr][Ii][Nn][Cc][Ii][Pp][Aa][Ll]|[Xx]\\-[Gg][Oo][Oo][Gg]\\-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ee][Dd]\\-|[Xx]\\-[Aa][Mm][Zz][Nn]\\-[Oo][Ii][Dd][Cc]\\-|[Xx]\\-[Tt][Oo][Kk][Ee][Nn]\\-|[Xx]\\-[Ee][Nn][Vv][Oo][Yy]\\-|[Xx]\\-[Cc][Ll][Ii][Ee][Nn][Tt]\\-[Cc][Ee][Rr][Tt]|[Xx]\\-[Ss][Ss][Ll]\\-|[Ss][Ss][Ll]\\-[Cc][Ll][Ii][Ee][Nn][Tt]\\-)|^([Cc][Oo][Oo][Kk][Ii][Ee]|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Hh][Oo][Ss][Tt]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee]|[Oo][Rr][Ii][Gg][Ii][Nn]|[Tt][Rr][Aa][Ii][Ll][Ee][Rr]|[Xx]\\-[Hh][Tt][Tt][Pp]\\-[Mm][Ee][Tt][Hh][Oo][Dd]\\-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee]|[Xx]\\-[Hh][Tt][Tt][Pp]\\-[Mm][Ee][Tt][Hh][Oo][Dd]|[Xx]\\-[Mm][Ee][Tt][Hh][Oo][Dd]\\-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee]|[Xx]\\-[Rr][Ee][Ww][Rr][Ii][Tt][Ee]\\-[Uu][Rr][Ll]|[Xx]\\-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee]\\-[Uu][Rr][Ll]|[Xx]\\-[Hh][Oo][Ss][Tt]|[Xx]\\-[Uu][Rr][Ll]\\-[Ss][Cc][Hh][Ee][Mm][Ee]|[Ff][Rr][Oo][Nn][Tt]\\-[Ee][Nn][Dd]\\-[Hh][Tt][Tt][Pp][Ss]|[Xx]\\-[Rr][Ee][Aa][Ll]\\-[Ii][Pp]|[Ff][Oo][Rr][Ww][Aa][Rr][Dd][Ee][Dd]|[Tt][Rr][Uu][Ee]\\-[Cc][Ll][Ii][Ee][Nn][Tt]\\-[Ii][Pp]|[Hh][Tt][Tt][Pp]2\\-[Ss][Ee][Tt][Tt][Ii][Nn][Gg][Ss]|[Xx]\\-[Ee][Mm][Aa][Ii][Ll]|[Xx]\\-[Pp][Rr][Oo][Xx][Yy]\\-[Uu][Ss][Ee][Rr]|[Xx]\\-[Pp][Rr][Ee][Ff][Ee][Rr][Rr][Ee][Dd]\\-[Uu][Ss][Ee][Rr][Nn][Aa][Mm][Ee]|[Xx]\\-[Ss][Cc][Rr][Ii][Pp][Tt]\\-[Nn][Aa][Mm][Ee]|[Xx]\\-[Ss][Cc][Hh][Ee][Mm][Ee]|[Xx]\\-[Ii][Nn][Gg][Rr][Ee][Ss][Ss]\\-[Pp][Aa][Tt][Hh]|[Bb][Aa][Ss][Ee]\\-[Uu][Rr][Ll]|[Xx]\\-[Bb][Aa][Ss][Ee]\\-[Uu][Rr][Ll]|[Xx]\\-[Pp][Rr][Oo][Xx][Yy]\\-[Uu][Rr][Ll]|[Cc][Ll][Ii][Ee][Nn][Tt]\\-[Ii][Pp]|[Xx]\\-[Cc][Ll][Ii][Ee][Nn][Tt]\\-[Ii][Pp]|[Xx]\\-[Cc][Ll][Uu][Ss][Tt][Ee][Rr]\\-[Cc][Ll][Ii][Ee][Nn][Tt]\\-[Ii][Pp]|[Cc][Ff]\\-[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Nn][Gg]\\-[Ii][Pp]|[Ff][Aa][Ss][Tt][Ll][Yy]\\-[Cc][Ll][Ii][Ee][Nn][Tt]\\-[Ii][Pp]|[Xx]\\-[Pp][Rr][Oo][Xx][Yy][Uu][Ss][Ee][Rr]\\-[Ii][Pp])$"
-      }
     },
     "environment": {
       "description": "Setting names mapped to text (A2.1, A2.6).",

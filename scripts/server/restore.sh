@@ -29,8 +29,8 @@
 #
 # The order (docs/15 §9): bootstrap as root; re-key, commit, and the commit
 # on the deployed branch; the read-only deploy key made on the box and
-# registered (a person, the second checkpoint); site-first-run.yml; the first
-# deploy (sudo vps-deploy); the data restore; the smoke test.
+# registered (a person, the second checkpoint); site-first-run.yml; prepare
+# the release; the data restore; first deploy (sudo vps-deploy); the smoke test.
 #
 # Prompt: the root password (bootstrap; --ask-pass), unless the provider gave
 # a root key and --root-key names it.
@@ -45,7 +45,7 @@
 #     --dry-run        print what would run; mutate nothing. Works on a fresh
 #                      clone: the preview reads ansible/inventory.yml without
 #                      decrypting anything
-#     --force-data     re-run the data restore even if already done this rebuild
+#     --force-data     repeat the restore while isolated, before DNS cutover
 #     --root-key FILE  bootstrap as root with this private key instead of
 #                      asking for the root password (a provider that gives a
 #                      root key)
@@ -166,15 +166,12 @@ if [[ -n "$SCAFFOLD_COMMIT" && "$DRY_RUN" != "1" ]]; then
 fi
 [[ -z "$DRILL_BRANCH" || "$DRILL_BRANCH" =~ ^drill/[A-Za-z0-9._-]+$ ]] || die "unexpected drill branch '$DRILL_BRANCH' in $MARKER"
 
-# The drill settings, written into the tracked inventory on the drill branch.
-# vps_drill_box makes the site play write /etc/vps-scaffold/drill-box, which
-# keeps the backup timers, the deploy-trigger subscriber, log export and the
-# dead-man heartbeats off and blocks container egress for the life of the box,
-# whatever a later inventory says (docs/09). The settings below say the same
-# in the inventory, so the box is isolated even before the marker exists.
-DRILL_SETTINGS=(
-  "deploy_branch=$DRILL_BRANCH"
-  vps_drill_box=true
+# Both kinds of rebuild start isolated. Only a drill changes the trusted
+# branch and writes the isolation settings to its tracked inventory.
+ISOLATION_SETTINGS=(
+  deploy_auto_update=false
+  deploy_engine_verify_external=false
+  host_auto_apply=false
   backup_timers_enabled=false
   docker_firewall_block_egress=true
   notify_deadman_url=
@@ -184,18 +181,40 @@ DRILL_SETTINGS=(
   log_export_s3_uri=
   log_export_accept_none=true
 )
+DRILL_SETTINGS=("deploy_branch=$DRILL_BRANCH" vps_drill_box=true "${ISOLATION_SETTINGS[@]}")
 
 PREVIEW_INVENTORY="" LEDGER_STAGE=""
+read_restore_state() {
+  # Only a complete reply can guide a retry after a lost connection.
+  local phase
+  data=uncertain
+  phase="$(rebuild status)" || return 1
+  case "$phase" in
+    pending|loaded|restored|activating|live|replacing) data="$phase" ;;
+    *) return 1 ;;
+  esac
+}
+
 on_exit() {
   local rc=$?
+  local retry="re-run the same command"
+  case "${data:-}" in
+    replacing) retry="check the data before repeating --force-data" ;;
+    loaded|restored|pending)
+      # Keep the requested replacement through deployment and the
+      # ledger checkpoint, until we call the data restore.
+      ((FORCE_DATA)) || retry="re-run without --force-data" ;;
+    activating|live) retry="re-run without --force-data" ;;
+    uncertain) retry="check the restore state before trying again" ;;
+  esac
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
   [[ -z "$LEDGER_STAGE" ]] || rm -rf "$LEDGER_STAGE"
   if [[ $rc -eq 2 ]]; then
-    printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then re-run the same command; completed stages skip.\n' \
-      "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2
+    printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then %s.\n' \
+      "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" "$retry" >&2
   elif [[ $rc -ne 0 ]]; then
-    printf '\n%sInterrupted at:%s %s — fix, then re-run the same command; completed stages skip.\n' \
-      "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2
+    printf '\n%sInterrupted at:%s %s. Fix the problem, then %s.\n' \
+      "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" "$retry" >&2
   fi
   return 0
 }
@@ -412,6 +431,13 @@ if [[ "$MODE" == drill && "$DRY_RUN" != "1" ]]; then
   { [[ "$(inv_value deploy_branch)" == "$DRILL_BRANCH" ]] && inv_true vps_drill_box; } \
     || die "ansible/hosts does not carry the drill settings (deploy_branch=$DRILL_BRANCH, vps_drill_box=true); start again from a fresh clone"
 fi
+rebuild_branch=main
+if [[ "$MODE" == drill ]]; then
+  [[ -n "$DRILL_BRANCH" ]] || die "missing drill branch"
+  rebuild_branch=$DRILL_BRANCH
+elif [[ -n "$DRILL_BRANCH" ]] || inv_true vps_drill_box || [[ ! "$(inv_value deploy_branch || true)" =~ ^(main)?$ ]]; then
+  die "a real rebuild must deploy main"
+fi
 SSH_TARGET="$(connect_user)@$NEW_IP"
 export SSH_TARGET
 DEPLOY_URL="$(inv_value deploy_repo_url)"
@@ -431,7 +457,7 @@ ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_ID
 # ansible-playbook takes its positional arguments together, before the
 # options.
 IMAGE_VERIFY_ARGS=(scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml -e image_verify_mode=full
-  -e "image_verify_findings_reviewed=$IMAGE_REVIEWED")
+  -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" -e "${ISOLATION_SETTINGS[*]}")
 stage "3/11 Verify the image, then bootstrap the fresh box"
 BOOTSTRAPPED=0
 grep -qxF "bootstrapped=$NEW_IP" "$MARKER" 2>/dev/null && BOOTSTRAPPED=1
@@ -521,6 +547,19 @@ else
   ok "the re-key commit is on main; the deploy stage can render on the box"
 fi
 
+# The remote helper owns the state transitions. Its arguments are internal
+# action names, the checked branch, a boolean and the fixed ledger options.
+rebuild() {
+  ssh_box "sudo -n flock -n /run/vps-rebuild.lock bash -s -- $1 $rebuild_branch $FORCE_DATA${2:-}" < "$SCRIPT_DIR/lib/rebuild.sh"
+}
+data=pending
+if [[ "$DRY_RUN" != 1 ]]; then
+  read_restore_state || die "could not verify the rebuild state and isolation"
+  if [[ "$data" == replacing ]] && ! ((FORCE_DATA)); then
+    die "the forced data restore was interrupted. Check the data before repeating --force-data"
+  fi
+fi
+
 # --- 5/11 the read-only deploy key ---------------------------------------------
 # Bootstrap makes the key, and the first site play copies it to
 # /etc/vps-scaffold/deploy-key, so the key is registered before that play.
@@ -533,75 +572,54 @@ else
   ensure_deploy_key "$DEPLOY_URL"
 fi
 
-# --- 6/11 site hardening -------------------------------------------------------
-stage "6/11 Site hardening (full first-run, release tree)"
-if [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
-  info "[dry-run] would run site-first-run.yml -e trim_apply=true"
-elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
-  skip "AIDE DB present — hardening already applied"
-else
-  # A rebuilt server is trimmed directly, as a new one is (the trim role).
-  ans scaffold/ansible/site-first-run.yml -e trim_apply=true
-fi
-
-# --- 7/11 backups (restic) -------------------------------------------------------
-# On a SOPS server the backup role installs restic, the scripts and the
-# timers, but not /etc/restic: the first deploy renders it from
-# secrets/backup/ with the box's own key (docs/13). So the configuration is
-# checked after the deploy, not here. On a drill box the timers stay off.
-stage "7/11 Install restic and the backup units"
-ans ansible/backup.yml
-
-# The dead-man heartbeat resumes by itself on a rebuilt box: its key is in
-# secrets/host/ and its alarm stays in AWS. When an aws login session is open,
-# this checks that the stack, key and alarm still hold and repairs what does
-# not; the run is silent when they do. A drill box never sends heartbeats.
-if [[ "$MODE" != drill ]] && inv_true notify_heartbeat_cloudwatch; then
-  if aws configure export-credentials --format process 2>/dev/null | grep -q '"AccessKeyId": *"ASIA'; then
-    run python3 scripts/heartbeat-setup.py enable
+if [[ "$data" == pending || "$FORCE_DATA" == 1 ]]; then
+  stage "6/11 Site hardening (release tree)"
+  # AIDE can finish before a later task fails. Reapply the site on resume.
+  if [[ "$DRY_RUN" != 1 ]] && remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
+    ans scaffold/ansible/site-quick.yml -e "${ISOLATION_SETTINGS[*]}"
   else
-    warn "no aws login session, so the CloudWatch heartbeat was not re-checked. It resumes by itself; to check it, run: aws login, then python3 scripts/heartbeat-setup.py enable"
+    ans scaffold/ansible/site-first-run.yml -e trim_apply=true -e "${ISOLATION_SETTINGS[*]}"
   fi
-fi
 
-# --stop-before-deploy: nothing has started an app yet, so this is the moment
-# to confirm a drill box is cut off from production.
-if ((STOP_BEFORE_DEPLOY)); then
-  stage "Stopped before the first deploy (--stop-before-deploy)"
-  if [[ "$DRY_RUN" == "1" ]]; then
-    info "[dry-run] would stop here and report the box's isolation"
-  else
-    report_isolation() {  # report_isolation <what> <command that must succeed>
-      if remote_test "$2"; then ok "$1"; else warn "NOT so: $1"; fi
-    }
-    if [[ "$MODE" == drill ]]; then
-      report_isolation "the drill-box marker is present" 'sudo -n test -e /etc/vps-scaffold/drill-box'
-      for u in deploy-trigger.service log-export.timer vps-deadman.timer vps-heartbeat.timer backup.timer backup-verify.timer; do
-        report_isolation "$u is not running" "! sudo -n systemctl is-active --quiet $u"
-      done
-      report_isolation "container egress is blocked" "sudo -n grep -q '^# Container egress is BLOCKED' /usr/local/sbin/vps-scaffold-docker-firewall"
-      report_isolation "no deploy-trigger settings are on the box" '! sudo -n test -e /etc/vps-scaffold/deploy-trigger.env'
+  stage "7/11 Install restic and the backup units"
+  # The site play already includes the backup role for SOPS backups.
+  if [[ ! -f secrets/backup/config.env.sops ]]; then
+    ans ansible/backup.yml -e "${ISOLATION_SETTINGS[*]}"
+  fi
+  release=new
+  if [[ "$DRY_RUN" != 1 ]]; then
+    release="$(rebuild prepare)" || die "could not verify isolation before deploy"
+  fi
+  if ((STOP_BEFORE_DEPLOY)); then
+    if [[ "$release" == new ]]; then
+      stage "Stopped before the first deploy (--stop-before-deploy)"
+      info "No app has started. Check anything else you want to, then re-run the same command without --stop-before-deploy to deploy."
+    else
+      stage "Stopped before deploy (--stop-before-deploy)"
+      info "A release is already in place. Stopped before preparing it again."
     fi
-    info "No app has started. Check anything else you want to, then re-run the same command without --stop-before-deploy to deploy."
+    exit 0
   fi
-  exit 0
+
+  stage "8/11 Prepare the release tree (sudo vps-deploy --prepare-restore)"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    run_box 'sudo -n vps-deploy --prepare-restore'
+  else
+    rebuild deploy || die "could not prepare the release and verify isolation"
+    remote_test 'sudo -n test -f /etc/restic/config.env' \
+      || die "/etc/restic/config.env is missing after preparing the release, so there is nothing to restore from. Check secrets/backup/config.env.sops on the deployed branch."
+  fi
+elif ((STOP_BEFORE_DEPLOY)); then
+  die "data already restored this rebuild"
 fi
 
-# --- 8/11 the first deploy (Postgres must be up before the data restore) -------
-stage "8/11 First deploy from the release tree (sudo vps-deploy)"
-run_box 'sudo -n vps-deploy'
-if [[ "$DRY_RUN" != "1" ]]; then
-  remote_test 'sudo -n test -f /etc/restic/config.env' \
-    || die "/etc/restic/config.env is missing after the deploy, so there is nothing to restore from. The deploy renders it from secrets/backup/config.env.sops; check that the file exists on the deployed branch and that the deploy rendered the secrets."
-  ok "restic configuration in place"
-fi
-
-# --- 9/11 restore data from restic (disaster mode) -------------------------------
-# The record of the restore lives in root's state, never in the release,
-# which never changes after its export.
+# --- 9/11 restore data from restic and start the stack ---------------------
+# The rebuild starts the PostgreSQL containers needed to restore dumps.
+# The rebuild records loaded before the normal deploy starts the stack.
+# A failed start leaves the loaded phase in place for the next run.
 stage "9/11 Restore data from backups"
-if [[ "$FORCE_DATA" != "1" ]] && ((BOOTSTRAPPED)) && remote_test 'sudo -n test -f /var/lib/vps-deploy/restore-data-done'; then
-  skip "data already restored this rebuild (--force-data to repeat)"
+if [[ "$data" != pending && "$FORCE_DATA" == 0 ]]; then
+  skip "data already restored this rebuild"
 elif [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$NO_GATEWAY_LEDGER" == 0 && "$DRY_RUN" != "1" ]]; then
   printf '\n%sCHECKPOINT (a person):%s fetch the sign-in gateway'\''s record of removals.\n' "$_C_YELLOW" "$_C_RESET"
   info "The gateway repeats the removals made since the backup only from the newest copy of its ledger in the log bucket."
@@ -612,10 +630,10 @@ elif [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$
 elif [[ "$DRY_RUN" == "1" ]]; then
   if [[ -n "$GATEWAY_LEDGER" ]]; then
     info "[dry-run] would copy the gateway ledger ($GATEWAY_LEDGER) to /root/restore-ledger/ on the box"
-    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh --gateway-ledger-dir /root/restore-ledger (restore ALL; the gateway's ledger is put back before it starts)"
+    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true RESTORE_START_DATABASES=true /opt/backup/restore.sh --gateway-ledger-dir /root/restore-ledger (restore ALL; the gateway's ledger is put back before it starts)"
   else
     ((GATEWAY_GUARDED == 0)) || info "[dry-run] the gateway is restored without its ledger (--no-gateway-ledger, or none given)"
-    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh (restore ALL)"
+    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true RESTORE_START_DATABASES=true /opt/backup/restore.sh (restore ALL)"
   fi
 else
   ledger_arg=""
@@ -631,36 +649,94 @@ else
   fi
   ((NO_GATEWAY_LEDGER == 0)) || ledger_arg=" --no-gateway-ledger"
   info "restoring all services from the latest snapshots..."
-  run_box "sudo -n env RESTORE_NO_CONFIRM=true /opt/backup/restore.sh$ledger_arg && sudo -n touch /var/lib/vps-deploy/restore-data-done"
+  # A failed connection can mean the reply was lost after a good
+  # restore. Use the record on the box before suggesting another run.
+  data=uncertain
+  if ! rebuild restore "$ledger_arg"; then
+    read_restore_state || :  # A failed lookup leaves data=uncertain.
+    # A restored record can be the previous run's. Preparation has
+    # already changed a previous loaded record to replacing.
+    if [[ "$FORCE_DATA" == 1 && "$data" == restored ]]; then data=uncertain; fi
+    FORCE_DATA=0
+    die "could not confirm the data restore"
+  fi
+  data=loaded
+  FORCE_DATA=0
   [[ -z "$ledger_arg" ]] || run_box 'sudo -n rm -rf /root/restore-ledger'
   ok "data restored"
 fi
 
-# --- 10/11 DNS cutover (manual bookend) ------------------------------------------
+if [[ "$DRY_RUN" == 1 ]]; then
+  run_box 'sudo -n vps-deploy'
+elif [[ "$data" == loaded ]]; then
+  rebuild start || die "could not deploy and verify isolation"
+  data=restored
+fi
+
+# --- 10/11 DNS cutover --------------------------------------------------------
+smoke() {
+  bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" "$@" ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"}
+}
 if [[ "$MODE" == drill ]]; then
   stage "10/11 No DNS change (drill)"
   info "Leave DNS on production. Check the drill box by its address, for example:"
   info "  curl -sk --resolve <site host>:443:$NEW_IP https://<site host>/"
+  if [[ "$DRY_RUN" != 1 ]]; then
+    [[ "$(rebuild status)" == restored ]] || die "could not verify drill isolation"
+  fi
+  export RESTORE_DRILL_IP="$NEW_IP"
+elif [[ "$data" == live ]]; then
+  skip "DNS cutover and deploy already complete"
 else
   stage "10/11 DNS cutover (manual)"
-  info "Point DNS at $NEW_IP (lower TTLs ahead of time for a faster switch):"
-  info "  - the apex + app subdomains -> $NEW_IP"
-  info "Then confirm the dead-man's switch + ntfy alerts reference the NEW host."
+  if [[ "$DRY_RUN" != 1 ]]; then
+    smoke --access-only || die "the rebuilt server's access posture is weaker than the defaults and no exception is declared (docs/08, Declared access exceptions)"
+  fi
+  info "Point the apex and app subdomains at $NEW_IP, then re-run without --force-data."
+  if [[ "$DRY_RUN" != 1 ]]; then
+    # Check the names on the replacement, even if this clone has changed.
+    domain="$(ssh_box "sudo -n sed -n 's/^DOMAIN=//p' /opt/deploy/.env" | tr -d '"')" || die "could not read the deployed domain"
+    [[ "$domain" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "missing or invalid deployed domain"
+    hosts="$(site_hosts "$domain" deployed)" || die "could not read the deployed routes"
+    [[ -n "$hosts" ]] || die "no site hosts in the deployed routes"
+    ip6="$(ssh_box "ip -6 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -1")"
+    check_cutover_dns "$domain" "$NEW_IP" "$ip6" "$hosts"
+    ((${#GATE_FAILS[@]} == 0)) || exit 2
+    rebuild cutover || die "could not verify the restored server before cutover"
+  fi
+  # Use the regular signed deploy to replace the temporary Caddy container.
+  # Only a real rebuild can resume scheduled work or obtain public certs.
+  ans scaffold/ansible/site-quick.yml
+  if [[ ! -f secrets/backup/config.env.sops ]]; then ans ansible/backup.yml; fi
+  if [[ "$DRY_RUN" != 1 ]]; then
+    rebuild finish || die "could not complete the cutover deploy"
+  fi
+  if [[ "$DRY_RUN" != 1 ]] && inv_true notify_heartbeat_cloudwatch; then
+    if aws configure export-credentials --format process 2>/dev/null | grep -q '"AccessKeyId": *"ASIA'; then
+      run python3 scripts/heartbeat-setup.py enable
+    else
+      warn "no aws login session, so the CloudWatch heartbeat was not re-checked. It resumes by itself; to check it, run: aws login, then python3 scripts/heartbeat-setup.py enable"
+    fi
+  fi
 fi
 
-# --- 11/11 verify ------------------------------------------------------------------
 stage "11/11 Verify (smoke --strict)"
 if [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would run: scripts/post-provision-smoke-test.sh $SSH_TARGET --require-backup --strict${SSH_IDENTITY:+ --identity $SSH_IDENTITY}"
 else
-  # A weak access posture is not a DNS-cutover issue: refuse it outright.
-  bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" --access-only ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"} \
-    || die "the rebuilt server's access posture is weaker than the defaults and no exception is declared (docs/08, Declared access exceptions)"
-  bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" --require-backup --strict ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"} || \
-    warn "smoke test reported issues — review above (some checks depend on DNS cutover)."
+  smoke --require-backup --strict || die "smoke test reported issues"
 fi
 
 stage "Done"
+if [[ "$DRY_RUN" != 1 ]]; then
+  # Written by /opt/backup/restore.sh, perhaps in an earlier run of this script.
+  if ! folders="$(ssh_box 'sudo -n sh -c "cat /var/lib/vps-backup/rebuild-folders 2>/dev/null || :"')"; then
+    warn "The server did not say whether every folder was in its snapshot. Read /var/lib/vps-backup/rebuild-folders there."
+  elif [[ -n "$folders" ]]; then
+    warn "The folders of these snapshots and the folders that are backed up now differ:"
+    while IFS= read -r line; do warn "  $line"; done <<< "$folders"
+  fi
+fi
 if [[ "$MODE" == drill ]]; then
   ok "Drill complete. Record the time-to-serving in scaffold/docs/09-recovery.md (RTO log)."
   info "When you have finished with the drill box, destroy it at the provider, then remove the drill branch and this run's files:"

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -22,6 +23,8 @@ type Stack struct {
 	Docker string
 	// RetryWait is the pause before compose up is tried a second time.
 	RetryWait time.Duration
+	// StaleMountsBin is /usr/local/sbin/vps-deploy-stale-mounts.
+	StaleMountsBin string
 }
 
 // NewStack returns the production docker.
@@ -133,6 +136,21 @@ func (s *Stack) ChangedNetworks(dir string) (map[string]bool, error) {
 	return out, nil
 }
 
+// StaleMounts runs vps-deploy-stale-mounts, as the shell does.
+func (s *Stack) StaleMounts(dir string) (map[string][]string, error) {
+	b, err := s.R.Output(5*time.Minute, "/", nil, s.StaleMountsBin, dir)
+	if err == nil && !strings.HasSuffix("\n"+string(b), "\nend\n") {
+		err = fmt.Errorf("%s gave no complete answer", s.StaleMountsBin)
+	}
+	out := map[string][]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if svc, path, ok := strings.Cut(l, "\t"); ok && nameRe.MatchString(svc) {
+			out[svc] = append(out[svc], path)
+		}
+	}
+	return out, err
+}
+
 // Up runs compose up --wait, with one retry for a transient engine hiccup,
 // and names the containers that are not up when it fails twice.
 func (s *Stack) Up(dir string, o engine.UpOptions) error {
@@ -217,8 +235,10 @@ func (s *Stack) Remove(name string, stopTimeout time.Duration) error {
 type inspect struct {
 	Name  string `json:"Name"`
 	State struct {
-		Running bool `json:"Running"`
-		Health  *struct {
+		Running    bool      `json:"Running"`
+		StartedAt  time.Time `json:"StartedAt"`
+		Restarting bool      `json:"Restarting"`
+		Health     *struct {
 			Status string `json:"Status"`
 		} `json:"Health"`
 		Pid int `json:"Pid"`
@@ -256,7 +276,12 @@ func (s *Stack) Container(name string) (engine.Container, bool, error) {
 		return engine.Container{}, found, err
 	}
 	healthy := v.State.Running && (v.State.Health == nil || v.State.Health.Status != "unhealthy")
+	health := ""
+	if v.State.Health != nil && v.State.Health.Status != "none" {
+		health = v.State.Health.Status
+	}
 	return engine.Container{
+		Health: health, Started: v.State.StartedAt, Restarting: v.State.Restarting,
 		Name: strings.TrimPrefix(v.Name, "/"), Service: v.Config.Labels["com.docker.compose.service"],
 		Running: v.State.Running, Healthy: healthy, Image: v.Config.Image,
 		CandidateOf: v.Config.Labels["vps-scaffold.candidate-of"], DeployID: v.Config.Labels["vps-scaffold.deploy-id"],
@@ -332,6 +357,12 @@ func (s *Stack) imageHasLabel(container, label string) bool {
 	}
 	_, ok := labels[label]
 	return ok
+}
+
+// BaseCaddy resolves scaffold/docker/caddy.base.yml by itself, with the
+// release's own settings.
+func (s *Stack) BaseCaddy(dir string) ([]byte, error) {
+	return s.docker(2*time.Minute, dir, "compose", "--project-directory", dir, "-f", filepath.Join(dir, "scaffold", "docker", "caddy.base.yml"), "config", "--format", "json")
 }
 
 // ImageLabels reads a pulled image's labels.

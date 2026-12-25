@@ -22,6 +22,23 @@
     group: root
     mode: "0755"
 
+# The first site play upgrades packages while vps-host-apply runs it.
+- name: Create needrestart's configuration directory
+  ansible.builtin.file:
+    path: /etc/needrestart/conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep needrestart from restarting a host apply that is running
+  ansible.builtin.copy:
+    src: needrestart-vps-host-apply.conf
+    dest: /etc/needrestart/conf.d/vps-host-apply.conf
+    owner: root
+    group: root
+    mode: "0644"
+
 # --- The pinned Ansible ---------------------------------------------------------
 - name: Install the Python packages the pinned Ansible runs on
   ansible.builtin.apt:
@@ -84,7 +101,7 @@
 
     - name: Download ansible-core (checksum-pinned)
       ansible.builtin.get_url:
-        url: "https://files.pythonhosted.org/packages/py3/a/ansible-core/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
+        url: "{{ host_apply_ansible_core_artifacts }}/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
         dest: "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
         checksum: "sha256:{{ host_apply_ansible_core_wheel_sha256 }}"
         mode: "0600"
@@ -112,43 +129,89 @@
           - "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
       changed_when: true
 
-    - name: Download the collections (checksum-pinned)
-      ansible.builtin.get_url:
-        url: "{{ host_apply_galaxy_artifacts }}/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
-        dest: "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
-        checksum: "sha256:{{ item.sha256 }}"
+    # The archives are in this repository (files/collections/README.md), so a
+    # server never waits for Galaxy. One that is missing or wrong stops the
+    # play here, and nothing is downloaded in its place.
+    - name: Check that this repository has the collections
+      ansible.builtin.assert:
+        that: (role_path ~ '/files/collections/' ~ (item.name | replace('.', '-')) ~ '-' ~ item.version ~ '.tar.gz') is file
+        fail_msg: >-
+          Machine's archive of {{ item.name }} {{ item.version }} is missing, so no collection was
+          installed. The Ansible that is in use has not changed.
+        quiet: true
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+
+    - name: Copy the collections
+      ansible.builtin.copy:
+        src: "collections/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+        dest: "{{ host_apply_dir }}/dl/"
+        owner: root
+        group: root
         mode: "0600"
-        # Galaxy's artefact store sometimes takes longer than get_url's
-        # default 10 s to answer; CI timed out here twice on 2026-12-07.
-        timeout: 60
-      register: host_apply_collection_dl
-      retries: 4
-      delay: 15
-      until: host_apply_collection_dl is succeeded
       when: not (ansible_check_mode and host_apply_dl_dir is changed)
       loop: "{{ host_apply_collections }}"
       loop_control:
         label: "{{ item.name }} {{ item.version }}"
 
+    - name: Read the collections' checksums
+      ansible.builtin.stat:
+        path: "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+        checksum_algorithm: sha256
+      register: host_apply_collection_files
+      when: not ansible_check_mode
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+
+    - name: Check the collections' checksums
+      ansible.builtin.assert:
+        that: item.stat.exists and item.stat.checksum == item.item.sha256
+        fail_msg: >-
+          Machine's archive of {{ item.item.name }} {{ item.item.version }} does not match its pinned
+          checksum, so no collection was installed. The Ansible that is in use has not changed.
+        quiet: true
+      when: not ansible_check_mode
+      loop: "{{ host_apply_collection_files.results }}"
+      loop_control:
+        label: "{{ item.item.name }} {{ item.item.version }}"
+
     # --no-deps: the collections the site play needs are all listed and
     # pinned above; nothing else is fetched.
-    - name: Install the collections from the downloaded files
+    - name: Install the collections from the copied files
       ansible.builtin.command:
         argv:
           - "{{ host_apply_dir }}/bin/ansible-galaxy"
           - collection
           - install
           - --no-deps
+          - --force
           - --offline
           - -p
           - "{{ host_apply_dir }}/collections"
           - "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+      # ansible-galaxy skips a collection it finds anywhere it looks, so
+      # --force, and only this pin set's own directory: a play that
+      # vps-host-apply runs carries the path of the previous set, which is
+      # removed below, and the system's Python can hold collections too.
       environment:
         ANSIBLE_HOME: "{{ host_apply_dir }}/.ansible"
+        ANSIBLE_COLLECTIONS_PATH: "{{ host_apply_dir }}/collections"
       loop: "{{ host_apply_collections }}"
       loop_control:
         label: "{{ item.name }} {{ item.version }}"
       changed_when: true
+
+    # An incomplete set must never be marked complete: the next unattended
+    # play would fail for want of a module.
+    - name: Check each collection is in this pin set
+      ansible.builtin.command:
+        argv: [test, -f, "{{ host_apply_dir }}/collections/ansible_collections/{{ item.name | replace('.', '/') }}/MANIFEST.json"]
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
 
     - name: Check the pinned Ansible runs
       ansible.builtin.command:
@@ -267,6 +330,18 @@
     group: root
     mode: "0755"
   loop: [scripts/host, ansible]
+
+- name: Install the decisions formatter and its schemas beside the host's strict YAML reader
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../{{ item }}"
+    dest: "/usr/local/lib/vps-scaffold/{{ item | basename }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - scripts/server/backbar_report.py
+    - spec/backbar-yaml/v1/backbar.schema.json
+    - spec/backbar-yaml/v1/backbar-decisions.schema.json
 
 - name: Install the conformance checker and its expectations
   ansible.builtin.copy:

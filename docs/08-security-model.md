@@ -386,12 +386,24 @@ no-new-privileges, and named volumes only. A service that carries the
 `vps-scaffold.audit: init-volume-owner` label but lacks any part of that
 shape is held to every control.
 
-The gate starts in warn mode (`deploy_stack_gate: warn`, the default). In
-warn mode it refuses nothing: the deploy goes ahead, and one alert names each
-service the gate would refuse and the exact `deploy_stack_exceptions` entry
+The gate also refuses every Compose setting that it does not know, whatever
+its mode. docs/04-server-repo.md, "The Compose settings a deploy accepts", lists
+the settings and says how a path must be written. The privileges above are
+refused in either mode too, apart from the root user, unless an exception below
+names their control.
+A container that may write to a file that the deploy reads is refused as well.
+
+For a service that runs as root, the gate starts in warn mode
+(`deploy_stack_gate: warn`, the default). In warn mode the deploy goes ahead,
+and one alert names each such service and the exact `deploy_stack_exceptions` entry
 that would excuse it. The alert is sent again only when the findings change.
 Once a server's exceptions are committed, `deploy_stack_gate: enforce` makes
 the gate refuse the deploy, as described above.
+
+For a rollback that a person runs, a setting or a path is an alert and no
+refusal, because that release has already run. Warn mode then applies to every
+privilege, and enforce mode refuses them all. A check that cannot run stops a
+deploy in either mode.
 
 The check runs from root-owned files only: the script is installed at
 `/usr/local/lib/vps-scaffold/check-compose-hardening.py` and the exceptions at
@@ -408,6 +420,9 @@ that is renamed or given another image does not inherit the exception:
 
 The controls that can be excepted are `privileged`, `cap_drop_all`,
 `cap_add_minimal`, `non_root`, `confined`, `no_devices` and `network_none`.
+The gate's other refusals have no exception. An exception takes effect when the
+host play has applied it on the server, so apply it before you push the change
+that needs it.
 A change to the inventory that adds an exception makes `vps-host-apply` wait
 for a person, so adding an exception is always a person's act. Record the same exception in the
 server's `audit_compose_exceptions`, so CI and the audit agree.
@@ -862,6 +877,15 @@ get in; it never restores authority (docs/12, "The access guard"). A change
 the guard cannot see (PAM password logins, ufw's `before.rules`, the Docker
 chains), and one that adds access, waits for a person.
 `ansible/host-apply-needs-person.tsv` is empty.
+
+A change to the files that enforce the deploy boundary also applies by itself,
+provided the server confirms that it comes from an official Machine release
+published at least 3 days earlier (docs/12, "Changes to the deploy boundary").
+The owner accepted the risk on 22 December 2026: a compromised Machine release
+process, or anyone else who can write to Machine, could reach every server
+without a person seeing the change. The wait
+and the upgrade test reduce that risk but do not remove it. A server that
+should not carry it sets `host_auto_apply: false`.
 
 ## How to read a result
 

@@ -205,6 +205,72 @@ class Freshness(unittest.TestCase):
             (e.results / "freshness.json").write_text(json.dumps(state))
             self.assertEqual(e.statuses()["backup-verify.service"], "overdue")
 
+    def test_timeout_is_not_a_success_even_with_a_new_report(self):
+        unit = "restore-drill.service"
+        for overdue in (False, True):
+            with self.subTest(overdue=overdue), tempfile.TemporaryDirectory() as tmp:
+                e = Env(tmp)
+                reports = e.d / "drills"
+                reports.mkdir()
+                e.config.write_text(f"{unit} 40d {reports}\n")
+                scheduled(e, unit)
+                stamp = None
+                if overdue:
+                    old = reports / "old.txt"
+                    old.write_text("Old drill\nRESULT: PASS\n")
+                    (reports / "latest.txt").symlink_to(old.name)
+                    stamp = int(time.time()) - 41 * DAY
+                    os.utime(old, (stamp, stamp))
+                    e.check("--notify")
+                    self.assertEqual(len(e.notes_sent()), 1)
+                else:
+                    (reports / "latest.txt").write_text("Previous drill\nRESULT: FAIL (1 service(s))\n")
+                (reports / "new.txt").write_text("Started")
+                # The hourly check can run before the recorder sees the timeout.
+                job = json.loads(e.check("--notify", "--json").stdout)["jobs"][0]
+                self.assertEqual(job["last_success"], stamp)
+                self.assertEqual(len(e.notes_sent()), int(overdue))
+                e.write_record(unit, None, "timeout", "The job timed out.")
+                job = json.loads(e.check("--notify", "--json").stdout)["jobs"][0]
+                self.assertIsNone(job["last_success"])
+                self.assertIsNone(job["source"])
+                self.assertEqual(job["status"], "overdue" if overdue else "ok")
+                self.assertIn("timed out", job["detail"])
+                self.assertEqual(len(e.notes_sent()), int(overdue))
+                e.write_record(unit, int(time.time()))
+                self.assertEqual(e.check("--notify").returncode, 0)
+                self.assertEqual(len(e.notes_sent()), 2 if overdue else 0)
+
+    def test_next_run_follows_the_current_timer_schedule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            unit, timer = "log-export.service", "log-export.timer"
+            systemd = {"installed": [unit], "enabled": [timer], "props": {unit: {"TriggeredBy": timer}}}
+            e.config.write_text(f"{unit} 1h\n")
+            e.write_record(unit, None, "exit-code", "The job exited with status 1.")
+
+            next_run = int(time.time()) + HOUR
+            e.set_systemd(**systemd, next_runs={timer: next_run})
+            job, = json.loads(e.check("--json").stdout)["jobs"]
+            self.assertEqual(job["next_run"], next_run)
+            next_run_utc = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(next_run))
+            self.assertIn(f"Its next run is at {next_run_utc}.", job["detail"])
+
+            # A recent success keeps the job on time even when a later run failed.
+            e.write_record(unit, int(time.time()) - 600, "exit-code", "The job exited with status 1.")
+            report = e.check()
+            self.assertEqual(report.returncode, 0)
+            self.assertIn("last succeeded", report.stdout)
+            self.assertIn("The job exited with status 1.", report.stdout)
+            self.assertIn(f"Its next run is at {next_run_utc}.", report.stdout)
+
+            e.record(unit, SERVICE_RESULT="exit-code", EXIT_CODE="exited", EXIT_STATUS="1")
+            self.assertEqual(e.read(unit)["next_run"], next_run)
+            e.set_systemd(**systemd, next_runs={timer: 0})
+            job, = json.loads(e.check("--json").stdout)["jobs"]
+            self.assertIsNone(job["next_run"])
+            self.assertNotIn("Its next run is at", job["detail"])
+
     def test_not_scheduled_is_not_alerted(self):
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)

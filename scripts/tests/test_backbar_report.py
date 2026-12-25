@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import DEFAULT, patch
 
 REPO = Path(__file__).resolve().parents[2]
 VALID = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "valid"
@@ -72,6 +74,47 @@ def run(args):
 
 
 class Golden(unittest.TestCase):
+    def test_parsed_but_refused_copy_has_no_report_or_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "apps" / "notices"
+            folder.mkdir(parents=True)
+            declaration = (VALID / "apex.backbar.yaml").read_text()
+            (folder / lib.DECLARATION).write_text(declaration.replace("class: none", "class: personal"))
+            (folder / lib.DECISIONS).write_bytes((VALID / "apex.backbar-decisions.yaml").read_bytes())
+
+            copy = lib.check_copy(root, "notices", lib.Validator(lib.SPEC))
+            self.assertEqual(copy.declaration["data"]["class"], "personal")
+            self.assertIn("image", copy.decisions)
+            self.assertFalse(copy.ok)
+            self.assertEqual(br.release_copies(root, lib.SPEC),
+                             [{"copy": "notices", "report": None, "image_digest": None}])
+
+    def test_linked_apps_directory_has_no_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "other").mkdir()
+            (root / "apps").symlink_to(root / "other", target_is_directory=True)
+            self.assertIsNone(br.release_copies(root, lib.SPEC))
+
+    def test_one_formatter_failure_leaves_the_next_copy_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("north", "south"):
+                folder = root / "apps" / name
+                folder.mkdir(parents=True)
+                for filename in (lib.DECLARATION, lib.DECISIONS):
+                    (folder / filename).write_bytes((VALID / f"root-opening.{filename}").read_bytes())
+            err = io.StringIO()
+            outcomes = [RuntimeError("formatter detail"), DEFAULT]
+            with patch.object(br, "report", wraps=br.report, side_effect=outcomes), patch("sys.stderr", err):
+                north, south = br.release_copies(root, lib.SPEC)
+        self.assertEqual(north, {"copy": "north", "image_digest": None, "report": None})
+        d, x = example("root-opening")
+        self.assertEqual(south, {"copy": "south", "image_digest": x["image"].split("@")[1],
+                                 "report": br.report(d, x, {}, "south")})
+        self.assertEqual(err.getvalue(), "RuntimeError\n")
+
     def test_every_valid_example_has_a_golden_text_and_json_report(self):
         update = os.environ.get("UPDATE_GOLDEN")
         names = pairs()
@@ -404,6 +447,32 @@ class EveryRow(unittest.TestCase):
                          ["These parts are public: /status/**, because the status page (/status/**). Only the "
                           "exact spelling of each path is public."])
 
+        d["routes"].append({"path": "/status/**", "methods": ["OPTIONS"], "who": "public"})
+        x["grants"]["public"].append({
+            "path": "/status/**", "methods": ["OPTIONS"], "why": "the status page's browser preflight",
+        })
+        self.assertEqual(lib.check_pair(d, x), [])
+        rows = {r.row: r.as_json() for r in br.build_rows(d, x, {})}
+        public = rows["public-parts"]
+        self.assertEqual(public["line"],
+                         "These parts are public: /status/**, because the status page (/status/**, GET); "
+                         "the status page's browser preflight (/status/**, OPTIONS). Only the exact spelling "
+                         "of each path is public.")
+        for row in (public, rows["framing"]):
+            self.assertEqual([(g["methods"], g["why"]) for g in row["grant"]], [
+                (["GET"], "the status page"),
+                (["OPTIONS"], "the status page's browser preflight"),
+            ])
+
+        revised = copy.deepcopy(x)
+        revised["grants"]["public"].reverse()
+        self.assertEqual(br.pair_parts("demo", (d, revised), (d, x)),
+                         ["changes the grant public /status/**"])
+        revised["grants"]["public"].reverse()
+        revised["grants"]["public"][0]["why"] = "current service status"
+        self.assertEqual(br.pair_parts("demo", (d, revised), (d, x)),
+                         ["changes the grant public /status/**"])
+
     def test_row_14_openings_for_a_role(self):
         d, x = example("role-opening")
         self.assertIn("/admin/team is open to everyone with the app's user role inside /admin, which needs the "
@@ -441,17 +510,13 @@ class EveryRow(unittest.TestCase):
 
     def test_row_18_webhooks(self):
         d, x = example("webhooks")
-        got = lines(d, x, row="webhooks")
-        self.assertTrue(got)
-        self.assertEqual(len(got), sum(1 for r in d["routes"] if r["who"] == "webhook"))
-        self.assertTrue(all("checked by a shared header." in l or "the sender is not checked by the platform." in l
-                            for l in got))
-        d, x = example("complete")
-        self.assertEqual(lines(d, x, row="webhooks"),
-                         ["Accepts deliveries at /hooks/mail checked by a shared header."])
-        d, x = edit(d, x, lambda d, x: x["grants"]["webhooks"][0].update(check="app"))
-        self.assertEqual(lines(d, x, row="webhooks"),
-                         ["Accepts deliveries at /hooks/mail; the sender is not checked by the platform."])
+        paths = [r["path"] for r in d["routes"] if r["who"] == "webhook"]
+        self.assertTrue(paths)
+        for decisions in (x, None):
+            rows = [r for r in br.build_rows(d, decisions, {}) if r.row == "webhooks"]
+            self.assertEqual([(r.line, r.mark) for r in rows],
+                             [(f"Accepts deliveries at {p}; the sender is not checked by the platform.", "A")
+                              for p in paths])
 
     def test_row_19_outbound(self):
         d, x = example("complete")
@@ -570,11 +635,11 @@ class EveryRow(unittest.TestCase):
     def test_row_26_health(self):
         d, x = example("health-path-only")
         self.assertEqual(lines(d, x, row="health"),
-                         ["Docker does not check whether the app is healthy. The deploy waits until the app "
-                          "answers /healthz with a status below 500."])
+                         ["Docker runs any health check built into the app image. "
+                          "The Go deploy engine waits until the app answers /healthz with a status below 500."])
         d, x = example("mongo-unbacked")
         d, x = edit(d, x, lambda d, x: d["services"][0].pop("health"))
-        self.assertEqual(lines(d, x, row="health"), ["Docker does not check whether container db is healthy."])
+        self.assertEqual(lines(d, x, row="health"), ["Docker runs any health check built into the image for container db."])
 
     def test_row_26a_memory_is_printed_in_mb_whatever_the_declared_unit(self):
         # Round 24, I1: each ceiling is converted to MiB and printed as MB.
@@ -810,16 +875,36 @@ class SummaryKinds(unittest.TestCase):
             del x["grants"]["directory"]
         self.assertEqual(self.parts("complete", fn), ["removes the grant the directory group volunteers"])
 
+    def test_a_lower_memory_ceiling_is_a_change_to_the_declaration(self):
+        d, x = example("container-settings")
+        for container in ("web", "worker"):
+            with self.subTest(container=container):
+                new = copy.deepcopy(d)
+                target = new["resources"] if container == "web" else new["services"][0]
+                target["memory"] = "128m"
+                self.assertEqual(br.pair_parts("catalogue", (new, x), (d, x)), ["a change to backbar.yaml"])
+                self.assertEqual(br.pair_parts("catalogue", (d, x), (new, x)), ["a raised memory ceiling"])
+
     def test_a_raised_memory_ceiling(self):
         def fn(d, x):
             d["resources"]["memory"] = "1g"
             x["grants"]["resources"]["memory"] = "1g"
         self.assertEqual(self.parts("complete", fn), ["a raised memory ceiling"])
 
-    def test_a_webhook_check_moved_from_a_header_to_app(self):
-        def fn(d, x):
-            x["grants"]["webhooks"][0]["check"] = "app"
-        self.assertEqual(self.parts("complete", fn), ["a webhook check moved from a header to app"])
+    def test_migrating_a_webhook_still_changes_its_grant(self):
+        d, x = example("webhook-app-stems")
+        old = copy.deepcopy(x)
+        old["grants"]["webhooks"][0]["check"] = {"header": "X-Hook-Token"}
+        self.assertEqual(br.pair_parts("relay", (d, x), (d, old)), ["changes the grant deliveries at /hooks"])
+
+    def test_a_reason_changed_on_the_first_of_two_webhook_grants_at_one_path(self):
+        d, x = example("webhooks")
+        path = "/hooks/receipts"
+        next(r for r in d["routes"] if r["path"] == path)["methods"] = ["GET", "POST"]
+        x["grants"]["webhooks"].insert(0, {"path": path, "methods": ["GET"], "check": "app", "why": "status"})
+        old = copy.deepcopy(x)
+        x["grants"]["webhooks"][0]["why"] = "delivery status"
+        self.assertEqual(br.pair_parts("pager", (d, x), (d, old)), ["changes the grant deliveries at /hooks/receipts"])
 
     def test_added_capabilities(self):
         d, x = example("relax-granted-in-any-order")

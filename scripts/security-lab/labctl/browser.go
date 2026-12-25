@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -137,13 +138,134 @@ func hidden(page string) url.Values {
 }
 
 // refusedByGateway reports whether the gateway refused a request: a
-// redirect to sign in or to its refusal page, or a 401 or 403.
+// redirect to sign in, at an address's /_backbar/start or at the sign-in
+// host, or to its refusal page, or a 401 or 403.
 func (l *lab) refusedByGateway(r reply) bool {
 	if r.status == http.StatusUnauthorized || r.status == http.StatusForbidden {
 		return true
 	}
-	return (r.status == http.StatusFound || r.status == http.StatusSeeOther) &&
-		strings.HasPrefix(r.location, l.url("auth", "/"))
+	if r.status != http.StatusFound && r.status != http.StatusSeeOther {
+		return false
+	}
+	if strings.HasPrefix(r.location, l.url("auth", "/")) {
+		return true
+	}
+	u, err := url.Parse(r.location)
+	return err == nil && strings.HasSuffix(u.Hostname(), "."+l.domain) && u.Path == startPath
+}
+
+// sentToSignIn reports whether r sends a visitor of the app host sub to sign
+// in as guard contract 6 does: a 302 to that same address's /_backbar/start.
+func (l *lab) sentToSignIn(sub string, r reply) bool {
+	return r.status == http.StatusFound && strings.HasPrefix(r.location, l.url(sub, startPath+"?"))
+}
+
+// The hand-off's paths (guard contract 6). A guarded address sends a
+// visitor with no session of its own to its /_backbar/start, which hands
+// the browser to the sign-in host's /_backbar/hand-off. A browser signed in
+// there is sent back to the address's /_backbar/session, which sets the
+// address's own cookie, sessionCookie, and returns it to the page.
+const (
+	startPath     = "/_backbar/start"
+	sessionPath   = "/_backbar/session"
+	signOutPath   = "/_backbar/sign-out"
+	sessionCookie = "__Host-backbar-session"
+)
+
+// appHosts are the lab's guarded app hosts. Each holds its own session, so
+// a browser signed in at the sign-in host is handed a session at each, as a
+// person's browser is on first opening each app.
+var appHosts = []string{"drafts", "noticeboard", "handbook"}
+
+// follow takes the redirects from r, the answer to a GET of from, as a
+// browser does, and returns the last answer, the address that gave it and
+// every address visited after from. The browser's jar keeps each host's
+// cookies to that host.
+func (b *browser) follow(from string, r reply) (reply, string, []string, error) {
+	at := from
+	var hops []string
+	for i := 0; r.status/100 == 3 && r.location != ""; i++ {
+		if i == 12 {
+			return r, at, hops, fmt.Errorf("more than 12 redirects from %s; last at %s", from, at)
+		}
+		base, err := url.Parse(at)
+		if err != nil {
+			return r, at, hops, err
+		}
+		next, err := base.Parse(r.location)
+		if err != nil {
+			return r, at, hops, err
+		}
+		at = next.String()
+		hops = append(hops, at)
+		if r, err = b.get(at); err != nil {
+			return r, at, hops, err
+		}
+	}
+	return r, at, hops, nil
+}
+
+// hasSession reports whether the browser holds the app host sub's own
+// session cookie.
+func (b *browser) hasSession(sub string) bool {
+	u, _ := url.Parse(b.lab.url(sub, "/"))
+	for _, c := range b.c.Jar.Cookies(u) {
+		if c.Name == sessionCookie && c.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// handedBack checks the end of a hand-off that began at sub: the address's
+// /_backbar/session was visited and set the address's cookie, and the chain
+// did not end at a sign-in page or a redirect to one. A page that refuses a
+// person who lacks its role ends a hand-off only when mayLackRole is set.
+func (b *browser) handedBack(sub string, final reply, at string, hops []string, mayLackRole bool) error {
+	signInPage := strings.HasPrefix(at, b.lab.url("auth", "/login")) || final.status/100 == 3
+	refused := b.lab.refusedByGateway(final) && !mayLackRole
+	issued := false
+	for _, h := range hops {
+		issued = issued || strings.HasPrefix(h, b.lab.url(sub, sessionPath+"?"))
+	}
+	switch {
+	case !issued:
+		return fmt.Errorf("the hand-off to %s never reached its %s (ended at %s, %s)", sub, sessionPath, at, final)
+	case !b.hasSession(sub):
+		return fmt.Errorf("%s set no %s cookie at the hand-off", sub, sessionCookie)
+	case signInPage || refused:
+		return fmt.Errorf("the hand-off to %s ended at a sign-in or refusal (%s, %s)", sub, at, final)
+	}
+	return nil
+}
+
+// enter hands a browser signed in at the sign-in host a session at the app
+// host sub, as its first visit to that app does.
+func (b *browser) enter(sub string) error {
+	from := b.lab.url(sub, startPath+"?rd=%2F")
+	r, err := b.get(from)
+	if err != nil {
+		return err
+	}
+	final, at, hops, err := b.follow(from, r)
+	if err != nil {
+		return err
+	}
+	return b.handedBack(sub, final, at, hops, true)
+}
+
+// enterApps hands a browser signed in at the sign-in host a session at
+// every app host but those in skip.
+func (b *browser) enterApps(skip ...string) error {
+	for _, sub := range appHosts {
+		if slices.Contains(skip, sub) {
+			continue
+		}
+		if err := b.enter(sub); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- captured mail ------------------------------------------------------------
@@ -194,21 +316,26 @@ func (b *browser) codeFor(addr string, before int) (string, error) {
 }
 
 // signIn goes from a page of the app sub that needs sign-in, through the
-// gateway's sign-in page and the code mailed to email, back to that page.
+// address's /_backbar/start, the sign-in host's hand-off and its sign-in
+// page, and the code mailed to email, back through the hand-off to that
+// page, where the address sets its own session. The browser is then handed
+// a session at the lab's other app hosts too. A redirect to sign in never
+// counts as having signed in.
 func (b *browser) signIn(sub, path, email string) error {
-	r, err := b.get(b.lab.url(sub, path))
+	from := b.lab.url(sub, path)
+	r, err := b.get(from)
 	if err != nil {
 		return err
 	}
-	if r.status != http.StatusFound || !strings.HasPrefix(r.location, b.lab.url("auth", "/login")) {
-		return fmt.Errorf("%s%s without a session answered %s, not the sign-in page", sub, path, r)
+	if !b.lab.sentToSignIn(sub, r) {
+		return fmt.Errorf("%s%s without a session answered %s, not its %s", sub, path, r, startPath)
 	}
-	login, err := b.get(r.location)
+	login, at, _, err := b.follow(from, r)
 	if err != nil {
 		return err
 	}
-	if login.status != http.StatusOK {
-		return fmt.Errorf("the sign-in page answered %s", login)
+	if !strings.HasPrefix(at, b.lab.url("auth", "/login")) || login.status != http.StatusOK {
+		return fmt.Errorf("the hand-off from %s%s ended at %s (%s), not the sign-in page", sub, path, at, login)
 	}
 	have, err := b.codes(email)
 	if err != nil {
@@ -236,5 +363,15 @@ func (b *browser) signIn(sub, path, email string) error {
 	if done.status != http.StatusFound {
 		return fmt.Errorf("entering the code for %s answered %s", email, done)
 	}
-	return nil
+	final, at, hops, err := b.follow(b.lab.url("auth", "/verify-code"), done)
+	if err != nil {
+		return err
+	}
+	if err := b.handedBack(sub, final, at, hops, false); err != nil {
+		return err
+	}
+	if at != from || final.status != http.StatusOK {
+		return fmt.Errorf("after signing in, %s was returned to %s (%s), not %s%s", email, at, final, sub, path)
+	}
+	return b.enterApps(sub)
 }

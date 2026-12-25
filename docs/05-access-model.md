@@ -241,8 +241,8 @@ the failure and the unit's `OnFailure` alert fires as well. What happens to
 the deploy depends on the layout, and the alert always says which:
 
 - Under the release tree, when the deploy changed no `apps/*/deploy.sh`
-  file, and every service whose image changed declares
-  `vps-scaffold.deploy.migration: none` or `compatible`,
+  file, and the previous version can read the data of every service whose
+  image changed (docs/04, "Whether a failed deploy can go back"),
   `vps-deploy` rolls back automatically: it switches `/opt/deploy` to the
   previous release, brings it up, runs the probes against it, records it as
   the deployed commit and holds the failed commit, so `auto-deploy` does not
@@ -452,8 +452,10 @@ reported (an alert, without a revert).
 
 A change that adds access is a decision, so a server does not apply it by
 itself: a new or changed admin or deploy key, a declared access exception,
-`deploy_restricted_mode` or `deploy_verify_signature` turned off, or
-`deploy_allow_direct_docker_for_admin` turned on. The nightly apply sends a
+`deploy_restricted_mode`, `deploy_verify_signature` or `deploy_two_signature`
+turned off, or `deploy_allow_direct_docker_for_admin` turned on. Any change to
+`deploy_repo_url`, `deploy_branch` or `deploy_trust_github_merges` waits for a
+person too. The nightly apply sends a
 "Host play needs you" alert, and `sudo vps-host-apply --notes-done` applies it
 under the guard once you have read the diff. A key rotation therefore needs
 that one command; removing a key does not.
@@ -485,9 +487,51 @@ The same inventory serves both ways of running a play:
 
 `scripts/check-inventory.sh` runs in the server's CI. It fails when a host
 lacks a variable the site play requires (or its explicit opt-out), when a
-value is a template or lookup, when a secret-shaped variable or value sits in
-the tracked file, and when the secret file sets an `ansible_*` or `vps_*`
-variable. A server whose inventory is still a gitignored `ansible/hosts` on
+value is a template or lookup, and when a secret-shaped variable or value sits
+in the tracked file. It also holds these rules:
+
+- **The secret file holds only credentials and private addresses:** the
+  tokens, passwords, AWS keys and URLs of the `notify_*`, `log_export_*` and
+  `availability_fetch_*` settings, `log_export_s3_uri`, and
+  `deploy_push_trigger_token` and `deploy_push_trigger_url`. Every other
+  setting belongs in the inventory, where it is judged.
+- **Only the connection settings a server needs are accepted** in the
+  inventory: `ansible_host`, `ansible_user`, `ansible_port`,
+  `ansible_ssh_private_key_file`, and `ansible_python_interpreter` when it is
+  `/usr/bin/python3`.
+- **The inventory is a plain YAML file,** without an executable bit or a
+  first line that starts with `#!`. It holds only plain YAML values: text,
+  numbers, dates, true or false, lists and mappings.
+- **The inventory that is judged is the one that is applied.** The server
+  compares the released inventory and secret file with the ones in the
+  commit, and refuses to apply when they differ.
+
+Every host setting stays in that one file, because it is the only one the
+checks read. Ansible also loads `host_vars/` and `group_vars/` from beside an
+inventory. The check therefore refuses anything in
+`ansible/` other than `inventory.yml`, `hosts` (and a `.example` or `.bak` of
+either), `audit-exceptions.yml`, `backup.yml`, Markdown notes, `.gitkeep`,
+`.gitignore` and `.DS_Store`. It refuses a symbolic link too, whatever its
+name.
+
+The check exits with status 3 for settings no play may run with: such a file,
+an `ansible_*` setting outside the list, a template, or an inventory that is
+not plain, readable YAML. What happens next depends on how the play is run:
+
+- **The nightly apply and `sudo vps-host-apply --notes-done`** apply nothing,
+  and name the fault. The play also reads a copy of the inventory with nothing
+  beside it.
+- **`bash scripts/site-play.sh`** stops before the play and names the fault.
+- **`provision.sh`**, for the first play, reports the fault as a failed
+  preflight check when the repo carries `ansible/inventory.yml`.
+- **`ansible-playbook` run directly** on a laptop checks none of this, as
+  before, and nothing warns you. The server's CI and its next unattended
+  apply both refuse the fault.
+
+To keep such a setting, move it into `ansible/inventory.yml`. A playbook of
+your own belongs outside `ansible/`.
+
+A server whose inventory is still a gitignored `ansible/hosts` on
 a laptop keeps working as before, but cannot apply its own host layer.
 
 One inventory footgun when the plays run on the box itself (`-c local`, the
@@ -499,7 +543,9 @@ authorized_keys, so a wrong fallback can swap deploy's key out from under
 you). The tracked inventory sets both keys literally, and
 `check-inventory.sh` refuses an inventory that does not.
 
-To run a site play on the box **detached** (so a dropped operator link can't
+A new server runs its own first site play, and needs none of what follows
+(docs/12, "The first site play"). To run another site play on the box
+**detached** (so a dropped operator link can't
 kill it mid-hardening), start it as a transient **systemd** unit — not
 `setsid`/`nohup &`. A non-lingering login session's user slice is torn down when
 your SSH session ends, taking a backgrounded `setsid` job with it (`setsid`
@@ -511,7 +557,7 @@ sudo systemd-run --unit=site-run \
   --uid=admin --gid=admin --setenv=HOME=/home/admin \
   --setenv=PYTHONUNBUFFERED=1 --property=WorkingDirectory=/home/admin/server-repo \
   ansible-playbook -i ansible/hosts -c local -l <host> \
-  scaffold/ansible/site-first-run.yml
+  scaffold/ansible/site-quick.yml
 ```
 
 The play runs as `admin`, because in restricted mode the deploy account can

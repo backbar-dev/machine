@@ -9,3 +9,5 @@ After=docker.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/vps-container-watch
+# Only a new server that still waits for its DNS records has anything to do here.
+ExecStart=-/usr/local/sbin/vps-dns-arrival check

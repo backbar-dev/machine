@@ -1,13 +1,15 @@
 # Adding an existing image
 
-Most apps on a server are built with the app template (Gas) or the static-site
-template (Block), and hand themselves over with a file their template writes.
-This guide covers every other container image: an open-source app such as
-Uptime Kuma or Gitea, or an image built elsewhere. The server owner, or an
-assistant working for them, writes a short `handover.yaml` for the image, and
-`register-app.py` checks it and writes the app's folder with the CIS Docker §5
-block filled in. The app is then supported and checked like any other: the
-route renderer, the compose audit and the deploy treat it the same way.
+If the image comes with `backbar.yaml`, follow
+[An app declared in backbar.yaml](04-server-repo.md#an-app-declared-in-backbaryaml)
+even if the author built the image outside Backbar. For `handover.json`,
+follow [An older JSON handover](04-server-repo.md#an-older-json-handover).
+
+This guide covers a container image supplied on its own, such as Uptime Kuma
+or Gitea. The server owner or an assistant writes a short `handover.yaml`.
+`register-app.py` checks the handover and writes the app's folder with the
+CIS Docker §5 block filled in. The route renderer, the Compose audit and
+the deploy treat the app like any other.
 
 The first half of this guide describes `handover.yaml`. The second half is the
 recipe for making an image meet the rules, with the fixes that most images
@@ -24,9 +26,10 @@ python3 scaffold/scripts/server/register-app.py --check handover.yaml
 python3 scaffold/scripts/server/register-app.py handover.yaml
 ```
 
-A file whose name ends in `.yaml` or `.yml` is read as an image handover, and
-any other file as a Gas `handover.json`. The script needs PyYAML for the
-first, which the scaffold's `requirements.txt` already installs.
+`register-app.py` reads a handover file ending in `.yaml` or `.yml` as an
+image handover. The script expects the Gas `handover.json` format for
+other file names. The scaffold's `requirements.txt` includes PyYAML for
+the image handover.
 
 This is the worked example, Uptime Kuma, as
 `scripts/tests/fixtures/handover-uptime-kuma.yaml` holds it:
@@ -57,7 +60,6 @@ writable:
 memory: 256m
 pids: 128
 data_class: none
-migration: incompatible
 guard:
   site: user
   paths:
@@ -88,7 +90,7 @@ file uses no YAML anchors, aliases or tags.
 | Field | What it holds |
 |---|---|
 | `handover` | `1`, the version of this format. |
-| `app` | The app's name: lower-case letters, digits and `-`, starting with a letter. It names the folder, the web service and the gateway's app. `auth`, `auth-*`, `caddy` and `ci-smoke` are taken. |
+| `app` | The app's name identifies the folder, the web service and the gateway's app. Start with a lower-case letter and use up to 63 lower-case letters, digits and single hyphens. End with a letter or digit. Check the [names reserved for the platform](../spec/backbar-yaml/v1/README.md#a26-names-hosts-sizes-and-durations). |
 | `label` | The name people see on the gateway's admin pages. |
 | `repository` | Optional. The `https://` address of the image's source, for the person reviewing the folder. |
 | `image` | The image with its tag and its digest, `name:tag@sha256:<64 hex>`. The tag lets Renovate propose each new digest. |
@@ -101,7 +103,6 @@ file uses no YAML anchors, aliases or tags.
 | `memory`, `pids` | The memory ceiling (such as `256m` or `1g`) and the process limit. |
 | `tier` | Optional. `noswap` (the default, for an app a person waits on), `batch` or `data`; docs/04 "Memory tiers" describes each. |
 | `data_class` | `none`, `personal` or `health`: the most sensitive information the app will hold on this server. |
-| `migration` | Whether the previous image can still read the data after an upgrade: `none` (the app keeps no data, or never changes its form), `compatible` or `incompatible`. It becomes the label `vps-scaffold.deploy.migration`, which decides whether a failed deploy may go back by itself (docs/04). Say `incompatible` unless the app's release notes promise otherwise. |
 | `guard` | Who may reach the site, below. |
 | `roles` | Who should hold each role the guard names, below. |
 | `outbound` | The outside hosts the app sends to, below. |
@@ -166,9 +167,9 @@ to be enforced (docs/04 "Outbound access").
 `apps/<app>/docker-compose.yml` holds the web service with the whole CIS §5
 block: the `user`, `cap_drop: [ALL]`, `no-new-privileges`, a read-only root
 with a tmpfs or named volume for each writable path, the memory tier, the
-memory and process limits, the health check and the migration label. It
+memory and process limits and the health check. It
 publishes no port. When the app has a named volume, a one-shot
-`<app>-init` service runs first: a pinned busybox with no network and only
+`<app>--init` service runs first: a pinned busybox with no network and only
 the `CHOWN` and `DAC_OVERRIDE` capabilities, which gives each volume to the
 app's uid when it is not already the owner. A fresh named volume is owned by
 root, or by whoever owns the path in the image, so a non-root app could not
@@ -239,7 +240,7 @@ root.
   command: [node, server/server.js]
   ```
 
-  The `<app>-init` service does the chown instead, before the app starts.
+  The `<app>--init` service does the chown instead, before the app starts.
 
 - **An image that reads `PUID` and `PGID`.** Set `user:` and leave those
   settings out; an image that insists on them at start-up needs its

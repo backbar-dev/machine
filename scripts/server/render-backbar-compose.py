@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """render-backbar-compose.py -- write a copy's compose file from its
-backbar.yaml and backbar-decisions.yaml (scaffold/spec/backbar-yaml/v1/).
+backbar.yaml, backbar-decisions.yaml and the server settings.
+The format of the two app files is in scaffold/spec/backbar-yaml/v1/.
 
 For each copy in apps/<copy>/ that holds a backbar.yaml, it checks both files
 (check-backbar.py's checks, through backbarlib.py) and writes:
@@ -37,8 +38,8 @@ compose.
 
 The compose file carries the CIS Docker section 5 block on every container,
 the markers the other renderers read (scaffold-app-uid, scaffold-data,
-scaffold-egress), and nothing the two files do not say. A person never edits
-it: change backbar.yaml or backbar-decisions.yaml and run this again.
+scaffold-egress) and server settings such as the time zone and mail relay
+from ansible/inventory.yml. Change the inputs and run this again.
 
     python3 scaffold/scripts/server/render-backbar-compose.py            every copy
     python3 scaffold/scripts/server/render-backbar-compose.py COPY...    the named copies
@@ -383,10 +384,16 @@ def render(lib, root, copy, d, x):
     proxy = load_lib("backbarproxy")
     host = proxy.site_host(sub, "${DOMAIN}")
     platform = platform_environment(port, d, host, server_timezone(root), f"{PROXY_NET}.{subnet}.2", g)
+    try:
+        relay = lib.mail_relay(root, g)
+    except lib.Refused as e:
+        raise Refused(str(e)) from e
+    if relay:
+        platform["SMTP_HOST"], platform["SMTP_PORT"] = relay
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
     defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
-    private = f"{copy}_private"
+    private = copy + lib.PRIVATE_NET_SUFFIX
 
     head = list(HEADER)
     head.append(f"# scaffold-proxy-subnet: {PROXY_NET}.{subnet}.0/24")
@@ -399,18 +406,23 @@ def render(lib, root, copy, d, x):
     outbound = d.get("outbound")
     if outbound == "any":
         head.append(f"# scaffold-egress-open -- {one_line(g['outbound']['why'])}")
-    elif outbound:
-        whys = "; ".join(one_line(o["why"], 80) for o in g["outbound"])
-        head.append(f"# scaffold-egress: {' '.join(o['host'] for o in outbound)} -- {one_line(whys)}")
+    elif outbound or relay:
+        hosts = [o["host"] for o in outbound or ()]
+        reasons = [one_line(o["why"], 80) for o in g.get("outbound", ())]
+        if relay:
+            hosts.append(":".join(relay))
+            reasons.append(one_line(g["email"]["why"], 80))
+        whys = "; ".join(reasons)
+        head.append(f"# scaffold-egress: {' '.join(hosts)} -- {one_line(whys)}")
         if shared:
             # A service that runs the app's own image receives what the app
             # receives (A5), its outbound grants included.
             names = " ".join(service_name(copy, s["name"]) for s in shared)
             head.append(f"# scaffold-egress-services: {names} -- these services run the app's own image")
-    if not outbound:
+    if not outbound and not relay:
         head.append("# backbar.yaml asks for no outbound host.")
 
-    y = head + ["services:", f"  {copy}:", f"    image: {q(x['image'])}", "    restart: unless-stopped"]
+    y = head + ["services:", f"  {lib.compose_service_key(copy)}:", f"    image: {q(x['image'])}", "    restart: unless-stopped"]
     if "entrypoint" in run:
         y.append(f"    entrypoint: [{', '.join(q(a) for a in run['entrypoint'])}]")
     if "command" in run:
@@ -436,14 +448,14 @@ def render(lib, root, copy, d, x):
     y += volume_lines(app_vols)
     if services:
         y += ["    networks:", f"      - {private}"]
-    # With no health command Docker runs no check, and the deploy asks the
-    # app for site.health.path from Caddy's container instead (A2.1).
+    # Without a command, leave the image's health check intact. The answers
+    # label gives deployd a separate path to request after Compose (A2.1).
     if "command" in health:
         y += health_lines(health["command"], health)
     y += ["    labels:",
-          "      # Whether the previous image reads what this one writes, which decides",
-          "      # whether a failed deploy may go back by itself (docs/04).",
-          f'      vps-scaffold.deploy.migration: "{d.get("deploy", {}).get("migration", "incompatible")}"']
+          "      # For the shell deploy engine only: it waits for a person when this image",
+          "      # changes. The Go engine judges from the images and the data (docs/04).",
+          '      vps-scaffold.deploy.migration: "incompatible"']
     y += relax_label(web_relax, web_caps)
     if "command" not in health:
         y.append(f'      vps-scaffold.deploy.answers: "{health.get("path", "/")}"')
@@ -505,9 +517,8 @@ def render(lib, root, copy, d, x):
         if relax:
             y += ["    labels:"] + relax_label(relax, caps)
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
-        # A service's own health check, or, for an image whose repository is
-        # exactly postgres, pg_isready (A5). Any other service without one
-        # gets none, and the deploy waits for it to be running.
+        # Only postgres gets a generated default. Other services without
+        # a command inherit any health check from the image (A5).
         if "health" in s:
             y += health_lines(s["health"]["command"], s["health"])
         elif lib.repository_name(s["image"]) == "postgres":
@@ -517,12 +528,12 @@ def render(lib, root, copy, d, x):
     if services:
         y += ["", "networks:", f"  # Shared by {copy} and its services alone (A5).", f"  {private}:",
               "    internal: true"]
-    files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g),
+    files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g, relay),
              DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows),
              PLAN: backup_plan(lib, copy, d, all_vols)}
     by, frames = framing(lib, root, copy, x)
     try:
-        files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)[0]
+        files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)
     except ValueError as e:
         raise Refused(f"the Caddy site cannot be written: {e}") from e
     # One file of literal values for each container that has any; a file
@@ -633,7 +644,7 @@ def plan_head(copy):
             f"# repository and password are in secrets/backup/services/{copy}.env.sops."]
 
 
-def env_example(copy, d, g):
+def env_example(copy, d, g, relay=None):
     out = [f"# The settings {copy} reads, from its backbar.yaml. Set each one in the server",
            f"# repo's secrets/apps/{copy}/.env.sops with scripts/set-app-secret.sh, and the",
            "# deploy writes the .env on the server. A commented name is optional.",
@@ -647,7 +658,9 @@ def env_example(copy, d, g):
         if "default" in s:
             out.append(f"# The default, used when this is not set ({DEFAULTS}): {one_line(s['default'])}")
         out.append(("" if s["required"] else "#") + f"{s['name']}=")
-    if "email" in g:
+    if relay:
+        out += ["SMTP_USERNAME=", "SMTP_PASSWORD=", "MAIL_FROM="]
+    elif "email" in g:
         out += ["# Email is granted. Machine does not yet supply the server's relay (A6), so",
                 "# set the relay's settings here as well."]
         out += [f"{n}=" for n in ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "MAIL_FROM")]
@@ -673,6 +686,13 @@ def main(argv=None):
     except (OSError, ValueError) as e:
         print(f"render-backbar-compose: the schemas cannot be read: {e}", file=sys.stderr)
         return 2
+    # Before anything is read or written: a linked folder or file would send a
+    # read or a write outside the repository.
+    linked = load_lib("render-links").problems(root)
+    for line in linked:
+        print(f"render-backbar-compose: refused: {lib.clean(line)}", file=sys.stderr)
+    if linked:
+        return 1
     names = args.copies or lib.declared_copies(root)
     failed = 0
     for copy in names:
@@ -693,10 +713,6 @@ def main(argv=None):
         folder = root / "apps" / copy
         for name, text in files.items():
             path = folder / name
-            if path.is_symlink():
-                failed += 1
-                print(f"render-backbar-compose: refused: apps/{copy}/{name} is a link.", file=sys.stderr)
-                continue
             current = path.read_text() if path.is_file() else None
             if text is None and current is not None and not args.check:
                 path.unlink()
@@ -705,14 +721,16 @@ def main(argv=None):
             if args.check:
                 if current != text:
                     failed += 1
-                    print(f"render-backbar-compose: apps/{copy}/{name} differs from what backbar.yaml and "
-                          "backbar-decisions.yaml say. Run scaffold/scripts/server/render-backbar-compose.py "
+                    print(f"render-backbar-compose: apps/{copy}/{name} differs from what backbar.yaml, "
+                          "backbar-decisions.yaml and ansible/inventory.yml specify. "
+                          "Run python3 scaffold/scripts/server/render-backbar-compose.py "
                           f"{copy} and commit the result.", file=sys.stderr)
             elif text is not None and current != text:
                 path.write_text(text)
                 print(f"render-backbar-compose: wrote apps/{copy}/{name}")
     if args.check and not failed:
-        print(f"render-backbar-compose: OK, {len(names)} cop{'y' if len(names) == 1 else 'ies'} match their files.")
+        match = "1 copy matches its files" if len(names) == 1 else f"{len(names)} copies match their files"
+        print(f"render-backbar-compose: OK, {match}.")
     return 1 if failed else 0
 
 

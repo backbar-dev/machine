@@ -305,6 +305,11 @@ class Verify(unittest.TestCase):
         with open(os.path.join(self.r.dir, "docker-compose.yml"), "w") as f:
             f.write("include:\n  - apps/notes/docker-compose.yml\n  - apps/ntfy/docker-compose.yml\n")
 
+    def test_status_identifies_hosts_from_markers(self):
+        self.r.app("notes", "# scaffold-egress: smtp.example.org:587 -- send reminders\n")
+        status = subprocess.check_output([sys.executable, "-I", RENDER, "--status", self.r.dir], text=True)
+        self.assertIn("notes: enforced; markers list smtp.example.org:587", status.splitlines())
+
     def verify(self, cfg, version="29.1.0"):
         p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir, version],
                            input=json.dumps(cfg), capture_output=True, text=True)
@@ -433,6 +438,14 @@ class Verify(unittest.TestCase):
             "another app's proxy network": lambda c: c["services"]["ntfy"]["networks"].update(notes_proxy={}),
             "another app's network by name:": lambda c: (
                 c["networks"].update(sneak={"name": "deploy_notes_proxy"}),
+                c["services"]["ntfy"]["networks"].update(sneak={})),
+            "another app's network as external": lambda c: (
+                c["networks"].update(sneak={"external": True, "name": "deploy_notes_private"}),
+                c["services"]["ntfy"]["networks"].update(sneak={})),
+            "another app's members network by name:": lambda c: (
+                c["networks"].update(notes_members={"name": "deploy_notes_members", "internal": True},
+                                     sneak={"name": "deploy_notes_members", "internal": True}),
+                c["services"]["notes"]["networks"].update(notes_members={}),
                 c["services"]["ntfy"]["networks"].update(sneak={})),
             "pid service:": lambda c: c["services"]["ntfy"].update(pid="service:notes"),
             "ipc service:": lambda c: c["services"]["ntfy"].update(ipc="service:notes"),
@@ -722,6 +735,27 @@ class LocalPublishers(unittest.TestCase):
         net["ipv4_address"] = "bad"
         self.assertIn("fixed internal address", self.verify(cfg, 1))
 
+    def test_a_local_publisher_and_its_worker_can_send_the_granted_mail(self):
+        (self.root / "ansible").mkdir()
+        inventory = self.root / "ansible/inventory.yml"
+        inventory.write_text("all:\n  children:\n    servers:\n      hosts:\n"
+                             "        test: {mail_relay: smtp.example.org:587}\n")
+        with (self.app / "backbar.yaml").open("a") as f:
+            f.write("email: {purpose: Send notices}\nservices:\n"
+                    "  - {name: worker, image: app, command: [/app/worker], "
+                    "health: {command: [CMD, /app/healthcheck]}}\n")
+        with (self.app / "backbar-decisions.yaml").open("a") as f:
+            f.write("  email: {why: Send notices}\n")
+        cfg = self.render()
+        self.verify(cfg)
+        for name in ("local-publishers", "local-publishers--worker"):
+            hosts = cfg["services"][name]["extra_hosts"]
+            if isinstance(hosts, list):
+                hosts = dict(h.split("=", 1) for h in hosts)
+            self.assertEqual(hosts["smtp.example.org"], "10.231.0.2")
+        inventory.write_text(inventory.read_text().replace("587", "465"))
+        self.assertIn("differs from the decisions", self.verify(cfg, 1))
+
     def test_stale_markers_cannot_add_outbound_access(self):
         cfg = self.render()
         path = self.app / "docker-compose.yml"
@@ -826,6 +860,10 @@ class LocalPublishers(unittest.TestCase):
         conf = (self.out / "egress/local-publishers.conf").read_text()
         self.assertIn("proxy_pass 10.231.0.3:8090;", conf)
         self.assertIn("feed.example.org:443", conf)
+        # A6. The outbound overlay supplies the address when it allocates
+        # the proxy. The copy's own compose file cannot know it yet.
+        self.assertNotIn("VPS_EGRESS_PROXY", (self.app / "docker-compose.yml").read_text())
+        self.assertIn("VPS_EGRESS_PROXY", (self.out / "egress.yml").read_text())
         self.assertEqual(cfg["services"]["local-publishers"]["environment"]["VPS_EGRESS_PROXY"], "10.231.0.2")
 
     def test_the_resolved_bindings_and_relay_are_checked(self):

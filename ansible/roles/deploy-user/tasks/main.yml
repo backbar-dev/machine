@@ -610,6 +610,24 @@
     group: root
     mode: "0755"
 
+- name: Create the directory of the docker that the launcher's commands find
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold/compose-bin
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Point that docker at the launcher
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold/compose-bin/docker
+    src: ../vps-compose-project
+    state: link
+    # The dry run before a play has not installed the launcher or the directory.
+    force: true
+    owner: root
+    group: root
+
 - name: Install the host's Caddy resource override
   ansible.builtin.copy:
     src: "{{ role_path }}/../../../docker/caddy.host.yml"
@@ -691,42 +709,43 @@
 
     - name: Install a new engine
       when: not (deploy_engine_installed.stat.exists and deploy_engine_installed.stat.checksum == deploy_engine_sha256)
+      vars:
+        deploy_engine_url: "{{ deploy_engine_release_urls | first }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
       block:
         # Staged beside the live binary and checked before it replaces it, so
         # an engine that does not match is never where the wrapper runs it.
-        - name: Download the engine from the move bridge publishers
+        - name: Download the engine
           when: deploy_engine_binary_src | length == 0
           block:
-            - name: The move bridge has exactly two engine sources
-              ansible.builtin.assert:
-                that:
-                  - deploy_engine_release_urls | type_debug == 'list'
-                  - deploy_engine_release_urls | length == 2
-                fail_msg: "deploy_engine_release_urls must list the new and old engine release sources, in that order."
+            - name: Download the engine from its release
+              ansible.builtin.get_url:
+                url: "{{ deploy_engine_url }}"
+                dest: /usr/local/sbin/.vps-deployd.staged
+                checksum: "sha256:{{ deploy_engine_sha256 }}"
+                force: true
+                timeout: 20
+                owner: root
+                group: root
+                mode: "0700"
+              # Try again when the connection fails; a file that arrived is judged once.
+              register: deploy_engine_download
+              retries: 5
+              delay: 6
+              until: deploy_engine_download is succeeded or deploy_engine_download.checksum_src is defined
+          rescue:
+            - name: The engine that arrived is not the one this scaffold names
+              ansible.builtin.fail:
+                msg: >-
+                  {{ deploy_engine_url }} does not match the checksum of version {{ deploy_engine_version }}
+                  in deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it is not installed.
+              when: ansible_failed_result.checksum_src is defined
 
-            - name: Download the engine with one checked fallback
-              block:
-                - name: Download the engine from the first publisher
-                  ansible.builtin.get_url:
-                    url: "{{ deploy_engine_release_urls[0] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
-                    dest: /usr/local/sbin/.vps-deployd.staged
-                    checksum: "sha256:{{ deploy_engine_sha256 }}"
-                    force: true
-                    timeout: 20
-                    owner: root
-                    group: root
-                    mode: "0700"
-              rescue:
-                - name: Download the engine from the fallback publisher
-                  ansible.builtin.get_url:
-                    url: "{{ deploy_engine_release_urls[1] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
-                    dest: /usr/local/sbin/.vps-deployd.staged
-                    checksum: "sha256:{{ deploy_engine_sha256 }}"
-                    force: true
-                    timeout: 20
-                    owner: root
-                    group: root
-                    mode: "0700"
+            - name: The engine could not be downloaded
+              ansible.builtin.fail:
+                msg: >-
+                  Version {{ deploy_engine_version }} of the deploy engine could not be downloaded from
+                  {{ deploy_engine_url }}: {{ ansible_failed_result.response | default(ansible_failed_result.msg) | default('no reason was given') }}.
+                  Check that address and the server's connection to it, then run the play again.
 
         - name: Copy the engine from the controller
           ansible.builtin.copy:
@@ -748,9 +767,80 @@
             that:
               - deploy_engine_staged.stat.checksum == deploy_engine_sha256
             fail_msg: "The engine does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it is not installed."
-          # A dry run writes no staged file, so the first one finds none; a staged
-          # file that is there is still checked.
-          when: not ansible_check_mode or deploy_engine_staged.stat.exists
+          when: not ansible_check_mode
+
+        # A dry run copies and downloads nothing, so the staged file is still
+        # the one an earlier play left, which a real run would replace. The
+        # dry run checks the engine a real run would stage instead, against
+        # the same checksum (docs/12-applying-scaffold-updates.md, "Rollback").
+        - name: Check the engine a real run would install
+          when: ansible_check_mode
+          block:
+            - name: Hash the engine on the controller
+              ansible.builtin.stat:
+                path: "{{ deploy_engine_binary_src }}"
+                checksum_algorithm: sha256
+              register: deploy_engine_intended
+              delegate_to: localhost
+              become: false
+              # An absolute temporary directory on the controller; see the backup role.
+              vars:
+                ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
+              when: deploy_engine_binary_src | length > 0
+
+            - name: The engine on the controller matches deployd/SHA256SUMS
+              ansible.builtin.assert:
+                that:
+                  - deploy_engine_intended.stat.exists
+                  - deploy_engine_intended.stat.checksum | default('') == deploy_engine_sha256
+                fail_msg: "{{ deploy_engine_binary_src }} does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it would not be installed."
+              when: deploy_engine_binary_src | length > 0
+
+            - name: Fetch the engine into a scratch folder
+              when: deploy_engine_binary_src | length == 0
+              block:
+                - name: Make the scratch folder
+                  ansible.builtin.tempfile:
+                    state: directory
+                    prefix: vps-deployd-check.
+                  register: deploy_engine_probe
+                  check_mode: false
+
+                - name: Fetch the engine from its release
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_url }}"
+                    dest: "{{ deploy_engine_probe.path }}/vps-deployd"
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    mode: "0600"
+                  # Try again when the connection fails; a file that arrived is judged once.
+                  register: deploy_engine_fetch
+                  retries: 5
+                  delay: 6
+                  until: deploy_engine_fetch is succeeded or deploy_engine_fetch.checksum_src is defined
+                  check_mode: false
+              rescue:
+                - name: The engine that arrived is not the one this scaffold names
+                  ansible.builtin.fail:
+                    msg: >-
+                      {{ deploy_engine_url }} does not match the checksum of version {{ deploy_engine_version }}
+                      in deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it would not be installed.
+                  when: ansible_failed_result.checksum_src is defined
+
+                - name: The engine could not be downloaded
+                  ansible.builtin.fail:
+                    msg: >-
+                      Version {{ deploy_engine_version }} of the deploy engine could not be downloaded from
+                      {{ deploy_engine_url }}: {{ ansible_failed_result.response | default(ansible_failed_result.msg) | default('no reason was given') }}.
+                      Check that address and the server's connection to it, then run the play again.
+              always:
+                - name: Remove the scratch folder
+                  ansible.builtin.file:
+                    path: "{{ deploy_engine_probe.path }}"
+                    state: absent
+                  check_mode: false
+                  when: deploy_engine_probe.path is defined
 
         # The binary must run on this host before it replaces the one that does.
         - name: The staged engine runs and reports its version
@@ -805,7 +895,7 @@
           [Service]
           Type=oneshot
           ExecStart=/usr/local/sbin/vps-deploy --auto
-          SuccessExitStatus=3 4 6 7 75
+          SuccessExitStatus=3 4 6 7 8 75
           [Install]
           WantedBy=multi-user.target
 
@@ -815,6 +905,29 @@
       vars:
         systemd_unit_name: vps-deploy-resume.service
         systemd_unit_enabled: true
+        systemd_unit_daemon_reload: true
+
+    # The snapshots made before updates that change data are personal data, so
+    # they are deleted on time even when nobody deploys. The timer stays if the
+    # server goes back to the shell, because snapshots may still be there.
+    - name: Install the daily expiry of data snapshots
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - vps-data-snapshot-expiry.service
+        - vps-data-snapshot-expiry.timer
+
+    - name: Enable the daily expiry of data snapshots
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-data-snapshot-expiry.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
         systemd_unit_daemon_reload: true
 
     # The smoke layer of the engine's verification (docs/deploy-engine.md): a smoke session
@@ -867,13 +980,21 @@
         path: /etc/systemd/system/vps-deploy-resume.service
         state: absent
 
-# The stack gate both deploy paths run (the wrapper's stack_gate and
-# vps-deployd): one script, so the two cannot drift. Installed before the
-# wrapper that calls it; a wrapper without it refuses every deploy.
-- name: Install the stack gate
+# The Caddy check the stack gate runs. Installed before the gate that calls it.
+- name: Install the Caddy configuration check the stack gate runs
   ansible.builtin.copy:
-    src: vps-deploy-stack-gate
-    dest: /usr/local/sbin/vps-deploy-stack-gate
+    src: "{{ role_path }}/../../../scripts/server/check-caddy-adapt.sh"
+    dest: /usr/local/lib/vps-scaffold/check-caddy-adapt.sh
+    owner: root
+    group: root
+    mode: "0644"
+
+# Both deploy engines and auto-deploy ask it which running containers have
+# mounted files that differ from a release (docs/15).
+- name: Install the check of the running containers' mounted files
+  ansible.builtin.copy:
+    src: vps-deploy-stale-mounts
+    dest: /usr/local/sbin/vps-deploy-stale-mounts
     owner: root
     group: root
     mode: "0750"
@@ -913,6 +1034,26 @@
   ansible.builtin.copy:
     src: "{{ role_path }}/../../../scripts/server/backbarlib.py"
     dest: /usr/local/lib/vps-scaffold/backbarlib.py
+    owner: root
+    group: root
+    mode: "0644"
+
+# The stack gate both deploy paths run (the wrapper's stack_gate and
+# vps-deployd): one script, so the two cannot drift. Installed before the
+# wrapper that calls it; a wrapper without it refuses every deploy. Installed
+# after its checker, because the gate refuses a checker that is older than it.
+- name: Install the stack gate
+  ansible.builtin.copy:
+    src: vps-deploy-stack-gate
+    dest: /usr/local/sbin/vps-deploy-stack-gate
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the preset reader beside the change classifier
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/server/presets.py"
+    dest: /usr/local/lib/vps-scaffold/presets.py
     owner: root
     group: root
     mode: "0644"
@@ -981,6 +1122,24 @@
     group: root
     mode: "0644"
 
+# vps-deploy --auto, auto-deploy and the deploy poll ask it, so it comes first.
+- name: Install the check that holds automatic deploys until the first site play has finished
+  ansible.builtin.copy:
+    src: vps-first-play-gate
+    dest: /usr/local/sbin/vps-first-play-gate
+    owner: root
+    group: root
+    mode: "0750"
+
+# vps-deploy, auto-deploy and the deploy poll ask it.
+- name: Install the check that holds deploys until every restore has finished
+  ansible.builtin.copy:
+    src: vps-restore-gate
+    dest: /usr/local/sbin/vps-restore-gate
+    owner: root
+    group: root
+    mode: "0750"
+
 # Installed after the release block, so a refused release-tree check leaves
 # the previous wrapper in place rather than one that expects vps-release.
 - name: Install root-owned deploy wrapper
@@ -1014,6 +1173,24 @@
     - vps-git
 
 # --- Secrets: sops, the server's age key, and the render step (docs/13-secrets.md) ---
+# The version becomes part of a download's address and of a path on this
+# server, so nothing but a release version may reach either.
+- name: Refuse a pin that is not a release version and checksum
+  ansible.builtin.assert:
+    that:
+      - item[0].version is regex('\\Av[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - item[0].version == item[1]
+      - item[0].sha256 is regex('\\A[0-9a-f]{64}\\Z')
+      - deploy_secrets_sops_version is regex('\\A[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - deploy_secrets_age_version is regex('\\A[0-9]+[.][0-9]+[.][0-9]+\\Z')
+    fail_msg: "The pin {{ item[0] | to_json }} is not a release version and checksum."
+    quiet: true
+  loop:
+    - ["{{ deploy_secrets_pins.sops.amd64 }}", "{{ deploy_secrets_pins.sops.amd64.version }}"]
+    - ["{{ deploy_secrets_pins.sops.arm64 }}", "{{ deploy_secrets_pins.sops.amd64.version }}"]
+    - ["{{ deploy_secrets_pins.age.amd64 }}", "{{ deploy_secrets_pins.age.amd64.version }}"]
+    - ["{{ deploy_secrets_pins.age.arm64 }}", "{{ deploy_secrets_pins.age.amd64.version }}"]
+
 - name: Resolve the sops architecture and checksum
   ansible.builtin.set_fact:
     deploy_sops_arch: "{{ ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
@@ -1052,6 +1229,17 @@
         mode: "0755"
         checksum: "{{ deploy_sops_checksum }}"
         force: true
+        timeout: 30
+      register: deploy_tool_fetch
+      retries: 2
+      delay: 3
+      # get_url includes elapsed but no checksum_src when the connection
+      # fails before a file arrives. Once it has a file, keep any failure.
+      until: &deploy_tool_finished >-
+        deploy_tool_fetch is succeeded or
+        deploy_tool_fetch.elapsed is not defined or
+        deploy_tool_fetch.checksum_src is defined or
+        (deploy_tool_fetch.status_code | default(-1)) not in [-1, 408, 429, 500, 502, 503, 504]
 
 # age-keygen, from the pinned release (defaults: Ubuntu's age 1.1.1 cannot
 # make hybrid post-quantum keys). The tarball is checked against its pinned
@@ -1101,6 +1289,11 @@
         mode: "0644"
         checksum: "{{ deploy_age_checksum }}"
         force: true
+        timeout: 30
+      register: deploy_tool_fetch
+      retries: 2
+      delay: 3
+      until: *deploy_tool_finished
       when: not (ansible_check_mode and deploy_age_dir_made is changed)
 
     - name: Unpack age
@@ -1205,6 +1398,24 @@
     owner: root
     group: root
     mode: "0750"
+
+# A new server may be ready before its DNS records are. This holds its names
+# back from Let's Encrypt until they arrive (vps-container-watch.service runs it).
+- name: Install the check that finishes a new server once its DNS arrives
+  ansible.builtin.copy:
+    src: vps-dns-arrival
+    dest: /usr/local/sbin/vps-dns-arrival
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the DNS lookups that check uses
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/server/dns-route53.py"
+    dest: /usr/local/lib/vps-scaffold/dns-route53.py
+    owner: root
+    group: root
+    mode: "0644"
 
 # The post-deploy watch (docs/15): vps-deploy starts it as a transient unit
 # after a deploy that passed its probes, and it asks vps-deploy to check the
@@ -1371,6 +1582,13 @@
     owner: root
     group: root
     mode: "0644"
+  # Try again when the connection fails; a file that arrived is judged once.
+  register: deploy_webflow_fetch
+  retries: 2
+  delay: 3
+  until: >-
+    deploy_webflow_fetch is succeeded
+    or deploy_webflow_fetch.checksum_src is defined
   when:
     - deploy_verify_signature | bool
     - deploy_trust_github_merges | bool

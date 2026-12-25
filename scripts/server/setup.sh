@@ -16,11 +16,14 @@
 #   bash scripts/setup.sh seal-inventory  store ansible/hosts in secrets/recovery.sops
 #   bash scripts/setup.sh gateway-keys [APP] [--new-gateway]
 #                                         generate the sign-in gateway's SESSION_SECRET
-#                                         and DATA_ENCRYPTION_KEY into SOPS, unseen;
+#                                         and DATA_ENCRYPTION_KEY, and a new gateway's
+#                                         TOTP_SETUP_CODE, into SOPS, unseen;
 #                                         a key already set is left unchanged
 #   bash scripts/setup.sh ntfy-password   generate ntfy's NTFY_ADMIN_PASSWORD and the host's
 #                                         alert token into SOPS, unseen; a value
 #                                         already set is left unchanged
+#   bash scripts/setup.sh deploy-trigger  declare the user, topic and token with which a push
+#                                         to GitHub starts a deploy, in SOPS and unseen
 #   bash scripts/setup.sh age-keys [--recovery]
 #                                         create this laptop's owner age key as a hybrid
 #                                         post-quantum key, unless one exists; with
@@ -88,6 +91,26 @@ gateway_keys_set() {
   return 0
 }
 
+# write_generated FILE KEY...: a new value for each KEY, all in one rename, so
+# that a stop at any moment leaves either every one of them or none. The values
+# pass through pipes only.
+write_generated() {
+  local f="$1" new="$1.new" key; shift
+  mkdir -p "$(dirname "$f")"
+  if [[ -f "$f" ]]; then
+    cp "$f" "$new" || return 1
+    for key in "$@"; do
+      openssl rand -hex 32 | sed 's/.*/"&"/' \
+        | sops set --input-type dotenv --output-type dotenv --value-stdin "$new" "[\"$key\"]" || { rm -f "$new"; return 1; }
+    done
+  else
+    for key in "$@"; do printf '%s=' "$key"; openssl rand -hex 32; done \
+      | sops --encrypt --input-type dotenv --output-type dotenv --filename-override "$f" /dev/stdin > "$new" \
+      || { rm -f "$new"; return 1; }
+  fi
+  mv "$new" "$f"
+}
+
 do_gateway_keys() {
   local app=auth new_gateway=0 f have key
   while (($#)); do
@@ -105,22 +128,37 @@ do_gateway_keys() {
   command -v sops >/dev/null || die "gateway-keys: sops is not installed (macOS: brew install sops age)."
   f="secrets/apps/$app/.env.sops"
   have="$(gateway_keys_set "$f")" \
-    || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+    || die "$f could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   # A gateway that has already run with SESSION_SECRET alone stored its
   # secrets under a key derived from SESSION_SECRET. A new key would leave
   # them unreadable, so a person must say that this gateway has never run.
   if grep -qx SESSION_SECRET <<< "$have" && ! grep -qx DATA_ENCRYPTION_KEY <<< "$have" && ((new_gateway == 0)); then
     die "$f has a SESSION_SECRET but no DATA_ENCRYPTION_KEY. If this gateway has already run, the TOTP seeds and break-glass tokens it stored are encrypted under a key derived from SESSION_SECRET, and a new DATA_ENCRYPTION_KEY would make them unreadable; ask the gateway's maintainers how to move them to a key of their own. If this gateway has never run, run this again with --new-gateway."
   fi
+  local -a new_keys=()
   for key in "${GATEWAY_KEYS[@]}"; do
     if grep -qx "$key" <<< "$have"; then
       ok "$key is already set in $f and has been left unchanged"
-      continue
+    else
+      new_keys+=("$key")
     fi
-    openssl rand -hex 32 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" "$app" "$key" >/dev/null \
-      || die "set-app-secret.sh could not write $key to $f; see its message above."
-    ok "$key has been generated and written to $f"
   done
+  # A gateway that has never run also needs a code for its first
+  # administrator's authenticator. Interlock stops accepting the code once any
+  # administrator has one, so a gateway that already had its keys gets none.
+  if { [[ -z "$have" ]] || ((new_gateway)); } && ! sops_dotenv "$f" | grep -q '^TOTP_SETUP_CODE=..*'; then
+    new_keys+=(TOTP_SETUP_CODE)
+  fi
+  if ((${#new_keys[@]})); then
+    write_generated "$f" "${new_keys[@]}" || die "gateway-keys could not write ${new_keys[*]} to $f, so $f is unchanged; see the message above."
+    for key in "${new_keys[@]}"; do
+      if [[ "$key" == TOTP_SETUP_CODE ]]; then
+        ok "TOTP_SETUP_CODE has been generated and written to $f. The first administrator needs it once (scaffold/docs/07-auth.md)"
+      else
+        ok "$key has been generated and written to $f"
+      fi
+    done
+  fi
   info "Commit $f signed and push. The next deploy gives the keys to the gateway."
 }
 
@@ -160,11 +198,11 @@ do_ntfy_password() {
     || die "ntfy-password: neither htpasswd (apache2-utils) nor Python's bcrypt module is installed, so ntfy's admin password cannot be hashed."
   if [[ -f "$f" ]]; then
     names="$(sops_dotenv "$f" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" \
-      || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+      || die "$f could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   fi
   if [[ -f secrets/host/vars.env.sops ]]; then
     host="$(sops_dotenv secrets/host/vars.env.sops | sed -n 's/^\([a-z][a-z0-9_]*\)=..*$/\1/p')" \
-      || die "secrets/host/vars.env.sops could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+      || die "secrets/host/vars.env.sops could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   fi
   if grep -qx NTFY_ADMIN_PASSWORD <<< "$names"; then
     ok "NTFY_ADMIN_PASSWORD is already set in $f and has been left unchanged"
@@ -210,6 +248,67 @@ do_ntfy_password() {
   ((made == 0)) || info "Commit $f and secrets/host/vars.env.sops signed and push. The first deploy declares the admin user and its token to ntfy."
 }
 
+# --- setup.sh deploy-trigger -------------------------------------------------
+# Push-to-deploy: GitHub's Deploy Ping workflow publishes to an ntfy topic, and
+# the server's deploy-trigger service listens on it. This declares the user
+# deploy-trigger to ntfy with that topic alone (NTFY_AUTH_USERS,
+# NTFY_AUTH_ACCESS) and one token (NTFY_AUTH_TOKENS), and gives the site play
+# the same topic and token. A topic and token that the site play already has are
+# kept, and any other token or topic declared for the user is removed. Nobody
+# signs in with the user's password, so it is not stored.
+
+# others_than_trigger LIST - ntfy's comma-separated list without the entries of
+# deploy-trigger.
+others_than_trigger() { tr ',' '\n' <<< "$1" | sed '/^ *deploy-trigger:/d' | paste -sd, -; }
+
+do_deploy_trigger() {
+  local f=secrets/apps/ntfy/.env.sops h=secrets/host/vars.env.sops app="" host="" users="" tokens="" access="" url="" tok="" topic="" hash="" domain=""
+  [[ -d apps/ntfy ]] || die "deploy-trigger: there is no apps/ntfy/ folder in this repo."
+  command -v openssl >/dev/null || die "deploy-trigger: openssl is not installed."
+  command -v sops >/dev/null || die "deploy-trigger: sops is not installed (macOS: brew install sops age)."
+  [[ -f "$f" && -f "$h" ]] || die "deploy-trigger: run bash scripts/setup.sh ntfy-password first."
+  { app="$(sops_dotenv "$f")" && host="$(sops_dotenv "$h")"; } \
+    || die "$f and $h could not both be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+  users="$(sed -n "s/^NTFY_AUTH_USERS='\(..*\)'\$/\1/p" <<< "$app")"
+  tokens="$(sed -n 's/^NTFY_AUTH_TOKENS=//p' <<< "$app")"
+  access="$(sed -n 's/^NTFY_AUTH_ACCESS=//p' <<< "$app")"
+  url="$(sed -n 's/^deploy_push_trigger_url=//p' <<< "$host")"
+  tok="$(sed -n 's/^deploy_push_trigger_token=//p' <<< "$host")"
+  app="" host=""
+  [[ -n "$users" && -n "$tokens" ]] || die "deploy-trigger: run bash scripts/setup.sh ntfy-password first."
+  [[ "$tokens" != [\'\"]* && "$access" != [\'\"]* ]] || die "deploy-trigger: NTFY_AUTH_TOKENS or NTFY_AUTH_ACCESS in $f starts with a quotation mark, so nothing was written. Write the value again without quotation marks (bash scripts/set-app-secret.sh --prompt ntfy <name>), then run this again."
+  topic="${url##*/}"
+  [[ -n "$topic" ]] || { topic="deploy-$(openssl rand -hex 8)"; url="http://127.0.0.1:8080/$topic"; }
+  [[ "$topic" =~ ^[-_A-Za-z0-9]{1,64}$ ]] || die "deploy-trigger: deploy_push_trigger_url in $h does not end in an ntfy topic."
+  [[ -n "$tok" ]] || tok="tk_$(openssl rand -hex 15 | cut -c1-29)"
+  if [[ ",$users" != *",deploy-trigger:"* ]]; then
+    hash="$(openssl rand -base64 33 | ntfy_bcrypt)" && [[ "$hash" == \$2a\$* ]] \
+      || die "deploy-trigger: the user's password could not be hashed. Install htpasswd (apache2-utils) or Python's bcrypt module."
+    users+=",deploy-trigger:$hash:user"
+  fi
+  # Only the present token and topic stay declared: ntfy drops a declared token
+  # or topic once it is no longer declared.
+  tokens="$(others_than_trigger "$tokens")"
+  access="$(others_than_trigger "$access")"
+  tokens="${tokens:+$tokens,}deploy-trigger:$tok"
+  access="${access:+$access,}deploy-trigger:$topic:rw"
+  # The users go first: ntfy does not start with a token for an unknown user.
+  { printf "'%s'" "$users" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_USERS \
+      && printf '%s' "$access" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_ACCESS \
+      && printf '%s' "$tokens" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_TOKENS \
+      && printf '%s' "$url" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" --host deploy_push_trigger_url \
+      && printf '%s' "$tok" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" --host deploy_push_trigger_token
+  } >/dev/null || die "set-app-secret.sh could not write every value to $f and $h; see its message above. Run this again before you commit."
+  users="" tokens="" hash="" tok=""
+  ok "the deploy-trigger user, its topic and its token are in $f and $h"
+  domain="$(sops_dotenv secrets/.env.sops 2>/dev/null | sed -n 's/^DOMAIN=//p' | head -1)" || domain=""
+  info "1. Set deploy_push_trigger: true in ansible/inventory.yml, commit it with both files, signed, and push. ntfy needs its public route (apps/ntfy/README.md), so that GitHub can reach it."
+  info "2. Give GitHub the same topic and token. Neither command shows them:"
+  info "  sops -d --input-type dotenv --output-type dotenv $h | sed -n 's|^deploy_push_trigger_url=.*/|https://ntfy.${domain:-<domain>}/|p' | gh secret set NTFY_DEPLOY_URL"
+  info "  sops -d --input-type dotenv --output-type dotenv $h | sed -n 's/^deploy_push_trigger_token=//p' | gh secret set NTFY_DEPLOY_TOKEN"
+  info "3. Once the server has deployed the commit, run sudo vps-host-apply --notes-done on the server, so that the server uses the same topic and token. The command also accepts any other host change that waits for a person."
+}
+
 # --- setup.sh age-keys -------------------------------------------------------
 # The owner and recovery keys are age keys, the same for every server
 # (docs/13-secrets.md). New keys are hybrid post-quantum keys: ML-KEM-768
@@ -253,7 +352,8 @@ do_age_keys() {
   fi
   info "The owner public key, for .sops.yaml: $(age-keygen -y "$kf" | cut -c1-24)… (age-keygen -y $kf prints it in full)"
   if ((recovery)); then
-    dir="$(mktemp -d)"
+    # new-server names a folder that a restart does not empty.
+    dir="$(mktemp -d ${RECOVERY_KEY_DIR:+"$RECOVERY_KEY_DIR/recovery.XXXXXX"})"
     (umask 077 && age-keygen -pq -o "$dir/recovery-key.txt" 2>/dev/null) || die "age-keys: age-keygen could not write the recovery key"
     ok "a hybrid post-quantum recovery key has been written to $dir/recovery-key.txt"
     info "Store the whole file in the password manager, put its public key in .sops.yaml, then delete the folder: rm -r $dir"
@@ -270,6 +370,7 @@ case "${1:-}" in
     HOST_ALIAS="$(inv_host_alias)"; export HOST_ALIAS; DRY_RUN=0; seal_inventory; exit 0 ;;
   gateway-keys) shift; require_repo_root; do_gateway_keys "$@"; exit 0 ;;
   ntfy-password) shift; (($# == 0)) || { usage >&2; exit 2; }; require_repo_root; do_ntfy_password; exit 0 ;;
+  deploy-trigger) shift; (($# == 0)) || { usage >&2; exit 2; }; require_repo_root; do_deploy_trigger; exit 0 ;;
   --json) JSON=1 ;;
   "") ;;
   *) usage >&2; exit 2 ;;
@@ -285,10 +386,15 @@ esac
 JSON="${JSON:-0}"
 PENDING=0 NEXT="" NEXT_ID="" STEPS_JSON=()
 
+# A fresh clone can have the tracked inventory without the local file provision.sh needs.
+tracked_inventory_only() {
+  [[ -f ansible/inventory.yml && ! -f ansible/hosts ]]
+}
+
 step_meta() {
-  ACTOR=you CMD="" DOC="docs/03-provisioning-a-server.md" WHY=""
+  ACTOR=you CMD="" DOC="scaffold/docs/03-provisioning-a-server.md" WHY=""
   case "$1" in
-    tools) DOC="docs/01-prerequisites.md" ;;
+    tools) DOC="scaffold/docs/01-prerequisites.md" ;;
     signing) ACTOR=person CMD="bash scripts/setup.sh signing"
       WHY="The signing key's passphrase belongs to the person, who types it at a terminal." ;;
     codeowners) ;;
@@ -296,8 +402,13 @@ step_meta() {
       WHY="The owner and recovery keys belong to people, and only a person keeps the recovery key." ;;
     recovery-key-offline) ACTOR=person DOC="secrets/README.md"
       WHY="Only a person can store the recovery key in the password manager." ;;
-    inventory) ACTOR=person-then-you DOC="docs/03-provisioning-a-server.md (Step 1)"
-      WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold." ;;
+    inventory) ACTOR=person-then-you
+      if tracked_inventory_only; then
+        DOC="scaffold/docs/12-applying-scaffold-updates.md"
+        WHY="The server operator handles provisioning and host updates."
+      else
+        WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold."
+      fi ;;
     domain) CMD="printf '%s' <domain> | bash scripts/set-app-secret.sh --root DOMAIN" ;;
     ntfy-password) CMD="bash scripts/setup.sh ntfy-password" ;;
     outside-services) ACTOR=person
@@ -366,7 +477,7 @@ check_tools() {
   for c in git ssh ssh-keygen python3 ansible-playbook ansible-galaxy sops age-keygen; do
     command -v "$c" >/dev/null 2>&1 || missing+=("$c")
   done
-  ((${#missing[@]} == 0)) || gate_fail "install ${missing[*]} (macOS: brew install ansible sops age). See docs/01-prerequisites.md."
+  ((${#missing[@]} == 0)) || gate_fail "install ${missing[*]} (macOS: brew install ansible sops age). See scaffold/docs/01-prerequisites.md."
   if command -v age-keygen >/dev/null 2>&1 && ! age_keygen_has_pq; then
     gate_fail "age-keygen $(age-keygen --version 2>/dev/null) cannot make hybrid post-quantum keys; install age 1.3.0 or later (macOS: brew upgrade age)."
   fi
@@ -382,11 +493,23 @@ check_tools() {
 }
 
 check_codeowners() {
-  local f=.github/CODEOWNERS owner
+  local f=.github/CODEOWNERS slug placeholder
   [[ -f "$f" ]] || return 0
-  owner="$(git remote get-url origin 2>/dev/null | sed -E 's#^(https://github.com/|git@github.com:)##; s#/.*##')"
-  if grep -v '^[[:space:]]*#' "$f" | grep -q '@uppertoe' && [[ "$owner" != uppertoe ]]; then
-    gate_fail "$f still names the template's owner (@uppertoe). Replace it with the GitHub user or team who reviews deploy hooks here, for example: sed -i.bak 's/@uppertoe/@your-handle/' $f && rm $f.bak"
+  slug="$(github_repo_slug "$(git config --get remote.origin.url || true)")"
+  # Match an owner field, leaving paths, comments and team names alone.
+  placeholder="$(awk -v owner="${slug%%/*}" '
+    { sub(/\r$/, "") }
+    $1 !~ /^#/ {
+      for (i = 2; i <= NF && $i !~ /^#/; i++) {
+        name = tolower($i)
+        if (name == "@your-github-handle" || (name == "@uppertoe" && tolower(owner) != "uppertoe")) {
+          print $i
+          exit
+        }
+      }
+    }' "$f")"
+  if [[ -n "$placeholder" ]]; then
+    gate_fail "$f still names the template owner ($placeholder). Replace it with the GitHub user or team who reviews deploy hooks here."
   fi
 }
 
@@ -397,8 +520,12 @@ check_recovery_key_note() {
 }
 
 check_inventory() {
+  if tracked_inventory_only; then
+    gate_fail "This checkout has ansible/inventory.yml. The manual checklist needs a local ansible/hosts file. If scripts/new-server stopped, a person can resume in the original checkout with the command it printed. If either is missing, ask the server operator how to continue. For an existing server, see 'Running the play by hand' in scaffold/docs/12-applying-scaffold-updates.md."
+    return
+  fi
   if [[ ! -f ansible/hosts ]]; then
-    gate_fail "a person buys the VPS: Ubuntu 24.04 LTS, at least 2 GB of memory. If provision_data_class will be health, choose an Australian region and a disk encrypted at rest (docs/03, Step 1). Then: cp ansible/hosts.example ansible/hosts and set the host's alias and ansible_host."
+    gate_fail "A person buys a VPS with Ubuntu 24.04 LTS and at least 1 GB of memory. If provision_data_class will be health, choose a disk encrypted at rest, in a region that the health-record rules allow; Australian rules need an Australian region. Copy ansible/hosts.example to ansible/hosts. Set the host's alias and ansible_host. See steps 1 and 2 in scaffold/docs/03-provisioning-a-server.md."
     return
   fi
   local ip; ip="$(inv_get ansible_host)"
@@ -421,23 +548,23 @@ check_outside_services() {
   fi
   v="$(inv_get log_export_s3_uri)"
   if is_placeholder "$v" && [[ "$(inv_get log_export_accept_none)" != "true" ]]; then
-    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this laptop (aws configure --profile <name>), and chooses the region; for Australian data that is ap-southeast-2. provision.sh then creates the buckets with --aws-profile <name> --aws-backup-bucket ... --aws-logs-bucket ... ."
+    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this computer (aws configure --profile <name>), and chooses the AWS region, such as ap-southeast-2 for Sydney. provision.sh then creates the buckets with --aws-profile <name> --aws-region <region> --aws-backup-bucket ... --aws-logs-bucket ... ."
   fi
 }
 
+# Email and the gateway's keys are needed whether or not docker-compose.yml
+# includes apps/auth yet: the gateway cannot start without them.
 check_email() {
-  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   local f=secrets/apps/auth/.env.sops
   if [[ ! -f "$f" ]] || ! sops_dotenv "$f" 2>/dev/null | grep -Eq '^(SMTP_HOST|RESEND_API_KEY)=.'; then
-    gate_fail "the sign-in gateway sends sign-in codes by email, and nobody, the first administrator included, can sign in without it. With AWS: run scripts/aws-ses-setup.py (it writes the settings into $f unseen), add the DNS records it prints, and a person requests SES production access in the SES console, because a new account sends only to verified addresses."
+    gate_fail "the sign-in gateway sends sign-in codes by email, and nobody, the first administrator included, can sign in without it. scripts/new-server sets email up with Amazon SES or another mail service. By hand with Amazon SES: run scripts/aws-ses-setup.py with --no-bounce-alerts and --verify-address (it writes the settings into $f unseen), and add the DNS records it prints. A person opens the link that Amazon sends to the address, and requests SES production access in the SES console, because a new account sends only to verified addresses. By hand with another mail service: set EMAIL_BACKEND to smtp, then EMAIL_FROM, SMTP_HOST, SMTP_PORT and SMTP_USERNAME with scripts/set-app-secret.sh auth, and a person types the password at scripts/set-app-secret.sh --prompt auth SMTP_PASSWORD."
   fi
 }
 
 check_gateway_keys() {
-  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   local f=secrets/apps/auth/.env.sops have k missing=()
   if ! have="$(gateway_keys_set "$f" 2>/dev/null)"; then
-    gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+    gate_fail "$f could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
     return
   fi
   for k in "${GATEWAY_KEYS[@]}"; do grep -qx "$k" <<< "$have" || missing+=("$k"); done
@@ -452,7 +579,7 @@ check_dns_step() {
 
 (( JSON )) || printf '%sSetting up a server: %s%s\n' "$_C_BOLD" "$(basename "$PWD")" "$_C_RESET"
 require_repo_root
-step tools "1. Tools on this laptop" "you" check_tools
+step tools "1. Tools on this computer" "you" check_tools
 step signing "2. Signed commits" "a person: bash scripts/setup.sh signing" check_signing
 step codeowners "3. Code owners" "you" check_codeowners
 step encryption-keys "4. Encryption keys (owner and recovery)" "a person" check_sops_ready

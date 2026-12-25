@@ -63,9 +63,13 @@ class RegisterApp(unittest.TestCase):
         self.assertIn("Nothing has been committed", out)
 
     def test_compose_matches_the_bundle_apart_from_the_pin(self):
-        self.run_with(self.h())
+        h = self.h()
+        compose = h["bundle"]["docker-compose.yml"].replace("  rota:\n", '  "rota":\n', 1)
+        h["bundle"]["docker-compose.yml"] = compose
+        code, _, err = self.run_with(h)
+        self.assertEqual(code, 0, err)
         got = (self.root / "apps/rota/docker-compose.yml").read_text().splitlines()
-        want = FIXTURE["bundle"]["docker-compose.yml"].splitlines()
+        want = compose.splitlines()
         body = lambda ls: [l for l in ls[next(i for i, l in enumerate(ls) if l == "services:"):] if "image:" not in l]
         self.assertEqual(body(got), body(want))
 
@@ -109,6 +113,23 @@ class RegisterApp(unittest.TestCase):
         h["declaration"]["data_class"] = "personal"
         _, out, _ = self.run_with(h)
         self.assertIn("declares personal information", out)
+
+    def test_app_names(self):
+        def handover(name):
+            return json.loads(json.dumps(FIXTURE).replace("rota", name))
+
+        for name in ("deploy", "deployment", "egress2", "rota-uid", "init", "initial"):
+            with self.subTest(name=name):
+                code, _, err = self.run_with(handover(name), "--check")
+                self.assertEqual(code, 0, err)
+        for name in ("two--parts", "trailing-"):
+            with self.subTest(name=name):
+                self.refused(handover(name), "app may not end in - or hold --")
+        for name in ("deploy-worker", "auth", "caddy-ui", "ci-smoke", "egress-mail",
+                     "egress", "rota-init", "rota-uid-init"):
+            with self.subTest(name=name):
+                self.refused(handover(name), f"the app name {name} belongs to the platform")
+                self.assertFalse((self.root / "apps" / name).exists())
 
     def refused(self, h, want):
         code, _, err = self.run_with(h)

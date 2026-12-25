@@ -21,13 +21,13 @@ Priority: **P0** structural (a reviewer presses hardest, hardest to retrofit) ·
 > the server template), P1-2 (`audit-vuln.yml` + daily `vuln-scan.timer` +
 > `pending-security-updates.timer`), P1-3 (admin TOTP default-on), P1-4
 > (`restore-drill.timer` with RPO/RTO reports), P1-5 (`vps-deadman.timer`),
-> P2-2 (`audit-all.yml` bundle + `docs/templates/`), the P0-1 encrypted-swap
+> P2-2 (`audit-all.yml` bundle), the P0-1 encrypted-swap
 > slice (`host_swap_encrypted`, default on), and the P0-2 Tier-1 path
 > (`log-export` role: hash-chained nightly export to an Object-Locked bucket).
 > The Victorian-health binding of this roadmap, plus the governance artifacts
 > it doesn't cover, live in
-> [compliance-plan-vic-health.md](compliance-plan-vic-health.md) (templates in
-> [templates/](templates/)). Open: P0-1 volumes/FDE, P0-2 real-time SIEM
+> [compliance-plan-vic-health.md](compliance-plan-vic-health.md).
+> Open: P0-1 volumes/FDE, P0-2 real-time SIEM
 > forwarding (Tier 2), P2-1 container egress control.
 
 ---
@@ -166,9 +166,8 @@ are run individually; OpenSCAP defaults to L1.
 - `audit-all.yml` orchestrator: run OpenSCAP (**L2 by default for this profile**),
   docker-bench, audit-compose, audit-vuln, Lynis → a single dated
   `reports/<host>-<date>/` bundle with an index.
-- Generalise the deployment's `compliance/README.md` into a scaffold handover
-  template so every instance ships a handover skeleton (still to be written;
-  `docs/templates/README.md` indexes the templates that exist).
+- Keep each deployment's evidence in its own `compliance/` directory. Use
+  the [handover guide](handover.md) for the vault and app accounts.
 
 **Effort:** Low–Med.
 

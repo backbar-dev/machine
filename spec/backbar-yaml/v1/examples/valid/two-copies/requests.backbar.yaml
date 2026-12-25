@@ -35,6 +35,6 @@ email: { purpose: "Tell a requester that the request was answered" }
 directory: [{ group: volunteers }]
 settings:
   - { name: SECRET_KEY, secret: true, required: true, purpose: "signs the app's own cookies" }
+  - { name: MAIL_WEBHOOK_KEY, secret: true, required: true, purpose: "checks the sender of delivery receipts" }
   - { name: REPORT_FOOTER, secret: false, required: false, default: "Printed by the equipment store" }
 resources: { memory: 512m }
-deploy: { migration: compatible }

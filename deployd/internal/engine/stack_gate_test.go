@@ -19,6 +19,7 @@ func TestStackGateRefusesTheDeploy(t *testing.T) {
 		{"stack:rendered files", "Deploy refused: rendered files"},
 		{"stack:outbound access", "Deploy refused: outbound access"},
 		{"stack:volume owners", "Deploy refused: volume owners"},
+		{"stack:Caddy configuration", "Deploy refused: Caddy configuration"},
 		{"stack-cannot-run", "Deploy refused: the stack gate could not run"},
 	} {
 		t.Run(tc.fail, func(t *testing.T) {

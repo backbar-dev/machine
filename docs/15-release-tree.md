@@ -101,14 +101,18 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    carry a top-level `name: deploy`: without either, a caller with no `PWD`
    names the project after the release directory.
 8. **Run.** Images are pulled before the switch, so an unreachable registry
-   fails the deploy with the running release in place. Each pulled image's
+   fails the deploy with the running release in place. The stack gate then
+   checks the release, and its last check asks the release's own pinned Caddy
+   whether it accepts the configuration that the release would load ("The
+   Caddy check", below). Each pulled image's
    declaration is then compared with what the server allows, and an image
    that asks for more is held back while the rest deploys (docs/04, "What an
    app may declare"). App hooks and `docker
    compose up --wait` then run, as today, from `/opt/deploy`. The first
    switch from a checkout recreates every container once, so none keeps a
    mount opened in the old checkout; later deploys recreate only the services
-   whose settings or mounted files changed (docs/04). Before `compose up`, the
+   whose settings or mounted files changed ("What a deploy recreates",
+   below). Before `compose up`, the
    pre-deploy check of each app that asks for one runs against the new image
    and the release's settings. When an app's check fails, its running
    containers are not replaced and the rest of the release comes up without
@@ -126,6 +130,91 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
 
 If any step before the switch fails, `/opt/deploy` still points at the
 previous release and nothing has been restarted.
+
+### The Caddy check
+
+A configuration that Caddy refuses stops Caddy, and every site on the server
+stops with it. The stack gate therefore runs
+`check-caddy-adapt.sh --compose-config` before anything changes. It is the
+check that server CI runs, from root's own copy in
+`/usr/local/lib/vps-scaffold`, and it uses the image, the memory limit and the
+settings of the release's `caddy` service. `run-caddy.sh` assembles the
+configuration inside a container that has no network, no Docker socket
+and a read-only filesystem. Its one capability is `NET_BIND_SERVICE`, as for
+the live service, because some official Caddy images do not start without it.
+The container mounts the `Caddyfile`,
+the rendered bundle and the read-only files that an app adds to Caddy from its
+own folder.
+
+| What happens | What the deploy does |
+|---|---|
+| Caddy accepts the configuration | The deploy goes on. |
+| Caddy refuses it, or the `Caddyfile` or the bundle is missing | The deploy is refused with the alert "Deploy refused: Caddy configuration". The sites and `/opt/deploy` are unchanged. |
+| Caddy refuses it, and a person ran `vps-deploy --rollback` | The rollback goes on, because that release has already run, with the alert "Stack gate: Caddy may refuse this rollback". |
+| The pull fails | The deploy has already stopped, before the check. |
+| The image is missing, Docker fails, or the check runs short of memory, files or its two minutes | The deploy goes on, with the alert "Stack gate: the Caddy configuration was not checked". |
+| The `Caddyfile`, the bundle or `run-caddy.sh` is a link, or `run-caddy.sh` starts Caddy in a way the check does not know | The same as the row above. |
+| Caddy refuses it, and a route imports or reads a file that is on a volume or outside the release | The deploy goes on. The same alert is sent once, and not again until a check succeeds. |
+
+An automatic rollback is not checked, because it returns to a release that has
+already run.
+
+The settings can be secrets, so the check passes them to the container through a
+pipe and never writes them to a file or a command line. When Caddy refuses, the
+check asks again with a made-up value for every setting and prints that second
+answer, if it is the same. If it is not, the alert says only what kind of error
+it is and gives the line number where Caddy names one.
+
+Only Caddy's own answer refuses a deploy. A fault in the check says nothing
+about the configuration, and refusing on it could stop the deploy that repairs
+the server. The health wait and the automatic rollback still follow. The check
+does not bind a port, obtain a certificate or read Caddy's volumes, so it
+cannot find a fault that appears only there. An import with a wildcard that
+matches nothing is only a warning to Caddy, so a volume's files that Caddy did
+not need for its answer are not mentioned. A setting with a dot in its name
+cannot be checked when a route reads it, and renaming the setting ends the
+alert.
+
+### What a deploy recreates
+
+A deploy after a stopped one recreates everything that changed since the last
+completed deploy. Compose sees a change of image, settings or environment by
+itself. For the files that a container mounts from the release, both engines
+use two answers, and recreate a service that either one names:
+
+- **The commits.** The new commit is compared with two others: the live release,
+  and `last-deployed`, the last commit whose bring-up completed. They differ
+  after a deploy that stopped after its switch, because `/opt/deploy` is then on
+  that deploy's own release. A container may have the files of either, so a
+  path that changed since either one counts. `vps-release prune` keeps the
+  `last-deployed` release.
+- **The running containers.** `vps-deploy-stale-mounts` reads from the kernel
+  which release each running container's mounts came from, and compares those
+  files with the new release's. This needs no record, so it also holds after a
+  deploy that stopped part-way through, a rollback or a restart.
+
+An unattended deploy compares images with the same two commits when it decides
+whether an update may change an app's data. With the shell engine, it waits for
+a person when a service that declares an incompatible migration has a different
+image in either one.
+
+When `vps-deploy-stale-mounts` is missing, fails, runs for more than five minutes
+or cannot tell which release a mount came from, the deploy goes on with what it
+did find and with the commits. One alert says so, and no further alert is sent
+until a check succeeds.
+
+`auto-deploy` asks the second question once a day and after each deploy. When
+a container's files differ from the live release's, it brings that release up
+again. It does so also while the newest commit is held, and the
+hold stays. It acts once on each difference, because an app held back on purpose
+keeps its older files.
+
+A failed hook leaves the link on the new release. The hook may already have
+changed data that the earlier release cannot read, and `auto-deploy` tries the
+live release once more from there.
+
+A server in the checkout layout compares commits only, and there every commit
+since `last-deployed` counts.
 
 ### The two-signature rule
 
@@ -207,8 +296,10 @@ cause has been fixed outside the repo. The deploy still exits non-zero, so
 
 A new image may migrate its data as it starts, and a changed hook may migrate
 it directly, and the previous release may not read the result. Whether it
-can is declared in the server repo, on each service, with
-`vps-scaffold.deploy.migration` (docs/04):
+can is what the deploy engine finds out from the images and the data
+(docs/deploy-engine.md, "Updates that change data"). The shell engine reads it
+from the server repo, on each service, in `vps-scaffold.deploy.migration`
+(docs/04):
 - `none` or `compatible`: the previous version reads the data, so a deploy
   whose only image changes are of such services is rolled back like any
   other, and the previous image (still on the host) serves again;
@@ -272,7 +363,8 @@ and holds the failed commit.
   already in its history entered the first time it is written.
 - **Changes that cannot be reversed.** Switching images cannot undo a
   migration an app has already run, a volume the new release changed, or a
-  Postgres major version. The service's declaration decides: `none` and
+  Postgres major version. With the shell engine, the service's declaration
+  decides: `none` and
   `compatible` allow a rollback, and `incompatible` or no declaration does
   not (the deploy stays live and the alert says why). A service that declares
   `incompatible` goes further: `vps-deploy --auto` does not apply a commit that
@@ -289,7 +381,8 @@ A server with `deploy_engine: deployd` runs the same steps through
 blue/green relays and layered verification
 ([deploy-engine.md](deploy-engine.md)). The automatic-rollback rule above
 is the same in both for the probes and the health wait, with the same
-alerts and exit codes; the engine starts no post-deploy watch.
+alerts and exit codes; the engine starts no post-deploy watch
+([After the deploy](deploy-engine.md#after-the-deploy)).
 
 ## 5. What changes for people
 
@@ -403,10 +496,13 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   `deploy_release_key_source`, and the orchestrator registers it on GitHub
   before the first site play, because the play copies it to
   `/etc/vps-scaffold/deploy-key`, and any later site play
-  refuses to run without one of the two. The first deploy is then
-  `sudo vps-deploy`, and the box never holds a checkout. The plays and the
-  checks connect as the inventory's `ansible_user`, so a server can be in
-  restricted mode from its first boot.
+  refuses to run without one of the two. Provisioning starts the stack
+  with `sudo vps-deploy`. A rebuild first prepares the release and creates
+  stopped containers with `sudo vps-deploy --prepare-restore`. The rebuild
+  restores the data before running `sudo vps-deploy` to start the stack.
+  In either case the box never holds a checkout. The plays and checks
+  connect as the inventory's `ansible_user`, so a server can use restricted
+  mode from its first boot.
 - A drill box receives its re-keyed secrets from a signed drill branch
   (owner decision, 2026-12-06). `restore.sh --drill` commits the re-key and
   the drill settings (`deploy_branch`, `vps_drill_box`, the backup timers

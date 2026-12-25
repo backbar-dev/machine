@@ -5,7 +5,7 @@
 # copied with this scaffold in place, its settings stubbed as the server CI
 # stubs them, rendered, resolved with docker compose config, and checked by
 # render-egress.py --verify (and render-app-uids.py --verify where that
-# exists). Every shape must pass: a check that refuses a production shape
+# exists), and by the stack gate's check of the Compose settings. Every shape must pass: a check that refuses a production shape
 # would refuse that server's every deploy.
 #
 #   bash docker/tests/test-server-shapes.sh
@@ -31,8 +31,18 @@ for shape in "$REPO"/docker/tests/fixtures/server-shapes/*/; do
     echo "DOMAIN=example.org" >>.env
     for ex in apps/*/.env.example; do [[ -f $ex ]] && cp "$ex" "${ex%.example}"; done
     bash scaffold/docker/render-caddy-routes.sh >render.log 2>&1 || { echo "render failed:"; tail -5 render.log; exit 1; }
+    # The scaffold update renders from a copy of the files that render-links.py
+    # lists. A file missing from that list would show here as a difference.
+    python3 -I -B scaffold/scripts/server/render-server.py >render.log 2>&1 || { echo "the update renders something else:"; tail -5 render.log; exit 1; }
     docker compose config --format json >full.json 2>config.err || { echo "config failed: $(head -c 300 config.err)"; exit 1; }
     python3 -I scaffold/docker/render-egress.py --verify . 29.0 <full.json
+    # Every Compose setting that a server uses is one the stack gate accepts.
+    settings() {
+      docker compose -p deploy --profile '*' config --format json >every.json 2>config.err || { echo "config failed: $(head -c 300 config.err)"; return 1; }
+      python3 -I -B scaffold/ansible/files/compose-audit/check-compose-hardening.py --only settings \
+        --compose-config every.json --compose-project deploy --release .
+    }
+    settings
     if [[ $name == template ]]; then
       # A new server starts with outbound access enforced: an app added with
       # no marker at all is enforced, with no route out.
@@ -97,6 +107,7 @@ PY
       docker compose config --format json >full.json 2>config.err || { echo "config with a link failed: $(head -c 300 config.err)"; exit 1; }
       python3 -I scaffold/docker/render-egress.py --verify . 29.0 <full.json
       python3 -I scaffold/docker/render-app-links.py --verify . <full.json
+      settings
       python3 - "${pair[@]}" <<'PY' || { echo "the link network is not as declared"; exit 1; }
 import json, sys
 a, b = sorted(sys.argv[1:3])
@@ -106,6 +117,28 @@ on = sorted(s for s, v in c["services"].items() if key in (v.get("networks") or 
 sys.exit(0 if on == [a, b] and c["networks"][key].get("internal") is True else 1)
 PY
       echo "  $name: a link between ${pair[0]} and ${pair[1]} renders and passes" >&2
+    fi
+    # What Machine renders for an app with a backbar.yaml: its networks and
+    # overlays as well as its own file.
+    if [[ -d apps/auth ]]; then
+      examples=scaffold/spec/backbar-yaml/v1/examples/valid
+      sed -i.bak 's/provision_data_class: .*/provision_data_class: health/' ansible/inventory.yml 2>/dev/null \
+        || { mkdir -p ansible; printf 'all:\n  vars:\n    provision_data_class: health\n' >ansible/inventory.yml; }
+      for app in frontdesk wardboard; do
+        mkdir -p "apps/$app"
+        printf 'services:\n  %s:\n    image: registry.example/app:1\n    user: "10009:10009"\n    cap_drop: [ALL]\n    security_opt: ["no-new-privileges:true"]\n' "$app" >"apps/$app/docker-compose.yml"
+        printf '  - apps/%s/docker-compose.yml\n' "$app" >>docker-compose.yml
+      done
+      for app in complete container-settings services mongo-unbacked local-publishers two-postgres service-files; do
+        mkdir -p "apps/$app"
+        cp "$examples/$app.backbar.yaml" "apps/$app/backbar.yaml"
+        cp "$examples/$app.backbar-decisions.yaml" "apps/$app/backbar-decisions.yaml"
+        printf '  - apps/%s/docker-compose.yml\n' "$app" >>docker-compose.yml
+      done
+      python3 scaffold/scripts/server/render-backbar-compose.py --root . >render.log 2>&1 || { echo "the examples do not render:"; tail -5 render.log; exit 1; }
+      for ex in apps/*/.env.example; do [[ -f "${ex%.example}" ]] || cp "$ex" "${ex%.example}"; done
+      bash scaffold/docker/render-caddy-routes.sh >render.log 2>&1 || { echo "render with the examples failed:"; tail -5 render.log; exit 1; }
+      settings
     fi
   ); then
     echo "ok: $name renders and passes the deploy checks"

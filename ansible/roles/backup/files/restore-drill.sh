@@ -5,7 +5,7 @@
 #
 # For every configured service, restore the LATEST snapshot somewhere harmless
 # and verify it:
-#   - DB services:    restore.sh --target drill_<time>_<pid> --no-files
+#   - DB services:    restore.sh --snapshot ID --target drill_<time>_<pid> --no-files
 #                     restores into a throwaway database in the live
 #                     PostgreSQL container (the real restore path, including
 #                     its checks), which is then dropped. The name is never
@@ -122,35 +122,44 @@ resolve_container_name() {
   return 1
 }
 
-# Prints "<short_id> <age_seconds>" for the latest snapshot with the given tag,
+# Select once. Another backup can finish during the drill.
+# Prints "<full_id> <age_seconds>" for the latest snapshot with the given tag,
 # or "NONE 0" when the repository has no matching snapshot.
 latest_snapshot() {
   local tag="$1"
-  (restic snapshots --json --latest 1 --tag "$tag" 2>/dev/null || true) | python3 -c '
+  restic snapshots --json --latest 1 --tag "$tag" 2>/dev/null | python3 -c '
 import json, re, sys
 from datetime import datetime, timezone
 
 try:
     snaps = json.load(sys.stdin) or []
 except ValueError:
-    snaps = []
+    sys.exit(1)
 if not snaps:
     print("NONE 0")
     sys.exit(0)
-snap = snaps[-1]
-# Normalise restic RFC3339 nanosecond timestamps for fromisoformat.
-t = re.sub(r"(\.\d{6})\d+", r"\1", snap["time"]).replace("Z", "+00:00")
-age = int((datetime.now(timezone.utc) - datetime.fromisoformat(t)).total_seconds())
-sid = snap.get("short_id", "unknown")
+# Restic returns one result per host and path. Keep the database restore
+# refusal for ambiguous hosts before passing restore.sh an explicit ID.
+if sys.argv[1] == "db" and len({s.get("hostname", "") for s in snaps}) > 1:
+    sys.exit(f"the snapshots tagged {sys.argv[2]} come from more than one host")
+
+def timestamp(snap):
+    t = re.sub(r"(\.\d{6})\d+", r"\1", snap["time"]).replace("Z", "+00:00")
+    return datetime.fromisoformat(t)
+
+snap = max(snaps, key=timestamp)
+sid = snap.get("id", "")
+if not re.fullmatch("[0-9a-f]{64}", sid):
+    sys.exit("invalid snapshot ID")
+age = int((datetime.now(timezone.utc) - timestamp(snap)).total_seconds())
 print(f"{sid} {age}")
-'
+' "$2" "$tag"
 }
 
-# Prints the bytes the latest snapshot with the given tag restores to, or
-# nothing when restic cannot say (the drill then goes ahead without the check).
+# Prints the size of the selected snapshot, or nothing when restic cannot
+# say (the drill then goes ahead without the check).
 restore_size() {
-  local tag="$1"
-  (restic stats --json --mode restore-size --tag "$tag" latest 2>/dev/null || true) \
+  (restic stats --json --mode restore-size "$1" 2>/dev/null || true) \
     | python3 -c '
 import json, sys
 try:
@@ -193,14 +202,107 @@ plan_container() {
 }
 
 # pg_has_db CONTAINER USER DB: DB exists, compared as PostgreSQL stores the
-# name, its first 63 bytes. The password is read inside the container.
+# name, its first 63 bytes. The password is read inside the container. The
+# answer is read whole, never piped into grep -q, which under pipefail can end
+# the docker client by SIGPIPE and read an existing database as missing.
 pg_has_db() {
+  local out
   # shellcheck disable=SC2016  # expanded by the container's shell
-  docker exec "$1" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$1" --no-password --dbname template1 --tuples-only --no-align --command "SELECT 1 FROM pg_database WHERE datname = left('"'"'$2'"'"', 63)"' sh "$2" "$3" < /dev/null 2>/dev/null | grep -qx 1
+  out="$(docker exec "$1" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$1" --no-password --dbname template1 --tuples-only --no-align --command "SELECT 1 FROM pg_database WHERE datname = left('"'"'$2'"'"', 63)"' sh "$2" "$3" < /dev/null 2>/dev/null)" || return 1
+  [[ "$out" == 1 ]]
 }
 
 # A throwaway database's name, never made from the live one's.
 drill_db_name() { printf 'drill_%s_%s\n' "$(date -u +%s)" "$$"; }
+
+# Both file-only services and the @files part of a dump plan restore into
+# scratch. A partial backup must fail the same way in both reports.
+drill_files() {
+  local svc="$1" mode="$2" snapshot="$3" rpo_note="$4"
+  local snap_id="${snapshot:0:8}"
+  local need free spare
+  need="$(restore_size "$snapshot")"
+  free="$(free_bytes "$DRILL_SCRATCH_DIR")"
+  spare=$(( DRILL_MIN_FREE_MB * 1048576 ))
+  if [[ -n "$need" && -n "$free" ]] && (( need + spare > free )); then
+    warn "[$svc] Not enough disk for the drill: the restore needs $(format_mb "$need") and $(format_mb "$free") is free, keeping ${DRILL_MIN_FREE_MB} MB spare."
+    echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (no room: needs $(format_mb "$need"), $(format_mb "$free") free)" >> "$REPORT"
+    return 1
+  fi
+  [[ -n "$need" ]] || warn "[$svc] Could not read the restore size; drilling without the disk-space check."
+
+  info "[$svc] Drilling files-only restore of snapshot $snap_id into $DRILL_SCRATCH_DIR..."
+  local scratch
+  if ! scratch="$(mktemp -d "$DRILL_SCRATCH_DIR/restore-drill.XXXXXX")"; then
+    echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
+    return 1
+  fi
+  # shellcheck disable=SC2064  # expand scratch now, not at trap time
+  trap "rm -rf -- '$scratch'" EXIT
+
+  if ! restic restore "$snapshot" --target "$scratch" > /dev/null; then
+    warn "[$svc] restic restore failed."
+    echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
+    return 1
+  fi
+  if ! find "$scratch" -type f -print -quit | grep -q .; then
+    warn "[$svc] Restored snapshot contains no files."
+    echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (empty restore)" >> "$REPORT"
+    return 1
+  fi
+  # Check regular files only. Never follow a restored symlink outside the
+  # scratch directory. A dangling link in this copy is harmless.
+  local bad_dbs
+  local base="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}"
+  if ! bad_dbs="$(python3 - "$scratch" "$base" "$SERVICE_NAME" "$SQLITE_REQUIRED" <<'PY'
+import os, sqlite3, stat, sys
+from pathlib import Path
+scratch, base, service, required = sys.argv[1:]
+# A failed backup can contain regular files and even a valid database in
+# another folder. Count only the staged copies for this service.
+stage = os.path.join(scratch, os.path.realpath(base).lstrip("/"), service)
+missing = set(filter(None, required.split(":")))
+bad = []
+
+def unreadable(error):
+    raise error
+
+for root, _, files in os.walk(scratch, onerror=unreadable):
+    for name in files:
+        p = os.path.join(root, name)
+        # Only databases are staged. A standalone database can itself
+        # have a name like ledger-journal.
+        if not p.startswith(stage + "/") and name.endswith(("-wal", "-shm", "-journal")):
+            continue
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            continue
+        try:
+            with open(p, "rb") as f:
+                if f.read(16) != b"SQLite format 3\x00":
+                    continue
+            c = sqlite3.connect(Path(p).absolute().as_uri() + "?mode=ro", uri=True)
+            r = c.execute("PRAGMA integrity_check").fetchone()[0]
+            c.close()
+            if r != "ok":
+                bad.append(os.path.basename(p))
+            elif missing:
+                missing = {folder for folder in missing if not p.startswith(stage + folder + "/")}
+        except Exception:
+            bad.append(os.path.basename(p))
+if missing:
+    bad.append("no SQLite database in " + " ".join(sorted(missing)))
+print(" ".join(bad))
+PY
+)"; then
+    echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
+    return 1
+  fi
+  if [[ -n "$bad_dbs" ]]; then
+    warn "[$svc] Restored SQLite database(s) failed the integrity check: $bad_dbs"
+    echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (integrity: $bad_dbs)" >> "$REPORT"
+    return 1
+  fi
+}
 
 # drill_component SVC LABEL MODE TAG ARGS...: one part of a declared copy's
 # service, in its own subshell so that its EXIT trap cleans up. MODE is dump
@@ -209,8 +311,13 @@ drill_db_name() { printf 'drill_%s_%s\n' "$(date -u +%s)" "$$"; }
 drill_component() {
   local svc="$1" label="$2" mode="$3" tag="$4"
   shift 4
-  local snap_id age rpo_note rpo_fail="" start rto
-  read -r snap_id age < <(latest_snapshot "$tag")
+  local selection snapshot snap_id age rpo_note rpo_fail="" start rto
+  if ! selection="$(latest_snapshot "$tag" "$mode")"; then
+    echo "$label | mode=$mode | snapshot=n/a | rpo=n/a | rto=n/a | FAIL (restore error)" >> "$REPORT"
+    return 1
+  fi
+  read -r snapshot age <<< "$selection"
+  snap_id="${snapshot:0:8}"
   if [[ "$snap_id" == "NONE" ]]; then
     warn "[$label] No snapshot with tag '$tag' found — nothing to drill."
     echo "$label | mode=$mode | snapshot=NONE | rpo=n/a | rto=n/a | FAIL (no snapshot)" >> "$REPORT"
@@ -222,24 +329,7 @@ drill_component() {
   fi
   start="$(date +%s)"
   if [[ "$mode" == scratch ]]; then
-    local need free scratch
-    need="$(restore_size "$tag")"
-    free="$(free_bytes "$DRILL_SCRATCH_DIR")"
-    if [[ -n "$need" && -n "$free" ]] && (( need + DRILL_MIN_FREE_MB * 1048576 > free )); then
-      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (no room: needs $(format_mb "$need"), $(format_mb "$free") free)" >> "$REPORT"
-      return 1
-    fi
-    scratch="$(mktemp -d "$DRILL_SCRATCH_DIR/restore-drill.XXXXXX")"
-    # shellcheck disable=SC2064  # expand scratch now, not at trap time
-    trap "rm -rf -- '$scratch'" EXIT
-    if ! restic restore latest --tag "$tag" --target "$scratch" > /dev/null; then
-      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
-      return 1
-    fi
-    if ! find "$scratch" -type f -print -quit | grep -q .; then
-      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (empty restore)" >> "$REPORT"
-      return 1
-    fi
+    drill_files "$label" "$mode" "$snapshot" "$rpo_note" || return 1
   else
     local kind="$1" container="$2" user="$3" db="$4" part drill_db
     mode="dump-$kind"
@@ -258,7 +348,7 @@ drill_component() {
       docker exec "$DRILL_CLEANUP_CONTAINER" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$1" --no-password --dbname template1 --command "DROP DATABASE IF EXISTS \"$2\";"' sh "$DRILL_CLEANUP_USER" "$DRILL_CLEANUP_DB" < /dev/null > /dev/null 2>&1 || true
     }
     trap drop_plan_drill_db EXIT
-    if ! RESTORE_NO_CONFIRM=true "$RESTORE_SH" --service "$svc" --component "$part" --snapshot "$snap_id" \
+    if ! RESTORE_NO_CONFIRM=true "$RESTORE_SH" --service "$svc" --component "$part" --snapshot "$snapshot" \
          --target "$drill_db" --no-files > /dev/null; then
       echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
       return 1
@@ -310,7 +400,7 @@ drill_service() {
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   # shellcheck disable=SC2034  # reset before source to prevent bleed-through
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
-  local BACKUP_DUMPS=""
+  local BACKUP_DUMPS="" SQLITE_REQUIRED=""
   # shellcheck source=/dev/null
   source "$env_file"
 
@@ -333,11 +423,17 @@ drill_service() {
     tag="${SERVICE_NAME}-files"
   fi
 
-  local snap_id age
-  read -r snap_id age < <(latest_snapshot "$tag")
+  local selection snapshot snap_id age mode=db
+  [[ "$files_only" == true ]] && mode=files
+  if ! selection="$(latest_snapshot "$tag" "$mode")"; then
+    echo "$svc | mode=$mode | snapshot=n/a | rpo=n/a | rto=n/a | FAIL (restore error)" >> "$REPORT"
+    return 1
+  fi
+  read -r snapshot age <<< "$selection"
+  snap_id="${snapshot:0:8}"
   if [[ "$snap_id" == "NONE" ]]; then
     warn "[$svc] No snapshot with tag '$tag' found — nothing to drill."
-    echo "$svc | mode=$([[ "$files_only" == "true" ]] && echo files || echo db) | snapshot=NONE | rpo=n/a | rto=n/a | FAIL (no snapshot)" >> "$REPORT"
+    echo "$svc | mode=$mode | snapshot=NONE | rpo=n/a | rto=n/a | FAIL (no snapshot)" >> "$REPORT"
     return 1
   fi
 
@@ -351,69 +447,7 @@ drill_service() {
   start="$(date +%s)"
 
   if [[ "$files_only" == "true" ]]; then
-    local need free spare
-    need="$(restore_size "$tag")"
-    free="$(free_bytes "$DRILL_SCRATCH_DIR")"
-    spare=$(( DRILL_MIN_FREE_MB * 1048576 ))
-    if [[ -n "$need" && -n "$free" ]] && (( need + spare > free )); then
-      warn "[$svc] Not enough disk for the drill: the restore needs $(format_mb "$need") and $(format_mb "$free") is free, keeping ${DRILL_MIN_FREE_MB} MB spare."
-      echo "$svc | mode=files | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (no room: needs $(format_mb "$need"), $(format_mb "$free") free)" >> "$REPORT"
-      return 1
-    fi
-    [[ -n "$need" ]] || warn "[$svc] Could not read the restore size; drilling without the disk-space check."
-
-    info "[$svc] Drilling files-only restore of snapshot $snap_id into $DRILL_SCRATCH_DIR..."
-    local scratch
-    scratch="$(mktemp -d "$DRILL_SCRATCH_DIR/restore-drill.XXXXXX")"
-    # shellcheck disable=SC2064  # expand scratch now, not at trap time
-    trap "rm -rf '$scratch'" EXIT
-
-    if ! restic restore latest --tag "$tag" --target "$scratch" > /dev/null; then
-      warn "[$svc] restic restore failed."
-      echo "$svc | mode=files | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
-      return 1
-    fi
-    if ! find "$scratch" -type f -print -quit | grep -q .; then
-      warn "[$svc] Restored snapshot contains no files."
-      echo "$svc | mode=files | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (empty restore)" >> "$REPORT"
-      return 1
-    fi
-    # Every restored SQLite database must open and pass an integrity check,
-    # or the restore is not a restore (2026-11-04 review: a file restoring
-    # was all the drill used to ask). The check reads regular files only: a
-    # restored symlink is left alone, because following it as root would read
-    # outside the scratch target, and one that dangles there is no fault of
-    # the backup.
-    local bad_dbs
-    bad_dbs="$(python3 - "$scratch" <<'PY'
-import os, sqlite3, stat, sys
-bad = []
-for root, _, files in os.walk(sys.argv[1]):
-    for name in files:
-        p = os.path.join(root, name)
-        if name.endswith(("-wal", "-shm", "-journal")):
-            continue
-        if not stat.S_ISREG(os.lstat(p).st_mode):
-            continue
-        try:
-            with open(p, "rb") as f:
-                if f.read(16) != b"SQLite format 3\x00":
-                    continue
-            c = sqlite3.connect("file:" + p + "?mode=ro", uri=True)
-            r = c.execute("PRAGMA integrity_check").fetchone()[0]
-            c.close()
-            if r != "ok":
-                bad.append(os.path.basename(p))
-        except Exception:
-            bad.append(os.path.basename(p))
-print(" ".join(bad))
-PY
-)"
-    if [[ -n "$bad_dbs" ]]; then
-      warn "[$svc] Restored SQLite database(s) failed the integrity check: $bad_dbs"
-      echo "$svc | mode=files | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (integrity: $bad_dbs)" >> "$REPORT"
-      return 1
-    fi
+    drill_files "$svc" "$mode" "$snapshot" "$rpo_note" || return 1
   else
     local container
     if ! container="$(resolve_container_name "$CONTAINER_NAME")"; then
@@ -441,7 +475,7 @@ PY
     info "[$svc] Drilling DB restore of snapshot $snap_id into throwaway database '$drill_db'..."
 
     # The real restore path: restore.sh verifies the restored DB is non-empty.
-    if ! RESTORE_NO_CONFIRM=true "$RESTORE_SH" --service "$svc" --target "$drill_db" --no-files > /dev/null; then
+    if ! RESTORE_NO_CONFIRM=true "$RESTORE_SH" --service "$svc" --snapshot "$snapshot" --target "$drill_db" --no-files > /dev/null; then
       warn "[$svc] restore.sh failed."
       echo "$svc | mode=db | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
       return 1
@@ -452,12 +486,12 @@ PY
 
   if [[ -n "$rpo_fail" ]]; then
     warn "[$svc] Restore succeeded but RPO check failed: $rpo_fail."
-    echo "$svc | mode=$([[ "$files_only" == "true" ]] && echo files || echo db) | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | FAIL ($rpo_fail)" >> "$REPORT"
+    echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | FAIL ($rpo_fail)" >> "$REPORT"
     return 1
   fi
 
   info "[$svc] Drill passed — RPO $(format_duration "$age"), RTO $(format_duration "$rto")."
-  echo "$svc | mode=$([[ "$files_only" == "true" ]] && echo files || echo db) | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | PASS" >> "$REPORT"
+  echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | PASS" >> "$REPORT"
 }
 
 # ---------------------------------------------------------------------------

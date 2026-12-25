@@ -21,10 +21,19 @@
 # keys with values the shared CI can act on, since a value it cannot read
 # would silently turn a check off.
 #
+# The rendered files (each backbar.yaml copy's own, and .generated/caddy) are
+# held to a fresh render by this scaffold's renderers in the same way
+# (render-server.py). --fix writes them last. If a renderer refuses, --fix
+# leaves every rendered file as it was, keeps what it wrote before, and exits 1,
+# so that the Renovate pull request opens and shows the reason (docs/12, "What
+# the scaffold bump runs").
+#
 # The shared CI runs this script from the scaffold submodule directly, not
 # through the server's scripts/ shim, so the shim is compared and never
 # executed before it has been checked.
 set -euo pipefail
+# The braces make bash read the whole script before it runs any of it.
+{
 
 ROOT_DIR="${SERVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 CANON="$ROOT_DIR/scaffold/server-files"
@@ -32,6 +41,159 @@ MANIFEST="$CANON/MANIFEST"
 fix=0; [[ "${1:-}" == "--fix" ]] && fix=1
 
 [[ -f "$MANIFEST" ]] || { echo "check-server-files: $MANIFEST not found; is the scaffold submodule checked out?" >&2; exit 2; }
+
+# Git uses only an ordinary checkout here, in this script and in every program
+# it starts. The setting is added after any that the caller passes in the same
+# way, and a repository that the caller's own Git command named is forgotten.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX
+git_settings="${GIT_CONFIG_COUNT:-0}"
+export "GIT_CONFIG_KEY_$git_settings=safe.bareRepository" "GIT_CONFIG_VALUE_$git_settings=explicit"
+export GIT_CONFIG_COUNT=$((git_settings + 1))
+
+# scaffold must be the server repository's submodule, checked out, before any
+# Git command or program runs in it.
+scaffold_is_submodule() {
+  local top entry prefix tab=$'\t'
+  [[ ! -L "$ROOT_DIR/scaffold" ]] || return 1
+  top="$(git -C "$ROOT_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [[ "$top" == "$(cd "$ROOT_DIR" && pwd -P)" ]] || return 1
+  entry="$(git -C "$ROOT_DIR" ls-files -s -- scaffold)" || return 1
+  [[ "$entry" =~ ^160000\ [0-9a-f]+\ 0${tab}scaffold$ ]] || return 1
+  prefix="$(git -C "$ROOT_DIR/scaffold" rev-parse --show-prefix 2>/dev/null)" || return 1
+  [[ -z "$prefix" ]]
+}
+scaffold_is_submodule || {
+  echo "check-server-files: refused: scaffold is not a checked-out submodule of this repository. Run 'git submodule update --init scaffold' at the top of the server repository, then run this again. After a merge conflict in scaffold, first run 'git add scaffold'." >&2
+  exit 2
+}
+
+# --fix writes in the server repository and runs programs from the scaffold.
+# Before it runs one, and at the end, the scaffold must still be as it was
+# checked out. A file git ignores there, such as Python's bytecode, may be
+# present from the start, but none may appear.
+scaffold_state() { git --no-optional-locks -C "$ROOT_DIR/scaffold" status --porcelain --ignored --untracked-files=all; }
+if (( fix )); then scaffold_ignored="$(scaffold_state | grep '^!!' || true)"; fi
+scaffold_unchanged() {
+  (( fix )) || return 0
+  local now
+  now="$(scaffold_state)" || now="git could not read its state"
+  [[ "$now" == "$scaffold_ignored" ]] && return 0
+  {
+    echo "check-server-files: refused: the scaffold checkout has changes of its own, so nothing more was run from it:"
+    head -n 10 <<<"$now" | sed 's/^/  /'
+    echo "If the changes are yours, keep them first with: git -C scaffold stash --include-untracked"
+    echo "To put it back, which discards every change in scaffold/, run:"
+    echo "  git -C scaffold restore --staged --worktree . && git -C scaffold clean -fdx"
+    echo "Then review 'git status' in the server repository before you run --fix again."
+  } >&2
+  exit 1
+}
+scaffold_unchanged
+
+# The Machine release a server runs is the tag on the shared preset in its
+# Renovate config. Renovate moves only that tag, once the release is old
+# enough (docs/12, "How a server follows Machine"), and --fix moves the
+# scaffold to exactly the tag's commit, then runs again from that checkout to
+# write the callers and shared files. The commit must be on Machine's main,
+# fetched from its fixed address whatever .gitmodules names, and must descend
+# from the scaffold's current commit.
+MACHINE_URL="https://github.com/backbar-dev/machine.git"
+PRESET_TAG_RE='github>backbar-dev/machine//renovate/[A-Za-z0-9_-]+\.json5#v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?'
+preset_tag() {
+  local c
+  for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
+    if [[ -f "$ROOT_DIR/$c" ]]; then
+      { grep -oE "$PRESET_TAG_RE" "$ROOT_DIR/$c" || true; } | head -n1 | sed 's/.*#//'
+      return
+    fi
+  done
+}
+if (( fix )); then
+  want="$(preset_tag)"
+  sc="$ROOT_DIR/scaffold"
+  if [[ -n "$want" ]]; then
+    if git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/heads/main:refs/remotes/machine/main" "+refs/tags/$want:refs/tags/$want" 2>/dev/null; then
+      target="$(git -C "$sc" rev-parse --verify "refs/tags/$want^{commit}")"
+      current="$(git -C "$sc" rev-parse HEAD)"
+      # A scaffold already past the tag (a pointer bumped by hand) stays,
+      # and the tag is written from it below.
+      if [[ "$target" != "$current" ]] && ! git -C "$sc" merge-base --is-ancestor "$target" "$current"; then
+        if ! git -C "$sc" merge-base --is-ancestor "$target" refs/remotes/machine/main; then
+          echo "check-server-files: refused: $want is not on Machine's main" >&2; exit 1
+        fi
+        if ! git -C "$sc" merge-base --is-ancestor "$current" "$target"; then
+          echo "check-server-files: refused: $want does not descend from the scaffold's commit $current" >&2; exit 1
+        fi
+        # Only a stable, immutable release that the Release workflow on Machine's
+        # main published for exactly this commit, and long enough ago, counts
+        # (machine-release.py). A release that could not be read is refused
+        # too, and the message says so. The wait is 3 days, the same as the
+        # preset's. It is 0 when the server's Renovate config on origin/main,
+        # never the proposed branch, extends the demo preset alone, or when
+        # the release's own upgrade note, one added since the release before
+        # it and read from Machine's tree, says "Urgent: yes".
+        base_cfg=""
+        for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
+          if base_cfg="$(git -C "$ROOT_DIR" show "refs/remotes/origin/main:$c" 2>/dev/null)"; then break; fi
+          base_cfg=""
+        done
+        # The release before this one needs every tag. If the tags cannot be
+        # fetched, the urgent check is skipped and the wait stays.
+        previous=""
+        if git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/v*:refs/tags/v*" 2>/dev/null; then
+          previous="$(git -C "$sc" describe --first-parent --tags --abbrev=0 --match 'v[0-9]*' "$target^" 2>/dev/null || true)"
+        fi
+        scaffold_unchanged
+        if ! python3 -I -B - "$want" "$target" "$sc" "$previous" "$base_cfg" <<'PY'
+import datetime, json, os, runpy, subprocess, sys
+want, target, sc, previous, base_cfg = sys.argv[1:6]
+machine = runpy.run_path(os.path.join(sc, "scripts/server/machine-release.py"))
+try:
+    release, _ = machine["fetch"](want, os.environ.get("MACHINE_RELEASE_API", machine["RELEASE_API"]))
+except machine["Stop"] as stop:
+    sys.exit(f"check-server-files: refused: {stop}")
+days = machine["WAIT_DAYS"]
+try:
+    presets = runpy.run_path(os.path.join(sc, "scripts/server/presets.py"))
+    refs = [m.group(1) for r in json.loads(presets["strip_json5"](base_cfg)).get("extends", [])
+            if isinstance(r, str) and (m := presets["PRESET_REF"].match(r))]
+    if [r for r in refs if r in ("server.json5", "server-demo.json5")] == ["server-demo.json5"]:
+        days = 0
+except Exception:
+    pass
+try:
+    if not previous:
+        raise ValueError("no earlier release")
+    header = (release.get("body") or "").partition("\n")[0].rstrip("\r")
+    parser = os.path.join(sc, "scripts/server/urgent-note.py")
+    notes = subprocess.run([sys.executable, "-I", "-B", parser, "release", previous, target, header],
+                           cwd=sc, capture_output=True, text=True, timeout=120)
+    if notes.returncode == 0 and notes.stdout.strip() == "yes":
+        days = 0
+except Exception:
+    pass
+try:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    machine["require"](release, want, target, days, now)
+    machine["released_from_main"](release, target, now, os.environ.get("MACHINE_ACTIONS_API", machine["ACTIONS_API"]))
+except machine["Stop"] as stop:
+    sys.exit(f"check-server-files: refused: {stop}")
+PY
+        then
+          exit 1
+        fi
+        scaffold_unchanged
+        git -C "$sc" checkout --quiet --detach "$target"
+        scaffold_unchanged
+        echo "check-server-files: moved the scaffold to $want ($target)"
+        exec bash "$sc/scripts/server/check-server-files.sh" --fix
+      fi
+    else
+      echo "check-server-files: warning: $want could not be fetched from $MACHINE_URL, so the scaffold was not moved to it" >&2
+    fi
+  fi
+fi
+
 scaffold_commit="$(git -C "$ROOT_DIR/scaffold" rev-parse HEAD 2>/dev/null || true)"
 [[ -n "$scaffold_commit" ]] || { echo "check-server-files: cannot read the scaffold submodule commit" >&2; exit 2; }
 
@@ -39,19 +201,39 @@ drift=0
 hand=0
 note() { echo "check-server-files: $*"; }
 
-# A path in the server repo, or a directory above it, that is a symbolic link
-# could send --fix's writes outside the file the manifest names, so such a
-# path is refused and never written. The Renovate scaffold bump runs --fix in
-# the bump branch (docs/12, "What the scaffold bump runs"), and a link there
-# would otherwise let the server's tree choose where the canonical copies land.
-through_link() {
-  local rel="$1" part acc="$ROOT_DIR"
+# Every path --fix writes must be an ordinary file, or absent, in ordinary
+# folders. The check reports any other path in both modes, and server-file.py,
+# which makes every change, refuses it again. The Renovate scaffold bump runs
+# --fix in the bump branch (docs/12, "What the scaffold bump runs"), so the
+# server's tree must not choose where the canonical copies land.
+unusual_path() {
+  local rel="$1" part acc="$ROOT_DIR" parts
   IFS='/' read -r -a parts <<<"$rel"
   for part in "${parts[@]}"; do
     acc="$acc/$part"
-    [[ -L "$acc" ]] && return 0
+    if [[ -L "$acc" ]]; then
+      note "refused: $rel is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"
+      return 0
+    fi
+    [[ -e "$acc" ]] || return 1
+    if [[ "$acc" == "$ROOT_DIR/$rel" ]]; then
+      [[ -f "$acc" ]] && return 1
+    elif [[ -d "$acc" ]]; then
+      continue
+    fi
+    note "refused: ${acc#"$ROOT_DIR"/} is not an ordinary $([[ "$acc" == "$ROOT_DIR/$rel" ]] && echo file || echo folder); replace it by hand"
+    return 0
   done
-  return 1
+}
+# change ACTION PATH [OPTION]: one change to the server repository. A write
+# reads the content from stdin.
+change() {
+  scaffold_unchanged
+  python3 -I -B "$ROOT_DIR/scaffold/scripts/server/server-file.py" "$ROOT_DIR" "$@" || { hand=1; return 1; }
+}
+# copy SOURCE PATH: SOURCE as it stands, executable if SOURCE is.
+copy() {
+  if [[ -x "$1" ]]; then change write "$2" --executable <"$1"; else change write "$2" <"$1"; fi
 }
 
 # The canonical workflow callers name the scaffold as SCAFFOLD_REPO at
@@ -78,15 +260,16 @@ while read -r kind path; do
   # A file the scaffold used to ship and no longer does: a pointer bump
   # cannot delete it, so the check fails while it remains and --fix removes it.
   if [[ "$kind" == retired ]]; then
-    if [[ -e "$dst" ]]; then
+    if [[ -e "$dst" || -L "$dst" ]]; then
       note "retired: $path (the scaffold no longer ships it)"; drift=$((drift + 1))
-      (( fix )) && { rm -f "$dst"; note "  removed"; }
+      if unusual_path "$path"; then hand=1
+      elif (( fix )) && change remove "$path" </dev/null; then note "  removed"; fi
     fi
     continue
   fi
   [[ -f "$src" ]] || { note "manifest names $path but the canonical copy is missing"; drift=$((drift + 1)); hand=1; continue; }
-  if through_link "$path"; then
-    note "refused: $path is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"; drift=$((drift + 1)); hand=1
+  if unusual_path "$path"; then
+    drift=$((drift + 1)); hand=1
     continue
   fi
   case "$kind" in
@@ -94,10 +277,10 @@ while read -r kind path; do
       if [[ ! -f "$dst" ]]; then
         [[ "$kind" == optional ]] && continue
         note "missing: $path"; drift=$((drift + 1))
-        (( fix )) && { mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; note "  written"; }
+        if (( fix )) && copy "$src" "$path"; then note "  written"; fi
       elif ! cmp -s "$src" "$dst"; then
         note "differs: $path"; drift=$((drift + 1))
-        (( fix )) && { cp "$src" "$dst"; note "  written"; }
+        if (( fix )) && copy "$src" "$path"; then note "  written"; fi
       fi
       ;;
     ref)
@@ -112,21 +295,23 @@ while read -r kind path; do
           note "differs: $path"
         fi
         drift=$((drift + 1))
-        (( fix )) && { mkdir -p "$(dirname "$dst")"; printf '%s\n' "$want" > "$dst"; note "  written"; }
+        if (( fix )) && change write "$path" <<<"$want"; then note "  written"; fi
       fi
       ;;
     block)
       if [[ ! -f "$dst" ]]; then
         note "missing: $path"; drift=$((drift + 1))
-        (( fix )) && { cp "$src" "$dst"; note "  written"; }
-      elif ! python3 -I - "$src" "$dst" <<'PY'
+        if (( fix )) && copy "$src" "$path"; then note "  written"; fi
+      elif ! python3 -I -B - "$src" "$dst" <<'PY'
 import sys
 canon, dst = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 sys.exit(0 if canon.strip("\n") in dst else 1)
 PY
       then
         note "differs: $path (the canonical block is not present verbatim)"; drift=$((drift + 1))
-        (( fix )) && { { cat "$src"; echo; echo "# --- lines below are this server's own ---"; cat "$dst"; } > "$dst.new" && mv "$dst.new" "$dst"; note "  canonical block prepended; review the merged file"; }
+        if (( fix )) && change write "$path" < <(cat "$src"; echo; echo "# --- lines below are this server's own ---"; cat "$dst"); then
+          note "  canonical block prepended; review the merged file"
+        fi
       fi
       # The block being present is not the same as the block holding: a later
       # line such as "!.env" un-ignores what it ignores. Ask git whether the
@@ -144,7 +329,7 @@ PY
     seed)
       if [[ ! -f "$dst" ]]; then
         note "missing: $path (seed)"; drift=$((drift + 1))
-        (( fix )) && { cp "$src" "$dst"; note "  seeded; edit it for this server"; }
+        if (( fix )) && copy "$src" "$path"; then note "  seeded; edit it for this server"; fi
       fi
       ;;
     *) note "unknown kind '$kind' in MANIFEST"; drift=$((drift + 1)) ;;
@@ -179,20 +364,22 @@ done
 # owner approved is the wording a person reads; --fix prints it again.
 for gen in "SETTING-UP.md guide" "new-server.example.yaml example"; do
   read -r file cmd <<<"$gen"
-  [[ -f "$ROOT_DIR/$file" ]] || continue
-  want="$(SERVER_ROOT="$ROOT_DIR" python3 "$ROOT_DIR/scaffold/scripts/server/new-server" "$cmd" 2>/dev/null)" || {
+  [[ -e "$ROOT_DIR/$file" || -L "$ROOT_DIR/$file" ]] || continue
+  if unusual_path "$file"; then drift=$((drift + 1)); hand=1; continue; fi
+  scaffold_unchanged
+  want="$(SERVER_ROOT="$ROOT_DIR" python3 -B "$ROOT_DIR/scaffold/scripts/server/new-server" "$cmd" 2>/dev/null)" || {
     note "could not run new-server $cmd to check $file"; drift=$((drift + 1)); continue; }
   if [[ "$want" != "$(cat "$ROOT_DIR/$file")" ]]; then
     note "differs: $file is not what scripts/new-server $cmd prints"; drift=$((drift + 1))
-    (( fix )) && { printf '%s\n' "$want" > "$ROOT_DIR/$file"; note "  written"; }
+    if (( fix )) && change write "$file" <<<"$want"; then note "  written"; fi
   fi
 done
 
 # Shims must stay executable, or `scripts/<name>` stops working for operators.
 for f in "$ROOT_DIR"/scripts/*.sh "$ROOT_DIR"/scripts/*.py; do
-  [[ -f "$f" && ! -L "$f" ]] || continue
+  [[ -f "$f" && ! -L "$f" && ! -L "$ROOT_DIR/scripts" ]] || continue
   grep -q 'canonical copy lives in the scaffold' "$f" || continue
-  if [[ ! -x "$f" ]]; then note "not executable: ${f#"$ROOT_DIR"/}"; drift=$((drift + 1)); (( fix )) && chmod +x "$f"; fi
+  if [[ ! -x "$f" ]]; then note "not executable: ${f#"$ROOT_DIR"/}"; drift=$((drift + 1)); if (( fix )); then change executable "${f#"$ROOT_DIR"/}" </dev/null || true; fi; fi
 done
 
 # A workflow the manifest does not name is this server's own. It is listed,
@@ -219,7 +406,7 @@ done
 # check off without a word. Refuse anything the CI would not act on.
 cfg="$ROOT_DIR/.scaffold-server.yml"
 if [[ -f "$cfg" ]]; then
-  if ! cfg_errors="$(python3 -I - "$cfg" <<'PY'
+  if ! cfg_errors="$(python3 -I -B - "$cfg" <<'PY'
 import re, sys
 booleans = ("gateway_chain", "image_provenance", "secrets_sops", "egress_enforced", "app_uids",
             "declarations_enforced", "image_signing_enforced")
@@ -276,13 +463,6 @@ renovate_cfg=""
 for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
   [[ -f "$ROOT_DIR/$c" ]] && { renovate_cfg="$c"; break; }
 done
-scaffold_branch="$(git config --file "$ROOT_DIR/.gitmodules" --get-all submodule.scaffold.branch 2>/dev/null || true)"
-ring=0
-case "$scaffold_branch" in ring-3|ring-7) ring=1 ;; esac
-if (( ring )) && [[ -z "$renovate_cfg" ]]; then
-  note "missing: a dedicated ring server needs a Renovate config with both Machine presets"
-  exit 1
-fi
 if [[ -n "$renovate_cfg" ]]; then
   # A workflow Renovate must leave alone is listed in ignorePaths. A ref
   # workflow is the opposite: it names the scaffold commit, and the Renovate
@@ -303,22 +483,71 @@ if [[ -n "$renovate_cfg" ]]; then
   # the file is, or sits under, a symbolic link.
   renovate_args=(--scaffold-dir scaffold)
   if (( fix )); then
-    if through_link "$renovate_cfg"; then
-      note "refused: $renovate_cfg is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"; drift=$((drift + 1)); hand=1
+    if unusual_path "$renovate_cfg"; then
+      drift=$((drift + 1)); hand=1
     else
       renovate_args+=(--fix)
     fi
   fi
+  scaffold_unchanged
   renovate_status=0
-  renovate_out="$(cd "$ROOT_DIR" && python3 -I scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"} "${renovate_args[@]}")" || renovate_status=$?
+  renovate_out="$(cd "$ROOT_DIR" && python3 -I -B scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"} "${renovate_args[@]}")" || renovate_status=$?
   if (( renovate_status )); then
     while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
     note "  (--fix writes only the release tag on the scaffold presets; correct anything else in the Renovate config by hand)"
-    if (( ring || renovate_status == 4 )); then exit 1; fi
     drift=$((drift + 1)); hand=1
   elif [[ -n "$renovate_out" ]]; then
     while IFS= read -r line; do note "${line#check-renovate-config: }"; done <<<"$renovate_out"
   fi
+fi
+
+# The scaffold gitlink must be exactly the commit of the release the preset
+# tag names; a tag at another commit, or a gitlink between releases, fails.
+want="$(preset_tag)"
+if [[ -n "$want" ]] && ! git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" >/dev/null 2>&1; then
+  git -C "$ROOT_DIR/scaffold" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/$want:refs/tags/$want" 2>/dev/null || true
+fi
+if [[ -n "$want" ]]; then
+  if ! tagged="$(git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" 2>/dev/null)"; then
+    note "differs: the preset tag $want could not be read from $MACHINE_URL, so the scaffold gitlink could not be compared with it. Run the check again when the network is available."
+    drift=$((drift + 1)); hand=1
+  elif [[ "$tagged" != "$scaffold_commit" ]]; then
+    note "differs: the scaffold is at $scaffold_commit, but the preset tag $want names $tagged. Run bash scripts/check-server-files.sh --fix, which moves the scaffold to the tag."
+    drift=$((drift + 1))
+  fi
+fi
+
+# The files that the scaffold's renderers write. The scaffold is at its final
+# commit here, so these are the new release's renderers.
+render_args=(--root "$ROOT_DIR"); (( fix )) && render_args+=(--fix)
+scaffold_unchanged
+render_status=0
+render_out="$(python3 -I -B "$ROOT_DIR/scaffold/scripts/server/render-server.py" "${render_args[@]}")" || render_status=$?
+case "$render_status" in
+  0|4)
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      note "$line"
+      [[ "$line" != "differs: "* ]] || drift=$((drift + 1))
+    done <<<"$render_out"
+    ;;
+  3)
+    if (( fix )); then render_status=2; else note "warning: the rendered files were not compared here: $render_out"; fi
+    ;;
+  *) render_status=2 ;;
+esac
+# These two files are the access summary: each site's rules and each app's
+# roles. The merge gate leaves a Renovate pull request that changes either for a
+# person. --fix ends with exit status 1 after it has written everything, so that
+# the pull request says so and names the files (docs/12, "The rendered files").
+reach=""
+if (( fix )) && was="$(git -C "$ROOT_DIR" rev-parse -q --verify HEAD:scaffold)" && [[ "$was" != "$scaffold_commit" ]]; then
+  reach="$(sed -nE 's#^differs: (\.generated/caddy/([^/ ]+/)?(route-access|app-roles)\.tsv) .*#\1#p' <<<"$render_out" | paste -sd' ' -)"
+fi
+if (( render_status == 2 )); then
+  while IFS= read -r line; do note "refused: ${line:-the renderer gave no reason}"; done <<<"$render_out"
+  note "  (no rendered file was changed; correct the lines above by hand, then run --fix again)"
+  drift=$((drift + 1)); hand=1
 fi
 
 # The Renovate scaffold bump used to run the server's own shim
@@ -335,7 +564,8 @@ fi
 # scaffold-data or scaffold-egress marker it cannot read would hold that
 # app's next image back on the box, so it fails here first. The images
 # themselves are compared in the server CI, which can read the registry.
-if ! python3 "$ROOT_DIR/scaffold/scripts/server/check-app-declarations.py" --root "$ROOT_DIR" --markers-only; then
+scaffold_unchanged
+if ! python3 -I -B "$ROOT_DIR/scaffold/scripts/server/check-app-declarations.py" --root "$ROOT_DIR" --markers-only; then
   note "invalid: a scaffold-data or scaffold-egress marker (above); --fix does not edit snippets, so correct it by hand"
   drift=$((drift + 1)); hand=1
 fi
@@ -346,7 +576,8 @@ fi
 # the owner's call, so a warning never sets drift. The one error is a copy
 # declared in backbar.yaml whose backup.plan has nowhere to go on a server
 # that keeps backups, which is drift.
-if ! python3 -I "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR"; then
+scaffold_unchanged
+if ! python3 -I -B "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR"; then
   note "invalid: a backup.plan without its backup service file (above); add secrets/backup/services/<copy>.env.sops"
   drift=$((drift + 1)); hand=1
 fi
@@ -359,7 +590,8 @@ fi
 # for, an account a person owns or pays for, an expiry) is a warning, because
 # the remedy lies with the organisation rather than the repository.
 own_status=0
-own_out="$(python3 -I "$ROOT_DIR/scaffold/scripts/server/check-ownership.py" "$ROOT_DIR" 2>&1)" || own_status=$?
+scaffold_unchanged
+own_out="$(python3 -I -B "$ROOT_DIR/scaffold/scripts/server/check-ownership.py" "$ROOT_DIR" 2>&1)" || own_status=$?
 while IFS= read -r line; do
   [[ -n "$line" ]] || continue
   case "$line" in
@@ -412,14 +644,30 @@ if [[ -f "$nets" ]]; then
   if (( key_drift )); then note "  (--fix does not write a gateway's key set; commit it by hand)"; fi
 fi
 
+scaffold_unchanged
+
 # The verdict comes last, after every warning and summary above, so that a
 # failure is not read as another warning.
 if (( drift )); then
+  if (( fix )) && (( render_status == 2 )); then
+    # Renovate puts what a failed command printed on standard error into the
+    # pull request, so the reason is repeated there.
+    {
+      echo "check-server-files: FAILED. The app copies and Caddy files could not be rendered, so they are unchanged. Every other file that --fix writes has been written."
+      printf '%s\n' "$render_out"
+      echo "Correct these by hand, run: bash scripts/check-server-files.sh --fix   (then review 'git diff' and commit)"
+    } >&2
+    exit 1
+  fi
+  if [[ -n "$reach" ]]; then
+    {
+      echo "check-server-files: this Machine update changes the access summary (route-access.tsv or an app-roles.tsv), so a person has to merge it."
+      echo "Every file has been written. Review the change to: $reach"
+      echo "If it is what you want, merge this pull request by hand. The merge gate does not merge it, even after a new commit."
+    } >&2
+    exit 1
+  fi
   if (( fix )); then
-    if (( ring && hand )); then
-      note "the ring update still needs the changes marked for correction by hand"
-      exit 1
-    fi
     note "fixed; review 'git diff' and commit."
     if (( hand )); then note "Some of the lines above ask for a change by hand, which --fix does not make."; fi
     exit 0
@@ -437,3 +685,5 @@ if (( drift )); then
   exit 1
 fi
 echo "check-server-files: OK (scaffold ${scaffold_commit:0:7})"
+exit 0
+}

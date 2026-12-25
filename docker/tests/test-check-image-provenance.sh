@@ -64,7 +64,7 @@ cat > "$TMP/bin/docker" <<'EOF'
 #!/bin/sh
 case "$*" in
   *org.opencontainers.image.revision*) printf '%040d\n' 1 ;;
-  *org.opencontainers.image.source*) echo https://github.com/backbar-dev/interlock ;;
+  *org.opencontainers.image.source*) echo "https://github.com/${SOURCE_OWNER:-backbar-dev}/interlock" ;;
 esac
 EOF
 cat > "$TMP/bin/gh" <<'EOF'
@@ -89,12 +89,17 @@ for image in ghcr.io/uppertoe/vps-scaffold-auth ghcr.io/backbar-dev/interlock; d
     ok "$image is checked against its approved new source"
   else bad "$image did not use the approved new source"; echo "$out"; fi
 done
-printf 'first_party_owners: uppertoe\n' > "$TMP/srv/.scaffold-server.yml"
+# Backbar's own images are checked whatever the server lists, and with it.
+printf 'first_party_owners: example-org\n' > "$TMP/srv/.scaffold-server.yml"
+printf 'services:\n  two:\n    image: ghcr.io/example-org/two:1@sha256:%064d\n  three:\n    image: ghcr.io/other-org/three:1@sha256:%064d\n' 2 3 > "$TMP/srv/apps/two/docker-compose.yml"
 run PROVENANCE_STRICT=1
-grep -q 'No first-party images pinned' <<<"$out" && ok "a new-path image is not selected without its owner" \
-  || bad "a new-path image silently widened the configured owners"
+if grep -q '^OK: ghcr.io/backbar-dev/interlock' <<<"$out" && grep -q 'ghcr.io/example-org/two' <<<"$out" && ! grep -q 'other-org' <<<"$out"; then
+  ok "Backbar's images are checked as well as the server's own, and no one else's"
+else bad "Backbar's images did not join the configured owners"; echo "$out"; fi
+rm -f "$TMP/srv/apps/two/docker-compose.yml"
+printf 'first_party_owners: uppertoe\n' > "$TMP/srv/.scaffold-server.yml"
 printf 'services:\n  one:\n    image: ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:%064d\n' 1 > "$TMP/srv/apps/one/docker-compose.yml"
-if out="$(cd "$TMP/srv" && env GITHUB_STEP_SUMMARY="$TMP/summary" PATH="$TMP/bin:$PATH" PROVENANCE_STRICT=1 bash "$REPO/scripts/server/check-image-provenance.sh" 2>&1)"; then
+if out="$(cd "$TMP/srv" && env GITHUB_STEP_SUMMARY="$TMP/summary" PATH="$TMP/bin:$PATH" SOURCE_OWNER=other-org PROVENANCE_STRICT=1 bash "$REPO/scripts/server/check-image-provenance.sh" 2>&1)"; then
   bad "an unapproved source-label owner was accepted"
 elif grep -q 'cannot reach source repo uppertoe/vps-scaffold-auth' <<<"$out"; then
   ok "an unapproved source-label owner does not redirect verification"

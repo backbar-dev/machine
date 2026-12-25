@@ -147,13 +147,15 @@ chmod +x "$work/asroot/ansible-playbook"
 PATH="$work/asroot:$PATH" HOST_ALIAS=clinic DRY_RUN=0 bash -c 'set -euo pipefail; source "$1/scripts/server/lib/orchestrate.sh"; ans_as_root play.yml -e x=1' _ "$here" 2>&1)" || rc=$?
 [[ $rc -eq 0 && "$got" == *'"clinic": {}'* && "$got" == *"ansible_user: root"* && "$got" == *"clinic.yml"* ]] \
   && ok_ "ans_as_root sets root for the server alone, in its host_vars" || bad "ans_as_root sets root for the server alone (rc $rc): $got"
+[[ "$out" == *"there is no ansible/inventory.yml"* ]] \
+  && ok_ "--dry-run says that the first site play needs the tracked inventory" || bad "--dry-run says that the first site play needs the tracked inventory"
 [[ "$out" == *"site-first-run.yml -e trim_apply=true"* ]] \
   && ok_ "--dry-run applies the trim on the new server" || bad "--dry-run applies the trim on the new server"
 
 # --- a real run stops at the gates and lists them all
 rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" clinic 2>&1)" || rc=$?
-[[ $rc -eq 1 && "$out" == *"7 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
+[[ $rc -eq 1 && "$out" == *"8 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
   && ok_ "a real run stops before bootstrap and counts every failed gate" || bad "a real run stops before bootstrap and counts every failed gate (rc $rc)"
 
 # --- the ssh alias check: ssh -G answers for any name
@@ -202,11 +204,52 @@ rc=0
 out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -eq 0 && "$out" == *"previewing from ansible/inventory.yml"* && "$out" == *"11/11 Verify"* ]] \
   && ok_ "restore.sh --dry-run on a fresh clone previews every stage" || bad "restore.sh --dry-run on a fresh clone previews every stage (rc $rc): $out"
-# restore.sh re-checks the heartbeat on a real rebuild (never on a drill box).
-grep -q 'MODE" != drill \]\] && inv_true notify_heartbeat_cloudwatch' "$here/scripts/server/restore.sh" \
-  && grep -q 'heartbeat-setup.py enable' "$here/scripts/server/restore.sh" \
-  && ok_ "restore.sh re-checks the CloudWatch heartbeat on a rebuild, not on a drill box" \
-  || bad "restore.sh re-checks the CloudWatch heartbeat on a rebuild, not on a drill box"
+# Run the cutover and final checks with a fake host and no cloud access.
+cutover_case() {
+  {
+    cat <<'HOST'
+  MODE=$1 data=$2 NEW_IP=192.0.2.20 DRY_RUN=0
+  GATE_FAILS=()
+  stage() { :; }
+  info() { :; }
+  skip() { :; }
+  die() { exit 1; }
+  ssh_box() { echo example.test; }
+  site_hosts() { [[ $2 == deployed ]] && echo example.test; }
+  smoke() {
+    echo "$*"
+    [[ $stale != fail-"${1#--}" ]]
+  }
+  check_cutover_dns() { if [[ $stale == yes ]]; then GATE_FAILS=(dns); fi; }
+  rebuild() { if [[ $1 == status ]]; then echo restored; else echo "$1"; fi; }
+  ans() { :; }
+  inv_true() { [[ $1 == notify_heartbeat_cloudwatch ]]; }
+  aws() { echo '"AccessKeyId":"ASIA"'; }
+  run() { echo "$*"; }
+  stale=$3
+HOST
+    sed -n '/^smoke() {$/,/^}$/d; /^# --- 10\/11 DNS cutover/,/^stage "Done"/p' "$here/scripts/server/restore.sh"
+  } | bash -eu -s -- "$@"
+}
+gate_rc=0
+gate_out="$(cutover_case real restored yes)" || gate_rc=$?
+[[ $gate_rc == 2 && "$gate_out" == --access-only ]] && ok_ "stale DNS stops before cutover" || bad "stale DNS did not stop cutover"
+[[ $(cutover_case real restored no) == $'--access-only\ncutover\nfinish\npython3 scripts/heartbeat-setup.py enable\n--require-backup --strict' ]] \
+  && ok_ "a rebuild re-checks the CloudWatch heartbeat after activation" || bad "rebuild heartbeat order"
+for pair in 'drill restored' 'real live'; do
+  [[ $(cutover_case "${pair% *}" "${pair#* }" no) == '--require-backup --strict' ]] \
+    && ok_ "$pair only checks smoke" || bad "$pair repeated cutover or heartbeat"
+done
+gate_rc=0
+gate_out="$(cutover_case real restored fail-access-only)" || gate_rc=$?
+[[ $gate_rc == 1 && "$gate_out" == --access-only ]] \
+  && ok_ "failed access check prevents activation" || bad "failed access check allowed cutover"
+for pair in 'drill restored' 'real live'; do
+  gate_rc=0
+  gate_out="$(cutover_case "${pair% *}" "${pair#* }" fail-require-backup)" || gate_rc=$?
+  [[ $gate_rc == 1 && "$gate_out" == '--require-backup --strict' ]] \
+    && ok_ "$pair fails on a strict smoke error" || bad "$pair ignored a strict smoke error"
+done
 [[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
 [[ "$out" == *"would run image-verify.yml (full) and bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
 [[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"
@@ -241,10 +284,15 @@ out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/s
 rc=0
 out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run --root-key "$work/missing" 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"--root-key: no file"* ]] && ok_ "--root-key refuses a missing file" || bad "--root-key refuses a missing file (rc $rc): $out"
-# A SOPS server's /etc/restic comes from the first deploy, so restore.sh
-# checks for it only after ./deploy (the drill stopped at stage 6 before).
-awk '/run_box .sudo -n vps-deploy./ { d=NR } /test -f \/etc\/restic\/config.env/ { c=NR } END { exit !(d && c && c > d) }' "$here/scripts/server/restore.sh" \
-  && ok_ "restore.sh checks /etc/restic only after the first deploy" || bad "restore.sh checks /etc/restic only after the first deploy"
+# Preparation installs the restic configuration. Check it before restoring data.
+awk '
+  /^[[:space:]]+rebuild deploy / { prepare = NR }
+  /test -f \/etc\/restic\/config\.env/ { config = NR }
+  /if ! rebuild restore / { restore = NR }
+  END { exit !(prepare && prepare < config && config < restore) }
+' "$here/scripts/server/restore.sh" \
+  && ok_ "restore.sh checks the restic configuration between preparation and restore" \
+  || bad "restore.sh checks the restic configuration between preparation and restore"
 mv "$work/hosts.saved" "$repo/ansible/hosts"
 rm -f "$repo/ansible/inventory.yml"
 
@@ -254,6 +302,21 @@ source "$here/scripts/server/lib/orchestrate.sh"
 deadman_is_ip_literal "https://203.0.113.5:8443/api/v1/endpoints/x/external" && ok_ "an IPv4 dead-man URL is recognised" || bad "an IPv4 dead-man URL is recognised"
 deadman_is_ip_literal "https://[2001:db8::1]/ping" && ok_ "an IPv6 dead-man URL is recognised" || bad "an IPv6 dead-man URL is recognised"
 deadman_is_ip_literal "https://status.example.org/ping/abc" && bad "a hosted dead-man URL is not an IP" || ok_ "a hosted dead-man URL is not an IP"
+# The dry-run path that provisioning and restore use.
+mkdir "$work/collections"
+cat > "$work/collections/ansible-galaxy" <<'STUB'
+#!/usr/bin/env bash
+[[ "$3" == "$MISSING" ]] || printf '%s 0.0.0\n' "$3"
+STUB
+chmod +x "$work/collections/ansible-galaxy"
+galaxy_plan() (cd "$repo" && PATH="$work/collections:$PATH" DRY_RUN=1 MISSING="$1" ensure_galaxy)
+out="$(galaxy_plan '')"
+[[ "$out" == *"already installed"* && "$out" != *"collection install"* ]] \
+  && ok_ "installed site collections are left alone" || bad "unexpected install: $out"
+out="$(galaxy_plan ansible.posix)"
+[[ "$out" == *"scaffold/scripts/install-collections.py"* ]] \
+  && ok_ "a missing site collection triggers install" || bad "missing install: $out"
+
 # A failed play is a failure (1), never ansible-playbook's 2, which the
 # orchestrators' exit trap reads as a checkpoint for a person.
 printf '#!/usr/bin/env bash\nexit 2\n' > "$stubs/ansible-playbook"
@@ -418,13 +481,13 @@ if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/a
   rc=0; t0="$(date +%s)"
   out="$(TMPDIR="$work/afile" PATH="$work/uu:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
   secs=$(($(date +%s) - t0))
-  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile, which tasks run on the laptop need"* && "$out" == *"gate(s) would stop a real run"* && "$out" != *"os error"* ]] \
+  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile, which tasks run on this computer need"* && "$out" == *"gate(s) would stop a real run"* && "$out" != *"os error"* ]] \
     && ok_ "an unwritable temporary folder is refused with one sentence (trial 5, 43 minutes in)" \
     || bad "an unwritable temporary folder is refused (rc $rc): $out"
   ((secs < 60)) && ok_ "the temporary-folder fault is found in $secs seconds" || bad "the temporary-folder fault took $secs seconds"
   rc=0
   out="$(HOME="$work/afile" SOPS_AGE_KEY_FILE="$work/age-key.txt" PATH="$work/uu:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
-  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile/.ansible/tmp"* && "$out" == *"a task delegated to this laptop could not run"* ]] \
+  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile/.ansible/tmp"* && "$out" == *"a task delegated to this computer could not run"* ]] \
     && ok_ "an unwritable Ansible folder stops the delegated task, and the run says so" \
     || bad "an unwritable Ansible folder is refused (rc $rc): $out"
   sed -i.bak '$d' ansible/hosts && rm -f ansible/hosts.bak
@@ -564,7 +627,7 @@ tools_out() { PATH="$work/oldsops:$real:$PATH" SOPS_AGE_KEY_FILE="$work/age-own.
     "$here/scripts/server/lib/orchestrate.sh" "$here/scripts/server/lib/preflight.sh" 2>&1 || true; }
 rm -f .sops.yaml
 out="$(tools_out)"
-[[ "$out" != *"sops 3.8.0 is older"* && "$out" == *"OK the laptop's tools"* ]] \
+[[ "$out" != *"sops 3.8.0 is older"* && "$out" == *"OK this computer's tools"* ]] \
   && ok_ "an old sops is accepted with a classical owner key" || bad "an old sops is accepted with a classical owner key: $out"
 printf 'creation_rules:\n  - age: age1pq1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n' > .sops.yaml
 out="$(tools_out)"
@@ -612,6 +675,13 @@ out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-as
 printf '[servers]\nbox ansible_host=192.0.2.9 brand_new_setting=1\n' > "$fx/hosts"
 out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-asserts.py" --inventory hosts --host box --config ansible/ansible.cfg ansible/play.yml 2>&1)"
 [[ "$out" == OK* ]] && ok_ "the same role passes once the setting is set" || bad "the same role passes once set: $out"
+
+# A play that runs one file of a role (tasks_from) is not held to the role's main file.
+printf '[servers]\nbox ansible_host=192.0.2.9\n' > "$fx/hosts"
+printf -- '---\n- name: Require the part setting\n  ansible.builtin.assert:\n    that:\n      - part_setting is defined\n    fail_msg: part_setting is not set.\n' > "$fx/ansible/roles/newrole/tasks/part.yml"
+printf -- '---\n- hosts: all\n  tasks:\n    - ansible.builtin.import_role:\n        name: newrole\n        tasks_from: part.yml\n' > "$fx/ansible/play.yml"
+out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-asserts.py" --inventory hosts --host box --config ansible/ansible.cfg ansible/play.yml 2>&1)"
+[[ "$out" == *"part_setting is not set."* && "$out" != *brand_new_setting* ]] && ok_ "only the file that the play runs is read" || bad "tasks_from: $out"
 
 # The generated play sees what the real play sees: group_vars beside the plays, and each stage's extra variables.
 mkfx() {  # mkfx <dir> -- a play with one role; the caller writes the role's tasks and defaults
@@ -698,9 +768,42 @@ pushrepo="$work/pushrepo"; git init -q "$pushrepo"; git init -q --bare "$work/or
 (cd "$pushrepo" && git config user.email t@example.org && git config user.name t && git config commit.gpgsign false \
   && git commit -q --allow-empty -m one && git remote add origin "$work/origin.git" \
   && printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$work" > .git/hooks/pre-push && chmod +x .git/hooks/pre-push)
-out="$(cd "$pushrepo" && PATH="$stubs:$PATH" bash -c 'source "$1"; source "$2"; pf_github' _ "$here/scripts/server/lib/orchestrate.sh" "$here/scripts/server/lib/preflight.sh" 2>&1)" || true
-[[ "$out" == *"git can push to origin main"* && ! -e "$work/hook-ran" ]] \
-  && ok_ "the dry push succeeds and runs no repository hook" || bad "the dry push runs a hook or fails: $out"
+dry_push() {
+  (cd "$pushrepo" && PATH="$stubs:$PATH" HOST_ALIAS=clinic DEPLOY_URL=git@github.com:test-org/clinic.git \
+    bash -c 'source "$1"; source "$2"; pf_github' _ "$here/scripts/server/lib/orchestrate.sh" "$here/scripts/server/lib/preflight.sh" 2>&1)
+}
+out="$(dry_push)" || true
+[[ "$out" == *"git can push to origin provision/rekey-clinic"* && ! -e "$work/hook-ran" ]] \
+  && ok_ "without gh the dry push checks the review branch and runs no hooks" || bad "dry push without gh: $out"
+# Use the local bare origin and check which ref the dry run actually tried.
+cp "$stubs/gh" "$work/no-gh"
+cat > "$stubs/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  --version|"api -i user") exit 0 ;;
+  "api repos/test-org/clinic/branches/main "*) echo "$FAKE_PROTECTION" ;;
+  *) exit 1 ;;
+esac
+EOF
+for choice in true false unknown; do
+  trace="$work/dry-$choice.log"
+  out="$(GIT_TRACE="$trace" FAKE_PROTECTION="$choice" dry_push)" || true
+  case "$choice" in
+    true) dest=provision/rekey-clinic ;;
+    false) dest=main ;;
+    unknown)
+      if [[ "$out" == *FAIL* ]] && ! grep -q 'git push --dry-run' "$trace"; then
+        ok_ "unknown protection stops the dry push"
+      else
+        bad "unknown branch protection: $out"
+      fi
+      continue ;;
+  esac
+  [[ "$out" == *"git can push to origin $dest"* && ! -e "$work/hook-ran" ]] \
+    && grep -q "git push --dry-run --no-verify origin HEAD:refs/heads/$dest" "$trace" \
+    && ok_ "provision checks the $dest destination" || bad "dry push to $dest: $out"
+done
+cp "$work/no-gh" "$stubs/gh"
 
 fi
 
@@ -714,7 +817,7 @@ grep -Eq '^-dimsw [0-9]+$' "$work/caff.log" 2>/dev/null && ok_ "on macOS a real 
 rm -f "$work/caff.log"; out="$(keep Darwin 1)"
 [[ ! -e "$work/caff.log" ]] && ok_ "a dry run does not start caffeinate" || bad "a dry run does not start caffeinate"
 out="$(keep Linux 0)"
-[[ "$out" == *"Linux: provision cannot keep this machine awake by itself"*"systemd-inhibit"* && ! -e "$work/caff.log" ]] \
+[[ "$out" == *"Linux: provision cannot keep this machine awake by itself"*"systemd-inhibit"*"keep the lid open"*"Access denied"* && ! -e "$work/caff.log" ]] \
   && ok_ "on Linux the run says plainly that it cannot keep the machine awake" || bad "the Linux note: $out"
 
 if ((failures)); then

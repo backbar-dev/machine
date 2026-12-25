@@ -15,6 +15,7 @@ in both directions and the checks against a server repo.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -43,11 +44,6 @@ TOOL_REFUSALS = {
     "folder-pair-in-user-site": "/a/** for admin and /a/** for staff share one pattern, and neither admits everyone",
     "webhook-get-beside-role-post": ("the address of the webhook /hooks/verify carries another route, /hooks/verify for admin",
                                      "/hooks/verify for admin allows POST and admits more than /hooks/verify for webhook"),
-    "pair-webhook-app-beside-header": ("grants the webhook /hooks/mail with 2 different checks",
-                                       "the address of the webhook /hooks/mail carries another route, /hooks/mail for webhook",
-                                       "/hooks/mail for webhook allows POST and admits more than /hooks/mail for webhook"),
-    # Two grants on one webhook address with different checks (round 20, I1).
-    "pair-webhook-split-checks": "grants the webhook /hooks/x with 2 different checks",
     "card-page-on-other-role": "carries card_page, so its who must be user or a role with card: true",
     "card-role-without-pages": "roles: oncall has card: true, and a card can be made only for an app that declares",
     "duplicate-key": "the key 'title' appears twice",
@@ -63,6 +59,8 @@ TOOL_REFUSALS = {
     "pair-site-max-body-without-grant": "max_body 50m at /**",
     "pair-third-party-framable": "A third-party product cannot ask browser.framable in version 1",
     "third-party-framable": "A third-party product cannot ask browser.framable in version 1",
+    "pair-inert-product": "grants third_party, which backbar.yaml does not ask for",
+    "pair-stale-product": "grants third_party, which backbar.yaml does not ask for",
     "pair-stale-grant": "grants email, which backbar.yaml does not ask for",
     "postgres-backup-without-postgresql": "uses backup: postgres",
     "same-pattern-same-method": "two routes for /x both allow GET",
@@ -101,7 +99,6 @@ TOOL_REFUSALS = {
     "relax-duplicate-grant": "grants relax for db 2 times",
     "pair-relax-stale": "grants relax for db, which backbar.yaml does not ask for",
     "pair-unbacked-stale": "unbacked for /var/lib/postgresql/data of db",
-    "webhook-header-stems": "/inbox, /inbox.json differ only in a suffix",
     "capability-without-root": "keeps capabilities without relax: [root]",
     "engine-files-backup": "uses backup: files, and its image lscr.io/linuxserver/mariadb:latest is a known database engine",
     "engine-sqlite-backup": "uses backup: sqlite, and its image mongo:8.0 is a known database engine",
@@ -215,6 +212,24 @@ class SharedExamples(unittest.TestCase):
             if marked_tool(path):
                 self.assertIn(path.name[:-len(".backbar-decisions.yaml")], names, path.name)
         self.assertEqual(set(TOOL_REFUSALS), names, "TOOL_REFUSALS names an example that is gone")
+
+    def test_deploy_migration_is_refused_whatever_its_value(self):
+        says = "Remove deploy.migration from backbar.yaml and delete deploy if it is empty."
+        for value in ("none", "compatible", "incompatible", "maybe", None, ["none"]):
+            errors = self.validator.validate({**load(BASE), "deploy": {"migration": value}}, "backbar")
+            self.assertEqual(errors, [says])
+        errors = self.validator.validate({**load(BASE), "deploy": {"migration": "none", "strategy": "recreate"}}, "backbar")
+        block = ("Remove the deploy block from backbar.yaml. "
+                 "The server owner chooses deploy.strategy in backbar-decisions.yaml.")
+        self.assertEqual(errors, [says, block])
+        for other in ({}, None, "migration", {"strategy": "recreate"}):
+            errors = self.validator.validate({**load(BASE), "deploy": other}, "backbar")
+            self.assertEqual(errors, [block], other)
+        errors = self.validator.validate({**load(BASE), "datta": {}, "deploy": {}}, "backbar")
+        self.assertEqual(errors, ["$: unknown key 'datta'", block])
+        mixed = {"migration": None, "strategy": "recreate"}
+        errors = self.validator.validate({**load(BASE), "deploy": mixed, "datta": {}}, "backbar")
+        self.assertEqual(errors, [says, "$: unknown key 'datta'", block])
 
     def test_every_schema_example_fails_this_validator(self):
         for path in sorted((EXAMPLES / "invalid").glob("*.yaml")):
@@ -431,7 +446,8 @@ class Patterns(unittest.TestCase):
 
     def test_a_webhook_address_carries_no_other_route(self):
         # Owner, 16 December 2026: a webhook that allows GET beside a POST
-        # route for a role could be reached with _method=GET without its secret.
+        # route for a role could be reached with _method=GET without passing
+        # the app's sender check.
         for rows in ([("/hooks/verify", ["GET"], "webhook"), ("/hooks/verify", ["POST"], "admin")],
                      [("/hooks/mail", ["GET"], "webhook"), ("/hooks/mail", ["POST"], "webhook")],
                      [("/hooks/mail", ["POST"], "webhook"), ("/hooks/mail", ["GET"], "public")]):
@@ -499,7 +515,7 @@ class Patterns(unittest.TestCase):
             "a platform POST": [("/x", ["POST"], "platform"), ("/x", ["GET"], "admin")],
             "a POST-only folder": [("/hooks/**", ["POST"], "webhook"), ("/hooks/a", ["POST"], "webhook")],
         }
-        hooks = {"grants": {"webhooks": [{"path": p, "methods": ["POST"], "check": {"header": "X-T"}, "why": "x"}
+        hooks = {"grants": {"webhooks": [{"path": p, "methods": ["POST"], "check": "app", "why": "x"}
                                          for p in ("/hooks/in", "/hooks/**", "/hooks/a")]}}
         for name, rows in refused.items():
             with self.subTest(refused=name):
@@ -518,33 +534,16 @@ class Patterns(unittest.TestCase):
         # One address with two rules is refused unless one admits the other's people.
         self.assertTrue(self.refused([("/x", ["GET"], "user"), ("/x", ["POST"], "webhook")]))
 
-    def test_a_header_check_counts_with_its_path_and_check_app_alone(self):
-        # The lead's ruling on review L1, as render15.py applies it.
-        def grants(*rows):
-            return {"grants": {"webhooks": [{"path": p, "methods": m, "check": c, "why": "x"} for p, m, c in rows]}}
-        header = {"header": "X-Hook-Token"}
-        cases = [
-            ("two header-checked addresses beside each other, each with its own secret",
-             [("/hooks/mail", ["POST"], "webhook"), ("/hooks/sms", ["POST"], "webhook")],
-             grants(("/hooks/mail", ["POST"], header), ("/hooks/sms", ["POST"], header)), []),
-            ("two stems with check: app share one rule",
-             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
-             grants(("/hooks", ["POST"], "app"), ("/hooks.json", ["POST"], "app")), []),
-            ("two stems with header checks hold two secrets",
-             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
-             grants(("/hooks", ["POST"], header), ("/hooks.json", ["POST"], header)), ["(A3, rule 2)"]),
-            ("a header check and check: app differ",
-             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
-             grants(("/hooks", ["POST"], header), ("/hooks.json", ["POST"], "app")), ["(A3, rule 2)"]),
-        ]
-        for name, rows, x, want in cases:
-            # Both ways round: the verdict does not hang on the order of the routes.
-            for order in (1, -1):
-                with self.subTest(case=name, order=order):
-                    got = self.rule(self.routes(rows[::order]), x)
-                    self.assertEqual(len(got), len(want), got)
-                    for w in want:
-                        self.assertTrue(any(w in e for e in got), got)
+    def test_app_webhooks_with_a_shared_stem_have_one_rule(self):
+        paths = ["/hooks", "/hooks.json"]
+        decisions = {"grants": {"webhooks": [
+            {"path": path, "methods": ["POST"], "check": "app", "why": "deliveries"}
+            for path in paths]}}
+        for ordered in (paths, paths[::-1]):
+            with self.subTest(paths=ordered):
+                routes = self.routes([(path, ["POST"], "webhook") for path in ordered])
+                self.assertEqual(self.rule(routes, decisions), [])
+                self.assertEqual(lib.openings(routes, decisions), [False, False])
 
     def test_the_break_rounds_copies(self):
         # Round 15 and 16's folder copy and product copy are accepted.
@@ -552,7 +551,7 @@ class Patterns(unittest.TestCase):
                 ("/admin/pub/**", ["GET"], "public"), ("/report", ["GET"], "admin"), ("/exports/**", ["GET"], "admin"),
                 ("/hooks/mail", ["POST"], "webhook")]
         self.assertEqual(self.rule(self.routes(fold), {"grants": {"webhooks": [
-            {"path": "/hooks/mail", "methods": ["POST"], "check": {"header": "X-Hook-Token"}, "why": "x"}]}}), [])
+            {"path": "/hooks/mail", "methods": ["POST"], "check": "app", "why": "x"}]}}), [])
         tpa = [("/**", ["any"], "user"), ("/admin/**", ["any"], "admin"), ("/status/**", ["GET"], "public")]
         self.assertEqual(self.rule(self.routes(tpa), {"grants": {"third_party": {"why": "x"}}}), [])
 
@@ -602,6 +601,38 @@ class Grants(unittest.TestCase):
     def test_a_plain_copy_needs_no_grant(self):
         self.assertEqual(self.pair(), [])
 
+    def test_webhook_grant_matches_the_declared_path_and_methods(self):
+        decl = load(BASE)
+        decl["routes"] = [{"path": "/hooks/receipts", "methods": ["GET", "POST"], "who": "webhook"}]
+        grant = {"path": "/hooks/receipts", "methods": ["GET", "POST"], "check": "app", "why": "receipts"}
+        decisions = {"grants": {"webhooks": [grant]}}
+        self.assertEqual(lib.check_pair(decl, decisions), [])
+
+        grant["methods"] = ["GET", "PUT"]
+        errors = lib.check_pair(decl, decisions)
+        self.assertIn("the webhook route /hooks/receipts with POST", errors[0])
+        self.assertIn("check: app", errors[0])
+        self.assertIn("grants webhooks for /hooks/receipts with PUT", errors[1])
+
+        grant.update(path="/hooks/Receipts", methods=["GET", "POST"])
+        errors = lib.check_pair(decl, decisions)
+        self.assertTrue(any("the webhook route /hooks/receipts with POST" in e for e in errors), errors)
+        self.assertTrue(any("grants webhooks for /hooks/Receipts with POST" in e for e in errors), errors)
+
+    def test_direct_checks_refuse_a_webhook_grant_without_check_app(self):
+        decl = load(BASE)
+        decl["routes"] = [{"path": "/hooks/receipts", "methods": ["POST"], "who": "webhook"}]
+        grant = {"path": "/hooks/receipts", "methods": ["POST"], "why": "receipts"}
+        for fields in ({}, {"check": {"header": "X-Hook-Token"}}, {"check": "other"}):
+            with self.subTest(check=fields):
+                decisions = {"grants": {"webhooks": [dict(grant, **fields)]}}
+                errors = lib.check_pair(decl, decisions)
+                self.assertTrue(any("must name check: app" in e for e in errors), errors)
+                self.assertTrue(any("does not grant it" in e for e in errors), errors)
+                self.assertIn("must name check: app", lib.route_rules(decl, decisions)[0])
+                with self.assertRaisesRegex(lib.Refused, "must name check: app"):
+                    lib.openings(decl["routes"], decisions)
+
     def test_a_tier_of_its_own_names_a_declared_service(self):
         # A7: a service may have the data tier; a name that backbar.yaml does
         # not declare as a service is refused, and the schema refuses app,
@@ -650,6 +681,83 @@ class Grants(unittest.TestCase):
             with self.subTest(grant=grant):
                 out = self.pair(extra_dec=grant + "\n")
                 self.assertTrue(any("stale" in e and phrase in e for e in out), out)
+
+    def test_product_treatment_needs_a_declaration_form_from_a4(self):
+        grant = "grants: { third_party: { why: x } }\n"
+        for extra in ("", "browser: { framable: false }\n"):
+            with self.subTest(extra=extra):
+                out = self.pair(extra, grant)
+                self.assertEqual(len(out), 1, out)
+                self.assertIn("grants third_party, which backbar.yaml does not ask for", out[0])
+        # A specific route lets a product use a single A4 form without
+        # also needing the whole-site rule.
+        for form in ("login: own", "websocket: true", "max_body: 10m", "outbound: any"):
+            with self.subTest(form=form):
+                d = load(BASE.replace("path: /**", "path: /") + form + "\n")
+                x = load(BASE_DECISIONS + grant)
+                if form == "outbound: any":
+                    x["grants"]["outbound"] = {"any": True, "why": "x"}
+                self.assertEqual(lib.check_declaration(d), [])
+                self.assertEqual(lib.check_pair(d, x), [])
+
+    def test_inert_site_defaults_do_not_justify_a_product_grant(self):
+        grant = load(BASE_DECISIONS + "grants: { third_party: { why: x } }\n")
+        base = BASE.replace("path: /**", "path: /")
+        for extra, route in (
+                ("websocket: false", ""),
+                ("max_body: 1k", ""),
+                ("max_body: 1m", ""),
+                ("max_body: 1000k", ""),
+                ("websocket: true", ", websocket: true"),
+                ("max_body: 2m", ", max_body: 3m")):
+            with self.subTest(extra=extra, route=route):
+                d = load(base.replace("who: user", "who: user" + route) + extra + "\n")
+                self.assertEqual(lib.check_declaration(d), [])
+                out = lib.check_pair(d, grant)
+                self.assertEqual(len(out), 1, out)
+                self.assertIn("grants third_party, which backbar.yaml does not ask for", out[0])
+                # Site-wide keys remain reserved to products even when inert.
+                self.assertTrue(lib.check_pair(d, load(BASE_DECISIONS)))
+        post = load(base.replace("[GET]", "[POST]") + "websocket: true\n")
+        self.assertEqual(lib.check_declaration(post), [])
+        self.assertIn("grants third_party", " ".join(lib.check_pair(post, grant)))
+        for extra in ("max_body: 1001k", "websocket: false\nlogin: own"):
+            self.assertEqual(lib.check_pair(load(base + extra + "\n"), grant), [])
+
+    def test_only_routes_the_product_can_serve_count(self):
+        grant = load(BASE_DECISIONS + "grants: { third_party: { why: x } }\n")
+        for path, who in (("/reserved", "platform"), ("/report", "user")):
+            for form in ("websocket", "max_body", "any"):
+                with self.subTest(path=path, form=form):
+                    d = load(BASE)
+                    # /report.json owns the whole stem before /report, even on a 405.
+                    d["routes"] = [
+                        {"path": path, "who": who, "methods": ["any" if form == "any" else "GET"]},
+                        {"path": "/report.json", "who": "user", "methods": ["GET"],
+                         "websocket": True, "max_body": "1m"}]
+                    if form != "any":
+                        d[form] = True if form == "websocket" else "2m"
+                    self.assertEqual(lib.check_declaration(d) + lib.route_rules(d, grant), [])
+                    out = lib.check_pair(d, grant)
+                    self.assertEqual(len(out), 1, out)
+                    self.assertIn("grants third_party", out[0])
+                    d["routes"][0].update(path="/other", who="user")
+                    self.assertEqual(lib.check_pair(d, grant), [])
+
+    def test_only_a_change_to_an_applicable_route_counts(self):
+        d = load(BASE)
+        d["routes"] = [{"path": "/hooks", "methods": ["POST"], "who": "webhook"}]
+        x = load(BASE_DECISIONS)
+        x["grants"] = {"third_party": {"why": "x"}, "webhooks": [
+            {"path": "/hooks", "methods": ["POST"], "check": "app", "why": "signed"}]}
+        d["websocket"] = True  # The site setting does not apply to webhooks.
+        d["max_body"] = "256k"
+        self.assertEqual(lib.check_declaration(d), [])
+        out = lib.check_pair(d, x)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("grants third_party", out[0])
+        d["max_body"] = "257k"
+        self.assertEqual(lib.check_pair(d, x), [])
 
     def test_a_third_party_product_may_not_ask_framable(self):
         # Owner, 17 December 2026: framing for third-party products is not in version 1 (A2.5).
@@ -968,6 +1076,31 @@ class Server(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_service_name_cannot_be_mistaken_for_a_volume_helper(self):
+        schema = json.loads((lib.SPEC / "backbar.schema.json").read_text())["$defs"]["serviceName"]
+        self.assertEqual(schema["not"]["pattern"], rf"^(app|files)$|--|(^|-){lib.UID_INIT_SUFFIX.removeprefix('-')}$")
+        declaration = self.root / "backbar.yaml"
+        for name in ("uid-init", "worker-uid-init", "worker-init", "fluid-init", "uid-initial", "job-uid-init-x", "init"):
+            with self.subTest(name=name):
+                declaration.write_text(BASE + f"services:\n  - {{ name: {name}, image: app, command: [/job] }}\n")
+                errors = lib.check_files(declaration, None).errors
+                service = f"notices--{name}"
+                self.assertEqual(bool(errors), name in ("uid-init", "worker-uid-init"), errors)
+                self.assertEqual(bool(errors), bool(lib.SCAFFOLD_NAME.match(service)))
+                self.assertEqual(bool(errors), lib.uid_owner(service) is not None)
+
+    def test_app_name_matches_the_declaration(self):
+        schema = json.loads((lib.SPEC / "backbar.schema.json").read_text())["$defs"]["appName"]
+        self.assertEqual(schema["pattern"], lib.APP_NAME.pattern)
+        self.assertEqual(schema["not"]["pattern"], lib.FORBIDDEN_APP.pattern)
+        allowed = ("a", "a" * 63, "deploy", "deployment", "egress2", "init", "rota-uid", "rota-init-x")
+        refused = ("", "A", "a" * 64, "two--parts", "trailing-", "x\n", "egress", "egress-mail",
+                   "auth", "auth-ui", "caddy", "caddy-ui", "deploy-x", "ci-smoke", "rota-init", "rota-uid-init")
+        for name in allowed + refused:
+            with self.subTest(name=name):
+                errors = lib.check_server(self.root, name, load(BASE), {"subdomain": "internal-test"})
+                self.assertEqual(bool(errors), name in refused, errors)
+
     def copy(self, name, decl=BASE, dec=BASE_DECISIONS):
         d = self.root / "apps" / name
         d.mkdir(parents=True, exist_ok=True)
@@ -1254,6 +1387,13 @@ class Server(unittest.TestCase):
         finally:
             lib.check_server = real
         self.assertTrue(any("could not be checked (ZeroDivisionError" in e for e in errors), errors)
+
+    def test_a_local_declaration_is_identified_by_its_filename(self):
+        self.copy("notices")
+        run = subprocess.run([sys.executable, str(CLI), "--files", "backbar.yaml"],
+                             cwd=self.root / "apps" / "notices", capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.stdout.strip(), "check-backbar: backbar.yaml: OK")
 
     def test_the_command_line(self):
         self.copy("notices")

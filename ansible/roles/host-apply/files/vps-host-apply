@@ -17,10 +17,22 @@
 #   vps-host-apply --notes-done run although a person was asked to act first
 #                               (the break-glass override; an apply that
 #                               changes access no longer needs it, see below)
+#   vps-host-apply --first-run  start a new server's first site play and return
+#                               (docs/12, "The first site play"). With --retry
+#                               it starts again after an attempt that failed.
+#   vps-host-apply --follow     show the first site play's task names and recap
+#                               until it ends. Exits 0 when it finished, 1 when
+#                               it failed, 3 when there is nothing to follow or
+#                               its state cannot be known.
+#   vps-host-apply --first-run-state  print one word: none, running, failed,
+#                               interrupted, finished or unknown
 #
 # Every run that may apply goes through vps-host-apply.service: run from a
 # shell, the command records its flags and starts the service, so the play's
 # units are always bound to the service (BindsTo) and its runtime directory.
+# The flags name the release they were given for, and count for no other: a
+# run already under way does not read them, and they would otherwise approve
+# whatever was deployed by the next one.
 #
 # What the service does, in order:
 #   1. Exits quietly when the scaffold the last site play applied
@@ -34,10 +46,19 @@
 #        - an UPGRADING.md entry new since the applied scaffold says
 #          "Auto-apply: no" (a decision or a prerequisite only a person can
 #          supply), or the host layer changed with no new entry;
+#        - the change adds access: a new account, key, group member, sudoers
+#          rule or trusted signer, or a weaker setting for any of them
+#          (scripts/host/access-widening.py for the scaffold,
+#          scripts/server/inventory-widening.py for the inventory);
 #        - a file that enforces the deploy boundary changed (TRUST_FILES below:
 #          the signature and stack gates, the sudoers and signer handling,
-#          the access guard, this script and the tools that read the rules).
-#          Nothing waives this one;
+#          the access guard, this script and the tools that read the rules),
+#          and the deployed scaffold is not an official Machine release;
+#        - the server repo holds a file under ansible/ that Ansible could
+#          load as settings and nothing has judged, such as host_vars/ or
+#          group_vars/, or an inventory that no play may run with, or one
+#          that differs from the committed file. Not even --notes-done waives
+#          these;
 #        - the inventory fails scripts/check-inventory.sh;
 #        - the deployed scaffold does not descend from the applied one, or
 #          this is the first play.
@@ -45,6 +66,22 @@
 #      inventory no longer waits for a person: the real run is made under the
 #      access guard (step 5), which puts the old configuration back if the box
 #      cannot prove that people can still get in.
+#      A changed TRUST_FILE applies by itself once this server has confirmed
+#      with GitHub that the deployed scaffold is exactly the commit of an
+#      official, stable, immutable Machine release published at least 3 days
+#      ago (scripts/server/machine-release.py). Machine's Release workflow
+#      publishes a release only after the upgrade test has passed. While the
+#      release is too recent, or GitHub cannot be asked, nothing is applied
+#      and the check is made again in the next window. When GitHub cannot be
+#      asked, the run first asks again for half an hour and holds no lock while
+#      it waits. A person is asked once RELEASE_NIGHTS runs have ended without
+#      an answer. A run that finds the release too recent is not counted, unless
+#      that release replaced another that was too recent, or has been too recent
+#      for more than RELEASE_NIGHTS runs, as when this server's clock is wrong.
+#      If a waiting upgrade note says "Urgent: yes", one alert says so at once
+#      and names --notes-done.
+#      A changed host file that is not a TRUST_FILE gets no release check: its
+#      upgrade note and the rule for added access are what judge it.
 #      The rules behind this step, and the inventory check, are those of the
 #      scaffold the last play applied, read from root's mirror, not the ones
 #      in the scaffold being judged; its notes are read only as data.
@@ -84,6 +121,14 @@
 #      kind already reported is logged, and one "Host play still failing"
 #      escalation is sent when the nightly retries are spent. --retry runs at
 #      once and starts the count again.
+#
+# The first site play (--first-run) has no applied scaffold to compare with, so
+# steps 1, 3 and 4 do not apply to it: an administrator starts it, once. The
+# service fetches, verifies and exports the server repo with vps-release, as a
+# deploy does, and runs site-first-run.yml from that release through steps 5
+# and 6, with no check run. A failure is recorded and never tried again by
+# itself. $FIRST holds the record of the last attempt, and while it does not
+# say that the play finished, no nightly run applies anything.
 set -euo pipefail
 # Root runs code from the release in this script's name (checkers, renderers,
 # the playbooks): nothing may write bytecode into a release, or `vps-release
@@ -96,6 +141,7 @@ HOLD=/etc/vps/host-auto-apply.hold
 STATE=/var/lib/vps-host-apply
 LOGS="$STATE/logs"
 FLAGS="$STATE/next-run-flags"
+WAITED_OUT="$STATE/waited-out"   # the last run applied nothing, because the wait for the lock ran out
 APPLIED_FILE=/var/lib/vps-site-applied
 APPLIED_REPO_FILE=/var/lib/vps-site-applied-repo
 HANDOVER_STATE="$STATE/machine-handover.json"
@@ -108,6 +154,7 @@ REPO_GIT=/var/lib/vps-deploy/repo.git
 VENV_LINK=/usr/local/lib/vps-ansible/current
 NOTIFY=/usr/local/bin/vps-notify
 LOCK=/usr/local/sbin/vps-site-lock
+HEAVY_LOCK=/usr/local/sbin/vps-heavy-lock
 RENDER=/usr/local/sbin/vps-secrets-render
 CONFORMANCE=/usr/local/sbin/vps-conformance
 INTERVENTION=/usr/local/sbin/vps-intervention   # the ledger of a person's actions (notify role)
@@ -116,38 +163,73 @@ SERVICE=vps-host-apply.service
 MAX_FAILURES=3      # the night it failed, and two more
 MAX_TRANSIENT=7
 RETRY_EVERY_DAYS=7  # once the nightly retries are spent
+RELEASE_NIGHTS=5    # nights without an answer about the release, before a person is asked
+RELEASE_ASK_FOR=1800   # seconds in which one run asks GitHub again
+RELEASE_ASK_EVERY=600
+URGENT_TOLD="$STATE/urgent-told"   # the urgent notes a waiting release was last alerted for
+RELEASE_WAIT="$STATE/release-wait" # "<applied> <deployed> <runs> <status> <young> <why>" of the last release check
 CLASSES="$STATE/failure-classes"   # "<scaffold> <kind>" per kind already alerted
 
-mode=run; retry=0; notes_done=0
+FIRST="$STATE/first-run"           # "<attempt> <status> <server commit> <scaffold> <log> <why>"
+FIRST_NAMES="$STATE/first-run.names" # its tasks' names and recap (callback_plugins/first_run_names.py)
+FIRST_REQUEST=/run/vps-host-apply-first-run   # the attempt that the service is to run
+
+mode=run; retry=0; notes_done=0; start_first=0; first_run=0
 for a in "$@"; do
   case "$a" in
     --status) mode=status ;;
     --plan) mode=plan ;;
     --retry) retry=1 ;;
     --notes-done) notes_done=1 ;;
-    *) echo "usage: vps-host-apply [--status | --plan | --retry | --notes-done]" >&2; exit 2 ;;
+    --first-run) start_first=1 ;;
+    --follow) mode=follow ;;
+    --first-run-state) mode=first-run-state ;;
+    *) echo "usage: vps-host-apply [--status | --plan | --retry | --notes-done | --first-run [--retry] | --follow | --first-run-state]" >&2; exit 2 ;;
   esac
 done
+if (( start_first )) && [[ "$mode" != run || "$notes_done" -eq 1 || "${VPS_HOST_APPLY_SERVICE:-}" == 1 ]]; then
+  echo "vps-host-apply: --first-run goes with --retry only" >&2; exit 2
+fi
 [[ "$(id -u)" -eq 0 ]] || { echo "vps-host-apply: must run as root" >&2; exit 1; }
 install -d -m 0700 "$STATE" "$LOGS"
 
+# What holds the lock for heavy jobs: "by the AIDE re-baseline since ...", or nothing.
+lock_holder() { local s; s="$("$HEAVY_LOCK" status 2>/dev/null || true)"; [[ "$s" != "held by "* ]] || printf '%s' "${s#held }"; }
+
 # From a shell: hand the run to the service, so the play is bound to it.
-if [[ "$mode" == run && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
-  printf 'retry=%s notes_done=%s\n' "$retry" "$notes_done" > "$FLAGS"
+if [[ "$mode" == run && "$start_first" -eq 0 && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
+  printf 'retry=%s notes_done=%s release=%s\n' "$retry" "$notes_done" "$(readlink -f /opt/deploy)" > "$FLAGS"
   if [[ -x "$INTERVENTION" ]]; then
     (( notes_done )) && { "$INTERVENTION" record host-apply-notes-done "vps-host-apply --notes-done" || true; }
     (( retry )) && { "$INTERVENTION" record host-apply-retry "vps-host-apply --retry" || true; }
   fi
   started="$(date +%s)"
   echo "vps-host-apply: starting $SERVICE; this waits for the play"
+  holder="$(lock_holder)"
+  # Another site play makes this run end at once, so there is no wait to name.
+  [[ -z "$holder" || "$holder" == "by a site play "* ]] \
+    || echo "The play first waits, for up to 30 minutes, because the server's lock for heavy jobs has been held $holder."
+  echo "The play can run for 20 minutes or longer without a message here. To follow it, run this command in another terminal: sudo journalctl -f -u vps-host-apply -u vps-host-apply-check -u vps-host-apply-run"
   rc=0; systemctl start "$SERVICE" || rc=$?
+  # The run has ended, but journald may still have to write its last lines.
+  journalctl --sync || true
   journalctl -u "$SERVICE" --since "@$started" -o cat --no-pager | tail -n 40
+  if [[ $rc -eq 0 && -e "$WAITED_OUT" ]]; then rc=75; fi
   exit "$rc"
 fi
-if [[ "$mode" == run && -f "$FLAGS" ]]; then
-  grep -q '^retry=1' "$FLAGS" && retry=1
-  grep -q 'notes_done=1' "$FLAGS" && notes_done=1
-  rm -f "$FLAGS"
+# --status and --plan read the flags too: a command whose wait ran out still
+# counts, so the next run applies what it approved. Only a run uses them up.
+given=0
+if [[ "$mode" == run && "$start_first" -eq 0 ]]; then rm -f "$WAITED_OUT"; fi
+if [[ "$mode" =~ ^(run|status|plan)$ && "$start_first" -eq 0 && -f "$FLAGS" ]]; then
+  if [[ "$(sed -n 's/^.* release=//p' "$FLAGS")" == "$(readlink -f /opt/deploy)" ]]; then
+    grep -q '^retry=1' "$FLAGS" && retry=1
+    grep -q ' notes_done=1 ' "$FLAGS" && notes_done=1
+    given=$(( retry || notes_done ))
+  elif [[ "$mode" == run ]]; then
+    echo "vps-host-apply: ignoring a --notes-done or --retry that was given for another release"
+  fi
+  if [[ "$mode" == run ]]; then rm -f "$FLAGS"; fi
 fi
 
 # Settings written by the role. Read as data, never sourced.
@@ -173,8 +255,180 @@ RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX_SEC 10800)"
 LOCK_MAX=$(( 2 * RUNTIME_MAX + 1800 ))
 
 notify() { if [[ -x "$NOTIFY" ]]; then "$NOTIFY" "$@" || true; fi; }
+# ansible-playbook takes an empty -l as every host.
+named_host() { [[ "$INV_HOST" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
 hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || true)"; hex40 "$v" && printf '%s' "$v"; }
+
+# --- The first site play --------------------------------------------------------
+# first_load reads the record into fr_*. It fails with 1 when there is none and
+# with 2 when it cannot be read as one.
+fr_attempt=0; fr_status=""; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""
+first_load() {
+  local rc=0
+  first_read || rc=$?
+  # Nothing from a record that cannot be read is used or shown.
+  if (( rc )); then fr_attempt=0; fr_status=""; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""; fi
+  return "$rc"
+}
+first_read() {
+  [[ -e "$FIRST" || -L "$FIRST" ]] || return 1
+  read -r fr_attempt fr_status fr_commit fr_scaffold fr_log fr_why < "$FIRST" 2>/dev/null || return 2
+  fr_why="$(plain <<<"$fr_why")"
+  [[ "$fr_attempt" =~ ^[1-9][0-9]{0,3}$ && "$fr_status" =~ ^(running|failed|succeeded)$ ]] || return 2
+  [[ "$fr_log" == - || "$fr_log" =~ ^$LOGS/[A-Za-z0-9-]+\.log$ ]] || return 2
+  if ! hex40 "$fr_commit" || ! hex40 "$fr_scaffold"; then
+    [[ "$fr_status" != succeeded && "$fr_commit$fr_scaffold" == -- ]] || return 2
+  fi
+}
+first_save() {
+  local tmp; tmp="$(mktemp "$FIRST.XXXXXX")"
+  printf '%s %s %s %s %s %s\n' "$fr_attempt" "$fr_status" "$fr_commit" "$fr_scaffold" "$fr_log" \
+    "$(printf '%s' "$fr_why" | LC_ALL=C tr -c '[:print:]' ' ' | head -c 600)" > "$tmp"
+  mv -f "$tmp" "$FIRST"
+}
+# first_state prints one word. A record that says "running" is believed only
+# while the service runs or is about to, so a run that a restart or a kill
+# ended reads as interrupted. A failed attempt removes the applied commits, so
+# commits beside one are those of a play that a person ran afterwards.
+first_state() {
+  local rc=0 unit
+  first_load || rc=$?
+  (( rc != 2 )) || { echo unknown; return; }
+  if (( rc == 1 )) || [[ "$fr_status" == failed ]]; then
+    if [[ -n "$(first_hex "$APPLIED_FILE" || true)" ]]; then echo finished
+    elif [[ -e "$APPLIED_FILE" || -e "$APPLIED_REPO_FILE" ]]; then echo unknown
+    elif (( rc == 1 )); then echo none
+    else echo failed; fi
+  elif [[ "$fr_status" == succeeded ]]; then
+    if [[ -n "$(first_hex "$APPLIED_FILE" || true)" && -n "$(first_hex "$APPLIED_REPO_FILE" || true)" ]]; then echo finished; else echo unknown; fi
+  else
+    unit="$(systemctl show -p ActiveState -p Job "$SERVICE" 2>/dev/null || true)"
+    if [[ "$unit" != *ActiveState=* ]]; then echo unknown
+    elif grep -qE '^ActiveState=(active|activating|deactivating|reloading)$|^Job=[1-9]' <<<"$unit"; then echo running
+    else echo interrupted; fi
+  fi
+}
+# first_stop WHY ends the service's run as a failed attempt.
+first_stop() {
+  rm -f "$APPLIED_FILE" "$APPLIED_REPO_FILE"
+  fr_status=failed; fr_why="$1"; first_save
+  echo "vps-host-apply: the first site play failed: $fr_why. $RETRY_FIRST" >&2
+  exit 1
+}
+CHECK_STATE="Check these on the server: sudo cat $FIRST, sudo systemctl status $SERVICE, and sudo cat $APPLIED_FILE $APPLIED_REPO_FILE."
+RETRY_FIRST="Once the cause is fixed, start it again with: sudo vps-host-apply --first-run --retry"
+
+# The names of the tasks and the recap come from a file of their own, which the
+# first_run_names plug-in writes as Ansible starts each task. Nothing is read
+# from the play's log, where a task's output can hold secret values and can
+# look like a task's name.
+plain() { LC_ALL=C tr -cd '[:print:]\n'; }
+play_names() {
+  plain | grep -E '^(TASK|RUNNING HANDLER) \[.{1,200}\]$|^PLAY RECAP$|^[A-Za-z0-9._-]+ : ok=[0-9]+( [a-z]+=[0-9]+)+$' || true
+}
+
+if [[ "$mode" == first-run-state ]]; then first_state; exit 0; fi
+
+if [[ "$mode" == follow ]]; then
+  seen=-1; following=""; watched=0
+  while :; do
+    # The state is read before the log, so that a run which ends in between has
+    # its last lines shown on the next pass.
+    state="$(first_state)"; first_load || true
+    if [[ "$following" != "$fr_attempt" && "$fr_attempt" != 0 ]]; then
+      echo "First site play, attempt $fr_attempt."; following="$fr_attempt"
+      if [[ -s "$FIRST_NAMES" ]]; then seen=-1; else seen=0; fi
+    fi
+    if [[ "$fr_attempt" != 0 && -f "$FIRST_NAMES" ]]; then
+      lines="$(wc -l < "$FIRST_NAMES")"
+      if (( seen < 0 )); then
+        n="$(head -n "$lines" "$FIRST_NAMES" | play_names | grep -c '^TASK' || true)"
+        (( n == 0 )) || echo "$n tasks have already started."
+        seen="$lines"
+      elif (( lines > seen )); then
+        sed -n "$((seen + 1)),${lines}p" "$FIRST_NAMES" | play_names; seen="$lines"
+      fi
+    fi
+    [[ "$state" == running ]] || break
+    watched=1
+    sleep 2
+  done
+  case "$state" in
+    finished)
+      if [[ "$fr_status" == succeeded ]]; then
+        (( watched )) || play_names < "$FIRST_NAMES" 2>/dev/null | sed -n '/^PLAY RECAP/,$p' || true
+        echo "The first site play finished. It applied server commit $fr_commit and scaffold $fr_scaffold."
+      else
+        echo "The first site play has finished on this server."
+      fi
+      exit 0 ;;
+    failed)
+      if [[ "$fr_log" == - ]]; then details="the journal (sudo journalctl -u $SERVICE)"; else details="$fr_log (root only)"; fi
+      echo "The first site play failed: $fr_why. The details are in $details. $RETRY_FIRST"
+      exit 1 ;;
+    interrupted)
+      echo "The first site play did not finish, because the server restarted or the run was killed. The access guard puts SSH, sudo and the firewall back if they stopped working. $RETRY_FIRST"
+      exit 1 ;;
+    none) echo "No first site play has been started on this server."; exit 3 ;;
+    *) echo "The state of the first site play cannot be known. $CHECK_STATE"; exit 3 ;;
+  esac
+fi
+
+if (( start_first )); then
+  refuse() { echo "vps-host-apply: the first site play was not started: $*" >&2; exit 1; }
+  # The deploy account's sudo does not include this command, and where it has
+  # all of sudo (a declared exception) the server's plays connect as it.
+  if [[ "${SUDO_USER:-}" != "$ADMIN_USER" ]] \
+     && ! [[ "$(setting HOST_APPLY_RESTRICTED true)" == false && "${SUDO_USER:-}" == "$(setting HOST_APPLY_DEPLOY_USER deploy)" ]]; then
+    refuse "only the administrator may start it, as $ADMIN_USER with sudo"
+  fi
+  exec 9>"$FIRST.lock"
+  flock -w 30 9 || refuse "another start is under way"
+  state="$(first_state)"; first_load || true
+  case "$state" in
+    running) echo "vps-host-apply: the first site play is already running (attempt $fr_attempt). Follow it with: sudo vps-host-apply --follow"; exit 0 ;;
+    none) (( ! retry )) || refuse "there is no failed attempt to retry" ;;
+    failed|interrupted) (( retry )) || refuse "attempt $fr_attempt did not finish${fr_why:+: $fr_why}. $RETRY_FIRST" ;;
+    finished) refuse "a site play has already finished on this server. Later changes are applied by the nightly run, or at once with: sudo vps-host-apply --notes-done" ;;
+    *) refuse "the state of the last attempt cannot be known. $CHECK_STATE" ;;
+  esac
+  [[ "$(sed -n 's/^VERIFY_SIGNATURE=//p' /etc/vps-scaffold/release.env 2>/dev/null)" == 1 ]] \
+    || refuse "this server does not verify the signature of a commit (deploy_verify_signature), and root runs only a verified commit here"
+  named_host || refuse "$CONF does not name this server's inventory host (HOST_APPLY_INVENTORY_HOST). Run the preparation again"
+  ! systemctl is-active --quiet "$SERVICE" && [[ "$(systemctl show -p ActiveState --value "$SERVICE")" != activating ]] \
+    || refuse "$SERVICE is busy; try again in a minute"
+  # The guard judges the play by whether it breaks a sign-in that worked, so
+  # one that does not work yet would go unnoticed.
+  signs="$("$GUARD" check --sign-in 2>&1)" \
+    || refuse "the running SSH service does not do what the preparation sets, so the access guard could not protect the play. Run the preparation again (docs/12, \"The first site play\"). The checks say: $(plain <<<"$signs" | paste -sd';' - | head -c 600)"
+  rm -f "$APPLIED_FILE" "$APPLIED_REPO_FILE" "$FIRST_NAMES"
+  fr_attempt=$((fr_attempt + 1)); fr_status=running; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""
+  first_save
+  printf '%s\n' "$fr_attempt" > "$FIRST_REQUEST"
+  systemctl reset-failed "$SERVICE" >/dev/null 2>&1 || true
+  if ! systemctl start --no-block "$SERVICE"; then
+    rm -f "$FIRST_REQUEST"
+    fr_status=failed; fr_why="systemd did not start $SERVICE"; first_save
+    refuse "$fr_why"
+  fi
+  echo "vps-host-apply: started the first site play (attempt $fr_attempt). It runs on this server, whether or not anyone stays connected. Follow it with: sudo vps-host-apply --follow"
+  exit 0
+fi
+
+# The request names one attempt and lasts two minutes, so a run that the timer
+# starts later never takes it up.
+if [[ "$mode" == run && -f "$FIRST_REQUEST" ]]; then
+  want="$(head -c 8 "$FIRST_REQUEST" | tr -d '[:space:]')"
+  age=$(( $(date +%s) - $(stat -c %Y "$FIRST_REQUEST") ))
+  rm -f "$FIRST_REQUEST"
+  if first_load && [[ "$fr_status" == running && "$fr_attempt" == "$want" ]] && (( age <= 120 )); then
+    first_run=1
+    trap '[[ "$fr_status" != running ]] || first_stop "it stopped before the play started"' EXIT
+  else
+    echo "vps-host-apply: ignoring an old request for the first site play"
+  fi
+fi
 
 # --- Who decides whether a person is needed ------------------------------------
 # The rules come from the scaffold the last play applied (trusted: it was
@@ -184,19 +438,35 @@ first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || t
 #
 # TRUST_FILES are the files that enforce the deploy boundary: the signature
 # gate, the stack gate, the sudoers and signer handling, this script and the
-# tools that read the rules. A change to any of them always asks a person,
-# whatever the notes say and whatever a check run shows (it is not a
-# gated-role waiver). The list is part of this script, which the last play
-# installed, so a later scaffold cannot shorten it for its own transition.
+# tools that read the rules. A change to any of them applies unattended only
+# from an official Machine release (release_check below), whatever the notes
+# say and whatever a check run shows. The list is part of this script, which
+# the last play installed, so a later scaffold cannot shorten it for its own
+# transition.
 TRUST_FILES=(
   ansible/roles/deploy-user/files/vps-release
+  ansible/roles/deploy-user/files/vps-change-class
+  scripts/server/backbarlib.py
+  scripts/server/presets.py
+  server-files/MANIFEST
   ansible/roles/deploy-user/files/vps-deploy-stack-gate
+  ansible/roles/deploy-user/files/vps-deploy-stale-mounts
+  scripts/server/check-caddy-adapt.sh
   ansible/roles/deploy-user/files/vps-compose-project
+  ansible/roles/deploy-user/files/vps-dns-arrival
+  scripts/server/dns-route53.py
   docker/caddy.host.yml
   ansible/roles/deploy-user/files/python3-nobytecode
   ansible/roles/deploy-user/files/auto-deploy
+  ansible/roles/deploy-user/files/vps-first-play-gate
+  ansible/roles/deploy-user/files/vps-restore-gate
   ansible/roles/deploy-user/files/vps-release-bind-check
   ansible/roles/deploy-user/files/vps-secrets-render
+  # The programs sudoers-deploy.j2 lets deploy run as root, and the engine
+  # that vps-deploy can hand the deploy to.
+  ansible/roles/deploy-user/files/vps-app-logs
+  ansible/roles/deploy-user/files/vps-app-manage
+  deployd/SHA256SUMS
   ansible/roles/deploy-user/templates/vps-deploy.j2
   ansible/roles/deploy-user/templates/release.env.j2
   ansible/roles/deploy-user/templates/allowed_signers.j2
@@ -204,8 +474,8 @@ TRUST_FILES=(
   ansible/roles/host-apply/files/vps-host-apply
   ansible/roles/host-apply/files/vps-access-guard
   # Everything that sets who may sudo or which group they belong to, and the
-  # variables that decide how restricted deploy is: a pinned scaffold commit
-  # must not be able to change them unattended.
+  # variables that decide how restricted deploy is. A change here that adds
+  # access waits for a person even in an official release (access_widens).
   'ansible/roles/deploy-user/defaults/*'
   'ansible/roles/deploy-user/tasks/*'
   'ansible/roles/deploy-user/templates/*'
@@ -214,7 +484,11 @@ TRUST_FILES=(
   ansible/roles/baseline-hardening/tasks/main.yml
   ansible/roles/os-hardening/tasks/main.yml
   ansible/group_vars/all.yml
+  .gitattributes
+  '*/.gitattributes'
   scripts/server/inventory-widening.py
+  scripts/server/machine-release.py
+  scripts/host/access-widening.py
   ansible/roles/host-apply/templates/vps-access-revert-boot.service.j2
   ansible/roles/host-apply/templates/host-apply.env.j2
   ansible/files/compose-audit/check-compose-hardening.py
@@ -223,8 +497,12 @@ TRUST_FILES=(
   scripts/host/gated-changes.py
   scripts/host/machine-handover.py
   ansible/roles/host-apply/tasks/main.yml
+  # The releases that the play installs as root.
+  pins/host-tools.yml
   scripts/server/check-inventory.sh
 )
+
+unjudged=0   # 1 when no play may run with the server repo's settings (step 3)
 
 # --- What is deployed, and what was applied -----------------------------------
 plan=""; reason=""; actions=""
@@ -232,18 +510,32 @@ release=""; deployed=""; deployed_repo=""
 applied="$(first_hex "$APPLIED_FILE" || true)"; applied="${applied:-none}"
 
 checkout=0
-if [[ ! -L /opt/deploy ]]; then
+if (( first_run )); then
+  # Root fetches main, verifies its signatures and exports it, as for a deploy.
+  release="$(/usr/local/sbin/vps-release prepare)" \
+    || first_stop "the server could not fetch, verify and export the main branch of its repository"
+elif [[ ! -L /opt/deploy ]]; then
   checkout=1
 else
   release="$(readlink -f /opt/deploy)"
+fi
+if (( ! checkout )); then
   if [[ ! "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ ]] || [[ "$(stat -c %u "$release")" != 0 ]]; then
-    echo "vps-host-apply: /opt/deploy points at $release, which is not a root-owned release" >&2
+    echo "vps-host-apply: $release is not a root-owned release" >&2
     exit 1
   fi
   deployed="$(sed -n 's/^scaffold=//p' "$release/.release" 2>/dev/null | head -1)"
   deployed_repo="$(sed -n 's/^commit=//p' "$release/.release" 2>/dev/null | head -1)"
   hex40 "$deployed" || { echo "vps-host-apply: $release/.release names no scaffold commit" >&2; exit 1; }
 fi
+if (( first_run )); then
+  hex40 "$deployed_repo" || first_stop "$release/.release names no server commit"
+  fr_commit="$deployed_repo"; fr_scaffold="$deployed"; first_save
+fi
+# Until the first site play has finished, there is nothing for a nightly run
+# to build on, whatever commits an unfinished one has recorded.
+first_open=""
+if (( ! first_run )) && [[ -e "$FIRST" || -L "$FIRST" ]] && [[ "$(first_state)" != finished ]]; then first_open=1; fi
 applied_repo="$(first_hex "$APPLIED_REPO_FILE" || true)"
 # Stamps precede final post_tasks, so an interrupted pending handover with
 # advanced stamps is an incomplete outcome, not success or a blind retry.
@@ -262,7 +554,9 @@ if [[ -n "$deployed" ]] && hex40 "$applied_repo" && hex40 "$deployed_repo" && [[
   inv_changed="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     git -c core.hooksPath=/dev/null --git-dir="$REPO_GIT" diff --name-only "$applied_repo" "$deployed_repo" -- ansible/inventory.yml secrets/host 2>/dev/null | paste -sd, - || true)"
 fi
-if [[ -n "$deployed" && "$applied" == "$deployed" && -z "$inv_changed" ]]; then
+# Without a known commit nobody can say whether they changed, so this goes on,
+# and the check of the inventory below asks a person.
+if [[ -z "$first_open" && -n "$deployed" && "$applied" == "$deployed" && -z "$inv_changed" ]] && hex40 "$applied_repo"; then
   [[ "$mode" == status ]] && echo "The host layer matches the deployed scaffold (${deployed:0:7})."
   [[ "$mode" == plan ]] && echo current
   exit 0
@@ -281,6 +575,7 @@ fi
 cleanup() {
   rm -rf -- "$workdir"
   if [[ -n "$token" ]]; then "$LOCK" release --token "$token" >/dev/null 2>&1 || true; fi
+  if (( first_run )) && [[ "$fr_status" == running ]]; then first_stop "it stopped without a result"; fi
 }
 trap cleanup EXIT
 
@@ -300,6 +595,13 @@ trusted_rules() {
   # Absent from a scaffold that predates it: an inventory change is then judged
   # unreadable and waits for a person (inventory_widens below).
   rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" scripts/server/inventory-widening.py 2>/dev/null | tar -x --no-same-owner -C "$TRUSTED" 2>/dev/null || true
+  # Likewise the rules for new access and for an official release: without
+  # them access_widens and release_check below ask a person. One at a time,
+  # because git archive writes nothing when any path it is given is missing.
+  local rule
+  for rule in scripts/host/access-widening.py scripts/server/machine-release.py scripts/server/presets.py scripts/server/urgent-note.py; do
+    rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" "$rule" 2>/dev/null | tar -x --no-same-owner -C "$TRUSTED" 2>/dev/null || true
+  done
   [[ -f "$TRUSTED/scripts/upgrading-notes.py" && -f "$TRUSTED/ansible/host-apply-needs-person.tsv" ]] || return 1
   # Only the installed/applied bridge may judge a fresh history. The seed
   # cannot provide the implementation that grants its own exception.
@@ -340,17 +642,118 @@ upgrade_plan() {
   python3 -I -B "$TRUSTED/scripts/upgrading-notes.py" plan --git-dir "$SCAFFOLD_GIT" \
     --applied "$applied" --deployed "$deployed" --scaffold "$RULES" "${extra[@]}"
 }
+# exported_is_committed COMMIT PATH [FILE] says whether the exported form of
+# PATH (FILE, or a fresh export of COMMIT) is, byte for byte, the committed
+# one. An export can differ from what was reviewed, and the play reads the
+# export. True as well when neither has the file.
+exported_is_committed() {
+  local blob="$workdir/committed" out="$workdir/exported" file="${3:-}"
+  if [[ -z "$(rgit --git-dir="$REPO_GIT" ls-tree "$1" -- "$2" 2>/dev/null || echo unreadable)" ]]; then
+    [[ -z "$file" || ( ! -e "$file" && ! -L "$file" ) ]]; return
+  fi
+  rgit --git-dir="$REPO_GIT" show "$1:$2" > "$blob" 2>/dev/null || return 1
+  if [[ -z "$file" ]]; then
+    rgit --git-dir="$REPO_GIT" archive --format=tar "$1" -- "$2" 2>/dev/null | tar -xO > "$out" 2>/dev/null || return 1
+    file="$out"
+  fi
+  [[ -f "$file" && ! -L "$file" ]] && cmp -s -- "$blob" "$file"
+}
 # inventory_widens prints why the inventory change since the last play widens
 # access (a key added, an exception declared, a safety setting turned off), and
 # fails when it cannot judge. A reduction or any other change prints nothing.
 inventory_widens() {
-  local old="$workdir/inventory-old.yml" new="$workdir/inventory-new.yml" out rc=0
+  local old="$workdir/inventory-old.yml" new="$release/ansible/inventory.yml" out rc=0
   rgit --git-dir="$REPO_GIT" show "$applied_repo:ansible/inventory.yml" > "$old" 2>/dev/null || { echo "the inventory of the last play could not be read from root's mirror"; return 1; }
-  rgit --git-dir="$REPO_GIT" show "$deployed_repo:ansible/inventory.yml" > "$new" 2>/dev/null || { echo "the deployed inventory could not be read from root's mirror"; return 1; }
   [[ -f "$TRUSTED/scripts/server/inventory-widening.py" ]] || { echo "the applied scaffold has no rule for judging an inventory change"; return 1; }
   out="$(python3 -I -B "$TRUSTED/scripts/server/inventory-widening.py" "$old" "$new" 2>&1)" || rc=$?
   printf '%s' "$(printf '%s' "$out" | paste -sd, - | head -c 300)"
   return "$rc"
+}
+# access_widens prints why the change from the applied to the deployed scaffold
+# adds access, and fails when it cannot judge.
+access_widens() {
+  local out rc=0
+  [[ -f "$TRUSTED/scripts/host/access-widening.py" ]] || { echo "the applied scaffold has no rule for judging it"; return 1; }
+  out="$(python3 -I -B "$TRUSTED/scripts/host/access-widening.py" --git-dir "$SCAFFOLD_GIT" "$applied" "$deployed" 2>&1)" || rc=$?
+  printf '%s' "$(printf '%s' "$out" | paste -sd';' - | head -c 400)"
+  return "$rc"
+}
+# release_check sets release_state for a changed TRUST_FILE: "ok" when the
+# deployed scaffold is an official release that has waited long enough,
+# "wait" when the server should look again in the next window, and "person"
+# when it is not such a release or the check has not succeeded for
+# RELEASE_NIGHTS runs. release_why says why. Only a real run asks GitHub and
+# counts; --plan and --status report what the last run found. Waiting for a
+# release to be old enough is no failure and is not counted. The runs are
+# counted against the applied scaffold, and a release that replaced one still
+# too recent does count, so a server that deploys a newer release every night
+# is not left waiting without a word. Nor is one whose clock is days behind: the
+# runs that found this same release too recent are "young", and once there are
+# more than RELEASE_NIGHTS of them, each one counts too.
+release_state=""; release_why=""
+# superseded: a hold, a deploy or a site play has come since this run judged.
+superseded() {
+  local a r
+  a="$(first_hex "$APPLIED_FILE" || true)"; r="$(first_hex "$APPLIED_REPO_FILE" || true)"
+  [[ -e "$HOLD" || "$(readlink -f /opt/deploy)" != "$release" || "${a:-none}" != "$applied" || "$r" != "$applied_repo" ]]
+}
+# wait_to_ask SECONDS UNTIL waits before GitHub is asked again. No lock is held,
+# so a deploy, a play, a hold or a person's command can come in the meantime.
+# Everything judged so far is then out of date, and the run starts again from
+# the top, with the same end to its asking.
+wait_to_ask() {
+  local end=$(( $(date +%s) + $1 ))
+  while (( $(date +%s) < end )); do
+    sleep 5
+    if [[ -e "$FLAGS" ]] || superseded; then
+      echo "vps-host-apply: something changed during the wait; judging again"
+      VPS_HOST_APPLY_ASK_UNTIL="$2" exec "$0"
+    fi
+  done
+}
+release_check() {
+  local w_applied="" w_deployed="" w_status="" runs=0 young=0 status why="" until left
+  local checker="$TRUSTED/scripts/server/machine-release.py"
+  if [[ -f "$RELEASE_WAIT" ]]; then read -r w_applied w_deployed runs w_status young why < "$RELEASE_WAIT" || true; fi
+  # An older version kept no count of young runs, so that word begins the reason.
+  if [[ -n "$young" && ! "$young" =~ ^[0-9]+$ ]]; then why="$young${why:+ $why}"; fi
+  status="$w_status"
+  [[ "$w_applied" == "$applied" && "$runs" =~ ^[0-9]{1,6}$ ]] || runs=0
+  [[ "$w_applied $w_deployed" == "$applied $deployed" && "$young" =~ ^[0-9]{1,6}$ ]] || young=0
+  if [[ "$mode" == run ]]; then
+    status=0
+    if [[ -f "$checker" && -f "$TRUSTED/scripts/server/presets.py" ]]; then
+      until="${VPS_HOST_APPLY_ASK_UNTIL:-$(( $(date +%s) + RELEASE_ASK_FOR ))}"
+      while :; do
+        status=0
+        why="$(timeout --kill-after=5 900 python3 -I -B "$checker" verify --git-dir "$SCAFFOLD_GIT" "$deployed" 2>/dev/null)" || status=$?
+        left=$(( until - $(date +%s) ))
+        # 4 is the checker's "the answer could not be had".
+        (( status == 4 && left > 0 )) || break
+        (( left < RELEASE_ASK_EVERY )) || left=$RELEASE_ASK_EVERY
+        echo "vps-host-apply: $why; asking again in $left seconds"
+        wait_to_ask "$left" "$until"
+      done
+    else
+      status=5; why="the applied scaffold has no rule for judging a release"
+    fi
+    why="$(printf '%s' "${why:-the release check did not finish}" | tr '\n' ' ' | head -c 300)"
+    if (( status == 0 )); then rm -f "$RELEASE_WAIT"; release_state=ok; return; fi
+    # 3 is "too recent".
+    if (( status == 3 )); then young=$((young + 1)); fi
+    if (( status != 3 || young > RELEASE_NIGHTS )) || [[ "$w_status" == 3 && "$w_deployed" != "$deployed" ]]; then runs=$((runs + 1)); fi
+    printf '%s %s %s %s %s %s\n' "$applied" "$deployed" "$runs" "$status" "$young" "$why" > "$RELEASE_WAIT"
+  elif [[ "$w_applied" != "$applied" || "$w_deployed" != "$deployed" ]]; then
+    status=""; why="this server has not yet confirmed that scaffold ${deployed:0:7} is an official Machine release"
+  fi
+  release_state="wait"; release_why="$why"
+  # 5 is the checker's "not an official release". Any other failure, a fault
+  # in the checker included, decides nothing.
+  if [[ "$status" == 5 ]]; then
+    release_state=person
+  elif (( runs >= RELEASE_NIGHTS )); then
+    release_state=person; release_why="$why, and $runs nightly checks have not succeeded"
+  fi
 }
 # trust_files_changed prints the TRUST_FILES (comma-separated) that differ
 # between the applied and the deployed scaffold, nothing when none do, and
@@ -385,6 +788,21 @@ if [[ -f "$STATE/last-failed" ]]; then
   next_try="$(date -u -d "@$(( $(stat -c %Y "$STATE/last-failed") + RETRY_EVERY_DAYS * 86400 ))" +%F)"
 fi
 
+# A person starts the first site play, and no earlier play has judged its
+# settings, so the verified release's own rules do.
+if (( first_run )); then
+  plan=auto
+  echo '{}' > "$workdir/plan.json"
+  [[ -f "$release/ansible/inventory.yml" && ! -L "$release/ansible/inventory.yml" ]] \
+    || first_stop "the server repository has no ansible/inventory.yml on main"
+  SERVER_ROOT="$release" bash "$release/scaffold/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1 \
+    || first_stop "the inventory on main fails check-inventory.sh: $(sed -n 's/^check-inventory: //p' "$workdir/inventory-check.txt" | head -n 3 | paste -sd';' - | head -c 400)"
+  for f in ansible/inventory.yml secrets/host/vars.env.sops; do
+    exported_is_committed "$deployed_repo" "$f" "$release/$f" \
+      || first_stop "$f in the exported release is not the file in its commit. Remove any .gitattributes rule that covers it"
+  done
+fi
+
 # The off switch and the hold come first: a person who has put either in
 # place has already decided, so nothing below may ask for a person again.
 if [[ -z "$plan" ]]; then
@@ -398,6 +816,8 @@ if [[ -z "$plan" ]]; then
       "$INTERVENTION" record host-apply-hold "hold placed $(date -u -d "@$hold_seen" +%FT%TZ 2>/dev/null || echo unknown)" || true
       printf '%s\n' "$hold_seen" > "$STATE/hold-recorded"
     fi
+  elif [[ -n "$first_open" ]]; then
+    plan=person; reason="the first site play has not finished (sudo vps-host-apply --follow says how it stands)"
   elif (( checkout )); then
     plan=person
     reason="this server deploys from a checkout, and only a server on the release tree applies its own host layer (docs/15)"
@@ -418,8 +838,12 @@ if [[ -z "$plan" ]]; then
     # check-inventory.sh below refuses an inventory the play cannot read, and
     # the access guard covers a value that would cut access off.
     trust_hits="$(trust_files_changed)" || reasons="${reasons:+$reasons; }the files that changed between the applied and the deployed scaffold could not be read from root's mirror"
-    if [[ -n "$trust_hits" ]]; then
-      reasons="${reasons:+$reasons; }a file that enforces the deploy boundary changed ($trust_hits), and a change there always needs a person"
+    # A change that adds access is a person's decision wherever it is made, and
+    # an official release does not waive it.
+    if [[ "$applied" != "$deployed" ]]; then
+      if widen="$(access_widens)" && [[ -z "$widen" ]]; then :; else
+        reasons="${reasons:+$reasons; }the new scaffold adds access (${widen:-it could not be judged}), which only a person approves"
+      fi
     fi
     # A change that adds access (a key, an exception, a safety setting turned
     # off) is a decision, not a repair, so it waits for a person; a reduction
@@ -429,29 +853,61 @@ if [[ -z "$plan" ]]; then
         reasons="${reasons:+$reasons; }the inventory change adds access (${widen:-it could not be judged}), which only a person approves"
       fi
     fi
-    if [[ -z "$reasons" ]] && ! SERVER_ROOT="$release" bash "$TRUSTED/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1; then
-      reasons="the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
+    if ! hex40 "$applied_repo" || ! exported_is_committed "$applied_repo" ansible/inventory.yml; then
+      reasons="${reasons:+$reasons; }the inventory the last play read could not be confirmed as the one in its commit, so a person has to compare this server's settings with ansible/inventory.yml"
     fi
-    if [[ -n "$reasons" && "$notes_done" -ne 1 ]]; then
+    # Always run, because a status above 1 (settings no play may run with, or
+    # a check that could not run) stops every apply until it is put right,
+    # --notes-done included.
+    check_rc=0
+    SERVER_ROOT="$release" bash "$TRUSTED/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1 || check_rc=$?
+    if (( check_rc > 1 )); then
+      unjudged=1
+      why="$(sed -n 's/^check-inventory: //p' "$workdir/inventory-check.txt" | head -n 3 | paste -sd';' - | head -c 900)"
+      reasons="${why:-the files under ansible/ in the server repository could not be checked}${reasons:+; $reasons}"
+    elif (( check_rc != 0 )); then
+      reasons="${reasons:+$reasons; }the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
+    fi
+    for f in ansible/inventory.yml secrets/host/vars.env.sops; do
+      exported_is_committed "$deployed_repo" "$f" "$release/$f" && continue
+      unjudged=1
+      reasons="$f in the deployed release is not the file in its commit, so what was reviewed is not what would be applied. Remove any .gitattributes rule that covers it${reasons:+; $reasons}"
+    done
+    # Asked last, because only this step uses the network.
+    if [[ -z "$reasons" && -n "$trust_hits" && "$notes_done" -ne 1 ]]; then
+      release_check
+      if [[ "$release_state" == person ]]; then
+        reasons="a file that enforces the deploy boundary changed ($trust_hits), and a change there applies by itself only from an official Machine release: $release_why"
+      fi
+    fi
+    if [[ -n "$reasons" && "$notes_done" -eq 1 && "$mode" == run ]] && (( ! unjudged )); then
+      echo "vps-host-apply: applying on a person's word (--notes-done), although $reasons"
+    fi
+    if [[ -n "$reasons" ]] && (( notes_done != 1 || unjudged )); then
       plan=person; reason="$reasons"
     elif [[ "$retry" -ne 1 ]] && (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )) \
          && (( f_age_days < RETRY_EVERY_DAYS )); then
       plan=failed; reason="the automatic apply of scaffold ${deployed:0:7} has failed on $((f_count + f_transient)) nights; it tries again weekly, next in the window after $next_try, or at once with sudo vps-host-apply --retry"
+    elif [[ "$release_state" == wait ]]; then
+      plan=waiting; reason="a file that enforces the deploy boundary changed ($trust_hits), and $release_why; it checks again in $WINDOW"
     else
       plan=auto
-      (( retry )) && { f_count=0; f_transient=0; rm -f "$CLASSES"; }
+      [[ "$mode" == run ]] && (( retry )) && { f_count=0; f_transient=0; rm -f "$CLASSES"; }
     fi
   fi
 fi
 
 if [[ "$mode" == plan ]]; then
-  echo "$plan"
+  # "waiting" needs nobody: the server looks again by itself, and the plan
+  # becomes "person" if that keeps failing.
+  if [[ "$plan" == waiting ]]; then echo auto; else echo "$plan"; fi
   exit 0
 fi
 if [[ "$mode" == status ]]; then
   case "$plan" in
     auto)
       echo "This server will apply the host layer itself in $WINDOW, under the access guard${inv_changed:+, including the changed inventory or host secrets ($inv_changed)}." ;;
+    waiting) echo "This server will apply the host layer itself once it has confirmed the release: $reason." ;;
     person) echo "This server will not apply the host layer by itself, because $reason. A person needs to run the site play (docs/12).${actions:+
 $actions}" ;;
     *) echo "This server will not apply the host layer now: $reason." ;;
@@ -461,8 +917,10 @@ fi
 
 case "$plan" in
   person)
-    # One alert per deployed scaffold; the weekly drift check repeats it.
-    if [[ "$(cat "$STATE/last-notice" 2>/dev/null || true)" != "${deployed:-checkout}" ]]; then
+    # One alert per deployed scaffold, and one more when unjudged settings
+    # appear after it; the weekly drift check repeats it.
+    notice="${deployed:-checkout}"; if (( unjudged )); then notice+=" unjudged"; fi
+    if [[ "$(cat "$STATE/last-notice" 2>/dev/null || true)" != "$notice" ]]; then
       notify "Host play needs you" \
 "The host layer is at scaffold ${applied:0:7} and scaffold ${deployed:0:7} is deployed. This server will not apply it by itself, because $reason.${actions:+
 
@@ -471,7 +929,19 @@ $actions}
 
 Once that is dealt with, run the site play (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done (the access guard runs then too)" \
         default package
-      printf '%s\n' "${deployed:-checkout}" > "$STATE/last-notice"
+      printf '%s\n' "$notice" > "$STATE/last-notice"
+    fi
+    echo "vps-host-apply: not applying: $reason"
+    exit 0 ;;
+  waiting)
+    # A fix marked urgent should not wait in silence. One alert for each set
+    # of urgent notes; the wait itself does not change.
+    urgent="$(python3 -I -B "$TRUSTED/scripts/server/urgent-note.py" pending "$SCAFFOLD_GIT" "$applied" "$deployed" 2>/dev/null | paste -sd, - || true)"
+    if [[ -n "$urgent" && "$(cat "$URGENT_TOLD" 2>/dev/null || true)" != "$urgent" ]]; then
+      notify "Urgent host change is waiting" \
+"Scaffold ${deployed:0:7} is deployed and carries a fix marked urgent (${urgent:0:300}), but this server has not applied its host layer: $reason. To apply it now, read the upgrade note, then run on the box: sudo vps-host-apply --notes-done (the access guard runs then too)." \
+        high warning
+      printf '%s\n' "$urgent" > "$URGENT_TOLD"
     fi
     echo "vps-host-apply: not applying: $reason"
     exit 0 ;;
@@ -487,24 +957,49 @@ VENV="$(readlink -f "$VENV_LINK" 2>/dev/null || true)"
 [[ -x "$LOCK" && -x "$RENDER" ]] || { echo "vps-host-apply: the lock or render helper is missing" >&2; exit 1; }
 [[ -x "$GUARD" ]] || { echo "vps-host-apply: the access guard ($GUARD) is missing, and no change to access is made without it; run the site play once by hand" >&2; exit 1; }
 
+if ! named_host; then
+  if (( first_run )); then first_stop "$CONF does not name this server's inventory host"; fi
+  echo "vps-host-apply: $CONF does not name this server's inventory host (HOST_APPLY_INVENTORY_HOST); run the site play once by hand" >&2; exit 1
+fi
+
+# A first run that was killed leaves its lock. This service runs once at a time,
+# so a lock in its name now is not in use.
+if (( first_run )) && [[ "$("$LOCK" status)" == "held by vps-host-apply since "* ]]; then "$LOCK" release --force >/dev/null; fi
 set +e
 out="$("$LOCK" acquire --owner "vps-host-apply" --release "$release" --max-seconds "$LOCK_MAX" 2>&1)"; rc=$?
 set -e
 if [[ $rc -eq 75 ]]; then
-  echo "vps-host-apply: $out; trying again in the next window"
+  if (( first_run )); then first_stop "another job held the server's lock ($out)"; fi
+  holder="$(lock_holder)"
+  again="The server tries again in $WINDOW."
+  if (( given )); then
+    # The command was given for this release and nothing came of it, so it
+    # counts for the next run. One that a person gave in the meantime stays.
+    [[ -e "$FLAGS" ]] || printf 'retry=%s notes_done=%s release=%s\n' "$retry" "$notes_done" "$release" > "$FLAGS"
+    again="Your command still counts for the deployed release: run it again, or the server applies the change in $WINDOW."
+  fi
+  : > "$WAITED_OUT"
+  echo "$out" >&2
+  echo "vps-host-apply: nothing was applied, because $(if [[ -n "$holder" ]]; then echo "the server's lock for heavy jobs has been held $holder"; else echo "another job held the server's lock for heavy jobs for too long"; fi). $again"
   exit 0
 elif [[ $rc -ne 0 || ! "$out" =~ ^acquired\ [0-9a-f]{32}$ ]]; then
   echo "vps-host-apply: could not take the site-play lock: $out" >&2
   exit 1
 fi
 token="${out#acquired }"
-# Reserve the exact handover only after all planning gates and the site lock.
+# The wait for the lock, and the last answer from GitHub, can each take minutes.
+if (( ! first_run )) && superseded; then
+  echo "vps-host-apply: a hold, a deploy or a site play came before this run had the lock, so nothing is applied; judging again in the next window"
+  exit 0
+fi
+# Prove the exact handover again, after all planning gates and the site lock.
+# The record that it is under way is written only just before the real play,
+# because a run that stops earlier must not leave an incomplete one.
 # --notes-done acknowledges ordinary reasons; it cannot bypass failed proof.
 handover=0
 if python3 -I -c 'import json,sys; sys.exit(0 if "handover" in json.load(open(sys.argv[1])) else 1)' "$workdir/plan.json"; then
   [[ "$(first_hex "$APPLIED_FILE")" == "$applied" && "$(first_hex "$APPLIED_REPO_FILE")" == "$applied_repo" ]] || exit 1
   upgrade_plan > "$workdir/plan.json" 2>/dev/null || exit 1
-  python3 -I -B "$HANDOVER_HELPER" pending --state "$HANDOVER_STATE" --plan "$workdir/plan.json"
   handover=1
 fi
 # With the lock held, nothing else can be using an older private directory.
@@ -584,6 +1079,11 @@ except OSError:
 PY
 )" || excerpt=""
   fi
+  if (( first_run )); then
+    what=""
+    [[ -z "$log" ]] || what="$(sed -n 's/^FAILED //p' "$FIRST_NAMES" 2>/dev/null | tail -n 1 | play_names)"
+    first_stop "the $phase failed${what:+ at $what}"
+  fi
   # The kind of failure: the phase and the failing tasks' names, without
   # their messages, which can carry times or counts that change each night.
   local kind
@@ -631,15 +1131,31 @@ if ! "$RENDER" --repo "$release" --host-vars "$workdir/vars.yml" >/dev/null 2>"$
   fail "decryption of the host play's secret variables" ""
 fi
 
+# The names were judged in the encrypted file, so the decrypted one may hold no
+# other: anything else in it was in a part of the file nobody could read.
+unnamed="$(sed -nE 's/^([a-z][a-z0-9_]*): .*/\1/p' "$workdir/vars.yml" | while IFS= read -r n; do
+  grep -q "^$n=" "$release/secrets/host/vars.env.sops" || echo "$n"; done | head -n 3 | paste -sd, -)"
+if [[ -n "$unnamed" ]]; then
+  fail "check that secrets/host/vars.env.sops names every variable it holds (it does not name $unnamed)" ""
+fi
+
 slice_args=()
 systemctl cat background.slice >/dev/null 2>&1 && slice_args=(-p Slice=background.slice)
 
 run_play() {
-  local phase="$1" unit="vps-host-apply-$1" log summary rc=0 guarded=(); shift
+  local phase="$1" unit="vps-host-apply-$1" log summary rc=0 guarded=() names=(); shift
   # The real run, and only that, is made under the access guard.
-  if [[ "$phase" == run ]]; then guarded=("$GUARD" protect --label "scaffold ${deployed:0:7}" --); fi
+  if [[ "$phase" == run ]]; then guarded=("$GUARD" protect --label "$( (( first_run )) && echo "the first site play" || echo "scaffold ${deployed:0:7}")" --); fi
   log="$LOGS/$(date -u +%Y%m%dT%H%M%SZ)-${deployed:0:7}-$phase.log"
   : > "$log"; chmod 0600 "$log"
+  if (( first_run )); then
+    fr_log="$log"; first_save
+    ( umask 077; : > "$FIRST_NAMES" )
+    # shellcheck disable=SC2054  # the comma is part of ANSIBLE_CALLBACKS_ENABLED
+    names=(--setenv=VPS_FIRST_RUN_NAMES="$FIRST_NAMES"
+      --setenv=ANSIBLE_CALLBACK_PLUGINS="$release/scaffold/ansible/roles/host-apply/callback_plugins"
+      --setenv=ANSIBLE_CALLBACKS_ENABLED=ansible.posix.profile_tasks,first_run_names)
+  fi
   systemctl reset-failed "$unit.service" >/dev/null 2>&1 || true
   echo "vps-host-apply: starting the $phase of scaffold ${deployed:0:7} ($unit, output in $log)"
   summary="$("${guarded[@]}" systemd-run --wait --collect --unit="$unit" \
@@ -649,7 +1165,7 @@ run_play() {
     -p MemoryHigh="$MEM_HIGH" -p MemoryMax="$MEM_MAX" -p MemorySwapMax="$SWAP_MAX" \
     -p OOMScoreAdjust=500 -p RuntimeMaxSec="$RUNTIME_MAX" \
     -p Nice=10 -p IOSchedulingClass=best-effort -p IOSchedulingPriority=7 \
-    -p WorkingDirectory="$release" \
+    -p WorkingDirectory=/ \
     -p StandardOutput="append:$log" -p StandardError="append:$log" \
     --setenv=HOME=/root \
     --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -662,16 +1178,23 @@ run_play() {
     --setenv=ANSIBLE_REMOTE_TEMP="$workdir/tmp" \
     --setenv=ANSIBLE_RETRY_FILES_ENABLED=0 \
     --setenv=ANSIBLE_NOCOLOR=1 \
+    --setenv=ANSIBLE_INVENTORY_ENABLED=ansible.builtin.yaml \
+    "${names[@]}" \
     -- "$VENV/bin/ansible-playbook" \
-      -i "$release/ansible/inventory.yml" -l "$INV_HOST" -c local \
+      -i "$workdir/inventory/inventory.yml" -l "$INV_HOST" -c local \
       -e ansible_connection=local \
       -e "@$workdir/vars.yml" \
       -e "vps_site_lock_token=$token" \
-      "$@" "$release/scaffold/ansible/site-quick.yml" 2>&1)" || rc=$?
+      "$@" "$release/scaffold/ansible/$playbook" 2>&1)" || rc=$?
   # The journal gets the recap and systemd's summary (run time, CPU, memory
   # peak), never the play's own lines.
-  sed -n '/^PLAY RECAP/,$p' "$log" | head -n 5
+  # It reads to the end: a reader that stopped early would end the script
+  # with SIGPIPE after a long recap, before the apply is recorded and told.
+  if (( first_run )); then play_names < "$FIRST_NAMES" | sed -n '/^PLAY RECAP/,$p'; else awk '/^PLAY RECAP/ { on = 1 } on && n++ < 5' "$log"; fi
   printf '%s\n' "$summary" | grep -E 'Finished with result|Service runtime|CPU time|Memory peak|Memory swap peak' || true
+  if [[ "$phase" == run && $rc -eq 64 ]] && (( first_run )); then
+    first_stop "the access guard found that it had cut off access, and put the old settings back (/var/lib/vps-access-guard/last.json)"
+  fi
   if [[ "$phase" == run && $rc -eq 64 ]]; then
     # The guard put the old configuration back and has alerted at urgent
     # priority. It counts as a failed night, and the apply is tried again.
@@ -684,9 +1207,33 @@ run_play() {
   if (( rc != 0 )); then fail "$phase" "$log"; fi
 }
 
-install -d -m 0700 "$workdir/tmp"
+install -d -m 0700 "$workdir/tmp" "$workdir/inventory"
+# The play reads a copy of the inventory in a directory of its own, so there is
+# nothing beside it for Ansible to load.
+install -m 0600 "$release/ansible/inventory.yml" "$workdir/inventory/inventory.yml"
+playbook=site-quick.yml
+if (( first_run )); then
+  # There is nothing to compare a new server with, so it has no check run. It
+  # is trimmed directly; later plays follow the inventory's trim_apply.
+  playbook=site-first-run.yml
+  run_play run -e trim_apply=true
+  [[ "$(first_hex "$APPLIED_FILE" || true)" == "$deployed" && "$(first_hex "$APPLIED_REPO_FILE" || true)" == "$deployed_repo" ]] \
+    || first_stop "the play ended without an error, but it did not record both commits that it applied"
+  rm -f "$STATE/last-failed"
+  fr_status=succeeded; first_save
+  echo "vps-host-apply: the first site play finished: server commit ${deployed_repo:0:7}, scaffold ${deployed:0:7}"
+  exit 0
+fi
 if [[ "$CHECK_FIRST" == true ]]; then
   run_play check --check
+  # The check run takes minutes, and a person may have put a hold in place.
+  if superseded; then
+    echo "vps-host-apply: a hold, a deploy or a site play came before the real run, so nothing is applied; judging again in the next window"
+    exit 0
+  fi
+fi
+if (( handover )); then
+  python3 -I -B "$HANDOVER_HELPER" pending --state "$HANDOVER_STATE" --plan "$workdir/plan.json"
 fi
 run_play run
 if (( handover )); then
@@ -696,7 +1243,7 @@ if (( handover )); then
     --applied "$(first_hex "$APPLIED_FILE" || true)" --applied-server "$(first_hex "$APPLIED_REPO_FILE" || true)"
 fi
 
-rm -f "$STATE/last-failed" "$STATE/last-notice" "$STATE/gate-decision" "$CLASSES"
+rm -f "$STATE/last-failed" "$STATE/last-notice" "$STATE/gate-decision" "$RELEASE_WAIT" "$CLASSES"
 
 probe > "$workdir/probe-after.txt"
 broken="$(awk 'NR == FNR { before[$1] = $2; next } $2 == "FAIL" && before[$1] == "ok" { print $1 }' \

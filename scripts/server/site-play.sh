@@ -58,7 +58,15 @@ fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, "w", encoding="ascii") as f:
     for k in sorted(out):
         f.write(f"{k}: !unsafe {json.dumps(out[k])}\n")
+    if not out:
+        f.write("{}\n")  # an empty file is not a mapping, and Ansible refuses it
 PY
 rm -f "$tmp/vars.env"
+# check-inventory.sh judged the names in the encrypted file, so the decrypted
+# one may hold no other.
+while IFS= read -r n; do
+  grep -q "^$n=" secrets/host/vars.env.sops \
+    || { echo "site-play: secrets/host/vars.env.sops holds $n without naming it; write the file again with scripts/set-app-secret.sh" >&2; exit 1; }
+done < <(sed -nE 's/^([a-z][a-z0-9_]*): .*/\1/p' "$tmp/vars.yml")
 
 ansible-playbook -i ansible/inventory.yml -e "@$tmp/vars.yml" "$play" "$@"

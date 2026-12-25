@@ -46,6 +46,5 @@ ansible/roles/firewall/tasks/main.yml :: Set default outgoing policy :: failed_w
 ansible/roles/firewall/tasks/main.yml :: Set default routed policy to deny :: failed_when
 ansible/roles/firewall/tasks/main.yml :: Set ufw logging :: failed_when
 ansible/roles/notify/tasks/main.yml :: Install the gateway alert settings :: changed_when
-ansible/roles/os-hardening/tasks/main.yml :: Activate hardened /tmp mount :: failed_when
 ansible/roles/trim/tasks/main.yml :: Remove the packages this server does not need :: changed_when
 molecule/default/verify.yml :: Try a non-allowlisted vps-app-manage verb :: failed_when

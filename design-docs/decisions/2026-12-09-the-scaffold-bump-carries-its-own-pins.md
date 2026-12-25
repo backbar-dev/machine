@@ -3,9 +3,9 @@ title: "The scaffold bump carries its own pins"
 summary: "The decision of 9 December 2026 that Renovate moves the scaffold commit in the two workflow callers, and the preset tag, in the same pull request as the submodule, so that a scaffold bump passes without a repair command."
 weight: 70
 date: 2026-12-09
-status: accepted
+status: superseded
 supersedes: []
-superseded_by: ""
+superseded_by: "2026-12-19-servers-follow-machine-releases"
 decided-by: The platform's owner
 lastmod: 2026-12-09
 ---
