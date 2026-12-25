@@ -108,7 +108,9 @@ pre-deploy check").
 When [deployd](deploy-engine.md) runs, a successful deploy logs
 `vps-deployd: deploy <id> committed`. For a deploy resumed at boot, or by
 `vps-deploy-poll` after it was interrupted, read
-`sudo journalctl -u vps-deploy-resume.service`. Take the ID from the
+`sudo journalctl -u vps-deploy-resume.service`. `vps-deploy-poll` starts that unit
+at most twice in a day. A start that could not read a repository does not count,
+and the next one follows once the repository answers. Take the ID from the
 `vps-deployd: deploy <id> started` line for that attempt.
 
 `sudo vps-deployd status` shows the current or most recent record. Match

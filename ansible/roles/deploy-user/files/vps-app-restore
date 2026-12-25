@@ -31,6 +31,12 @@ UNIT=vps-app-restore.service
 
 say() { echo "vps-app-restore: $*" >&2; }
 
+# restarting: a restart of the server is waiting, as vps-deploy asks it.
+restarting() {
+  [[ "$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager PreparingForShutdown 2> /dev/null)" == "b true" ]] || return 1
+  say "the server is about to restart, so the restore does not start. Nothing has changed. Run the same command again after the restart."
+}
+
 # In the unit. The backup is read before the restore asks for a lock.
 if [[ "${1:-}" == --in-unit && $# -eq 4 ]]; then
   # systemd takes an end by one of these signals for a clean one, and would not
@@ -43,11 +49,23 @@ if [[ "${1:-}" == --in-unit && $# -eq 4 ]]; then
   if [[ "$rc" == 0 && -n "$stopped" ]]; then
     rc=143
   elif [[ "$rc" == 0 ]]; then
-    "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-deployd" restore "$2" "$3" || rc=$?
+    "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-app-restore" --with-lock "$2" "$3" || rc=$?
   fi
   # The folder is gone when the person's terminal is.
   { echo "$rc" > "$4/result"; } 2> /dev/null || true
   exit "$rc"
+fi
+
+# In the unit, with the heavy-operation lock. A restart of the server waits for the
+# restore as it does for a deploy (vps-deploy): the delay belongs to a process
+# beside this one, and the engine keeps this process ID.
+if [[ "${1:-}" == --with-lock && $# -eq 3 ]]; then
+  ! restarting || exit 75
+  delay=(systemd-inhibit --what=shutdown --mode=delay --who=vps-app-restore --why="a restore is running")
+  if command -v systemd-inhibit > /dev/null && "${delay[@]}" true > /dev/null 2>&1; then
+    ( "${delay[@]}" tail --pid="$$" -f /dev/null < /dev/null > /dev/null 2>&1 & )
+  fi
+  exec "$SBIN/vps-deployd" restore "$2" "$3"
 fi
 
 if [[ $# -gt 2 || "${1:-}" == -* || "${2:-}" == -* ]]; then
@@ -72,6 +90,8 @@ app="$1" copy="$2"
 gate_rc=0
 "$SBIN/vps-restore-gate" || gate_rc=$?
 [[ "$gate_rc" == 0 ]] || exit "$gate_rc"
+
+! restarting || exit 75
 
 "$SBIN/vps-deployd" restore-check "$app" "$copy" || exit $?
 echo

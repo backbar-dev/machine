@@ -58,7 +58,9 @@ could not be written. Exit 8 means such a check failed, the deploy is live
 and was not rolled back, and the one alert says why. Exit 75 means a lock
 wait ran out and nothing changed: the wrapper's heavy-operation lock, or
 `vps-release`'s own lock during the plan. `auto-deploy` reads 3, 4, 7, 8
-and 75 as handled, so the alert already sent is the only one.
+and 75 as handled, so the alert already sent is the only one. Exit 69 means
+`vps-release` could not read a repository, so no new release was deployed.
+The next poll tries again, and `vps-deploy-poll` alerts once for a long outage.
 
 Two codes are the engine's own. Exit 6 means the deploy is live, its local
 probes passed, and one of the engine's later checks (external, release,
@@ -136,14 +138,19 @@ forgotten. A shell deploy that records its commit also clears the marker,
 because the shell brings up the whole live release. `auto-deploy` and a
 oneshot after `docker.service` at boot run `vps-deploy --auto` whenever a
 record is unfinished or the marker is set, even when the branch has not
-moved. `auto-deploy` acts on these two files only while `deploy_engine` is
+moved. When the repository does not answer, such a run brings the live release up
+again from what is on the server, once `vps-release recheck` has passed. It asks the
+registry only for an image that the server does not have. So an app
+that the interruption left closed or stopped does not wait for the repository, and
+the next poll deploys a new commit. `auto-deploy` acts on these two files only while `deploy_engine` is
 `deployd` and `deploy-engine-off` is absent. It also runs a deploy when the
 live release differs from the last deployed commit, once for each such
 pair of commits, so a fault that recurs sends one alert rather than one an
 hour; a deploy that records its commit clears that record. `vps-deploy-poll`, which
 runs every five minutes, starts the boot oneshot as well when it finds either
 file and no deploy holds the deploy lock. It does so twice at most in a day,
-15 minutes apart, and does not count a start that only waited for a busy lock. The engine's
+15 minutes apart, and does not count a start that only waited for a busy lock or could not read a
+repository. The engine's
 record and marker have no such limit, by design: while either remains,
 every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert, unless a repository could not be read, which `vps-deploy-poll`
@@ -785,7 +792,8 @@ The restore runs in the transient unit `vps-app-restore.service`, and the comman
 shows its output. The restore goes on when the person's connection drops, and
 `sudo journalctl -u vps-app-restore` shows how it stands. When the unit is killed or stopped,
 systemd ends everything in it and starts `vps-deploy-resume.service`, which puts
-the present data back.
+the present data back. A restart of the server waits for a restore that holds the
+locks, as it does for a deploy (docs/12).
 
 A backup is read first, into `/var/lib/vps-deploy/app-restore/staging`, before the
 restore asks for a lock and while people still use the app. If the repository

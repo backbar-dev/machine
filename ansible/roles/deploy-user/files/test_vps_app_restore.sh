@@ -8,9 +8,17 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 command -v perl > /dev/null || { echo "perl is not installed" >&2; exit 1; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/sbin" "$tmp/run" "$tmp/journals"
+# systemd-inhibit says what it was asked to do, and runs the command.
+cat > "$tmp/sbin/systemd-inhibit" <<EOF
+#!/bin/bash
+echo "\$*" >> "$tmp/inhibit"
+[[ ! -e "$tmp/no-logind" ]] || exit 1
+while [[ "\$1" == --* ]]; do shift; done
+exec "\$@"
+EOF
 for p in vps-deployd vps-restore-gate vps-intervention; do
-  printf '#!/bin/bash\necho "%s $*" >> "%s/calls"\n[[ ! -e "%s/fail-%s-${1:-}" ]] || exit "$(cat "%s/fail-%s-${1:-}")"\n' \
-    "$p" "$tmp" "$tmp" "$p" "$tmp" "$p" > "$tmp/sbin/$p"
+  printf '#!/bin/bash\necho "%s $*" >> "%s/calls"; [[ "$1" != restore ]] || echo "$$" > "%s/engine"\n[[ ! -e "%s/fail-%s-${1:-}" ]] || exit "$(cat "%s/fail-%s-${1:-}")"\n' \
+    "$p" "$tmp" "$tmp" "$tmp" "$p" "$tmp" "$p" > "$tmp/sbin/$p"
 done
 printf '#!/bin/bash\necho "vps-heavy-lock $*" >> "%s/calls"\nwhile [[ "$1" != -- ]]; do shift; done\nshift\nexec "$@"\n' "$tmp" > "$tmp/sbin/vps-heavy-lock"
 # The script sets its own PATH, so the copy under test finds the stand-ins first.
@@ -48,9 +56,24 @@ run "" notes; check "an app lists its copies" "$calls" "vps-deployd restore-poin
 asked="vps-restore-gate |vps-deployd restore-check notes abc"
 run $'notes\n' notes abc
 check "the name was typed: exit" "$rc" 0
-check "the name was typed" "$calls" "$asked|vps-intervention record restore-by-hand vps-app-restore notes abc|systemd-run|vps-deployd restore-stage notes abc|vps-heavy-lock run --owner a restore --wait 2700 -- $tmp/sbin/vps-deployd restore notes abc|vps-deployd restore notes abc"
+check "the name was typed" "$calls" "$asked|vps-intervention record restore-by-hand vps-app-restore notes abc|systemd-run|vps-deployd restore-stage notes abc|vps-heavy-lock run --owner a restore --wait 2700 -- $tmp/sbin/vps-app-restore --with-lock notes abc|vps-deployd restore notes abc"
+# The delay of a restart belongs to a process beside the engine, which is given the engine's process ID and ends with it.
+engine="$(cat "$tmp/engine")"
+delay="--what=shutdown --mode=delay --who=vps-app-restore --why=a restore is running"
+for _ in $(seq 50); do [[ "$(wc -l < "$tmp/inhibit")" -lt 2 ]] || break; sleep 0.1; done
+check "a restart waits for the restore" "$(cat "$tmp/inhibit")" "$delay true"$'\n'"$delay tail --pid=$engine -f /dev/null"
+sleep 2; check "the delay ends with the restore" "$(pgrep -f "tail --pid=$engine " || true)" ""
+touch "$tmp/no-logind"; run $'notes\n' notes abc; rm "$tmp/no-logind"
+check "a server that cannot delay a restart restores too" "$rc $(grep -c 'vps-deployd restore notes abc$' "$tmp/calls")" "0 1"
+run $'notes\n' notes abc
 check "the unit" "$(sed "s|$tmp/run/vps-app-restore\.[^ ]*|OWN|" "$tmp/unit")" "--quiet --collect --unit=vps-app-restore.service --service-type=exec --description=Restore the data of notes --property=KillMode=control-group --property=OnFailure=vps-deploy-resume.service --property=SuccessExitStatus=1 5 8 75 -- $tmp/sbin/vps-app-restore --in-unit notes abc OWN"
 check "nothing is left of the run" "$(ls "$tmp/run")" ""
+printf '#!/bin/bash\n[[ "$*" != *PreparingForShutdown ]] || cat "%s/restarting" 2>/dev/null\n' "$tmp" > "$tmp/sbin/busctl"; chmod 755 "$tmp/sbin/busctl"
+echo "b true" > "$tmp/restarting"; run $'notes\n' notes abc
+check "a restart is waiting: exit" "$rc" 75; check "a restart is waiting: nothing is asked or started" "$calls" "vps-restore-gate "
+: > "$tmp/calls"; VPS_APP_RESTORE_SBIN="$tmp/sbin" bash "$tmp/vps-app-restore" --with-lock notes abc > /dev/null 2>&1
+check "a restart that came while the restore waited for the lock" "$? $(cat "$tmp/calls")" "75 "
+echo "b false" > "$tmp/restarting"
 for typed in "" $'\n' $'y\n' $'Notes\n'; do
   run "$typed" notes abc
   check "another answer: exit" "$rc" 1

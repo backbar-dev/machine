@@ -1309,7 +1309,10 @@ docker_places() {
   command -v docker > /dev/null 2>&1 || return 0
   # One can be removed between two commands, so they are repeated.
   for _ in 1 2 3; do
-    names="$(docker volume ls --quiet)" && ids="$(docker ps --all --quiet --no-trunc)" || return 1
+    if ! names="$(docker volume ls --quiet)" || ! ids="$(docker ps --all --quiet --no-trunc)"; then
+      sleep 1
+      continue
+    fi
     # shellcheck disable=SC2086  # one argument for each volume or container
     if found="$({ [[ -z "$names" ]] || docker volume inspect --format '[{{json .Name}},{{json .Driver}},{{json .Options}}]' -- $names; } 2> /dev/null &&
                 { [[ -z "$ids" ]] || docker inspect --type container --format '{{range .Mounts}}{{if .RW}}{{if .Source}}{{json .Source}}{{"\n"}}{{end}}{{end}}{{end}}' -- $ids; } 2> /dev/null)"; then
@@ -1340,7 +1343,8 @@ apps_using() {
     events="$(docker events --since "$3" --until "$(utc_now)" --filter event=start --filter event=mount --format '{{json .}}')" || return 1
   fi
   for _ in 1 2 3; do
-    ids="$(docker ps ${all[@]+"${all[@]}"} --quiet --no-trunc)" || return 1
+    # Docker may not answer once, on a server that is busy.
+    ids="$(docker ps ${all[@]+"${all[@]}"} --quiet --no-trunc)" || { sleep 1; continue; }
     [[ -n "$ids$events" ]] || return 0
     # shellcheck disable=SC2086  # one argument for each container
     if found="$([[ -z "$ids" ]] || docker inspect --type container --format '[{{json .Id}},{{json .Name}},{{json .HostConfig.AutoRemove}},{{json .Config.Labels}},{{json .Mounts}},{{json .State.StartedAt}}]' -- $ids 2> /dev/null)"; then

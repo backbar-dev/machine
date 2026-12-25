@@ -1752,9 +1752,17 @@ autodeploy || fail "the clean tick after the alert failed: $(cat /tmp/ad-out.log
 autodeploy || fail "a fetch without contact failed auto-deploy (the unit would alert): $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log && ! -s /tmp/notify.log ]] || fail "a fetch without contact deployed or alerted"
 grep -q 'could not be read, so this run changes nothing' /tmp/ad-out.log || fail "a fetch without contact left no journal line: $(cat /tmp/ad-out.log)"
-echo prepare >/tmp/ad-offline; echo 1 >/tmp/ad-rc
+echo prepare >/tmp/ad-offline; echo 69 >/tmp/ad-rc
 autodeploy || fail "a deploy without contact failed auto-deploy: $(cat /tmp/ad-out.log)"
-grep -q 'The deploy changed nothing' /tmp/ad-out.log || fail "a deploy without contact left no journal line: $(cat /tmp/ad-out.log)"
+grep -q 'No new commit was deployed' /tmp/ad-out.log || fail "a deploy without contact left no journal line: $(cat /tmp/ad-out.log)"
+# The live release was brought up again without contact: no commit is announced.
+for rc in 0 4 6; do
+  echo "$rc" >/tmp/ad-rc; : >/tmp/notify.log
+  autodeploy || fail "bringing the live release up without contact ($rc) failed auto-deploy: $(cat /tmp/ad-out.log)"
+  [[ ! -s /tmp/notify.log ]] || fail "a commit was announced that was not deployed ($rc): $(cat /tmp/notify.log)"
+done
+echo 1 >/tmp/ad-rc
+if autodeploy; then fail "a bring-up that failed without contact did not fail auto-deploy"; fi
 rm -f /tmp/ad-offline
 if autodeploy; then fail "a deploy that failed for another reason did not fail auto-deploy"; fi
 rm -f /tmp/ad-rc; echo $A1 >/tmp/ad-remote

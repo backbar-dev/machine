@@ -239,11 +239,30 @@ touch "$rel/planted"
 out="$(vps-release verify 2>&1)" && fail "verify passed an added file"
 grep -q 'added: ./planted' <<<"$out" || fail "verify did not name the added file: $out"
 rm "$rel/planted"
+# Every kind of entry counts, and not only files and links.
+for kind in 'mkfifo' 'mknod_c' 'socket'; do
+  case "$kind" in
+    mknod_c) mknod "$rel/planted" c 1 3 2>/dev/null || { echo "note: this container cannot make a device"; continue; } ;;
+    socket) python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$rel/planted" ;;
+    *) "$kind" "$rel/planted" ;;
+  esac
+  out="$(vps-release verify 2>&1)" && fail "verify passed an added entry ($kind)"
+  grep -q 'added: ./planted' <<<"$out" || fail "verify did not name the added entry ($kind): $out"
+  rm "${rel:?}/planted"
+done
+# Docker makes an empty folder for a missing bind mount, which stops nothing.
+mkdir "$rel/planted"
+vps-release verify >/dev/null 2>&1 || fail "verify refused an empty folder"
+vps-release recheck "$rel" >/dev/null 2>&1 || fail "recheck refused an empty folder"
+touch "$rel/planted/file"
+out="$(vps-release verify 2>&1)" && fail "verify passed a file in an added folder"
+grep -q 'added: ./planted/file' <<<"$out" || fail "verify did not name the file in an added folder: $out"
+rm -r "${rel:?}/planted"
 chmod 0755 "$rel/$f"
 vps-release verify >/dev/null 2>&1 && fail "verify passed a changed mode"
 chmod 0644 "$rel/$f"
 vps-release verify >/dev/null || fail "verify failed after the tree was restored"
-ok "the manifest is root-only, and verify finds changed, added and re-moded files"
+ok "the manifest is root-only, and verify finds changed, added and re-moded files, and every special entry, and leaves an empty folder alone"
 # recheck, which every rollback runs before it brings a kept release up,
 # compares the manifest as well as the commit (review of #32, H2).
 vps-release recheck "$rel" >/dev/null 2>&1 || fail "recheck failed on an untouched release"

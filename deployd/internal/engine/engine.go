@@ -23,7 +23,7 @@ import (
 )
 
 // Exit codes, shared with the shell wrapper and auto-deploy, which reads
-// 3, 4, 6, 7, 8 and 75 as already handled (or alerted) and anything else
+// 3, 4, 6, 7, 8, 69 and 75 as already handled (or alerted) and anything else
 // but 0 as a failure that it alerts itself.
 const (
 	ExitOK     = 0
@@ -51,6 +51,9 @@ const (
 	// ExitLiveNotRolledBack: a check after the deploy failed, the deploy is
 	// live and was not rolled back, and that has been alerted (the shell's 8).
 	ExitLiveNotRolledBack = 8
+	// ExitNoContact: vps-release could not read a repository, which says
+	// nothing about the commit; no new release was started.
+	ExitNoContact = 69
 	// ExitLockTimeout: vps-release (or the wrapper's heavy-operation lock)
 	// waited for another run and gave up; nothing has changed.
 	ExitLockTimeout = 75
@@ -156,6 +159,8 @@ type Engine struct {
 	// person has been told of one, and notUp names every one of this process.
 	down    []downed
 	wasDown bool
+	// offline: this run finishes an interrupted deploy without the repository.
+	offline bool
 	notUp   []string
 	// owed are the services of an alert that promised another one if the
 	// update fails.
@@ -397,7 +402,22 @@ func (e *Engine) doPlan(o Options) error {
 		}
 	} else {
 		dir, err = w.Releases.Prepare()
-		if err != nil {
+		var x interface{ ExitCode() int }
+		if errors.As(err, &x) && x.ExitCode() == ExitNoContact && o.Action == "auto" && e.interrupted && r.OldDir != "" {
+			// An app may be closed or stopped until the interrupted deploy is
+			// finished, and the live release is on this server already.
+			e.logf("%v. The live release %s is brought up again without the repository.", err, liveName(r.OldDir))
+			if err := w.Releases.Recheck(r.OldDir); err != nil {
+				return releaseStop(err, "the live release %s no longer verifies: %v. Nothing has changed.", r.OldDir, err)
+			}
+			dir, e.offline = r.OldDir, true
+			// A run that finishes the deploy of this release judges and holds it as
+			// that deploy would have. Any other run only starts the release again,
+			// and so does one that finds a hold, because there is only one.
+			held, herr := w.Releases.Held()
+			x := e.resume
+			r.Converge = x == nil || x.Release != dir || x.Action == "rollback" || x.Converge || held != "" || herr != nil
+		} else if err != nil {
 			return releaseStop(err, "vps-release could not prepare the release: %v. Nothing has changed.", err)
 		}
 	}
@@ -410,7 +430,7 @@ func (e *Engine) doPlan(o Options) error {
 	if !shaRe.MatchString(r.NewHead) {
 		return stop(ExitFailed, journal.Failed, "%s names no commit. Nothing has changed.", dir)
 	}
-	if o.Action == "auto" {
+	if o.Action == "auto" && !r.Converge {
 		if held, _ := w.Releases.Held(); held == r.NewHead {
 			why := "after a rollback or a failed check"
 			if w.Releases.HeldForMigration() {
@@ -714,6 +734,13 @@ func (e *Engine) doPrepare() error {
 		return err
 	}
 	r := e.rec
+	if e.offline {
+		// The registry may not answer either, and the server has had these images.
+		if ids, err := e.imageIDs(); err == nil {
+			r.Images = ids
+			return e.save("pulled")
+		}
+	}
 	if err := e.W.Stack.Pull(r.Release); err != nil {
 		return stop(ExitFailed, journal.Failed, "the image pull failed: %v. The running release is unchanged.", err)
 	}
@@ -1676,7 +1703,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		cause:   why,
 		liveAlert: func(outcome string) {
 			e.owed = nil
-			w.Host.Notify(fmt.Sprintf("Deploy probes failed on %d site(s)", len(lf.localHosts)),
+			w.Host.Notify(fmt.Sprintf("Deploy probes failed on %d site(s)", sites(lf.localHosts)),
 				lead+"\n\n"+outcome+" Details are in the deploy log; a host the box cannot answer for can be listed in deploy-probes.skip (scaffold/docs/05-access-model.md).",
 				"high", "warning")
 		},
@@ -1987,14 +2014,29 @@ func (e *Engine) housekeeping() {
 
 // ---- helpers -------------------------------------------------------------
 
+// sites counts the sites in the probes' findings. A finding begins with its
+// host, and one site can have two.
+func sites(findings []string) int {
+	hosts := map[string]bool{}
+	for _, f := range findings {
+		host, _, _ := strings.Cut(f, " (")
+		hosts[host] = true
+	}
+	return len(hosts)
+}
+
 // releaseStop ends a run whose vps-release call failed before anything
 // changed. A vps-release that waited 30 minutes for another release run and
 // gave up exits 75, and so does the run, as the shell's does under set -e:
-// auto-deploy reads 75 as a wait, not a failure, and tries again next tick.
+// auto-deploy reads 75 as a wait, not a failure, and tries again next tick. A
+// repository that could not be read (69) is passed on in the same way.
 func releaseStop(err error, format string, a ...any) error {
 	var x interface{ ExitCode() int }
 	if errors.As(err, &x) && x.ExitCode() == ExitLockTimeout {
 		return stop(ExitLockTimeout, journal.Failed, "vps-release is busy with another run and gave up waiting for it. Nothing has changed; the next run tries again.")
+	}
+	if errors.As(err, &x) && x.ExitCode() == ExitNoContact {
+		return stop(ExitNoContact, journal.Failed, format, a...)
 	}
 	// vps-release exits 3 for a change that widens the server and has no
 	// administrator's signature (the two-signature rule, spec A7.1). It has

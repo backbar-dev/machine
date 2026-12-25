@@ -233,6 +233,14 @@ func (lockTimeout) Error() string {
 }
 func (lockTimeout) ExitCode() int { return 75 }
 
+// noContact is vps-release's exit 69: a repository could not be read.
+type noContact struct{}
+
+func (noContact) Error() string {
+	return "vps-release: the server repository could not be read in two tries: exit status 69"
+}
+func (noContact) ExitCode() int { return 69 }
+
 // held is vps-release's exit 3: the change waits for an administrator's signature.
 type held struct{}
 
@@ -245,6 +253,9 @@ func (r *rel) Prepare() (string, error) {
 	}
 	if r.S.Fail["release-lock"] {
 		return "", fmt.Errorf("vps-release prepare: %w", lockTimeout{})
+	}
+	if r.S.Fail["release-offline"] {
+		return "", fmt.Errorf("vps-release prepare: %w", noContact{})
 	}
 	if r.S.Fail["prepare"] {
 		return "", fmt.Errorf("signature check failed")
@@ -872,6 +883,9 @@ func (p *prober) External(host, path string) (engine.Probe, bool) {
 }
 func (p *prober) LocalProbes(dir string) ([]string, error) {
 	if p.S.Fail["probes"] || p.S.Fail["probes:"+p.S.Link] {
+		if p.S.Fail["probes-forged"] {
+			return []string{"app.example.org", "app.example.org (forged identity header)"}, nil
+		}
 		return []string{"app.example.org"}, nil
 	}
 	return nil, nil

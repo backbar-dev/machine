@@ -39,7 +39,10 @@
 # one at boot, because an app may be closed until that has run. The unit needs
 # no answer from the repository to put an app back. It is started twice at
 # most in a day, RETRY_AFTER apart, and the daily auto-deploy tries again after
-# that. A start that only waited for a busy lock does not count.
+# that. A start that only waited for a busy lock does not count, and neither
+# does one that could not read a repository. After such a start the next one
+# waits until the repository answers again. The engine needs no repository to bring
+# the live release up again, so this is rare.
 #
 # It never fails its own unit: a network fault, a busy lock or a slow fetch
 # ends the run quietly and the next poll tries again. Only the signature gate's
@@ -203,16 +206,67 @@ interrupted() {
   record "$1" interrupted "$2" "$p_cut" || log "the interruption of ${1:0:7} could not be recorded"
 }
 
+# no_contact REASON counts a poll in which a repository could not be read, and
+# sends one alert for each outage. answered ends the outage.
+no_contact() {
+  local n=0 alerted=0 apps="and the apps keep running"
+  if [[ -f "$FAILS" && ! -L "$FAILS" ]]; then read -r n alerted <"$FAILS" || true; fi
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0; [[ "$alerted" == 1 ]] || alerted=0
+  n=$((n + 1))
+  [[ -z "$unfinished" ]] || apps="and the deploy $unfinished is not finished, so an app may be closed or stopped. sudo vps-deployd status shows that deploy"
+  if (( n >= FAIL_ALERT_AFTER && alerted == 0 )); then
+    "$NOTIFY" "The server cannot reach its repository" \
+"The server has tried ${n} times in a row to read new commits, without success${1:+: ${1}}
+
+The server deploys no new commit while this lasts, $apps. The server tries again every five minutes, and sends this alert once for each outage. sudo vps-release status shows when each repository last answered." \
+      high warning || true
+    alerted=1
+  fi
+  { printf '%s %s\n' "$n" "$alerted" >"$FAILS"; } 2>/dev/null || true
+}
+answered() { rm -f "$FAILS"; }
+
 # A deploy that the engine did not finish. The same three conditions as in
 # auto-deploy: the shell path cannot finish one.
-unfinished=""
-if grep -qx 'DEPLOY_ENGINE=deployd' "$CONF" 2>/dev/null && [[ ! -e "$ENGINE_OFF" ]]; then
-  for f in "$JOURNAL/current" "$JOURNAL/converge"; do
-    [[ -e "$f" ]] || continue
-    unfinished="$(head -n 1 "$f" 2>/dev/null | tr -cd 'A-Za-z0-9-')"; unfinished="${unfinished:-unnamed}"
-    break
-  done
-fi
+find_unfinished() {
+  local f
+  unfinished=""
+  if grep -qx 'DEPLOY_ENGINE=deployd' "$CONF" 2>/dev/null && [[ ! -e "$ENGINE_OFF" ]]; then
+    for f in "$JOURNAL/current" "$JOURNAL/converge"; do
+      [[ -e "$f" ]] || continue
+      unfinished="$(head -n 1 "$f" 2>/dev/null | tr -cd 'A-Za-z0-9-')"; unfinished="${unfinished:-unnamed}"
+      break
+    done
+  fi
+}
+# finish_deploy starts the unit and ends the poll, or returns when it starts
+# nothing. The record of the last start has been read into p_*.
+finish_deploy() {
+  local began status; began="$(date +%s)"; now=$began
+  if ! write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" started "$((p_n + 1))"; then
+    log "the record of deploy $unfinished could not be written anywhere; not starting vps-deploy-resume.service"
+    return
+  fi
+  log "deploy $unfinished was not finished; starting vps-deploy-resume.service"
+  systemctl start vps-deploy-resume.service || log "vps-deploy-resume.service did not succeed; its own alert says so"
+  status="$(systemctl show -p ExecMainStatus --value vps-deploy-resume.service 2>/dev/null)"
+  now="$(date +%s)"
+  if [[ "$status" == 75 ]]; then
+    log "vps-deploy-resume.service waited for a busy lock and changed nothing"
+    write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" waited "$p_n" || log "the wait could not be recorded"
+  elif [[ "$status" == 69 ]] && offline="$("$RELEASE" no-contact "$began" 2>/dev/null)" && [[ -n "$offline" ]]; then
+    # Without a reason, the status is that of an earlier run, and this start counts.
+    # The run may have put the app in order and left only the bring-up, under
+    # another name.
+    find_unfinished
+    [[ -z "$unfinished" ]] || write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" offline "$p_n" || log "the lack of contact could not be recorded"
+    log "vps-deploy-resume.service could not finish the deploy: $offline"
+    no_contact "$offline"
+  fi
+  exit 0
+}
+resume_waits=0
+find_unfinished
 if [[ -z "$unfinished" ]]; then
   rm -f "$RESUME_STATE" "$RESUME_RUN_STATE" 2>/dev/null
 elif [[ -e "$DEPLOY_LOCK" ]] && ! (flock -n 8) 8<"$DEPLOY_LOCK"; then
@@ -224,18 +278,10 @@ else
   # Another unfinished deploy is counted afresh, unless it follows within a
   # day: a run that is killed each time leaves a new name behind each time.
   [[ "$p_sha" == "$unfinished" ]] || (( now - p_at < 86400 )) || p_n=0
-  if (( p_n < 2 && (p_n == 0 || now - p_at >= RETRY_AFTER) )); then
-    if write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" started "$((p_n + 1))"; then
-      log "deploy $unfinished was not finished; starting vps-deploy-resume.service"
-      systemctl start vps-deploy-resume.service || log "vps-deploy-resume.service did not succeed; its own alert says so"
-      if [[ "$(systemctl show -p ExecMainStatus --value vps-deploy-resume.service 2>/dev/null)" == 75 ]]; then
-        log "vps-deploy-resume.service waited for a busy lock and changed nothing"
-        now="$(date +%s)"
-        write_record "$RESUME_STATE" "$RESUME_RUN_STATE" "$unfinished" waited "$p_n" || log "the wait could not be recorded"
-      fi
-      exit 0
-    fi
-    log "the record of deploy $unfinished could not be written anywhere; not starting vps-deploy-resume.service"
+  if [[ "$p_state" == offline && "$p_sha" == "$unfinished" ]]; then
+    resume_waits=1
+  elif (( p_n < 2 && (p_n == 0 || now - p_at >= RETRY_AFTER) )); then
+    finish_deploy
   fi
 fi
 
@@ -253,24 +299,6 @@ The server will not check this commit again. Once a signed commit that passes th
   esac
 fi
 
-# no_contact REASON counts a poll in which a repository could not be read, and
-# sends one alert for each outage. answered ends the outage.
-no_contact() {
-  local n=0 alerted=0
-  if [[ -f "$FAILS" && ! -L "$FAILS" ]]; then read -r n alerted <"$FAILS" || true; fi
-  [[ "$n" =~ ^[0-9]+$ ]] || n=0; [[ "$alerted" == 1 ]] || alerted=0
-  n=$((n + 1))
-  if (( n >= FAIL_ALERT_AFTER && alerted == 0 )); then
-    "$NOTIFY" "The server cannot reach its repository" \
-"The server has tried ${n} times in a row to read new commits, without success${1:+: ${1}}
-
-The server deploys no new commit while this lasts, and the apps keep running. The server tries again every five minutes, and sends this alert once for each outage. sudo vps-release status shows when each repository last answered." \
-      high warning || true
-    alerted=1
-  fi
-  { printf '%s %s\n' "$n" "$alerted" >"$FAILS"; } 2>/dev/null || true
-}
-answered() { rm -f "$FAILS"; }
 last_line() { grep '[^[:space:]]' "$ERRF" | tail -n 1 | sed 's/^vps-release: //' | cut -c1-300; }
 
 ERRF="$(mktemp)"; trap 'rm -f "$ERRF"' EXIT
@@ -280,6 +308,10 @@ if (( rc != 0 )); then
   # A busy release lock (75) is a deploy at work, not an outage.
   (( rc == 75 )) || no_contact "$(last_line)"
   exit 0
+fi
+if (( resume_waits )); then
+  recall "$RESUME_STATE" "$RESUME_RUN_STATE"
+  finish_deploy
 fi
 [[ "$remote" =~ $SHA_RE ]] || exit 0
 live="$("$RELEASE" current 2>/dev/null || true)"
@@ -375,7 +407,14 @@ systemctl start auto-deploy.service || rc=$?
 now="$(date +%s)"
 if (( rc == 0 )) && [[ "$("$RELEASE" current 2>/dev/null || true)" != "$remote" ]]; then
   offline="$("$RELEASE" no-contact "$began" 2>/dev/null || true)"
-  if [[ -n "$offline" ]]; then
+  find_unfinished
+  if [[ -n "$offline" && -n "$unfinished" ]]; then
+    # It tried to bring the live release up and did not finish: that is an attempt.
+    record "$remote" unmoved "$p_n" "$p_cut" || log "the outcome for ${remote:0:7} could not be recorded"
+    log "auto-deploy did not finish deploy $unfinished, and $offline"
+    no_contact "$offline"
+    exit 0
+  elif [[ -n "$offline" ]]; then
     # Not an attempt at this commit: the next poll starts auto-deploy again.
     record "$remote" offline "$((p_n - 1))" "$p_cut" || log "the outcome for ${remote:0:7} could not be recorded"
     log "auto-deploy changed nothing, because $offline; trying again at the next poll"

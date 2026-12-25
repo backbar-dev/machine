@@ -336,6 +336,34 @@ for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
 [ "$(resumes)" -eq 3 ] && ok "a start that waited for a busy lock does not count" || bad "starts: $(resumes)"
 rm "$TMP/status"; for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
 [ "$(resumes)" -eq 5 ] && ok "and two that did run do" || bad "starts: $(resumes)"
+# A start that could not read a repository is no try either. The next start
+# waits until the repository answers, and the outage is alerted once.
+cut_off 20261224T000000Z-0123abcd current; echo 69 > "$TMP/status"; : > "$TMP/net-down"
+echo "the server repository could not be read: no answer" > "$TMP/offline"
+for _ in 1 2 3 4 5 6 7 8; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 1 ] && [ "$(alerts)" -eq 1 ] && ok "without contact the unit is started once, and one alert is sent" || bad "starts: $(resumes), alerts: $(alerts)"
+rm "$TMP/net-down"; echo 1 > "$TMP/status"; poll
+[ "$(resumes)" -eq 2 ] && ok "it is started again as soon as the repository answers" || bad "starts: $(resumes)"
+for _ in 1 2 3; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 3 ] && ok "and the start without contact was not counted" || bad "starts: $(resumes)"
+grep -q 'is not finished, so an app may be closed or stopped' "$TMP/sent" && ! grep -q 'apps keep running' "$TMP/sent" \
+  && ok "the alert says that an app may be closed or stopped" || bad "the alert: $(cat "$TMP/sent")"
+# 69 without a reason from vps-release is the status of an earlier run.
+cut_off 20261224T000000Z-0123abcd current; echo 69 > "$TMP/status"
+for _ in 1 2 3 4 5 6 7 8; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
+[ "$(resumes)" -eq 2 ] && [ "$(alerts)" -eq 0 ] && ok "a stale 69 counts as a start, and alerts nobody" || bad "starts: $(resumes), alerts: $(alerts)"
+# The server repository answers with a new commit and the scaffold's does not,
+# and the live release does not come up: the bring-up is not repeated at each poll.
+for wait in 900 0; do
+  cut_off 20261224T000000Z-0123abcd converge; echo "$Bc" > "$TMP/remote"; echo 8 > "$TMP/status"
+  echo "the scaffold repository could not be read: no answer" > "$TMP/offline"
+  for _ in $(seq 20); do poll VPS_DEPLOY_POLL_RETRY_AFTER="$wait"; done
+  if [ "$wait" -eq 900 ]; then
+    [ "$(($(resumes) + $(starts)))" -le 2 ] && ok "a bring-up that fails without contact is started twice at most in 20 polls" || bad "starts: $(resumes) and $(starts)"
+  else
+    [ "$(resumes)" -eq 2 ] && [ "$(starts)" -eq 2 ] && ok "and each unit twice at most after the wait" || bad "starts: $(resumes) and $(starts)"
+  fi
+done
 # The shell path cannot finish one, and an unwritable record starts nothing.
 cut_off 20261224T000000Z-0123abcd current; : > "$TMP/engine-off"; poll
 [ "$(resumes)" -eq 0 ] && ok "nothing is started with the engine switched off" || bad "started with the engine off"

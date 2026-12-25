@@ -778,15 +778,19 @@ do_prepare() {
   echo "$dest"
 }
 
-# write_manifest DIR prints one tab-separated line per file or link, sorted
-# by path:  F <mode> <sha256> <path>   or   L - <target> <path>
+# write_manifest DIR prints one tab-separated line for each entry, sorted by path.
+# Folders are left out, because Docker makes one for a missing bind mount:
+#   F <mode> <sha256> <path>   a file        L - <target> <path>   a link
+#   O - <kind> <path>          anything else, such as a pipe, a socket or a device
 write_manifest() {
   local dir="$1" f
-  ( cd "$dir" && find . -mindepth 1 \( -type f -o -type l \) ! -path ./.release ! -path ./.manifest -print0 \
+  ( cd "$dir" && find . -mindepth 1 ! -type d ! -path ./.release ! -path ./.manifest -print0 \
       | LC_ALL=C sort -z \
       | while IFS= read -r -d '' f; do
           if [[ -L "$f" ]]; then
             printf 'L\t-\t%s\t%s\n' "$(readlink -- "$f")" "$f"
+          elif [[ ! -f "$f" ]]; then
+            printf 'O\t-\t%s\t%s\n' "$(stat -c %F -- "$f")" "$f"
           else
             printf 'F\t%s\t%s\t%s\n' "$(stat -c %a -- "$f")" "$(sha256sum -- "$f" | cut -d' ' -f1)" "$f"
           fi

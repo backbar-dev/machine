@@ -15,6 +15,9 @@ in two phases around the step that gives the server its new host keys:
       After the switch. As trust, then drops every key for these names that
       is not one of KEYs: the image's keys, which the server no longer holds.
 
+  With --only "TYPE BASE64" [...], retire drops no key but these. A lookup name
+  that several servers share keeps the keys of the others.
+
 Names are matched as ssh matches them: a plain entry (one name of a
 comma-separated list; other names on the line keep the key) or a hashed one
 (|1|salt|hash). Wildcard patterns and @cert-authority or @revoked lines are
@@ -42,7 +45,7 @@ def host_matches(pattern, name):
     if pattern.startswith("|1|"):
         try:
             _, _, salt, digest = pattern.split("|", 3)
-            mac = hmac.new(base64.b64decode(salt), name.encode(), hashlib.sha1).digest()
+            mac = hmac.new(base64.b64decode(salt), name.encode("utf-8", "surrogateescape"), hashlib.sha1).digest()
             return hmac.compare_digest(mac, base64.b64decode(digest))
         except (ValueError, TypeError):
             return False
@@ -63,19 +66,21 @@ def main(argv):
     ap.add_argument("file")
     ap.add_argument("--name", action="append", required=True)
     ap.add_argument("--key", action="append", required=True)
+    ap.add_argument("--only", action="append")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
         return 2 if e.code else 0
-    for k in args.key:
+    for k in args.key + (args.only or []):
         if not KEY_RE.match(k):
             print(f"known-hosts-pin: not a public key in 'TYPE BASE64' form: {k[:40]}", file=sys.stderr)
             return 2
     names = list(dict.fromkeys(n for n in args.name if n))
     wanted = {tuple(k.split()) for k in args.key}
+    only = None if args.only is None else {tuple(k.split()) for k in args.only}
 
     try:
-        with open(args.file, encoding="utf-8") as fh:
+        with open(args.file, encoding="utf-8", errors="surrogateescape") as fh:
             original = fh.read()
         mode = os.stat(args.file).st_mode & 0o7777
     except FileNotFoundError:
@@ -104,7 +109,7 @@ def main(argv):
                         held.add((n, ktype, blob))
             out.append(line)
             continue
-        if args.phase == "trust":
+        if args.phase == "trust" or only is not None and (ktype, blob) not in only:
             out.append(line)
             continue
         # retire: the image's key. Drop our names from the line; a line that
@@ -125,7 +130,7 @@ def main(argv):
     try:
         fd, tmp = tempfile.mkstemp(prefix=".known_hosts.", dir=directory)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
                 fh.write(text)
             os.chmod(tmp, mode)
             os.replace(tmp, args.file)

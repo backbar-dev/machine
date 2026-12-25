@@ -896,7 +896,7 @@
           [Service]
           Type=oneshot
           ExecStart=/usr/local/sbin/vps-deploy --auto
-          SuccessExitStatus=3 4 6 7 8 75
+          SuccessExitStatus=3 4 6 7 8 69 75
           [Install]
           WantedBy=multi-user.target
 
