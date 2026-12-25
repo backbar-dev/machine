@@ -57,5 +57,6 @@ sentence passes when a reader could say what it is about and what it claims
 without looking elsewhere. Rewrite a sentence that fails, and then read the
 paragraph once more for sentences that the rewrite made repetitive.
 
-Words that people read on a page or in an email are the owner's to approve.
-Put the exact strings to the owner before they are wired in.
+The owner has given standing approval for all wording. Check each message
+against what the reader will see. A change to what the product does still
+follows the [decision tiers](charter.md#decision-tiers).
