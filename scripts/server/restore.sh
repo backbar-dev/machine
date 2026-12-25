@@ -390,7 +390,7 @@ else
 fi
 
 # --- 2/11 point inventory at the new IP --------------------------------------
-stage "2/11 Retarget inventory + clear stale host key"
+stage "2/11 Retarget inventory + record the host key"
 # A dry run on a fresh clone has no ansible/hosts yet (stage 1 only says what
 # it would do), so it previews from the tracked inventory with this run's
 # settings and no secrets. The preview file is removed on exit.
@@ -415,14 +415,13 @@ HOST_ALIAS="$(inv_host_alias)"
 [[ -n "$HOST_ALIAS" ]] || die "no host in the decrypted ansible/hosts"
 use_inventory_identity
 run inv_set_hostline ansible_host "$NEW_IP"
-# Clear a stale key for the address from the known_hosts file SSH reads for
-# it, which an ssh_config may move away from ~/.ssh/known_hosts. The helper
-# names a file only when that file holds a key for the address, so a laptop
-# with no stale key has nothing to clear.
-restore_kh="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../../ansible/files/image-verify/ssh-known-hosts-file" \
-  --ssh=ssh -- "$NEW_IP" 2>/dev/null </dev/null \
-  | python3 -c 'import json, sys; print(json.load(sys.stdin)["file"])' 2>/dev/null)" || restore_kh=""
-[[ -z "$restore_kh" ]] || run ssh-keygen -R "$NEW_IP" -f "$restore_kh"
+# Nothing has connected to the new server yet. Its host key is recorded here,
+# because the first play refuses a server whose key this computer does not know.
+if [[ "$DRY_RUN" == "1" ]]; then
+  info "[dry-run] would record the SSH host key of $NEW_IP in this computer's known_hosts, show its fingerprint, and stop if another key is recorded for the address"
+else
+  first_contact "$NEW_IP"
+fi
 problem="$(release_tree_problem)"
 if [[ -n "$problem" ]]; then
   [[ "$DRY_RUN" == "1" ]] || die "$problem Correct ansible/hosts (and the tracked inventory) and re-run."

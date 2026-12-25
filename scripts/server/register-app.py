@@ -48,6 +48,8 @@ import re
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 
 def load_lib():
     path = Path(__file__).resolve().parent / "backbarlib.py"

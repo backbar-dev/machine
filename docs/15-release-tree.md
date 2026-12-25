@@ -426,7 +426,14 @@ alerts and exit codes; the engine starts no post-deploy watch
   compares the live release, rendered secrets included, with the manifest
   written when the release was prepared; a difference fails the unit and
   alerts over ntfy. A release never changes after its export, which is what
-  makes the manifest a complete description of it. Root's mirrors under
+  makes the manifest a complete description of it. The Python that Machine
+  runs from a release therefore writes no bytecode there. A release that a
+  deploy before 25 December 2026 left with bytecode in it is cleaned before it
+  is used again: a rollback (`recheck`), a restore (`verify DIR`) and a second
+  deploy of the same commit remove each `.pyc` file whose source the manifest
+  lists, and name it on the screen and in the system log. They never load such
+  a file, and they refuse every other difference. The daily check removes
+  nothing. Root's mirrors under
   `/var/lib/vps-deploy` are excluded from AIDE, as `.git` was.
 
 ## 6. Migration on an existing server

@@ -142,6 +142,7 @@ BOX_IP="$(inv_get ansible_host)"
 if is_placeholder "$BOX_IP" || [[ "$BOX_IP" == YOUR_SERVER_IP ]]; then
   gate_fail "ansible/hosts has no ansible_host for $HOST_ALIAS; set it to the VPS's IPv4 address."
 fi
+is_placeholder "$BOX_IP" || [[ "$BOX_IP" == YOUR_SERVER_IP ]] || first_contact "$BOX_IP"
 check_ssh_alias "$HOST_ALIAS"
 git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'origin' remote; the re-key commit is pushed to it. Push the repo to GitHub (private) and add it as origin."
 problem="$(release_tree_problem)"

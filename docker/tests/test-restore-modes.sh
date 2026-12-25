@@ -34,6 +34,9 @@ if [[ "$1" == -G ]]; then echo "hostname $2"; exit 0; fi
 exit 255
 EOF
 for c in ansible-playbook ansible-galaxy scp sops; do printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/$c"; done
+# The new server presents the host key in $work/host.pub, once there is one.
+# shellcheck disable=SC2016  # $(cut) is for the stub written here
+printf '#!/usr/bin/env bash\n[[ -f %q ]] && echo "192.0.2.20 $(cut -d" " -f1,2 %q)"\n' "$work/host.pub" "$work/host.pub" > "$stubs/ssh-keyscan"
 chmod +x "$stubs"/*
 export PATH="$stubs:$PATH"
 # A home with no ~/.ssh, as on a fresh laptop or a CI runner.
@@ -175,6 +178,26 @@ rc=0; out="$(restore "$repo" "$drill_scaffold" --drill 192.0.2.20)" || rc=$?
   && ok "a re-run carries on, on the same drill branch" || bad "a re-run carries on on the drill branch (rc $rc): $out"
 [[ $rc -ne 0 && "$out" == *"bootstrapped 192.0.2.20 earlier, but admin cannot sign in"*"fail2ban-client set sshd unbanip"* && "$out" != *"Bootstrap"*"would run bootstrap"* ]] \
   && ok "a re-run after bootstrap does not bootstrap again, and names the fail2ban wait-out when it cannot sign in" || bad "a re-run after bootstrap (rc $rc): $out"
+
+# --- the new server's host key is recorded once, and a changed one is refused ---
+known="$HOME/.ssh/known_hosts"
+[[ ! -e "$known" ]] && ok "nothing is recorded for a server that presents no host key" || bad "known_hosts: $(cat "$known")"
+for k in first second; do ssh-keygen -q -t ed25519 -N "" -C "$k" -f "$work/$k"; done
+fp() { ssh-keygen -lf "$work/$1.pub" | cut -d' ' -f2; }
+cp "$work/first.pub" "$work/host.pub"
+rc=0; out="$(restore "$repo" "$drill_scaffold" --drill --dry-run 192.0.2.20)" || rc=$?
+[[ "$out" == *"would record the SSH host key of 192.0.2.20"* && ! -e "$known" ]] && ok "a dry run records no host key" || bad "a dry run records no host key (rc $rc): $out"
+for try in "on first contact" "presents the SSH host key that"; do
+  rc=0; out="$(restore "$repo" "$drill_scaffold" --drill 192.0.2.20)" || rc=$?
+  [[ "$out" == *"$try"*"$(fp first)"*"3/11 Verify"* && "$(cat "$known")" == "192.0.2.20 $(cut -d' ' -f1,2 "$work/first.pub")" ]] \
+    && ok "the host key: $try" || bad "the host key, $try (rc $rc): $out"
+done
+cp "$work/second.pub" "$work/host.pub"
+rc=0; out="$(restore "$repo" "$drill_scaffold" --drill 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"$(fp first)"*"now presents $(fp second)"*"ssh-keygen -R 192.0.2.20 -f $known"* && "$out" != *"3/11 Verify"* \
+   && "$(cat "$known")" == "192.0.2.20 $(cut -d' ' -f1,2 "$work/first.pub")" ]] \
+  && ok "a changed host key stops the run before the first play, and the recorded one stays" || bad "a changed host key (rc $rc): $out"
+rm -f "$known" "$work/host.pub"
 
 # --- a drill refuses a branch left from an earlier one -------------------------
 repo2="$work/drill2"; new_repo "$repo2" "$drill_scaffold"

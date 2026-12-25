@@ -106,11 +106,14 @@ box_job() {
   return "$rc"
 }
 
-# box_wait_ssh [SECONDS] waits until the box answers SSH as BOX_AS.
+# box_wait_ssh [SECONDS] waits until the box answers SSH as BOX_AS. It is the
+# first contact with a new box, so it alone records the box's host key: the run's
+# ssh_config does not accept a new key by itself, as an operator's does not.
 box_wait_ssh() {
-  local limit=${1:-600} start=$SECONDS
+  local limit=${1:-600} start=$SECONDS first=()
+  [[ -s $BOX_KNOWN_HOSTS ]] || first=(-o StrictHostKeyChecking=accept-new)
   box_close
-  until box_ssh true >/dev/null 2>&1; do
+  until box_ssh ${first[@]+"${first[@]}"} true >/dev/null 2>&1; do
     (( SECONDS - start > limit )) && { echo "box_wait_ssh: no SSH as $BOX_AS after ${limit}s" >&2; return 1; }
     sleep 10
   done

@@ -153,8 +153,13 @@ The annotated manual steps below are the reference, and exactly what
 `restore.sh` executes in order (the "order matters" note is why the
 orchestrator enforces it).
 
-1. Create a fresh VPS at the provider (same Ubuntu LTS). Note the IP. Clear
-   the stale SSH host key locally: `ssh-keygen -R <ip>`.
+1. Create a fresh VPS at the provider (same Ubuntu LTS). Note the IP. If you
+   have reinstalled a server, or the provider has given you an address that an
+   earlier server had, remove that server's SSH host key from this computer:
+   `ssh-keygen -R <ip>`. `restore.sh` does not remove it for you: it records the
+   host key of an address that this computer does not know, shows the
+   fingerprint, and stops when the server presents another key than the
+   recorded one.
 2. Recover the inventory and the restic configuration into a fresh clone of
    the server repo. For a drill, first create the drill branch from `main`
    and write the drill settings above into `ansible/inventory.yml`. With the

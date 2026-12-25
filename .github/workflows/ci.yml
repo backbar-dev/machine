@@ -618,6 +618,15 @@ jobs:
       - name: Restore mode tests
         run: bash docker/tests/test-restore-modes.sh
 
+      # The first contact with a server: its host key is recorded once and a
+      # changed key is refused, with the runner's own ssh and sshd.
+      - name: First contact tests
+        run: bash docker/tests/test-first-contact.sh
+
+      # No script that a server runs from a release writes bytecode into it.
+      - name: Release bytecode tests
+        run: python3 scripts/tests/test_release_bytecode.py
+
       # The box's Python (Ubuntu 24.04) and ansible-core (host_apply_ansible_core_version):
       # 2.21 is the last series that runs on 3.12.
       - name: Set up Python

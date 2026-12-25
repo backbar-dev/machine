@@ -16,9 +16,9 @@ if [[ -L /opt/deploy ]]; then
   release="$(readlink -f /opt/deploy)"
   if [[ "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ && "$(stat -c %u "$release")" == 0 \
         && -f "$release/scaffold/scripts/host/vps-conformance.py" ]]; then
-    exec python3 -I "$release/scaffold/scripts/host/vps-conformance.py" \
+    exec python3 -I -B "$release/scaffold/scripts/host/vps-conformance.py" \
       --scaffold "$release/scaffold" --release "$release" "$@"
   fi
 fi
-exec python3 -I /usr/local/lib/vps-conformance/scripts/host/vps-conformance.py \
+exec python3 -I -B /usr/local/lib/vps-conformance/scripts/host/vps-conformance.py \
   --scaffold /usr/local/lib/vps-conformance "$@"

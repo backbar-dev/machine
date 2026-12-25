@@ -50,6 +50,8 @@ import os
 import re
 import sys
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 MARKER_RE = re.compile(r"^\s*#\s*scaffold-link-from(?::|\s|$)(.*)$")
 BODY_RE = re.compile(r"^:?\s*(\S+)\s+(\S+)\s+(\S+)\s+--\s+(\S.*)$")
 PURPOSE_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")

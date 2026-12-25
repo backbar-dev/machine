@@ -55,6 +55,8 @@ import subprocess
 import tarfile
 import sys
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 SHARED = ("65532", "65532:65532", "nonroot", "nonroot:nonroot")
 # Above every login account (UID_MAX is 60000 on Ubuntu) and below systemd's
 # DynamicUser range, which starts at 61184.

@@ -56,7 +56,6 @@ Host {host}
   IdentitiesOnly yes
   UserKnownHostsFile {b['known_hosts']}
   HostKeyAlias {host}
-  StrictHostKeyChecking accept-new
   BatchMode yes
   ConnectTimeout 15
   ServerAliveInterval 15

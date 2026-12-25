@@ -27,6 +27,8 @@ import re
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # a release stays as its manifest lists it
+
 NOT_KNOWN = "Not known yet: the running server has not supplied this."
 JSON_VERSION = 1
 SOURCE_DECLARATION, SOURCE_DECISIONS, SOURCE_RUNTIME = "backbar.yaml", "backbar-decisions.yaml", "runtime"
