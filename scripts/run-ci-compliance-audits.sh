@@ -198,7 +198,16 @@ install -m 600 /dev/null "$STACK_DIR/apps/auth/.env"
   for key in SESSION_SECRET DATA_ENCRYPTION_KEY; do
     printf '%s=%s\n' "$key" "$(openssl rand -hex 32)"
   done
+  # The gateway also starts only with a signing key whose public line is in
+  # apps/auth/signing-keys.pub. No program gets the seed as an argument.
+  signing_key="$(openssl rand -hex 32)"
+  printf 'AUTH_SIGNING_KEY=%s\n' "$signing_key"
+  printf '%s' "$signing_key" \
+    | bash -c 'set -euo pipefail; source "$1"; signing_key_line' _ "$REPO_ROOT/scripts/server/lib/orchestrate.sh" \
+      > "$STACK_DIR/apps/auth/signing-keys.pub"
+  unset signing_key
 } > "$STACK_DIR/apps/auth/.env"
+chmod 644 "$STACK_DIR/apps/auth/signing-keys.pub"  # the gateway's own user reads it
 # Some of GitHub's runners have a listener of their own on 127.0.0.2:443, and
 # a port published on every address cannot share it
 # (https://github.com/actions/runner-images/issues/15496).
