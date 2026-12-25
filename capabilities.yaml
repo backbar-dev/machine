@@ -97,6 +97,7 @@ capabilities:
       - ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
       - docker/tests/test-caddy-config-gate.sh
       - ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
+      - docker/tests/test-gateway-answers.sh
 
   - id: machine.deploy-engine
     name: Blue/green deploy engine

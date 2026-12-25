@@ -865,6 +865,12 @@ jobs:
       - name: Run the deploy smoke checks
         if: steps.scope.outputs.run == 'true'
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
+      # The probes, the smoke test and the route check once more, against the
+      # sign-in gateway of pins/interlock.json and rendered routes, in a Docker
+      # daemon of its own. A change to that pin runs this job.
+      - name: Run the checks against the pinned sign-in gateway
+        if: steps.scope.outputs.run == 'true'
+        run: bash docker/tests/test-gateway-answers.sh
       # The pre-deploy check runner, against a stub docker: python3 and
       # PyYAML, which reads a copy's backbar.yaml as on every server.
       - name: Run the pre-deploy check runner tests

@@ -24,8 +24,9 @@
 # command line or in the log.
 #
 # A server with no gateway, or a gateway built before the smoke session, is
-# skipped with a line in the log and exit 0. Exit 1 means a probe failed or
-# the gateway refused the session.
+# skipped with a line in the log and exit 0. Exit 1 means a probe failed, the
+# gateway refused the session, or the stack includes a gateway that is not
+# running.
 set -euo pipefail
 
 dir="${1:-/opt/deploy}"
@@ -41,6 +42,9 @@ fail() { echo "vps-deploy-smoke: $*" >&2; exit 1; }
 container="$(docker ps -q --filter label=com.docker.compose.project=deploy \
   --filter "label=com.docker.compose.service=$service" --filter status=running | awk 'NR == 1')"
 if [[ -z "$container" ]]; then
+  if grep -qsE "^[[:space:]]*-[[:space:]]*[\"']?(\./)?apps/$service/docker-compose\.ya?ml" "$dir/docker-compose.yml"; then
+    fail "docker-compose.yml includes the $service service, but it is not running."
+  fi
   say "no running $service service, so there is no gateway to test; skipped."
   exit 0
 fi
