@@ -615,7 +615,7 @@ Each job waits for the lock for a bounded time, and then does the following:
 | Job | Wait | When the wait runs out |
 |---|---|---|
 | A deploy | 45 minutes (`deploy_heavy_lock_wait_sec`) | changes nothing, exits 75 and sends "A deploy did not run" |
-| A site play | 30 minutes for a shorter job; it refuses at once while another play runs | refuses, naming the holder; `vps-host-apply` tries again in the next window |
+| A site play | 30 minutes for a shorter job; it refuses at once while another play runs | refuses, naming the holder; `vps-host-apply` tries again in the next window, and a command run by hand ends with exit code 75 |
 | The hourly backup | 25 minutes | skips that hour; `vps-job-freshness` alerts if runs keep being skipped |
 | The backup verify and the restore drill | 2 hours | fails, so the usual failure alert is sent |
 | The daily AIDE check and the re-baseline | 4 hours | runs without the lock |
@@ -955,8 +955,28 @@ Run the play by hand after a "Host play needs you" alert, or on a server that do
    `bash scaffold/docker/render-caddy-routes.sh`, review `git status`, and
    commit everything the check wrote.
 
-4. **Dry-run, then apply**, from the server repo root, with the repo's own
-   inventory and its secret variables (decrypted with your key for the run):
+4. **Dry-run, then apply.** The faster way is on the server itself, once the
+   change is pushed and deployed. This command runs the dry run and then the
+   apply, under the access guard:
+   ```bash
+   sudo vps-host-apply --notes-done
+   ```
+   The command prints how to follow the play and then nothing more until it ends,
+   about 20 minutes later on a small server. If your SSH session ends in the
+   meantime, the play goes on. After a successful play the output says "the host
+   layer now matches" and lists the conformance checks.
+
+   While another heavy job runs on the server, such as the AIDE baseline that
+   follows a deploy, the play first waits for up to 30 minutes, and the command
+   names the job. If the job takes longer, the output says that nothing was
+   applied and the exit code is 75. The command still counts for the deployed
+   release: run it again, or the server applies the change in the next
+   maintenance window.
+   `sudo vps-host-apply --status` says at any time whether the host layer matches
+   the deployed scaffold. When it already matches, `--notes-done` runs nothing.
+
+   The other way is from your computer, in the server repo root, with the repo's
+   own inventory and its secret variables (decrypted with your key for the run):
    ```bash
    bash scripts/site-play.sh scaffold/ansible/site-quick.yml --check
    bash scripts/site-play.sh scaffold/ansible/site-quick.yml
@@ -964,8 +984,16 @@ Run the play by hand after a "Host play needs you" alert, or on a server that do
    A server whose inventory still lives in a gitignored `ansible/hosts` runs
    `ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml` as
    before. On a restricted-mode server the inventory connects as `admin`.
-   Expect **0 failed**. Over a slow link, `sudo vps-host-apply --notes-done`
-   runs the same play on the box itself.
+   Expect **0 failed**.
+
+   Almost every task is several round trips to the server, so the distance
+   decides how long the second way takes. Measured on 24 December 2026, with a
+   server in Finland that had 2 GB of memory and little to change:
+
+   | | Dry run | Apply |
+   |---|---|---|
+   | On the server | 9 minutes | 11 minutes, with the access checks |
+   | From a computer in Australia | 51 minutes | 48 minutes |
 
 5. **Verify.** `sudo vps-conformance` on the box, and the audit bundle when
    the change touches controls:

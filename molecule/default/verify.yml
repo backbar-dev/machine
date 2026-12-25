@@ -1346,3 +1346,6 @@
 
 - name: Container egress block
   ansible.builtin.import_playbook: verify-container-egress.yml
+
+- name: One mount on /tmp
+  ansible.builtin.import_playbook: verify-tmp-mount.yml
