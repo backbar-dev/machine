@@ -88,7 +88,9 @@ real=$(command -v docker)
 [ "\$*" != "ps --quiet --no-trunc" -a "\$*" != "ps --all --quiet --no-trunc" ] || set -- "\$@" --filter "name=^/?deploy-.*$COPY"
 exec "\$real" "\$@"
 EOF
-printf '#!/bin/bash\nexec python3 -I %s "$@"\n' /repo/ansible/roles/deploy-user/files/vps-compose-project > "$WORK/bin/launcher"
+sed "s@^DOCKER = .*@DOCKER = '$WORK/bin/docker'@; s@^COMPOSE_BIN = .*@COMPOSE_BIN = '$WORK/compose-bin'@" \
+  /repo/ansible/roles/deploy-user/files/vps-compose-project > "$WORK/bin/launcher"
+mkdir "$WORK/compose-bin"; ln -s ../bin/launcher "$WORK/compose-bin/docker"
 export RESTORE_LAUNCHER="$WORK/bin/launcher"
 chmod +x "$WORK/bin/docker" "$WORK/bin/launcher"
 PATH="$WORK/bin:$PATH"

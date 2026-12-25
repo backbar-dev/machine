@@ -398,6 +398,10 @@ def stack_gate_settings(repo, ref):
 
 
 def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
+    # As the server's launcher does (vps-compose-project). PATH, HOME and what
+    # names the local Docker are this computer's own.
+    env = {**env, "LANG": "C.UTF-8", "COMPOSE_PROJECT_NAME": "deploy", "VPS_RESTORE_LOCAL_TLS": "0",
+           "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false", "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false"}
     tool = runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "docker", "compose_tool.py"))
     compose, found = tool["find"](env)
     if not compose:
@@ -425,12 +429,22 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
     own = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", rel)
     checker = own if os.path.isfile(own) else os.path.join(tmp, "scaffold", rel)
     if os.path.isfile(checker):
-        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--exception-key", "image",
-                "--compose-config", cfg_path, "--compose-project", "deploy"]
+        common = ["--exception-key", "image", "--compose-project", "deploy"]
         if exceptions:
             exc_path = os.path.join(aux, "stack-exceptions.json")
             write_new(exc_path, json.dumps(exceptions))
-            args += ["--exceptions", exc_path]
+            common += ["--exceptions", exc_path]
+        # The settings of every profile's services, refused in warn mode too.
+        code, every, e = run([*compose, "-p", "deploy", "--profile", "*", "config", "--format", "json"],
+                             cwd=tmp, env=env)
+        if code == 0:
+            every_path = os.path.join(aux, "config-every-profile.json")
+            write_new(every_path, every)
+            code, o, e = run(["python3", "-I", "-B", checker, "--only", "settings", "--compose-config", every_path,
+                              "--release", tmp, *common], cwd=tmp, env=env)
+            e = "\n".join(ln for ln in (o + e).splitlines() if not ln.startswith("[INFO]"))
+        ok = step("stack gate: Compose settings", code == 0, trim(e))
+        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--compose-config", cfg_path, *common]
         code, o, e = run(args, cwd=tmp, env=env)
         label = "stack gate: privileges"
         text = o + e
