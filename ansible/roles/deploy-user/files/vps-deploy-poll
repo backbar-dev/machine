@@ -59,7 +59,9 @@
 # could not be read (about thirty minutes) it sends one alert for that outage.
 # That counts every step: the question to the upstream, the fetch, and the
 # deploy that this poll started. A deploy that ended for that reason is not an
-# attempt at the commit, so the next poll starts it again.
+# attempt at the commit, so the next poll starts it again. A deploy that also
+# tried to bring the live release up, and failed, is an attempt until the live
+# release is up. The polls after the last attempt still count for the alert.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -206,8 +208,9 @@ interrupted() {
   record "$1" interrupted "$2" "$p_cut" || log "the interruption of ${1:0:7} could not be recorded"
 }
 
-# no_contact REASON counts a poll in which a repository could not be read, and
-# sends one alert for each outage. answered ends the outage.
+# no_contact REASON [NEXT] counts a poll at which nothing could be deployed
+# because a repository could not be read, and sends one alert for each outage.
+# NEXT says when the server tries again. answered ends the outage.
 no_contact() {
   local n=0 alerted=0 apps="and the apps keep running"
   if [[ -f "$FAILS" && ! -L "$FAILS" ]]; then read -r n alerted <"$FAILS" || true; fi
@@ -216,9 +219,9 @@ no_contact() {
   [[ -z "$unfinished" ]] || apps="and the deploy $unfinished is not finished, so an app may be closed or stopped. sudo vps-deployd status shows that deploy"
   if (( n >= FAIL_ALERT_AFTER && alerted == 0 )); then
     "$NOTIFY" "The server cannot reach its repository" \
-"The server has tried ${n} times in a row to read new commits, without success${1:+: ${1}}
+"At the last ${n} checks the server could not deploy new commits, because it could not read a repository${1:+: ${1}}
 
-The server deploys no new commit while this lasts, $apps. The server tries again every five minutes, and sends this alert once for each outage. sudo vps-release status shows when each repository last answered." \
+The server deploys no new commit while this lasts, $apps. ${2:-The server tries again every five minutes}, and sends this alert once for each outage. sudo vps-release status shows when each repository last answered." \
       high warning || true
     alerted=1
   fi
@@ -355,6 +358,22 @@ if [[ "$p_sha" == "$remote" ]]; then
     # The unit finished but the release did not move (a deploy that waited
     # for the lock, say): one more try, no sooner than RETRY_AFTER later.
     unmoved) (( p_n >= 2 || now - p_at < RETRY_AFTER )) && { answered; exit 0; } ;;
+    # The unit could not read a repository, and could not bring the live
+    # release up either. Once that is done, the commit has its starts again.
+    unfinished)
+      if [[ -z "$unfinished" ]]; then
+        p_n=0
+      elif (( p_n >= 2 || now - p_at < RETRY_AFTER )); then
+        offline="$("$RELEASE" no-contact 0 2>/dev/null || true)"
+        if [[ -z "$offline" ]]; then
+          answered
+        elif (( p_n >= 2 )); then
+          no_contact "$offline" "The server tries again at the next daily automatic deploy"
+        else
+          no_contact "$offline"
+        fi
+        exit 0
+      fi ;;
   esac
 else
   p_n=0; p_cut=0
@@ -407,15 +426,19 @@ systemctl start auto-deploy.service || rc=$?
 now="$(date +%s)"
 if (( rc == 0 )) && [[ "$("$RELEASE" current 2>/dev/null || true)" != "$remote" ]]; then
   offline="$("$RELEASE" no-contact "$began" 2>/dev/null || true)"
+  before="$unfinished"
   find_unfinished
-  if [[ -n "$offline" && -n "$unfinished" ]]; then
-    # It tried to bring the live release up and did not finish: that is an attempt.
-    record "$remote" unmoved "$p_n" "$p_cut" || log "the outcome for ${remote:0:7} could not be recorded"
+  if [[ -n "$unfinished" && -n "$("$RELEASE" no-contact "$began" prepare 2>/dev/null || true)" ]]; then
+    # It tried to bring the live release up and did not finish: that is an
+    # attempt. A run that ended at its own fetch has tried nothing.
+    record "$remote" unfinished "$p_n" "$p_cut" || log "the outcome for ${remote:0:7} could not be recorded"
     log "auto-deploy did not finish deploy $unfinished, and $offline"
     no_contact "$offline"
     exit 0
   elif [[ -n "$offline" ]]; then
     # Not an attempt at this commit: the next poll starts auto-deploy again.
+    # Earlier attempts no longer count once the live release is up again.
+    [[ -z "$before" || -n "$unfinished" ]] || p_n=1
     record "$remote" offline "$((p_n - 1))" "$p_cut" || log "the outcome for ${remote:0:7} could not be recorded"
     log "auto-deploy changed nothing, because $offline; trying again at the next poll"
     no_contact "$offline"

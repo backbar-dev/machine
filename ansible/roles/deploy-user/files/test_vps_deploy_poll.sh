@@ -25,7 +25,7 @@ case "\$1" in
   current) f live ;;
   held) f held ;;
   hold) [ ! -e "$TMP/hold-fails" ] || exit 75; cp "$TMP/s/state" "$TMP/s/at-hold"; echo "\$2" > "$TMP/held" ;;
-  no-contact) f offline ;;
+  no-contact) f offline; [ -n "\$3" ] || f offline-fetch ;;
   fetch) [ -e "$TMP/fetch-down" ] && { echo "vps-release: the server repository could not be read in two tries: no answer within 300 seconds. Nothing has changed." >&2; exit 69; }; f remote ;;
   check-commit) [ -e "$TMP/check-rc" ] && exit "\$(cat "$TMP/check-rc")"
                 if [ -e "$TMP/unsigned" ]; then echo "vps-release: \$2 is not a verified signed commit - refusing to deploy." >&2; exit 1; fi ;;
@@ -67,7 +67,7 @@ STUB
 chmod +x "$B"/*
 touch "$TMP/release.env"
 
-reset() { rm -f "$TMP"/{remote,live,held,offline,fetch-down,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-cut,hold-fails,no-notice,notify-dies,result,told-at,last,start-moves,start-finishes,status,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
+reset() { rm -f "$TMP"/{remote,live,held,offline,offline-fetch,fetch-down,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-cut,hold-fails,no-notice,notify-dies,result,told-at,last,start-moves,start-finishes,status,calls,sent,s/*,j/*,deploy.lock,engine-off}; mkdir -p "$TMP/j"; echo DEPLOY_ENGINE=deployd > "$TMP/release.env"; : > "$TMP/calls"; : > "$TMP/sent"; }
 poll() {
   env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_NOTIFY="$B/vps-notify" \
     VPS_DEPLOY_POLL_STATE="$TMP/s/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/s/run-state" VPS_DEPLOY_POLL_FAILS="$TMP/s/fails" VPS_DEPLOY_POLL_LOCK="$TMP/lock" VPS_DEPLOY_POLL_CONF="$TMP/release.env" \
@@ -363,7 +363,26 @@ for wait in 900 0; do
   else
     [ "$(resumes)" -eq 2 ] && [ "$(starts)" -eq 2 ] && ok "and each unit twice at most after the wait" || bad "starts: $(resumes) and $(starts)"
   fi
+  [ "$(alerts)" -eq 1 ] && ok "one alert is sent for the outage, though the starts are used up" || bad "alerts: $(alerts)"
 done
+grep -q 'tries again at the next daily automatic deploy' "$TMP/sent" && ok "and it says when the server tries again" || bad "the alert: $(cat "$TMP/sent")"
+# Once the live release has come up, the waiting commit is started again.
+rm "$TMP/j/converge"; poll
+[ "$(starts)" -eq 3 ] && ok "a bring-up that succeeded gives the waiting commit its starts back" || bad "starts: $(starts)"
+rm "$TMP/offline"; : > "$TMP/start-moves"; poll
+[ "$(starts)" -eq 4 ] && [ "$(cat "$TMP/live")" = "$Bc" ] && ok "and it is deployed as soon as the repository answers" || bad "starts: $(starts), live: $(cat "$TMP/live")"
+# The start itself may bring the live release up without contact.
+cut_off 20261224T000000Z-0123abcd converge; echo "$Bc" > "$TMP/remote"
+printf '%s\tunfinished\t1\t%s\n' "$Bc" "$(($(date +%s) - 1000))" | tee "$TMP/s/state" > "$TMP/s/run-state"
+printf '%s\tstarted\t2\t%s\n' 20261224T000000Z-0123abcd "$(date +%s)" | tee "$TMP/s/resume" > "$TMP/s/run-resume"
+echo "the scaffold repository could not be read: no answer" > "$TMP/offline"; : > "$TMP/start-finishes"; poll
+[ "$(starts)" -eq 1 ] && [ "$(cut -f2,3 "$TMP/s/state")" = "$(printf 'offline\t0')" ] && ok "a start that brings the live release up leaves no attempt counted" || bad "the record: $(cat "$TMP/s/state")"
+# auto-deploy that ended at its own fetch has tried nothing.
+cut_off 20261224T000000Z-0123abcd converge; echo "$Bc" > "$TMP/remote"
+printf '%s\tstarted\t2\t%s\n' 20261224T000000Z-0123abcd "$(date +%s)" | tee "$TMP/s/resume" > "$TMP/s/run-resume"
+echo "the server repository could not be read: no answer" > "$TMP/offline-fetch"
+for _ in 1 2 3; do poll; done
+[ "$(starts)" -eq 3 ] && [ "$(cut -f2,3 "$TMP/s/state")" = "$(printf 'offline\t0')" ] && ok "a deploy that ended at its fetch does not count as a start" || bad "starts: $(starts), record: $(cat "$TMP/s/state")"
 # The shell path cannot finish one, and an unwritable record starts nothing.
 cut_off 20261224T000000Z-0123abcd current; : > "$TMP/engine-off"; poll
 [ "$(resumes)" -eq 0 ] && ok "nothing is started with the engine switched off" || bad "started with the engine off"

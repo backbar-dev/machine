@@ -150,7 +150,9 @@ hour; a deploy that records its commit clears that record. `vps-deploy-poll`, wh
 runs every five minutes, starts the boot oneshot as well when it finds either
 file and no deploy holds the deploy lock. It does so twice at most in a day,
 15 minutes apart, and does not count a start that only waited for a busy lock or could not read a
-repository. The engine's
+repository. When `auto-deploy` could not read a repository and could not bring
+the live release up either, `vps-deploy-poll` starts it twice at most for that
+commit. The commit has its starts again once the live release is up. The engine's
 record and marker have no such limit, by design: while either remains,
 every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert, unless a repository could not be read, which `vps-deploy-poll`

@@ -110,7 +110,9 @@ When [deployd](deploy-engine.md) runs, a successful deploy logs
 `vps-deploy-poll` after it was interrupted, read
 `sudo journalctl -u vps-deploy-resume.service`. `vps-deploy-poll` starts that unit
 at most twice in a day. A start that could not read a repository does not count,
-and the next one follows once the repository answers. Take the ID from the
+and the next one follows once the repository answers. After six checks in a row
+at which a repository could not be read, one alert says so, also when no start
+is left. Take the ID from the
 `vps-deployd: deploy <id> started` line for that attempt.
 
 `sudo vps-deployd status` shows the current or most recent record. Match
