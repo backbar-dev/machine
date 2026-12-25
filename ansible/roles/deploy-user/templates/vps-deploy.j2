@@ -123,15 +123,12 @@ if [[ "$action" == auto && "$(busctl get-property org.freedesktop.login1 /org/fr
   echo "vps-deploy: the server is about to restart, so this automatic deploy does not start." >&2
   exit 75
 fi
-if [[ -z "${VPS_DEPLOY_DELAYS_RESTART:-}" ]] && command -v systemd-inhibit >/dev/null; then
-  delay=(systemd-inhibit --what=shutdown --mode=delay --who=vps-deploy --why="a deploy is running")
-  if "${delay[@]}" true >/dev/null 2>&1; then
-    export VPS_DEPLOY_DELAYS_RESTART=1
-    # systemd-inhibit turns a program that a signal killed into exit 1, which
-    # would read as a failed deploy. This shell hands on 128 plus the signal.
-    # shellcheck disable=SC2016  # the inner shell expands these
-    exec "${delay[@]}" /bin/bash -c 'trap : TERM INT HUP; /usr/local/sbin/vps-deploy "$@"; exit $?' vps-deploy "$@"
-  fi
+# The delay belongs to a process beside this one, which ends within a second of
+# it. So nothing stands between the deploy and its caller: signals and the exit
+# status pass as they are. The process ID stays when the engine takes over.
+delay=(systemd-inhibit --what=shutdown --mode=delay --who=vps-deploy --why="a deploy is running")
+if command -v systemd-inhibit >/dev/null && "${delay[@]}" true >/dev/null 2>&1; then
+  ( "${delay[@]}" tail --pid="$$" -f /dev/null </dev/null >/dev/null 2>&1 & )
 fi
 
 # Hand back anything under .git that a hand-run root git has taken (a root-owned

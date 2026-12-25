@@ -1721,6 +1721,10 @@
     - deploy_restart_delay is changed
     - ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   changed_when: true
+  vars:
+    lint_escape_systemd_unit: >-
+      systemd-logind is the system's own unit. It is asked to read its settings
+      again, and nothing is enabled or installed.
   tags:
     - molecule-notest
 

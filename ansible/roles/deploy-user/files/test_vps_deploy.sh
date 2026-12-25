@@ -1036,8 +1036,9 @@ printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
 echo egress-good >>/srv/work/docker-compose.yml && commit "rt-egress-good"
 run >/tmp/out.log 2>&1 || fail "a deploy the egress gate passes failed: $(cat /tmp/out.log)"
 [[ "$(live)" == "$(tip)" ]] || fail "a deploy the egress gate passes is not live"
-# A deploy that a signal kills under systemd-inhibit, which itself reports 1
-# for that, ends with 128 and the signal: no verdict on the commit.
+# The delay of a restart belongs to a process beside the deploy: it ends with
+# the deploy, a signal that ends the deploy is not turned into a failure, and a
+# signal that ends the delay alone leaves the deploy and its lock as they were.
 cat >/usr/local/bin/systemd-inhibit <<'INHIBIT'
 #!/usr/bin/python3
 import subprocess, sys
@@ -1050,11 +1051,28 @@ INHIBIT
 chmod 0755 /usr/local/bin/systemd-inhibit
 mv /usr/local/sbin/vps-git-heal /tmp/heal.stub
 # shellcheck disable=SC2016  # the stub expands these
-printf '#!/bin/bash\necho "delays=$VPS_DEPLOY_DELAYS_RESTART" >/tmp/delays\nkill -KILL "$PPID"\n' >/usr/local/sbin/vps-git-heal; chmod 0755 /usr/local/sbin/vps-git-heal
-rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
-mv /tmp/heal.stub /usr/local/sbin/vps-git-heal; rm -f /usr/local/bin/systemd-inhibit
-[[ "$rc" == 137 && "$(cat /tmp/delays)" == delays=1 ]] || fail "a killed deploy ended with $rc, not 137: $(cat /tmp/out.log)"
-ok "a deploy that a signal kills while it delays a restart is not read as a failed one"
+printf '#!/bin/bash\necho "$PPID" >/tmp/deploy-pid\nuntil [[ -e /tmp/heal-go ]]; do sleep 0.2; done\n' >/usr/local/sbin/vps-git-heal; chmod 0755 /usr/local/sbin/vps-git-heal
+delays() { pgrep -f 'systemd-inhibit .*tail --pid' || true; }
+for case in KILL TERM delay; do
+  rm -f /tmp/deploy-pid /tmp/heal-go
+  run >/tmp/out.log 2>&1 & runner=$!
+  for _ in $(seq 100); do [[ -s /tmp/deploy-pid && -n "$(delays)" ]] && break; sleep 0.1; done
+  pid="$(cat /tmp/deploy-pid)"; [[ -n "$(delays)" ]] || fail "$case: nothing delays a restart while a deploy runs"
+  if [[ "$case" == delay ]]; then
+    # shellcheck disable=SC2046  # one process ID on each line
+    kill -TERM $(delays); sleep 1
+    if ! kill -0 "$pid" || flock -n /run/vps-heavy.lock true; then fail "the deploy or its lock ended with the delay"; fi
+    want=0
+  else
+    kill -"$case" "$pid"; want=$((128 + $(kill -l "$case")))
+  fi
+  : >/tmp/heal-go
+  rc=0; wait "$runner" || rc=$?
+  [[ "$rc" == "$want" ]] || fail "$case: the deploy ended with $rc, not $want: $(cat /tmp/out.log)"
+  sleep 2; [[ -z "$(delays)" ]] || fail "$case: the delay outlived the deploy"
+done
+mv /tmp/heal.stub /usr/local/sbin/vps-git-heal; rm -f /usr/local/bin/systemd-inhibit /tmp/heal-go
+ok "a restart is delayed exactly while a deploy runs, and signals and the exit status pass unchanged"
 # A committed .generated that a fresh render does not reproduce is refused
 # before the verifier runs, since the verifier trusts it.
 : >/tmp/notify.log

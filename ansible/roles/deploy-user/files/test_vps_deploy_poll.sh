@@ -24,7 +24,7 @@ case "\$1" in
                [ -e "$TMP/net-down" ] && { echo "ssh: connect to host example port 22: Connection timed out" >&2; exit 1; }; f remote ;;
   current) f live ;;
   held) f held ;;
-  hold) [ ! -e "$TMP/hold-fails" ] || exit 75; echo "\$2" > "$TMP/held" ;;
+  hold) [ ! -e "$TMP/hold-fails" ] || exit 75; cp "$TMP/s/state" "$TMP/s/at-hold"; echo "\$2" > "$TMP/held" ;;
   no-contact) f offline ;;
   fetch) [ -e "$TMP/fetch-down" ] && { echo "vps-release: the server repository could not be read in two tries: no answer within 300 seconds. Nothing has changed." >&2; exit 69; }; f remote ;;
   check-commit) [ -e "$TMP/check-rc" ] && exit "\$(cat "$TMP/check-rc")"
@@ -173,6 +173,24 @@ rm "$TMP/hold-fails"; poll; poll
 [ "$(starts)" -eq 3 ] && [ "$(alerts)" -eq 1 ] && grep -q 'was interrupted 3 times' "$TMP/sent" && ok "after the third the commit counts as failed, with one alert" || bad "starts $(starts): $(cat "$TMP/sent")"
 rm -f "$TMP/start-cut"; echo "$Cc" > "$TMP/remote"; : > "$TMP/start-moves"; poll
 [ "$(starts)" -eq 4 ] && ok "a new commit after that is started" || bad "a new commit was not started"
+# The poll ends right after the hold: the alert still goes out, once.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-cut"; poll; poll
+: > "$TMP/notify-dies"; poll
+[ "$(cat "$TMP/held")" = "$Bc" ] && [ "$(alerts)" -eq 0 ] || bad "the third interruption did not hold the commit first"
+rm "$TMP/notify-dies"; poll; poll
+[ "$(alerts)" -eq 1 ] && ok "a poll that ends after the hold leaves the alert to the next one" || bad "alerts $(alerts)"
+# At the moment of the hold the record is there already.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-cut"; poll; poll; poll
+grep -q 'cut-untold' "$TMP/s/at-hold" && ok "the record comes before the hold" || bad "at the hold: $(cat "$TMP/s/at-hold")"
+# A hold that is late: the branch has moved on, or the commit is live by now.
+for late in moved live; do
+  reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-cut"; poll; poll; : > "$TMP/hold-fails"; poll
+  grep -q 'cut-untold' "$TMP/s/state" || bad "$late: no record of the hold that failed: $(cat "$TMP/s/state")"
+  rm "$TMP/hold-fails" "$TMP/start-cut"
+  if [ "$late" = moved ]; then echo "$Cc" > "$TMP/remote"; echo "$Cc" > "$TMP/held"; else echo "$Bc" > "$TMP/live"; echo "$Bc" > "$TMP/last"; echo "$A" > "$TMP/held"; fi
+  was="$(cat "$TMP/held")"; poll; poll
+  [ "$(cat "$TMP/held")" = "$was" ] && [ "$(alerts)" -eq 0 ] && ! grep -qs 'cut-untold' "$TMP/s/state" "$TMP/s/run-state" && ok "a late hold is dropped ($late)" || bad "$late: held $(cat "$TMP/held"), alerts $(alerts)"
+done
 # 8d. The poll was ended with the run, by a restart or a power cut: its record says started.
 reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"
 printf '%s\tstarted\t1\t%s\n' "$Bc" "$(date +%s)" > "$TMP/s/state"

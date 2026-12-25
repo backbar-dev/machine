@@ -178,10 +178,11 @@ tell_failed() {
 sudo journalctl -u auto-deploy.service shows what went wrong. The check that runs every five minutes does not start this commit again, but the daily automatic deploy tries it once more. A new commit on the branch is deployed as usual."
 }
 tell_cut() {
-  # The hold keeps the daily deploy from this commit too. Without it nothing
-  # is final, so the next poll sets it and then sends the alert.
+  # The hold keeps the daily deploy from this commit too. The record comes
+  # first: when the poll ends anywhere below, the next one takes it up again.
+  now="$(date +%s)"
+  record "$1" cut-untold "$2" || { log "the record of ${1:0:7} could not be written anywhere; it is neither held nor alerted"; return 1; }
   if ! "$RELEASE" hold "$1"; then
-    record "$1" cut-untold "$2" || true
     log "${1:0:7} could not be held; the next poll tries again"
     return 1
   fi
@@ -238,12 +239,12 @@ else
   fi
 fi
 
-# An alert that an earlier poll could not hand over goes out now.
+# An alert that an earlier poll could not hand over goes out now. One that
+# comes with a hold waits until the branch's tip is known (below).
 recall "$STATE" "$RUN_STATE"
 if [[ "$p_sha" =~ $SHA_RE ]]; then
   case "$p_state" in
     failed-untold) tell_failed "$p_sha" "$p_n" || true ;;
-    cut-untold) tell_cut "$p_sha" "$p_n" || true ;;
     refused-untold)
       tell "$p_sha" refused 0 "Commit ${p_sha:0:7} was not deployed" \
 "The server has not deployed commit ${p_sha:0:7}, because the signature check refused it. sudo journalctl -u vps-deploy-poll.service gives the reason.
@@ -290,11 +291,18 @@ if [[ "$remote" == "$live" ]]; then
   # A run that was interrupted between the switch and the end of the bring-up
   # leaves the commit live but not deployed. auto-deploy finishes it.
   last="$(head -n 1 "$LAST_DEPLOYED" 2>/dev/null || true)"
-  if [[ "$p_sha" == "$remote" && ( "$p_state" == started || "$p_state" == interrupted ) && "$last" =~ $SHA_RE && "$last" != "$live" ]]; then
+  if [[ "$p_sha" == "$remote" && "$p_state" =~ ^(started|interrupted|cut-untold)$ && "$last" =~ $SHA_RE && "$last" != "$live" ]]; then
     half_done=1
   else
+    [[ "$p_state" != cut-untold ]] || forget
     answered; exit 0
   fi
+fi
+# The hold and the alert that an earlier poll did not finish, unless the branch
+# has moved on: there is one hold, and it may be another commit's by now.
+if [[ "$p_state" == cut-untold ]]; then
+  if [[ "$p_sha" == "$remote" ]]; then tell_cut "$remote" "$p_n" || true; answered; exit 0; fi
+  forget; p_sha=""; p_state=""
 fi
 # A commit rolled back from is held until a new one arrives.
 [[ "$remote" == "$("$RELEASE" held 2>/dev/null || true)" ]] && { answered; exit 0; }
