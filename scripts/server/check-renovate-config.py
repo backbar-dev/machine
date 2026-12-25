@@ -417,6 +417,138 @@ def merge_path_warnings(path, config):
             "another value, so that only the gate merges (UPGRADING.md, 2026-12-07)."]
 
 
+# Temporary Theatre migration. Platform retires this entry and the fourth
+# manager at the first authenticated protected calendar release. There is no
+# command line, repository setting or environment switch. The trusted runner
+# must provide a fresh independent observation for the exact staged tree.
+THEATRE_PRESET = "dce61b6947d352c0194765c274b772f344894026c72c3cb294187488b7d2253e"
+THEATRE_OVERLAY = "eb261dbcaf315e445e5490452242768d4aa9088eed828916cfce98bb1d7844ca"
+
+
+def theatre_git(repo, *args):
+    return subprocess.check_output(
+        ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", repo, *args],
+        timeout=20, env={"PATH": os.environ["PATH"], "GIT_ALLOW_PROTOCOL": "",
+                         "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+
+
+def theatre_require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def theatre_binding(root):
+    import hashlib
+    machine = root / "scaffold"
+    check = theatre_require
+    check(not machine.is_symlink() and machine.is_dir(), "scaffold checkout")
+    tree = theatre_git(root, "write-tree").decode().strip()
+    sha = theatre_git(machine, "rev-parse", "--verify", "HEAD").decode().strip()
+    check(re.fullmatch("[0-9a-f]{40}", sha), "full Machine revision")
+    check(theatre_git(root, "ls-tree", tree, "scaffold") ==
+          f"160000 commit {sha}\tscaffold\n".encode(), "gitlink differs")
+    check(not theatre_git(machine, "status", "--porcelain", "--ignored", "--untracked-files=all"),
+          "scaffold checkout changed")
+    refs = theatre_git(machine, "for-each-ref", "--format=%(refname)").decode().splitlines()
+    check(not any(r.endswith("/" + sha) or
+                  (r.startswith("refs/tags/") and release_tag_key(r[10:])) for r in refs),
+          "ambiguous revision or local calendar tag")
+    check(not theatre_git(root, "diff-files", "--name-only", "--ignore-submodules=none"),
+          "unstaged changes")
+
+    def blob(path):
+        entry = theatre_git(root, "ls-tree", tree, path)
+        check(entry.startswith(b"100644 blob "), "missing or nonregular " + path)
+        data = theatre_git(root, "cat-file", "blob", f"{tree}:{path}")
+        check((root / path).read_bytes() == data, "checkout differs " + path)
+        return data
+
+    check(hashlib.sha256(blob(".gitmodules")).hexdigest() ==
+          "2aa9f3512d136ce4f908c972cc060ddab19bf0043eeceb1b207475a690a685c7",
+          "expected the non-ring Theatre submodule")
+    raw = blob("renovate.json5")
+    check(raw.count(sha.encode()) == 1 and
+          hashlib.sha256(raw.replace(sha.encode(), b"MACHINE_REVISION")).hexdigest() == THEATRE_OVERLAY,
+          "unreviewed Theatre overlay")
+    config = json.loads(raw)
+    check(config["extends"] == ["config:recommended", f"github>backbar-dev/machine//renovate/server.json5#{sha}"],
+          "preset revision mismatch")
+    preset = theatre_git(machine, "cat-file", "blob", sha + ":renovate/server.json5")
+    check(hashlib.sha256(preset).hexdigest() == THEATRE_PRESET, "unreviewed preset")
+    base = json.loads(strip_json5(preset.decode()))
+    check("extends" not in base, "nested preset")
+    merged = merge_config(base, config)
+    callers = [".github/workflows/" + name + ".yml" for name in ("ci", "secret-scan")]
+    gate = ".github/workflows/renovate-automerge.yml"
+    check(hashlib.sha256(blob(gate)).hexdigest() ==
+          "4a0624715753741dd32bcb6d8d66395d40d2f6e3adf8ff3170613a6d191fcd9e",
+          "merge gate changed")
+    for path in callers + [gate]:
+        source = theatre_git(machine, "cat-file", "blob", sha + ":server-files/" + path)
+        if path in callers:
+            check(source.count(b"SCAFFOLD_COMMIT") == 1, "caller shape")
+            source = source.replace(b"SCAFFOLD_REPO", b"backbar-dev/machine").replace(
+                b"SCAFFOLD_COMMIT", sha.encode())
+        check(blob(path) == source, "noncanonical " + path)
+    for path in [".gitmodules", *callers, "renovate.json5"]:
+        manager = "git-submodules" if path == ".gitmodules" else "custom.regex"
+        rule = resolve(merged["packageRules"], manager, "git-refs", path, "digest")
+        check(rule.get("groupName") == "scaffold" and rule.get("enabled") is not False
+              and rule.get("automerge") is True and not any(
+                  path_ignored(path, p) for p in merged["ignorePaths"]), "split or hidden update")
+    check(gitmodules_visible(merged) and not merge_path_warnings("renovate.json5", merged),
+          "merge path")
+    return tree, sha, config, merged, callers
+
+
+def check_theatre(root, observe):
+    """Only a trusted external caller may supply observe. No default authority.
+
+    The observer must check current independent records outside the candidate,
+    including permanent closure after first protected calendar release. It must
+    bind the actual fetched preset, complete grouped plan and reviewed tree.
+    A passing configuration check does not authorise a merge or replace CI.
+    """
+    try:
+        tree, sha, raw, merged, callers = theatre_binding(pathlib.Path(root).resolve())
+        managed = [".github/workflows/" + n + ".yml" for n in
+                   ("deploy-ping", "codeql", "scorecard", "update-pipeline-freshness")]
+        if check_policy("renovate.json5", raw, merged, managed, callers, False, []):
+            return 1
+        # A trusted, out-of-checkout operator must authenticate this fresh
+        # response, including a non-rewindable first-release record. Neither
+        # the checkout nor this checker can attest that a release never existed.
+        challenge = os.urandom(32).hex()
+        answer = observe(tree, sha, challenge)
+        theatre_require(type(answer) is dict, "no independent evidence")
+        previous = answer.get("previous_group_revision")
+        theatre_require(isinstance(previous, str) and re.fullmatch("[0-9a-f]{40}", previous)
+                        and previous not in (sha, "0" * 40), "no distinct reviewed base")
+        targets = [".gitmodules", *callers, "renovate.json5"]
+        plan = [{"path": target, "group": "scaffold", "from": previous, "to": sha,
+                 "writer": "git-submodules" if target == ".gitmodules" else "custom.regex"}
+                for target in targets]
+        expected = {
+            "challenge": challenge, "resolved_default_head": sha,
+            "previous_group_revision": previous,
+            "first_protected_calendar_tag": "never-issued",
+            "repository": "backbar-dev/theatre", "theatre_tree": tree,
+            "machine": "backbar-dev/machine", "verified_main": sha,
+            "verified_signed_commit": sha, "anonymous_machine": sha,
+            "default_branch": "main", "fetched_preset_sha256": THEATRE_PRESET,
+            "window": "approved-before-first-release", "calendar_releases": "never",
+            "ring": "none", "resolution": "unambiguous", "reviewed_tree": tree,
+            "grouped_digest_plan": plan,
+        }
+        theatre_require(answer == expected, "missing or inconsistent independent evidence")
+        theatre_require(theatre_binding(pathlib.Path(root).resolve())[:2] == (tree, sha),
+                        "checkout changed during observation")
+    except (ValueError, KeyError, OSError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"check-renovate-config: Theatre held ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__.strip())
@@ -465,6 +597,10 @@ def main(argv):
               "checkout, so the tag on the Renovate preset was checked for its format only, and the "
               "preset was read from this scaffold's working tree, not at its tag. Run `git -C scaffold "
               "fetch --tags`, then this check again.", file=sys.stderr)
+    return check_policy(path, raw_config, config, managed, bumped, ring, problems)
+
+
+def check_policy(path, raw_config, config, managed, bumped, ring, problems):
     top_behaviour = config.get("minimumReleaseAgeBehaviour")
     for n, rule in enumerate(config.get("packageRules") or [], 1):
         if not isinstance(rule, dict):
