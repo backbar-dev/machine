@@ -633,14 +633,24 @@ check_email() {
 }
 
 check_gateway_keys() {
-  local f=secrets/apps/auth/.env.sops have k missing=()
+  local f=secrets/apps/auth/.env.sops pub=apps/auth/signing-keys.pub have k missing=()
   if ! have="$(settings_with_values "$f" 2>/dev/null)"; then
     gate_fail "$f could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
     return
   fi
   for k in "${GATEWAY_KEYS[@]}"; do grep -qx "$k" <<< "$have" || missing+=("$k"); done
+  # gateway-keys makes a signing key only for a gateway that has no key yet.
+  if ((${#missing[@]} == ${#GATEWAY_KEYS[@]})) && ! grep -qx AUTH_SIGNING_KEY <<< "$have"; then
+    gate_fail "$f has no ${missing[*]} AUTH_SIGNING_KEY. Run bash scripts/setup.sh gateway-keys, which generates each missing key without showing it and writes the public line of AUTH_SIGNING_KEY to $pub, then commit $f and $pub signed."
+    return
+  fi
   ((${#missing[@]} == 0)) \
     || gate_fail "$f has no ${missing[*]}. Run bash scripts/setup.sh gateway-keys, which generates each missing key without showing it, then commit $f signed."
+  if ! grep -qx AUTH_SIGNING_KEY <<< "$have"; then
+    gate_fail "$f has no AUTH_SIGNING_KEY, so the apps cannot check which gateway a request came from. The gateway already has its other keys, so gateway-keys does not add this one. Follow \"Signed identity\" in scaffold/docs/07-auth.md."
+  elif [[ ! -f "$pub" ]] || ! grep -Evq '^[[:space:]]*(#|$)' "$pub"; then
+    gate_fail "$pub is missing or lists no key, so the apps cannot check what this gateway signs. Run bash scripts/setup.sh gateway-keys auth --public-line, which writes the public line of AUTH_SIGNING_KEY, then commit $pub signed."
+  fi
 }
 
 check_dns_step() {
