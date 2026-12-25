@@ -1045,6 +1045,18 @@ echo sync-bad >>/srv/work/docker-compose.yml && commit "rt-sync-bad"
 if run >/tmp/out.log 2>&1; then fail "a release whose .generated does not match exited 0: $(cat /tmp/out.log)"; fi
 [[ "$(live)" == "$before" ]] || fail "the render check did not keep the running release"
 grep -q '^notify: Deploy refused: rendered files$' /tmp/notify.log || fail "the render refusal was not alerted: $(cat /tmp/notify.log)"
+# The renderer stopped before the comparison: the title names that cause.
+while IFS='|' read -r title line; do
+  : >/tmp/notify.log
+  printf '#!/bin/bash\necho "%s"; exit 1\n' "$line" >/tmp/sync-check
+  echo "sync-${title// /-}" >>/srv/work/docker-compose.yml && commit "rt-sync-${title// /-}"
+  if run >/tmp/out.log 2>&1; then fail "a release the renderer refuses exited 0: $(cat /tmp/out.log)"; fi
+  [[ "$(live)" == "$before" ]] || fail "$title: the running release was not kept"
+  grep -qx "notify: Deploy refused: $title" /tmp/notify.log || fail "$title: the alert has another title: $(cat /tmp/notify.log)"
+done <<'CAUSES'
+a permission needs approval|ERROR: egress: apps/notes: backbar.yaml asks for outbound access to api.example.org, and backbar-decisions.yaml does not grant it.
+the renderer stopped|ERROR: apps/notes/docker-compose.yml has no service named 'notes'.
+CAUSES
 rm -f /tmp/egress-verifier /tmp/sync-check
 echo sync-good >>/srv/work/docker-compose.yml && commit "rt-sync-good"
 run >/tmp/out.log 2>&1 || fail "a deploy after the render refusal failed: $(cat /tmp/out.log)"
