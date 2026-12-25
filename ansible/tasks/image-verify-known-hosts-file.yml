@@ -1,8 +1,8 @@
 ---
 # Find the known_hosts file the play's own SSH connection reads for this
 # server, and the name SSH looks the server up by in it. Sets
-# image_verify_known_hosts_file and image_verify_known_hosts_names (the
-# names to pin under). The pin and the check
+# image_verify_known_hosts_places: each file, with the names to pin under in
+# it. The pin and the check
 # (image-verify-pin-host-keys.yml, image-verify-check-host-keys.yml) both use
 # them.
 #
@@ -13,7 +13,9 @@
 # from the host's variables first and Ansible's configuration second, so an
 # ssh_config given by -F, by a wrapper on PATH or by ssh_args is followed.
 # The keys are then also pinned under SSH's own lookup name (HostKeyAlias,
-# or [address]:port off port 22).
+# or [address]:port off port 22). The inventory name is also the server's alias
+# in the ssh_config. When SSH reads another file or lookup name for that alias,
+# and already holds a key there, that is a second place.
 #
 # The resolved file must already hold a key for the lookup name: the play
 # has connected to the server through it, so a file without one is the wrong
@@ -45,6 +47,7 @@
           '--extra-args=' ~ (_hv.ansible_ssh_extra_args
                              | default(lookup('ansible.builtin.config', 'ssh_extra_args', plugin_type='connection', plugin_name='ssh'), true)
                              | default('', true)),
+          '--alias=' ~ inventory_hostname,
           '--',
           _hv.ansible_host | default(inventory_hostname)] }}
   register: image_verify_ssh_known_hosts
@@ -78,12 +81,11 @@
 
 - name: Use that known_hosts file for the pin
   ansible.builtin.set_fact:
-    image_verify_known_hosts_file: >-
-      {{ (image_verify_known_hosts
-          if image_verify_known_hosts is defined
-          else (image_verify_ssh_known_hosts.stdout | from_json).file) | expanduser }}
-    image_verify_known_hosts_names: >-
-      {{ ([hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname]
-          + ([] if image_verify_known_hosts is defined
-             else [(image_verify_ssh_known_hosts.stdout | from_json).name]))
-         | unique }}
+    image_verify_known_hosts_places: >-
+      {{ [{'file': (image_verify_known_hosts if image_verify_known_hosts is defined else _ssh.file) | expanduser,
+           'names': ([hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname]
+                     + ([] if image_verify_known_hosts is defined else [_ssh.name])) | unique}]
+         + ([{'file': _ssh.alias.file, 'names': [_ssh.alias.name]}]
+            if image_verify_known_hosts is not defined and _ssh.alias is defined else []) }}
+  vars:
+    _ssh: "{{ image_verify_ssh_known_hosts.stdout | default('{}', true) | from_json }}"

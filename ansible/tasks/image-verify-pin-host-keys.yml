@@ -42,9 +42,12 @@
       {{ [ansible_playbook_python,
           lookup('ansible.builtin.first_found', '../files/image-verify/known-hosts-pin'),
           image_verify_pin_phase | default('retire'),
-          image_verify_known_hosts_file]
-         + (image_verify_known_hosts_names | map('regex_replace', '^', '--name=') | list)
+          item.file]
+         + (item.names | map('regex_replace', '^', '--name=') | list)
          + (image_verify_pin_keys | map('regex_replace', '^', '--key=') | list) }}
+  loop: "{{ image_verify_known_hosts_places }}"
+  loop_control:
+    label: "{{ item.file }}"
   register: image_verify_pin
   changed_when: image_verify_pin.rc == 0
   failed_when: image_verify_pin.rc not in [0, 3]

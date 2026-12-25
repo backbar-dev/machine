@@ -39,6 +39,20 @@ Host 192.0.2.15
   UserKnownHostsFile $work/wrong_known_hosts
 Host 192.0.2.17 192.0.2.18
   UserKnownHostsFile "$work/with space/known_hosts"
+Host 192.0.2.19
+  UserKnownHostsFile $work/address_known_hosts
+Host ownfile ownname
+  HostName 192.0.2.19
+Host elsewhere
+  HostName 192.0.2.20
+Host otherport
+  HostName 192.0.2.19
+  Port 2222
+Host ownfile elsewhere otherport
+  UserKnownHostsFile $work/alias_known_hosts
+Host ownname
+  UserKnownHostsFile $work/address_known_hosts
+  HostKeyAlias its-own-name
 CFG
 # The trial's form: an ssh on PATH that adds -F.
 printf '#!/bin/sh\nexec %s -F %s "$@"\n' "$(command -v ssh)" "$work/ssh_config" > "$work/bin/ssh"
@@ -53,6 +67,10 @@ nofile ansible_host=192.0.2.14 ansible_ssh_common_args='-F $work/ssh_config'
 wrongfile ansible_host=192.0.2.15 ansible_ssh_common_args='-F $work/ssh_config'
 onetoken ansible_host=192.0.2.16 ansible_ssh_common_args='-oUserKnownHostsFile=$work/onetoken_known_hosts'
 spaced ansible_host=192.0.2.17 ansible_ssh_common_args='-F $work/ssh_config'
+ownfile ansible_host=192.0.2.19
+ownname ansible_host=192.0.2.19
+elsewhere ansible_host=192.0.2.19
+otherport ansible_host=192.0.2.19
 offport ansible_host=192.0.2.18 ansible_port=2222 ansible_ssh_common_args='-F $work/ssh_config'
 INV
 
@@ -265,6 +283,37 @@ if HOME="$work/home" play offport image-verify-pin-host-keys.yml - retire \
 else
   bad "off port 22 the keys are pinned under [address]:port"; cat "$work/out" >&2
 fi
+
+# 13. The inventory name is the server's alias in the ssh_config. When SSH
+#     reads another file or lookup name for the alias, and holds the image's
+#     key there, the keys are pinned there too.
+address="$work/address_known_hosts" alias="$work/alias_known_hosts"
+alias_play() {  # alias_play <host> <phase>
+  PATH="$work/bin:$PATH" HOME="$work/home" play "$1" image-verify-pin-host-keys.yml - "$2"
+}
+for host in ownfile ownname; do
+  printf '192.0.2.19 %s\nits-own-name %s\n' "$(key old_ed25519)" "$(key old_ed25519)" > "$address"
+  printf '192.0.2.19 %s\n' "$(key old_ed25519)" > "$alias"
+  if [[ "$host" == ownfile ]]; then file="$alias" name=192.0.2.19; else file="$address" name=its-own-name; fi
+  if alias_play "$host" trust && pinned "$file" "$name" old_ed25519 && pinned "$file" "$name" new_ed25519 \
+     && alias_play "$host" retire && ! pinned "$file" "$name" old_ed25519 && pinned "$file" "$name" new_ecdsa \
+     && pinned "$address" 192.0.2.19 new_ed25519 && ! pinned "$address" 192.0.2.19 old_ed25519; then
+    ok_ "$host: the keys are pinned where SSH looks for the alias too"
+  else
+    bad "$host: the keys are pinned where SSH looks for the alias too"; cat "$work/out" "$address" "$alias" >&2
+  fi
+done
+# An alias of another address or port, or with no key recorded, is left alone.
+for host in elsewhere otherport ownfile; do
+  printf '192.0.2.19 %s\n' "$(key old_ed25519)" > "$address"
+  printf '192.0.2.20,[192.0.2.19]:2222 %s\n' "$(key old_ed25519)" > "$alias"
+  cp "$alias" "$work/alias_before"
+  if alias_play "$host" retire && pinned "$address" 192.0.2.19 new_ed25519 && cmp -s "$alias" "$work/alias_before"; then
+    ok_ "$host: an alias of another server, or without a key, is left alone"
+  else
+    bad "$host: an alias of another server, or without a key, is left alone"; cat "$work/out" "$alias" >&2
+  fi
+done
 
 # 5. image-verify.yml uses this file, so the play cannot drift from the test.
 if grep -q 'include_tasks: tasks/image-verify-pin-host-keys.yml' "$here/ansible/image-verify.yml"; then

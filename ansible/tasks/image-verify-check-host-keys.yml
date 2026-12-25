@@ -7,17 +7,19 @@
 # image-verify-known-hosts-file.yml finds, unless the pin has found it already.
 - name: Find the known_hosts file SSH reads for this server
   ansible.builtin.include_tasks: image-verify-known-hosts-file.yml
-  when: image_verify_known_hosts_file is not defined or image_verify_known_hosts_names is not defined
+  when: image_verify_known_hosts_places is not defined
 
 - name: Look up each name in known_hosts
   ansible.builtin.command:
     argv:
       - ssh-keygen
       - -F
-      - "{{ item }}"
+      - "{{ item.1 }}"
       - -f
-      - "{{ image_verify_known_hosts_file }}"
-  loop: "{{ image_verify_known_hosts_names }}"
+      - "{{ item.0.file }}"
+  loop: "{{ image_verify_known_hosts_places | subelements('names') }}"
+  loop_control:
+    label: "{{ item.1 }} in {{ item.0.file }}"
   register: image_verify_pinned
   changed_when: false
   failed_when: false
@@ -32,13 +34,13 @@
   ansible.builtin.assert:
     that: (item.0.stdout_lines | select('search', ' ' ~ (item.1.split()[1] | regex_escape) ~ '$') | list | length) > 0
     fail_msg: >-
-      The new {{ item.1.split()[0] }} host key is not pinned for {{ item.0.item }} in
-      {{ image_verify_known_hosts_file }}. Stopping rather
+      The new {{ item.1.split()[0] }} host key is not pinned for {{ item.0.item.1 }} in
+      {{ item.0.item.0.file }}. Stopping rather
       than letting the next connection accept it on first use. Re-run the
       play; its pin step adds the key.
     quiet: true
   loop: "{{ image_verify_pinned.results | product(image_verify_pin_keys) | list }}"
   loop_control:
-    label: "{{ item.0.item }} {{ item.1.split()[0] }}"
+    label: "{{ item.0.item.1 }} {{ item.1.split()[0] }}"
   delegate_to: localhost
   become: false
