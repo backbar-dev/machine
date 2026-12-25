@@ -78,7 +78,8 @@ restic init -q -r "$REPO"
 # act: the script $WORK/hook runs before the files are moved into place, and
 # $WORK/after after it. $WORK/kill holds a signal and a number: restore.sh gets
 # the signal when that many files and folders have been moved. $WORK/stuck
-# names a container that Docker does not stop. restore.sh sees only this
+# names a container that Docker does not stop, and $WORK/listed one that Docker
+# lists as running once more after it has stopped. restore.sh sees only this
 # test's containers, so that it stops no other on this computer.
 real_restic="$(command -v restic)" real_docker="$(command -v docker)"
 cat > "$WORK/bin/restic" <<SH
@@ -124,6 +125,12 @@ exec "$(command -v cp)" "\$@"
 SH
 cat > "$WORK/bin/docker" <<SH
 #!/bin/bash
+[[ "\$1" != stop || ! -e "$WORK/listed" ]] || mv "$WORK/listed" "$WORK/listed-once-more"
+if [[ "\$*" == "ps --quiet --no-trunc" && -e "$WORK/listed-once-more" ]]; then
+  "$real_docker" "\$@" --filter label=bbrs
+  "$real_docker" inspect -f '{{.Id}}' "\$(cat "$WORK/listed-once-more")"
+  rm "$WORK/listed-once-more"; exit
+fi
 [[ "\$*" != "ps --quiet --no-trunc" && "\$*" != "ps --all --quiet --no-trunc" ]] || exec "$real_docker" "\$@" --filter label=bbrs
 [[ "\$1" != stop || ! -e "$WORK/kill-at-stop" ]] || { kill -KILL "\$(cat "$WORK/pid")"; exit 1; }
 [[ "\$1" != start || ! -e "$WORK/kill-at-start" ]] || { "$real_docker" "\$@"; kill -KILL "\$(cat "$WORK/pid")"; exit 1; }
@@ -217,6 +224,13 @@ check "the restore is refused before a file is moved" refused photos
 check "the files are as they were" same "$(cat "$DATA/note.txt")" live
 check "the report names the container" said "are running and use the folders to restore: bbrs-inside."
 check "the others are running again" all_running "${KEPT[@]}"
+
+echo "--- A container that Docker still lists after it has stopped"
+echo bbrs-inside > "$WORK/listed"
+restore photos
+check "the restore succeeds" same "$rc $(cat "$DATA/note.txt")" "0 saved"
+check "Docker listed the container once more" no ls "$WORK"/listed*
+check "every container is running again" all_running "${KEPT[@]}"
 
 echo "--- A container that is started during the restore"
 echo "\"$real_docker\" start bbrs-down > /dev/null" > "$WORK/after"

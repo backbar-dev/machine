@@ -1951,7 +1951,7 @@ prepare_files() {
 # stop_files_apps: write the record, then stop every container that uses the
 # files. When one cannot be stopped, _files_on_exit starts the others again.
 stop_files_apps() {
-  local found id name removed
+  local found id name removed deadline
   local -a ids=()
   # When Docker does not answer, no_app_uses below says so.
   found="$(apps_using "$FILES_PATHS:$FILES_LIVE" "$FILES_GWS")" || found=""
@@ -1969,6 +1969,11 @@ stop_files_apps() {
   if [[ ${#ids[@]} -gt 0 ]]; then
     info "[$SERVICE_NAME] The restore now stops every container that uses the folders to restore: $(cut -f2 <<< "$found" | paste -sd ' ' -)"
     docker stop "${ids[@]}" > /dev/null || true
+    # Docker can go on listing a container for a moment after it has stopped.
+    deadline="$((SECONDS + 10))"
+    while (( SECONDS < deadline )) && found="$(apps_using "$FILES_PATHS:$FILES_LIVE" "$FILES_GWS")" && [[ -n "$found" ]]; do
+      sleep 0.5
+    done
   fi
   no_app_uses && keep_unfinished_update && return 0
   warn "[$SERVICE_NAME] The folders have not been restored."
