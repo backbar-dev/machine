@@ -74,7 +74,7 @@ def refused(root: str) -> list[str]:
 
 
 REFERRING = ("docs/13-secrets.md", "scripts/server/new-server-strings.yaml")
-DOC = r"(?<![\w/.])(?:scaffold/)?(docs/[\w/-]+)(?:\.md)?"
+DOC = r"(?<![\w/.])(?:scaffold/)?(docs/(?:[\w/.-]*\w)?)"
 SECTION = r"""["']([A-Z][^"'\n]{3,80})["']"""
 REFERENCES = (re.compile(SECTION + r",? in " + DOC), re.compile(DOC + r",?\s+" + SECTION))
 
@@ -88,7 +88,7 @@ def missing_sections(root: str) -> list[str]:
                 path = os.path.join(dirpath, name)
                 with open(path, encoding="utf-8") as f:
                     headings = {h.replace("`", "").strip() for h in re.findall(r"(?m)^#+ (.+)$", f.read())}
-                docs[os.path.relpath(path, root).replace(os.sep, "/")[:-3]] = headings
+                docs[os.path.relpath(path, root).replace(os.sep, "/")] = headings
     found = []
     for path in REFERRING:
         if not os.path.exists(os.path.join(root, path)):
@@ -98,7 +98,7 @@ def missing_sections(root: str) -> list[str]:
         # A doc may be named by its number alone, such as docs/13.
         named = {d: next((h for p, h in docs.items() if p == d or p.startswith(d + "-") and d[-1].isdigit()), None)
                  for d in re.findall(DOC, text)}
-        found += [f"{path}: {d} does not exist" for d, h in named.items() if h is None and not os.path.isdir(os.path.join(root, d))]
+        found += [f"{path}: {d} does not exist" for d, h in named.items() if h is None and not os.path.exists(os.path.join(root, d))]
         for i, pattern in enumerate(REFERENCES):
             for m in pattern.finditer(text):
                 section, doc = (m[1], m[2]) if i == 0 else (m[2], m[1])

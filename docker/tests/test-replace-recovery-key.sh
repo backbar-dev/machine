@@ -95,6 +95,8 @@ fresh() {  # fresh NAME: a clean clone, with signing set up and this Machine
 }
 run() { rc=0; out="$(bash scripts/setup.sh replace-recovery-key "$@" 2>&1 </dev/null)" || rc=$?; printf '%s\n' "$out" >> "$work/all-output"; }
 wait_dir=.git/replace-recovery-key
+ending() { age-keygen -y "$work/saved.txt" | tail -c 9; }
+stored() { run --recovery-key-stored "$(ending)"; }  # as a person who saved the key
 clean() { [[ -z "$(git status --porcelain)" ]]; }
 opens() {  # opens KEYFILE FILE: with this key and no other
   local t=binary; [[ "$2" == *.env.sops || "$2" == *recovery.sops ]] && t=dotenv
@@ -106,7 +108,7 @@ finished() {  # finished: everything that has to hold at the end
   [[ $rc == 0 ]] || { echo "  exit $rc: $out"; t=1; }
   git verify-commit HEAD 2>/dev/null || { echo "  the commit is not signed"; t=1; }
   clean || { echo "  the checkout is not clean"; t=1; }
-  ! git grep -q -F "$recovery" -- . || { echo "  a file names the old key"; t=1; }
+  ! git grep -q -F "$recovery" -- . ':!docs' || { echo "  a file names the old key"; t=1; }
   [[ ! -e $wait_dir ]] || { echo "  the key file is still here"; t=1; }
   for f in $(files); do
     opens "$work/owner.txt" "$f" || { echo "  the owner's key does not open $f"; t=1; }
@@ -127,49 +129,104 @@ run
 check "the first run makes a key, says where it is and changes no file" \
   test "$rc" = 3 -a -f $wait_dir/recovery-key.txt -a "$(git rev-parse HEAD)" = "$before" -a -z "$(git status --porcelain)"
 check "only its owner can read the key file" test "$(stat -c %a $wait_dir/recovery-key.txt 2>/dev/null || stat -f %Lp $wait_dir/recovery-key.txt)" = 600
+check "it shows the public key and the command that confirms this key" \
+  test "$(grep -c "$(age-keygen -y $wait_dir/recovery-key.txt)" <<<"$out")" = 1 -a "$(grep -c -- "--recovery-key-stored $(age-keygen -y $wait_dir/recovery-key.txt | tail -c 9)$" <<<"$out")" = 1
 save; run
 check "a second run without the flag keeps the same key" cmp -s $wait_dir/recovery-key.txt "$work/saved.txt"
-run --recovery-key-stored
+printf 'OLD=1\n' > "$work/plain"; echo "secrets/ignored.env.sops" >> .git/info/exclude
+sops --encrypt --input-type dotenv --output-type dotenv --filename-override secrets/ignored.env.sops "$work/plain" > secrets/ignored.env.sops
+stored
 check "with the flag, every file opens with the new key and none with the old" finished
-check "the comment, the rules and the note name the new key" \
-  test "$(grep -c "$(age-keygen -y "$work/saved.txt")" .sops.yaml)" = 2 -a "$(grep -c "$(age-keygen -y "$work/saved.txt")" "docs/our keys.md")" = 1
+check "both rules name the new key" test "$(grep -c "$(age-keygen -y "$work/saved.txt")" .sops.yaml)" = 2
+check "a note and an ignored file that name the old key are listed, and stay as they are" \
+  test "$(grep -c 'still name the old recovery key.*: docs/our keys.md, secrets/ignored.env.sops$' <<<"$out")" = 1 -a "$(grep -c "$recovery" "docs/our keys.md")" = 1
 [[ -n "${SERVER_REPO:-}" ]] || check "the short form in the comment is the new key's" grep -q "$(age-keygen -y "$work/saved.txt" | cut -c1-10)…" .sops.yaml
 stored_data() { git show "$1:secrets/apps/web/config/oidc.pem.sops" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"])'; }
 check "the values are encrypted again, with a new data key" \
   test "$(stored_data HEAD)" != "$(stored_data HEAD~1)"
 git push -q origin HEAD:main
-run --recovery-key-stored
+stored
 check "a repeat after the end changes nothing" test "$rc" = 1 -a -z "$(git status --porcelain)" -a ! -e $wait_dir
 git push -q -f origin "$before:main"
 
-# --- Interruptions ----------------------------------------------------------------
+# --- Only the key that the person saved -------------------------------------------------
+fresh k; run; save
+run --recovery-key-stored abcdefgh
+check "the ending of another key is refused" test "$rc" = 1 -a -f $wait_dir/recovery-key.txt -a -z "$(git status --porcelain)"
+for damage in empty cut unreadable; do
+  case $damage in
+    empty) : > $wait_dir/recovery-key.txt ;;
+    cut) head -c 1500 "$work/saved.txt" > $wait_dir/recovery-key.txt ;;
+    unreadable) cp "$work/saved.txt" $wait_dir/recovery-key.txt; chmod 000 $wait_dir/recovery-key.txt ;;
+  esac
+  sum="$(ls -l $wait_dir/recovery-key.txt)"
+  for how in run stored; do
+    $how
+    [[ $rc == 1 && "$(ls -l $wait_dir/recovery-key.txt)" == "$sum" && -z "$(git status --porcelain)" ]] && grep -q "is damaged" <<<"$out" \
+      && ok "a waiting key file that is $damage is refused, and no other key is made ($how)" || bad "$damage, $how (exit $rc): $out"
+  done
+  chmod 600 $wait_dir/recovery-key.txt
+done
+cp "$work/saved.txt" $wait_dir/recovery-key.txt; stored
+check "a waiting key file that was put back from the note is used" finished
+
 mkdir "$work/stubs"
 stub() { printf '#!/bin/bash\n%s\nexec %q "$@"\n' "$2" "$(command -v "$1")" > "$work/stubs/$1"; chmod +x "$work/stubs/$1"; }
-interrupted() { rc=0; out="$(PATH="$work/stubs:$PATH" bash scripts/setup.sh replace-recovery-key --recovery-key-stored 2>&1 </dev/null)" || rc=$?; printf '%s\n' "$out" >> "$work/all-output"; rm -f "$work"/stubs/*; }
+fresh l
+stub git '[[ " $* " != *" fetch "* ]] || { touch '"$work/fetching"'; while [[ ! -e '"$work/go"' ]]; do sleep 0.1; done; }'
+PATH="$work/stubs:$PATH" bash scripts/setup.sh replace-recovery-key >"$work/slow.log" 2>&1 </dev/null & slow=$!
+for _ in $(seq 100); do [[ -e "$work/fetching" ]] && break; sleep 0.1; done
+rm "$work/stubs/git"; run
+[[ $rc == 1 && ! -e $wait_dir/recovery-key.txt ]] && grep -q "another run" <<<"$out" && ok "a second run is refused while the first one goes on" || bad "two runs at once (exit $rc): $out"
+touch "$work/go"; wait "$slow"; cat "$work/slow.log" >> "$work/all-output"; save; run
+check "and the key that the first run showed is the one that waits" cmp -s $wait_dir/recovery-key.txt "$work/saved.txt"
+python3 - "$recovery" "$(age-keygen -y "$work/saved.txt")" <<'PY'
+import sys
+s = open(".sops.yaml").read().replace(*sys.argv[1:])
+open(".sops.yaml", "w").write(s)
+PY
+git commit -qam "by hand"; run
+check "a new key that was committed by hand is not deleted before a person confirms it" test "$rc" = 3 -a -f $wait_dir/recovery-key.txt
+stored
+[[ $rc == 1 && -f $wait_dir/recovery-key.txt ]] && grep -q "git revert" <<<"$out" && ok "a commit of only a part is refused, and the message says how to go on" || bad "a part committed by hand (exit $rc): $out"
+git revert --no-edit HEAD >/dev/null; git push -q origin HEAD:main; stored
+check "and that way works" finished
+git push -q -f origin "$before:main"
 
+# --- What the checks of the new files are for --------------------------------------------
+broken() {  # broken WHAT TEXT: the run with a sops that does not do its work
+  fresh "broken-$1"; run; save; stub sops "$3"; interrupted
+  [[ $rc == 1 && -f $wait_dir/recovery-key.txt && -z "$(git status --porcelain)" ]] && grep -qF -- "$2" <<<"$out" \
+    && ok "a sops that fails at $1 is noticed, and nothing changes" || bad "$1 (exit $rc): $out"
+}
+interrupted() { rc=0; out="$(PATH="$work/stubs:$PATH" bash scripts/setup.sh replace-recovery-key --recovery-key-stored "$(ending)" 2>&1 </dev/null)" || rc=$?; printf '%s\n' "$out" >> "$work/all-output"; rm -f "$work"/stubs/*; }
+broken recipients "is not encrypted to exactly the keys of its rule" 'for a in "$@"; do [[ $a != updatekeys ]] || exit 0; done'
+broken the-new-key "the new recovery key does not open" '[[ $SOPS_AGE_KEY_FILE != */recovery-key.txt ]] || exit 1'
+
+# --- Interruptions ----------------------------------------------------------------
 fresh b; run; save
 stub sops 'for a in "$@"; do [[ $a != rotate ]] || { echo x >> '"$work/count"'; [[ $(wc -l < '"$work/count"') -lt 3 ]] || { kill -9 $PPID; exit 1; }; }; done'
 interrupted
 check "a run killed while it encrypts has changed no file" test "$rc" != 0 -a -z "$(git status --porcelain)"
-run --recovery-key-stored; check "and the next run finishes it" finished
+stored; check "and the next run finishes it" finished
 
 fresh c; run; save
-stub git '[[ $1 != commit ]] || { kill -9 $PPID; exit 1; }'
+stub git '[[ " $* " != *" commit "* ]] || { kill -9 $PPID; exit 1; }'
 interrupted
 [[ "$rc" != 0 ]] && ! clean || bad "the run was to be killed before its commit"
 git checkout -q -- secrets/.env.sops; echo half > secrets/.env.sops.new-recovery-key
-run --recovery-key-stored; check "a run killed while files are moved into place is finished by the next" finished
+stored; check "a run killed while files are moved into place is finished by the next" finished
 
 fresh d; run; save
-stub git '[[ $1 != commit ]] || { '"$(command -v git)"' "$@"; kill -9 $PPID; exit 1; }'
+stub git '[[ " $* " != *" commit "* ]] || { '"$(command -v git)"' "$@"; kill -9 $PPID; exit 1; }'
 interrupted
-run --recovery-key-stored; check "a run killed after its commit is finished by the next, with one commit" finished
+stored; check "a run killed after its commit is finished by the next, with one commit" finished
 check "and it makes no second commit" test "$(git rev-list --count "$before..HEAD")" = 1
 
 fresh e; run; save
-git config user.signingkey "$work/none.pub"; run --recovery-key-stored
+git config user.signingkey "$work/none.pub"; stored
 check "a commit that cannot be signed ends the run and keeps the key" test "$rc" = 1 -a -f $wait_dir/recovery-key.txt -a "$(git rev-parse HEAD)" = "$before"
-git config user.signingkey "$work/signing.pub"; run --recovery-key-stored
+git config user.signingkey "$work/signing.pub"; stored
 check "and the next run finishes it once signing works" finished
 
 # --- At a terminal ----------------------------------------------------------------------
@@ -200,32 +257,49 @@ PY
 }
 fresh g; at_terminal ""
 check "Enter at the prompt stops, keeps the key and changes nothing" test "$rc" = 3 -a -f $wait_dir/recovery-key.txt -a -z "$(git status --porcelain)"
-save; at_terminal stored
-check "the answer stored finishes the replacement" finished
+save; at_terminal "$(ending)"
+check "the end of the public key finishes the replacement" finished
+
+# --- A person's own git settings ----------------------------------------------------
+git init -q "$work/part"; (cd "$work/part" && echo "BEGIN AGE ENCRYPTED FILE sops" > f && git add f && git -c commit.gpgsign=false commit -qm part)
+fresh s
+git -c commit.gpgsign=false submodule -q add "$work/part" part && git commit -qm "A submodule" && git push -q origin HEAD:main
+git config color.ui always; git config color.grep always; git config submodule.recurse true; git config status.relativePaths false; git config grep.lineNumber true
+run; save; stored
+git config --unset color.ui; git config --unset color.grep; git config --unset submodule.recurse
+check "it works with colours and submodules switched on for every git command" finished
+git push -q -f origin "$before:main"
 
 # --- Refusals -----------------------------------------------------------------------
 refused() {  # refused WHAT TEXT: nothing committed, no key lost
   if [[ $rc == 1 && "$(git rev-parse HEAD)" == "$before" ]] && grep -qF -- "$2" <<<"$out"; then ok "$1"; else bad "$1 (exit $rc): $out"; fi
 }
 fresh f
-run --recovery-key-stored; refused "the flag without a waiting key is refused" "no new recovery key is waiting"
+run --recovery-key-stored abcdefgh; refused "the flag without a waiting key is refused" "no new recovery key is waiting"
 git config commit.gpgsign false; run; refused "unsigned commits are refused" "not signed yet"; git config commit.gpgsign true
 SOPS_AGE_KEY_FILE="$work/server.txt" run; refused "another key than the owner's is refused" "does not name the owner's key"
 SOPS_AGE_KEY_FILE="$work/none.txt" run; refused "a missing owner's key is refused" "the owner's key was not found"
 echo >> .sops.yaml; run; refused "a change that is not committed is refused" "not committed"; git checkout -q .sops.yaml
 [[ ! -e $wait_dir ]] && ok "no refusal makes a key" || bad "a refused run made a key"
 run; save
-printf 'NEW=1\n' | encrypt secrets/apps/web/other.env.sops dotenv; run --recovery-key-stored
+printf 'NEW=1\n' | encrypt secrets/apps/web/other.env.sops dotenv; stored
 refused "a new file that is not committed is refused" "secrets/apps/web/other.env.sops"
 rm secrets/apps/web/other.env.sops
-echo "a line of mine" >> "docs/our keys.md"; run --recovery-key-stored
-refused "a person's own change to a file is kept" "our keys.md"
-grep -q "a line of mine" "docs/our keys.md" || bad "the person's line is gone"
-git checkout -q -- "docs/our keys.md"
 git -C "$seed" -c commit.gpgsign=false commit -q --allow-empty -m newer; git -C "$seed" push -q "$work/origin.git" main
-run --recovery-key-stored; refused "a checkout behind main is refused" "git pull"
-git pull -q --ff-only origin main; run --recovery-key-stored
+stored; refused "a checkout behind main is refused" "git pull"
+git checkout -q -b mine "$(git rev-parse origin/main)"; git commit -q --allow-empty -m "work of mine"; stored
+[[ $rc == 1 && "$(git log -1 --format=%s)" == "work of mine" ]] && grep -q "Push your own commits" <<<"$out" && ok "a branch with other commits is refused" || bad "a branch with commits (exit $rc): $out"
+git checkout -q main
+git pull -q --ff-only origin main; stored
 check "and works after git pull" finished
+
+# A file that a rule would give to one more key than it has now.
+fresh n
+printf 'creation_rules:\n  - path_regex: .\n    age: %s,%s\n' "$(pub owner)" "$recovery" > "$work/fewer.yaml"
+mkdir -p secrets/apps/z; echo L=1 > "$work/plain"
+sops --config "$work/fewer.yaml" --encrypt --input-type dotenv --output-type dotenv --filename-override secrets/apps/z/.env.sops "$work/plain" > secrets/apps/z/.env.sops
+git add -A; git commit -qm "Without the server"; git push -q origin HEAD:main; run; save; stored
+[[ $rc == 1 && -z "$(git status --porcelain)" ]] && grep -q "secrets/apps/z/.env.sops is not encrypted to exactly" <<<"$out" && ok "a file is not given to the server unasked" || bad "a file without the server's key (exit $rc): $out"
 
 if grep -qE 'AGE-SECRET-KEY|made-up-value' "$work/all-output"; then bad "a private key or a value was printed"; else ok "no private key and no value is ever printed"; fi
 ((failures == 0)) && echo "all replace-recovery-key checks passed" || { echo "$failures failed"; exit 1; }

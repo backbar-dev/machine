@@ -29,7 +29,7 @@
 #                                         post-quantum key, unless one exists; with
 #                                         --recovery, also a new recovery key in a
 #                                         temporary folder, for the password manager
-#   bash scripts/setup.sh replace-recovery-key [--recovery-key-stored]
+#   bash scripts/setup.sh replace-recovery-key [--recovery-key-stored ENDING]
 #                                         make a new recovery key, encrypt every file to it
 #                                         in place of the old one, check them and commit
 #

@@ -47,14 +47,14 @@ class DocNames(unittest.TestCase):
         self.assertEqual(docnames.refused(root), [])
 
     def test_a_section_that_does_not_exist_is_refused(self):
-        root = tree(["docs/13-secrets.md", "scripts/server/new-server-strings.yaml"])
+        root = tree(["docs/13-secrets.md", "docs/assurance/register.yaml", "scripts/server/new-server-strings.yaml"])
         with open(os.path.join(root, "docs/13-secrets.md"), "w") as f:
-            f.write("## `Whole` files\n\nSee docs/13, \"Whole\nfiles\", and docs/99.\n")
+            f.write("## `Whole` files\n\nSee docs/13, \"Whole\nfiles\", docs/99 and docs/assurance/register.yaml.\n")
         with open(os.path.join(root, "scripts/server/new-server-strings.yaml"), "w") as f:
             f.write("a: \"Follow 'Rotation' in scaffold/docs/13-secrets.md.\"\nb: \"Follow 'Whole files' in scaffold/docs/13-secrets.md.\"\n")
         self.assertEqual(docnames.missing_sections(root), [
             "docs/13-secrets.md: docs/99 does not exist",
-            "scripts/server/new-server-strings.yaml: docs/13-secrets has no section 'Rotation'",
+            "scripts/server/new-server-strings.yaml: docs/13-secrets.md has no section 'Rotation'",
         ])
         self.assertEqual(docnames.main(["x", root]), 1)
 

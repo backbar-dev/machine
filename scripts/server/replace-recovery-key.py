@@ -4,11 +4,12 @@
 setup.sh replace-recovery-key runs it from the root of the server repository
 (docs/13-secrets.md, "Replacing the recovery key"):
 
-  replace-recovery-key.py [--recovery-key-stored]
+  replace-recovery-key.py [--recovery-key-stored ENDING]
 
 The first run makes the key in the repository's git folder and stops, so that
-a person can save it. Once the person confirms that, at the terminal or with
---recovery-key-stored, the script puts the new public key in place of the old
+a person can save it. The person confirms that with the last eight characters
+of its public key, at the terminal or as ENDING, so that no other key than the
+saved one is ever used or deleted. Then the script puts the new public key in place of the old
 one in .sops.yaml, re-encrypts every file that the old key could open, checks
 the result, commits it and deletes the key file.
 
@@ -18,6 +19,7 @@ the same command. No private key and no value is ever printed.
 
 Exit status: 0 done, 3 the key waits to be saved, 1 refused.
 """
+import fcntl
 import hashlib
 import os
 import platform
@@ -45,8 +47,14 @@ def say(msg):
     print(msg, flush=True)
 
 
+# A person's own settings for colours, submodules and patterns in file names
+# must not change what git prints or reads here.
+GIT = ["git", "-c", "color.ui=false", "-c", "color.grep=false", "-c", "submodule.recurse=false"]
+os.environ["GIT_LITERAL_PATHSPECS"] = "1"
+
+
 def git(*args, ok=False):
-    r = subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    r = subprocess.run([*GIT, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode and not ok:
         die(f"git {args[0]} failed: {r.stderr.decode(errors='replace').strip()}")
     return r.stdout if r.returncode == 0 else None
@@ -79,10 +87,6 @@ def rule_keys(text, path):
         if re.search(expr, path):
             return keys
     return []
-
-
-def is_encrypted(data):
-    return ARMOUR.encode() in data and b"sops" in data
 
 
 def recipients(data):
@@ -134,13 +138,20 @@ def read(path):
         return f.read()
 
 
-def naming(*texts):
-    """The files of the last commit that hold any of the texts."""
-    args = [a for t in texts for a in ("-e", t)]
-    r = subprocess.run(["git", "grep", "-l", "-z", "-F", *args, "HEAD"], stdout=subprocess.PIPE)
+def naming(text, *where):
+    """The files that hold the text."""
+    r = subprocess.run([*GIT, "grep", "--no-recurse-submodules", "-l", "-z", "-F", "-e", text, *where], stdout=subprocess.PIPE)
     if r.returncode > 1:
-        die("git grep could not search the last commit.")
-    return sorted(os.fsdecode(n).split(":", 1)[1] for n in r.stdout.split(b"\0") if n)
+        die("git grep could not search the repository.")
+    return sorted(os.fsdecode(n) for n in r.stdout.split(b"\0") if n)
+
+
+def encrypted():
+    """(path, content) of every encrypted file of the last commit."""
+    for name in naming(ARMOUR, "HEAD"):
+        data = git("cat-file", "blob", name)
+        if b"sops" in data:
+            yield name.split(":", 1)[1], data
 
 
 def refuse_changes(*paths):
@@ -193,17 +204,14 @@ def prepare(work, text, old, new, owner_file, new_file):
     owner_env, count = sops_env(owner_file), 0
     with tempfile.TemporaryDirectory() as empty:
         new_env = sops_env(new_file, home=empty)
-        for path in naming(ARMOUR, old):
-            if path == CONF:
+        for path, data in encrypted():
+            keys = rule_keys(text, path)
+            if old not in keys and old not in recipients(data):
                 continue
-            data = git("cat-file", "blob", f"HEAD:{path}")
+            # updatekeys would otherwise give a key access that it lacks now.
+            if recipients(data) != sorted(set(keys)):
+                die(f"{path} is not encrypted to exactly the keys of its rule in {CONF}. Correct the rule or the file and commit it, and then run the command again. Nothing has been changed.")
             target = os.path.join(make, path)
-            if not is_encrypted(data):
-                if old.encode() in data:
-                    write(target, data.replace(old.encode(), new.encode()))
-                continue
-            if old not in rule_keys(text, path) and old not in recipients(data):
-                continue
             write(target, data)
             before = opened(path, make, owner_env)
             if before is None:
@@ -229,16 +237,66 @@ def prepare(work, text, old, new, owner_file, new_file):
     return count
 
 
-def confirm(path):
-    show = f"pbcopy < {shlex.quote(path)}" if platform.system() == "Darwin" else f"cat {shlex.quote(path)}"
-    say(f"The new recovery key is in {path}.")
-    say(f"Copy the key with this command, and save the whole of it as a secure note in your password manager straight away: {show}")
+def make_key(key_file):
+    """Only a whole key gets the final name, and never in place of another."""
+    part = key_file + ".part"
+    if os.path.exists(part):
+        os.remove(part)
+    r = subprocess.run(["age-keygen", "-pq", "-o", part], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       preexec_fn=lambda: os.umask(0o077))
+    if r.returncode or len(public_keys(part)) != 1:
+        die("age-keygen could not write the new recovery key.")
+    os.link(part, key_file)
+    os.remove(part)
+
+
+def confirmed(key_file, new, ending):
+    """Whether a person has saved this very key."""
+    if ending is None:
+        show = f"pbcopy < {shlex.quote(key_file)}" if platform.system() == "Darwin" else f"cat {shlex.quote(key_file)}"
+        say(f"The new recovery key is in {key_file}. Its public key is {new}")
+        say(f"Copy the key with this command, and save the whole of it as a secure note in your password manager straight away: {show}")
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            try:
+                ending = input("Once the note is saved, type the last 8 characters of the public key in the note, or press Enter to stop here: ").strip()
+            except EOFError:
+                pass
+        if not ending:
+            say(f"No file of the repository has changed. Once the note is saved, run this command, which finishes the replacement and deletes the key file: {RERUN} --recovery-key-stored {new[-8:]}")
+            return False
+    if ending != new[-8:]:
+        die(f"the public key of the key that waits in {key_file} does not end in {ending}, so nothing has been changed. If the note holds another key, save the waiting one. To see it, run: {RERUN}")
+    return True
+
+
+def at_newest_main():
+    if not git("remote", "get-url", "origin", ok=True):
+        return
+    if git("fetch", "-q", "--no-recurse-submodules", "origin", "main", ok=True) is None:
+        die("GitHub could not be asked for the newest commit. Check the connection and run the command again. Nothing has been changed.")
+    if git("rev-parse", "FETCH_HEAD") != git("rev-parse", "HEAD"):
+        die("this checkout is not at the newest commit of main. Push your own commits or leave them on their branch, run git switch main and git pull, and then run the command again. Nothing has been changed.")
+
+
+def replace(work, text, new, owner, owner_file, key_file):
+    old, ready = old_recovery_key(text, owner), os.path.join(work, "ready")
+    count = prepare(work, text, old, new, owner_file, key_file)
+    say(f"The owner's key and the new recovery key open every one of the {count} encrypted files that the old key could open.")
+    paths = files_in(ready)
+    refuse_changes(*paths)
+    for path in paths:
+        write(path, read(os.path.join(ready, path)))
+    if subprocess.run([*GIT, "commit", "-q", "-m", "secrets: replace the recovery key", "--", *paths]).returncode:
+        die(f"git commit failed, so the new recovery key is kept in {key_file}. Correct the cause that git shows above, and then run the command again.")
+    left = naming(old, "--untracked", "--no-exclude-standard")
+    if left:
+        say("The command changes only .sops.yaml and the encrypted files of the last commit. These files still name the old recovery key, so correct or delete each of them: " + ", ".join(left))
 
 
 def main(argv):
-    if argv not in ([], ["--recovery-key-stored"]):
-        die("usage: bash scripts/setup.sh replace-recovery-key [--recovery-key-stored]")
-    stored = bool(argv)
+    if argv and (len(argv) != 2 or argv[0] != "--recovery-key-stored"):
+        die("usage: bash scripts/setup.sh replace-recovery-key [--recovery-key-stored <last 8 characters of the new public key>]")
+    ending = argv[1] if argv else None
     owner_file = os.environ.get("SOPS_AGE_KEY_FILE") or os.path.expanduser("~/.config/sops/age/keys.txt")
     owner = public_keys(owner_file) if os.path.isfile(owner_file) else []
     if not owner:
@@ -248,70 +306,52 @@ def main(argv):
     if (git("config", "--type=bool", "commit.gpgsign", ok=True) or b"").strip() != b"true":
         die("commits in this repository are not signed yet. Run bash scripts/setup.sh signing first.")
     work = os.path.join(os.fsdecode(git("rev-parse", "--absolute-git-dir")).strip(), "replace-recovery-key")
-    key_file, ready = os.path.join(work, "recovery-key.txt"), os.path.join(work, "ready")
-    waiting = os.path.isfile(key_file)
-    if stored and not waiting:
-        die(f"no new recovery key is waiting in this repository, so nothing has been changed. To make one, run: {RERUN}")
-    text = git("show", f"HEAD:{CONF}").decode()
-    new = public_keys(key_file)[0] if waiting and public_keys(key_file) else None
-    done = bool(new) and any(new in keys for _, keys in rules(text))
+    lock = open(work + ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        die("another run of this command is still going in this repository. Finish or stop that one first.")
 
+    key_file = os.path.join(work, "recovery-key.txt")
+    text = git("cat-file", "blob", f"HEAD:{CONF}").decode()
+    if os.path.lexists(key_file):
+        found = public_keys(key_file)
+        if len(found) != 1:
+            die(f"the waiting key file {key_file} cannot be read or is damaged, so nothing has been changed. If the whole key is in your password manager, put it back into the file. Otherwise delete the file, and run: {RERUN}")
+        new = found[0]
+    elif ending is not None:
+        die(f"no new recovery key is waiting in this repository, so nothing has been changed. To make one, run: {RERUN}")
+    else:
+        new = None
+    done = bool(new) and any(new in keys for _, keys in rules(text))
     if not done:
-        undo_unfinished(ready)
-        old = old_recovery_key(text, owner)
-        if git("remote", "get-url", "origin", ok=True):
-            if git("fetch", "-q", "--no-recurse-submodules", "origin", "main", ok=True) is None:
-                die("GitHub could not be asked for the newest commit. Nothing has been changed. Check the connection and run the command again.")
-            if git("merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD", ok=True) is None:
-                die("this checkout does not have the newest commit of main. Run git pull, and then run the command again. Nothing has been changed.")
+        undo_unfinished(os.path.join(work, "ready"))
+        old_recovery_key(text, owner)
+        at_newest_main()
         refuse_changes(CONF, "secrets")
-        if not new:
-            os.makedirs(work, 0o700, exist_ok=True)
-            part = key_file + ".part"
-            if os.path.exists(part):
-                os.remove(part)
-            r = subprocess.run(["age-keygen", "-pq", "-o", part], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               preexec_fn=lambda: os.umask(0o077))
-            if r.returncode:
-                die("age-keygen could not write the new recovery key.")
-            os.replace(part, key_file)
-            new = public_keys(key_file)[0]
-        if not stored:
-            confirm(key_file)
-            if not (sys.stdin.isatty() and sys.stdout.isatty()):
-                say(f"Once the note is saved, run this command, which finishes the replacement and deletes the key file: {RERUN} --recovery-key-stored")
-                return 3
-            try:
-                answer = input("Type stored once the note is saved, or press Enter to stop here: ")
-            except EOFError:
-                answer = ""
-            if answer.strip().lower() != "stored":
-                say(f"Nothing in the repository has changed. Once the note is saved, run: {RERUN}")
-                return 3
-        count = prepare(work, text, old, new, owner_file, key_file)
-        say(f"The owner's key and the new recovery key open every one of the {count} encrypted files that the old key could open.")
-        paths = files_in(ready)
-        refuse_changes(*paths)
-        for path in paths:
-            write(path, read(os.path.join(ready, path)))
-        r = subprocess.run(["git", "commit", "-q", "-m", "secrets: replace the recovery key", "--", *paths])
-        if r.returncode:
-            die(f"git commit failed, so the new recovery key is kept in {key_file}. Correct the cause that git shows above, and then run the command again.")
-        left = naming(old)
-        if left:
-            die(f"these files still name the old recovery key, and the new one is kept in {key_file}: " + " ".join(left))
-    conf = git("show", f"HEAD:{CONF}").decode()
-    for path in naming(ARMOUR):
+    if not new:
+        os.makedirs(work, 0o700, exist_ok=True)
+        make_key(key_file)
+        new = public_keys(key_file)[0]
+    if not confirmed(key_file, new, ending):
+        return 3
+    if not done:
+        replace(work, text, new, owner, owner_file, key_file)
+    conf = git("cat-file", "blob", f"HEAD:{CONF}").decode()
+    for path, data in encrypted():
         keys = rule_keys(conf, path)
-        if keys and recipients(git("cat-file", "blob", f"HEAD:{path}")) != sorted(set(keys)):
-            die(f"the last commit does not encrypt {path} to exactly the keys of its rule in {CONF}, so the new recovery key is kept in {key_file}.")
+        if keys and recipients(data) != sorted(set(keys)):
+            die(f"the last commit does not encrypt {path} to exactly the keys of its rule in {CONF}, so the new recovery key is kept in {key_file}. If only part of an unfinished run was committed, undo that commit with git revert, push, and then run the command again.")
     # The commit names the new key, and a person has saved it.
     shutil.rmtree(work)
     say("The new recovery key is in place and committed, and the key file has been deleted from this computer.")
     say("Push the commit: git push origin HEAD:main")
-    say("Delete the note with the old recovery key, if there is one. If another person may have seen the old key, also replace every secret (scaffold/docs/13-secrets.md, \"An exposed recovery key\").")
+    say("If the push is refused, or if another person may have seen the old key, read \"Replacing the recovery key\" in scaffold/docs/13-secrets.md. Delete the note with the old recovery key, if there is one.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        die("stopped. To go on, run the same command again.")

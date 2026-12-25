@@ -409,18 +409,26 @@ files that have to be encrypted again.
    and shows where the key file is.
 2. Copy the key with the command that is shown, and save the whole of it as a
    secure note in your password manager.
-3. Confirm at the prompt that the note is saved. If you stopped there, or an
-   assistant ran the command, run
-   `bash scripts/setup.sh replace-recovery-key --recovery-key-stored`.
+3. At the prompt, type the last eight characters of the public key in the note.
+   That confirms that the note holds this key. If you stopped at the prompt, or
+   an assistant ran the command, run the command that it printed, which ends in
+   `--recovery-key-stored` and the same eight characters.
 4. Push the commit with `git push origin HEAD:main`.
 
-The third step puts the new public key in place of the old one in `.sops.yaml`
-and in any other file that names it. It encrypts every file that the old key
-could open again, under a new data key. Before it changes the checkout, it
-checks that the new recovery key and the owner's key each open every one of
-those files, and that each file is encrypted to exactly the keys of its rule.
-It then makes one signed commit and deletes the key file. If the command is
-interrupted, run it again. It never prints the key.
+The third step puts the new public key in place of the old one in `.sops.yaml`.
+It encrypts every file that the old key could open again, under a new data key.
+Before it changes the checkout, it checks that the new recovery key and the
+owner's key each open every one of those files, and that each file is encrypted
+to exactly the keys of its rule. It then makes one signed commit and deletes
+the key file. It lists any other file that still names the old key, such as an
+encrypted file that git ignores. If the command is interrupted, run it again.
+It never prints the private key.
+
+If GitHub refuses the push, run `git fetch origin` and look at the newest
+commits with `git log origin/main`. If another computer has already replaced
+the recovery key, the key that you saved opens nothing on `main`: run
+`git reset --keep origin/main`, and delete your note. If the new commits are
+about something else, run `git pull --rebase` and push again.
 
 If several servers share the old recovery key, run the command in each
 server's repository. Each server then has a recovery key of its own, so put
@@ -442,18 +450,24 @@ open. The old versions of the files stay in git history, and the old key still
 opens them there. Follow the steps above first, so that the new values are
 encrypted under data keys that the old key cannot open. Then replace every
 value under `secrets/` where it was issued, such as at the mail service, and
-in the file with `set-app-secret.sh`. Commit the changes signed, and push them.
+in the file. `set-app-secret.sh` writes one setting of an env file. A whole
+file, such as `oidc.pem.sops`, is replaced with
+`sops --input-type binary --output-type binary <file>`. Commit the changes
+signed, and push them.
 [11-incident-response.md](11-incident-response.md) gives the order of the work
 after an incident.
 
-Two values need one more step, because existing data is encrypted with them:
+Two values need more, because existing data is encrypted with them:
 
 - When you set a new `DATA_ENCRYPTION_KEY` for the sign-in gateway, keep the
   earlier value in `DATA_ENCRYPTION_KEY_PREVIOUS`
   ([post-quantum-plan.md](post-quantum-plan.md)).
-- Before you set a new restic password in `secrets/backup/`, change the
-  repository's password with `restic key passwd`. Otherwise the server cannot
-  open its backups.
+- The restic password opens the backup repository's master key, and
+  `restic key passwd` does not change that master key. Anybody who had the
+  password and could read the repository can still open its backups, so treat
+  the existing backups as exposed too. The full remedy is a new restic
+  repository with a new password. Keep the old repository until the new one
+  holds the backups that you need, and then delete it.
 
 ## A new server
 
