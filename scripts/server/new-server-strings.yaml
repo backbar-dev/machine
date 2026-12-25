@@ -657,7 +657,7 @@ guide:
         - "Save the whole of the key as a secure note in your password manager straight away, before you copy anything else. Call the note Backbar recovery key, followed by your domain."
         - "Only after the note is saved, run the second command, which ends in --recovery-key-stored. new-server then deletes the key file from this computer and carries on."
       worked: "The run continues, and shows any DNS records that you need to add."
-      not_worked: "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Create a new recovery key before you rely on the server, by following Rotation in scaffold/docs/13-secrets.md."
+      not_worked: "If you ran the second command before the note was saved, the key file has been deleted and nobody can recover it. Once the run has finished, make a new recovery key before you rely on the server: run bash scripts/setup.sh replace-recovery-key, and follow 'Replacing the recovery key' in scaffold/docs/13-secrets.md."
     - title: "Add the DNS records and verify your email address"
       text:
         - "Do this step while the run carries on. If you answered route53, new-server sets the records itself."

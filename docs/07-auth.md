@@ -427,8 +427,9 @@ bash scaffold/docker/check-routes.sh --connect 127.0.0.1 example.org
 
 `--connect` sends the requests to the local Caddy while keeping each host
 name, and `--insecure` skips the certificate check for a local Caddy with its
-own certificate authority. Only a redirect to `/login` on the gateway's
-own host counts as being sent to sign in, so an app that sends a visitor to
+own certificate authority. Only a redirect to `/_backbar/start` on the app's
+own host, or to `/login` on the gateway's own host, counts as being sent to
+sign in, so an app that sends a visitor to
 its own `/login` page fails the check. The gateway's host is taken to be
 `auth.<DOMAIN>`; if the server runs it under another name, pass that name
 with `--auth-host`, for example `--auth-host auth.example.net`. Run the check from outside any network that the

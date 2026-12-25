@@ -13,9 +13,12 @@
 # of every site the bundle serves. The expectations are:
 #
 #   * a site whose rows are all gates (groups, domains, signed-in, guests,
-#     or roles, the rows an "import role" guard leaves) answers 302 with a Location on the gateway's /login page, and still
-#     does so when the request carries a forged Remote-Email header, so the
-#     gate is known to run before the app and to strip client identity;
+#     or roles, the rows an "import role" guard leaves) answers 302 to the
+#     sign-in, and still does so when the request carries a forged Remote-Email header, so the
+#     gate is known to run before the app and to strip client identity. The
+#     sign-in is /_backbar/start on the site's own https address, where the
+#     sign-in contract's hand-off begins, or, with a gateway from before that
+#     contract, the /login page of a site in the table that has no gate;
 #   * a site whose rows are all public markers answers anything below 500:
 #     a public host whose root has no route (ntfy, a feed, an API) answers
 #     404 by design, and what the probe wants to know is that Caddy routed
@@ -118,6 +121,25 @@ probe() {
     -w '%{http_code}\t%{redirect_url}' "https://$host/" 2>/dev/null || true
 }
 
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# to_sign_in HOST LOCATION succeeds when LOCATION is where the gateway sends a
+# visitor to HOST who is not signed in. The gateway's own site has no gate, so
+# /login counts only on a site of this server without one.
+to_sign_in() {
+  local host target h
+  host="$(lower "$1")"
+  [[ "$2" =~ ^https://([^/?#]+)(/_backbar/start|/login)(\?|$) ]] || return 1
+  target="$(lower "${BASH_REMATCH[1]}")"
+  if [[ "${BASH_REMATCH[2]}" == /_backbar/start ]]; then
+    [[ "$target" == "$host" ]]; return
+  fi
+  for h in ${open_hosts[@]+"${open_hosts[@]}"}; do
+    [[ "$target" == "$h" ]] && return 0
+  done
+  return 1
+}
+
 # expect KIND HOST [HEADER] runs one probe, with retries, and prints the
 # verdict; returns 1 on a failed expectation.
 expect() {
@@ -128,8 +150,8 @@ expect() {
     location="${result#*$'\t'}"
     [[ "$status" =~ ^[0-9]{3}$ ]] || status=000
     case "$kind" in
-      gated)   what="302 to the gateway's /login page"
-               [[ "$status" == 302 && "$location" =~ ^https?://[^/]+/login(\?|$) ]] && break ;;
+      gated)   what="302 to https://$host/_backbar/start or to the gateway's /login page"
+               [[ "$status" == 302 ]] && to_sign_in "$host" "$location" && break ;;
       public)  what="an answer below 500"
                [[ "$status" =~ ^[1-4] ]] && break ;;
       mixed)   what="an answer below 500"
@@ -162,6 +184,17 @@ sites() {
     END { for (i = 1; i <= n; i++) printf "%s\t%d\t%d\n", order[i], gate[order[i]], open[order[i]] }
   ' "$table"
 }
+
+# The hosts of the sites without a gate, among them the gateway's own.
+open_hosts=()
+while IFS=$'\t' read -r addr gated _; do
+  [[ "$gated" == 0 ]] || continue
+  IFS=',' read -r -a hosts <<< "$addr"
+  for raw in "${hosts[@]}"; do
+    raw="${raw## }"; raw="${raw%% }"
+    open_hosts+=("$(lower "$(resolve_host "${raw#https://}")")")
+  done
+done < <(sites)
 
 failed=()
 probed=0

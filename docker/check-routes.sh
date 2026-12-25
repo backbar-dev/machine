@@ -15,8 +15,9 @@
 #                          its own CA, or a certificate still being issued)
 #   --scheme http|https    default https
 #   --auth-host HOST       the gateway's sign-in host (default auth.DOMAIN,
-#                          the scaffold's auth.{$DOMAIN}); only a redirect to
-#                          /login on this host counts as sent to sign in
+#                          the scaffold's auth.{$DOMAIN}); a redirect to
+#                          /login on this host counts as sent to sign in, as
+#                          does one to /_backbar/start on the app's own host
 #   --gateway SERVICE      check a second gateway's apps (apps/auth-<name>,
 #                          docs/07): reads .generated/caddy/SERVICE/app-roles.tsv
 #
@@ -34,11 +35,13 @@
 # open pattern other than "*" names it, so that a guarded page whose paths
 # below fall to an open catch-all is caught. The expectations are:
 #
-#   * a path that needs a role answers a redirect to the gateway's /login
-#     page (on the --auth-host), because the request carries no session; an
-#     app's own /login page, on any other host, does not count;
+#   * a path that needs a role answers a redirect to the sign-in, because
+#     the request carries no session. That is /_backbar/start on the app's own
+#     host, where the sign-in contract's hand-off begins, or the gateway's
+#     /login page (on the --auth-host). An app's own /login page, on any other
+#     host, does not count, nor does another scheme;
 #   * an open path answers anything below 500 except a redirect to the
-#     gateway's /login (a 404 is fine: the path below a prefix is made up);
+#     sign-in (a 404 is fine: the path below a prefix is made up);
 #   * no answer, or a 5xx, fails either kind.
 #
 # A path a role guards that is served without signing in, or an open path
@@ -200,9 +203,10 @@ while IFS=$'\t' read -r expect host path app what; do
   status="${result%%$'\t'*}"; location="${result#*$'\t'}"
   [[ "$status" =~ ^[0-9]{3}$ ]] || status=000
   to_login=0
-  if [[ "$status" =~ ^30[1278]$ && "$location" =~ ^https?://([^/?#]+)/login(\?|$) ]] \
-     && [[ "$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')" == "$auth_host" ]]; then
-    to_login=1
+  if [[ "$status" =~ ^30[1278]$ && "$location" =~ ^$scheme://([^/?#]+)(/_backbar/start|/login)(\?|$) ]]; then
+    sign_in_host="$auth_host"
+    [[ "${BASH_REMATCH[2]}" == /login ]] || sign_in_host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+    [[ "$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')" == "$sign_in_host" ]] && to_login=1
   fi
   said="$status${location:+ -> $location}"
   if [[ "$status" == 000 ]]; then
@@ -210,7 +214,7 @@ while IFS=$'\t' read -r expect host path app what; do
   elif [[ "$status" =~ ^5 ]]; then
     echo "check-routes: FAIL $host$path ($app, $what): answered $said" >&2; failed=$((failed + 1))
   elif [[ "$expect" == guarded && $to_login -eq 0 ]]; then
-    echo "check-routes: FAIL $host$path ($app, $what): answered $said without sign-in; expected a redirect to the gateway's /login page on $auth_host" >&2; failed=$((failed + 1))
+    echo "check-routes: FAIL $host$path ($app, $what): answered $said without sign-in; expected a redirect to /_backbar/start on the same host or to the gateway's /login page on $auth_host" >&2; failed=$((failed + 1))
   elif [[ "$expect" == open && $to_login -eq 1 ]]; then
     echo "check-routes: FAIL $host$path ($app, $what): an open path was sent to sign in ($said)" >&2; failed=$((failed + 1))
   else

@@ -222,8 +222,9 @@ the root of every site, over TLS on `127.0.0.1:443` with the host name
 supplied through `--resolve`, following no redirects:
 
 - A site whose rows are all gates (`groups`, `domains`, `signed-in`,
-  `guests`) must answer `302` with a `Location` on the gateway's `/login`
-  page. The same site is asked a second time with a forged
+  `guests`, `roles`) must answer `302` to the sign-in: `/_backbar/start` on
+  the site's own address or, with a gateway from before the sign-in contract,
+  the `/login` page of a site on this server that has no gate. The same site is asked a second time with a forged
   `Remote-Email: forged@example.invalid` header and must still send that
   redirect, so the gate is known to run before the app and to strip client
   identity.

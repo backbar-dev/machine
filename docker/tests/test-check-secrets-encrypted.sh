@@ -138,6 +138,61 @@ expect fail "a tracked backup service env" "$d"
 d="$(case_repo)"; mkdir -p "$d/apps/x"; printf 'SECRET=\n' > "$d/apps/x/.env.example"
 expect pass "an env example" "$d"
 
+# The keys of a file against its rule: made-up public keys, and a warning only.
+key() { printf 'age1%058d' 0 | tr 0 "$1"; }
+keys_repo() {  # keys_repo KEY...: a file for these keys, on a rule that names a and c
+  d="$(case_repo)"; mkdir -p "$d/secrets"
+  printf 'creation_rules:\n  - path_regex: ^secrets/.*\\.sops$\n    age: %s,%s\n' "$(key a)" "$(key c)" > "$d/.sops.yaml"
+  { printf '%s\n%s\n' "$enc_line" "$meta"; for k in "$@"; do printf 'sops_age__list_0__map_recipient=%s\nsops_age__list_0__map_enc=-----BEGIN AGE ENCRYPTED FILE-----\n' "$(key "$k")"; done; } > "$d/secrets/.env.sops"
+  git -C "$d" add -A; out="$(cd "$d" && bash "$check" 2>&1)" || out="exit $?: $out"; rm -rf "$d"
+}
+for keys in "a c" "c a" "a" "a c d" "a d"; do
+  # shellcheck disable=SC2086  # one word for each key
+  keys_repo $keys
+  warned=no; [[ "$out" != *"::warning::"*"secrets/.env.sops is not encrypted to exactly"* ]] || warned=yes
+  want=yes; [[ "$keys" != "a c" && "$keys" != "c a" ]] || want=no
+  if [[ "$warned" == "$want" && "$out" == *"check-secrets-encrypted: OK" ]]; then echo "ok: keys '$keys' on a rule for a and c, warning: $want"
+  else echo "FAIL: keys '$keys' (warning $warned, not $want): $out"; failures=$((failures + 1)); fi
+done
+
+
+# A rule that the check cannot read gives one warning, which names no file.
+# conf_repo CONF: a file for key a, on a rule that names a and c
+conf_repo() {
+  d="$(case_repo)"; mkdir -p "$d/secrets/apps/x"; printf '%b' "$1" > "$d/.sops.yaml"
+  for f in .env.sops apps/x/.env.sops; do printf '%s\n%s\nsops_age__list_0__map_recipient=%s\nsops_age__list_0__map_enc=-----BEGIN AGE ENCRYPTED FILE-----\n' "$enc_line" "$meta" "$(key a)" > "$d/secrets/$f"; done
+  git -C "$d" add -A; out="$(cd "$d" && bash "$check" 2>&1)" || out="exit $?: $out"; rm -rf "$d"
+}
+ac="$(key a),$(key c)"
+while IFS= read -r conf; do
+  conf_repo "$conf"
+  if [[ "$(grep -c "::warning::" <<<"$out")" == 1 && "$out" == *"could not be compared"* && "$out" != *"is not encrypted to exactly"* && "$out" != *Traceback* && "$out" == *": OK" ]]; then echo "ok: not compared: ${conf:0:60}"
+  else echo "FAIL: not compared: $conf: $out"; failures=$((failures + 1)); fi
+done <<EOF
+keys: &k $ac\ncreation_rules:\n  - path_regex: secrets\n    age: *k\n
+creation_rules:\n  - age: $ac\n
+creation_rules:\n  - age: $ac\n    path_regex: secrets\n
+creation_rules:\n  - path_regex: secrets/.*sops\\\\z\n    age: $ac\n
+creation_rules:\n  - path_regex: secrets/[[:alnum:]./]+\n    age: $ac\n
+creation_rules:\n  - path_regex: "secrets\n    age: $ac\n
+creation_rules:\n  - path_regex: secrets\n
+creation_rules:\n  - path_regex: ^other/\n    age: $ac\n
+creation_rules:\n
+
+EOF
+conf_repo "creation_rules:\\n  # the keys\\n  - path_regex: \"^secrets/.*\\\\\\\\.sops\$\" # all\\n    age: >-\\n      $(key a), # owner\\n      $(key c)\\n"
+if [[ "$(grep -c "::warning::.*sops updatekeys --input-type dotenv secrets/" <<<"$out")" == 2 && "$out" != *"could not"* ]]; then echo "ok: keys on lines of their own are compared"
+else echo "FAIL: keys on lines of their own: $out"; failures=$((failures + 1)); fi
+
+# A file name cannot start a line of its own, which GitHub would read as a
+# command. A module in the repository is never imported.
+d="$(case_repo)"; mkdir -p "$d/secrets/apps/x"; printf 'creation_rules:\n  - path_regex: secrets\n    age: %s\n' "$ac" > "$d/.sops.yaml"
+printf 'raise SystemExit(0)\n' | tee "$d/platform.py" "$d/json.py" > "$d/runpy.py"
+printf '%s\n%s\nsops_age__list_0__map_recipient=%s\nsops_age__list_0__map_enc=-----BEGIN AGE ENCRYPTED FILE-----\n' "$enc_line" "$meta" "$(key a)" > "$d/secrets/apps/x/50%"$'\r\n'"::error::x.env.sops"
+git -C "$d" add -A; out="$(cd "$d" && bash "$check" 2>&1)" || out="exit $?: $out"; rm -rf "$d"
+if [[ "$out" == *"::warning::"*"50%25%0D%0A::error::x.env.sops is not"* ]] && ! grep -q '^::error' <<<"$out"; then echo "ok: a file name with a line break stays on its line"
+else echo "FAIL: a file name with a line break: $out"; failures=$((failures + 1)); fi
+
 if [[ $failures -ne 0 ]]; then
   echo "$failures case(s) failed"
   exit 1

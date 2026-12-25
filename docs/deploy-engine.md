@@ -389,7 +389,8 @@ cookie. The second request shows that the guard recognised a real session
 and refused it. The session's value is handed to curl through a file
 descriptor and never appears on a command line or in the log. A server
 with no `auth` service, or a gateway built before the smoke session, is
-skipped with a line in the log.
+skipped with a line in the log. When the stack includes the `auth` service
+and it is not running, the smoke test fails.
 
 An administrator who wants a hook of their own sets
 `deploy_engine_smoke: none`, and the play then leaves the path alone. With
