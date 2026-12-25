@@ -175,7 +175,7 @@ class Golden(unittest.TestCase):
             if not dec:
                 continue
             seen = [g for row in rep["rows"] for g in (row.get("grant") or [])]
-            for g in br.grant_objects(lib.read_file(dec)):
+            for _, g in br.grant_entries(lib.read_file(dec)):
                 with self.subTest(example=name, grant=g["kind"]):
                     carried += 1
                     self.assertIn(g, seen)
@@ -260,6 +260,34 @@ class Golden(unittest.TestCase):
         got = {tuple(r["request"].get("relax", r["request"].get("capabilities"))): [g["why"] for g in r["grant"]]
                for r in rows}
         self.assertEqual(got, {("root",): ["A"], ("CHOWN",): ["B"]})
+
+    def test_matching_uses_service_identity_even_when_both_containers_display_as_web(self):
+        d, x = example("relax-granted-in-any-order")
+        service = d["services"][0]
+        service["name"] = "web"
+        x["services"]["web"] = x["services"].pop("db")
+        x["grants"]["relax"][0].update(service="web", why="Service files")
+        d["relax"] = ["root"]
+        x["grants"]["relax"].append({"relax": ["root"], "why": "App files"})
+        # Both containers can mount a distinct folder at the same path.
+        d["storage"][0]["path"] = "/data/db"
+        x["grants"]["unbacked"] = [
+            {"service": target, "path": "/data/db", "why": reason}
+            for target, reason in (("app", "App files"), ("web", "Service files"))]
+
+        rows = br.build_rows(d, x, {})
+        protections = len(service["relax"]) + len(service["capabilities"])
+        for kind, count in (("not-backed-up", 1), ("protections-without", protections)):
+            actual = [(r.request.get("service"), [g["why"] for g in r.grant]) for r in rows if r.row == kind]
+            self.assertEqual(actual, [(None, ["App files"])] + [("web", ["Service files"])] * count)
+        reasons = [r.line.split("Reason: ")[1] for r in rows if r.row == "not-backed-up"]
+        self.assertEqual(reasons, ["App files", "Service files"])
+
+        del service["storage"]
+        x["grants"]["unbacked"].pop()
+        rows = br.build_rows(d, x, {})
+        self.assertEqual([r.request for r in rows if r.row == "nothing-kept"],
+                         [{"service": "web", "image": service["image"]}])
 
     def test_exact_requests_of_representative_rows(self):
         d, x = example("complete")
@@ -885,6 +913,26 @@ class SummaryKinds(unittest.TestCase):
                 self.assertEqual(br.pair_parts("catalogue", (new, x), (d, x)), ["a change to backbar.yaml"])
                 self.assertEqual(br.pair_parts("catalogue", (d, x), (new, x)), ["a raised memory ceiling"])
 
+    def test_the_app_and_a_service_named_web_can_change_memory_independently(self):
+        def pair(app, service):
+            d, x = example("container-settings")
+            d["resources"]["memory"] = app
+            d["services"][0].update(name="web", memory=service)
+            grant = {"memory": app, "why": "The two exports run at the same time."}
+            if service != "256m":
+                grant["services"] = {"web": service}
+            x.setdefault("grants", {})["resources"] = grant
+            return d, x
+
+        old = pair("512m", "512m")
+        self.assertEqual(br.pair_parts("catalogue", pair("1g", "512m"), old), ["a raised memory ceiling"])
+        self.assertEqual(br.pair_parts("catalogue", pair("512m", "1g"), old), ["a raised memory ceiling"])
+        mixed = ["a raised memory ceiling", "changes the grant memory", "a change to backbar.yaml"]
+        a, b = pair("1g", "512m"), pair("512m", "1g")
+        self.assertEqual(br.pair_parts("catalogue", a, b), mixed)
+        self.assertEqual(br.pair_parts("catalogue", b, a), mixed)
+        self.assertEqual(br.pair_parts("catalogue", pair("1g", "256m"), old), mixed)
+
     def test_a_raised_memory_ceiling(self):
         def fn(d, x):
             d["resources"]["memory"] = "1g"
@@ -905,6 +953,26 @@ class SummaryKinds(unittest.TestCase):
         old = copy.deepcopy(x)
         x["grants"]["webhooks"][0]["why"] = "delivery status"
         self.assertEqual(br.pair_parts("pager", (d, x), (d, old)), ["changes the grant deliveries at /hooks/receipts"])
+
+    def test_app_and_service_named_web_have_separate_capabilities_and_grants(self):
+        d, x = example("container-settings")
+        d.update(relax=["root"], capabilities=["CHOWN"])
+        d["services"][0].update(name="web", relax=["root"])
+        x["services"]["web"] = x["services"].pop("cache")
+        x["deploy"]["tiers"] = {"web": "data"}
+        x["grants"] = {"relax": [
+            {"relax": ["root"], "capabilities": ["CHOWN"], "why": "Set the owner of the app files."},
+            {"service": "web", "relax": ["root"], "why": "Start the service."},
+        ]}
+
+        nd, nx = copy.deepcopy((d, x))
+        nd["services"][0]["capabilities"] = ["CHOWN"]
+        nx["grants"]["relax"][1]["capabilities"] = ["CHOWN"]
+        self.assertEqual(br.pair_parts("catalogue", (nd, nx), (d, x)),
+                         ["added capabilities: CHOWN of the service named web"])
+        changed = edit(d, x, lambda d, x: x["grants"]["relax"][0].update(why="Set the owner of the exports."))
+        self.assertEqual(br.pair_parts("catalogue", changed, (d, x)),
+                         ["changes the grant web going without root"])
 
     def test_added_capabilities(self):
         d, x = example("relax-granted-in-any-order")

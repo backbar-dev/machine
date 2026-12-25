@@ -131,21 +131,10 @@ def containers(d):
 
 
 def folders(d):
-    """(container, folder entry, own_image) for every folder the copy declares. A third-party product's main
-    container counts as a container with its own image (A4); a service with its own image does too."""
-    for e in d.get("storage", []):
-        yield "web", e
-    for s in d.get("services", []):
-        for e in s.get("storage", []):
-            yield s["name"], e
-
-
-def container_image(d, name):
-    if name == "web":
-        return None
-    for s in d.get("services", []):
-        if s["name"] == name:
-            return s["image"]
+    """Report name, service (None for the app) and storage entry."""
+    for name, service in containers(d):
+        for entry in (service or d).get("storage", []):
+            yield name, service, entry
 
 
 def reader_routes(d, kind):
@@ -209,14 +198,15 @@ def folder_name(path):
     return path[:-3] if path.endswith("/**") else path
 
 
-def grant_objects(x):
-    """Every grant of a decisions file as plain JSON: its kind, the target it names (null when it names none),
-    its reason, and the few extra values that tell two grants of one kind apart."""
+def grant_entries(x):
+    """Pair each decision with the grant object for the report. A11 calls
+    both the app and a service named web 'web', so match on the decision
+    before discarding its original container identity."""
     g = (x or {}).get("grants", {})
     out = []
 
     def put(kind, target, e, **extra):
-        out.append({"kind": kind, "target": target, "why": e.get("why", ""), **extra})
+        out.append((e, {"kind": kind, "target": target, "why": e.get("why", ""), **extra}))
 
     if "data" in g:
         put("data", g["data"].get("class"), g["data"])
@@ -269,9 +259,9 @@ def observe(rt, *keys):
     return {k: rt[k] for k in keys if k in rt}
 
 
-def service_scope(name, **parts):
-    """A request drawn from one container's part of backbar.yaml: the service's name, when it is a service."""
-    return ({"service": name} if name != "web" else {}) | parts
+def service_scope(service, **parts):
+    """Only the app itself omits the service field in its request."""
+    return ({"service": service["name"]} if service is not None else {}) | parts
 
 
 # --- the rows ------------------------------------------------------------------------------
@@ -280,10 +270,11 @@ def build_rows(d, x, rt):
     has_decisions = x is not None
     x = x or {}
     grants = x.get("grants", {})
-    G = grant_objects(x)
+    entries = grant_entries(x)
 
-    def pick(kind, pred=lambda g: True):
-        return [g for g in G if g["kind"] == kind and pred(g)]
+    def pick(kind, pred=lambda g: True, *, container=None):
+        return [g for src, g in entries if g["kind"] == kind and
+                (container is None or src.get("service", "app") == container) and pred(g)]
 
     def need(*found):
         """The grants a row needs, as a list, or null when it needs some and none exists."""
@@ -342,20 +333,19 @@ def build_rows(d, x, rt):
                 observed=observe(rt, "missing_features"))
 
     for name, s in containers(d):
-        image = container_image(d, name)
+        image = s["image"] if s is not None else None
         if image and lib.is_database_engine(image) and not any(e["kind"] == "data" for e in s.get("storage", [])):
             add("nothing-kept", "Nothing kept", f"Container {name} keeps nothing between restarts.", "E",
-                request=service_scope(name, image=image))
+                request=service_scope(s, image=image))
 
-    unbacked = {("web" if u["service"] == "app" else u["service"], u["path"]): u["why"]
-                for u in grants.get("unbacked", [])}
-    for name, e in folders(d):
+    for name, s, e in folders(d):
         if e["kind"] == "data" and e.get("backup") == "none":
-            why = unbacked.get((name, e["path"]), "")
+            container = s["name"] if s is not None else "app"
+            matches = pick("unbacked", lambda g: g["target"] == e["path"], container=container)
+            why = matches[0]["why"] if matches else ""
             add("not-backed-up", "Data not backed up",
                 f"The platform does not back up {e['path']} of container {name}. Reason: {why}", "E",
-                request=service_scope(name, storage=[e]),
-                grant=need(pick("unbacked", lambda g: g["container"] == name and g["target"] == e["path"])))
+                request=service_scope(s, storage=[e]), grant=need(matches))
 
     env = (d.get("run") or {}).get("environment", {})
     reads_header = any(str(v).lower() in ("remote-user", "remote-email") for v in env.values())
@@ -581,33 +571,32 @@ def build_rows(d, x, rt):
             request={"data": {"retention": d["data"]["retention"]}})
 
     # Storage and backup.
-    for name, e in folders(d):
+    for name, s, e in folders(d):
         path, kind, backup = e["path"], e["kind"], e.get("backup", "files")
-        image = container_image(d, name)
-        own = third if name == "web" else image != "app"
+        own = third if s is None else s["image"] != "app"
         if kind == "cache":
             add("storage-and-backup", "Storage and backup", f"The folder {path} of {container_word(name)} keeps "
-                "its files between restarts and is not backed up.", "E", request=service_scope(name, storage=[e]))
+                "its files between restarts and is not backed up.", "E", request=service_scope(s, storage=[e]))
         elif kind == "temp":
             add("storage-and-backup", "Storage and backup",
-                f"The folder {path} of {container_word(name)} is emptied at each start.", "E", request=service_scope(name, storage=[e]))
+                f"The folder {path} of {container_word(name)} is emptied at each start.", "E", request=service_scope(s, storage=[e]))
         elif backup == "postgres":
             add("storage-and-backup", "Storage and backup",
-                f"The database in {path} of container {name} is dumped each night.", "E", request=service_scope(name, storage=[e]))
+                f"The database in {path} of container {name} is dumped each night.", "E", request=service_scope(s, storage=[e]))
         elif backup == "sqlite":
             where = f" of container {name}" if own else ""
             add("storage-and-backup", "Storage and backup", f"The SQLite databases in {path}{where} are copied "
-                "each night, each at its own moment; a night with none to copy is reported as a failure.", "E", request=service_scope(name, storage=[e]))
+                "each night, each at its own moment; a night with none to copy is reported as a failure.", "E", request=service_scope(s, storage=[e]))
         elif backup == "files" and own:
             add("own-image-files", "Files of a container with its own image",
                 f"The files in {path} of container {name} are copied each night while it runs, with any SQLite "
                 "database in them copied safely, each at its own moment. The platform cannot tell whether "
-                "another kind of database is kept there.", "A", request=service_scope(name, storage=[e]))
+                "another kind of database is kept there.", "A", request=service_scope(s, storage=[e]))
         elif backup == "files":
             add("storage-and-backup", "Storage and backup",
                 f"The files in {path} are copied each night, with any SQLite database in them copied safely. "
                 "Each database is copied at its own moment, so databases the app writes together may not agree "
-                "with each other in a copy.", "E", request=service_scope(name, storage=[e]))
+                "with each other in a copy.", "E", request=service_scope(s, storage=[e]))
 
     # Health.
     site_health = d.get("site", {}).get("health", {})
@@ -620,7 +609,7 @@ def build_rows(d, x, rt):
         # An image whose repository is exactly postgres gets a check from Machine (A5), so it needs no line.
         if "health" not in s and lib.repository_name(s["image"]) != "postgres":
             add("health", "Health", f"Docker runs any health check built into the image for container {s['name']}.", "E",
-                request=service_scope(s["name"], image=s["image"]))
+                request=service_scope(s, image=s["image"]))
 
     # Memory: every container's ceiling, at the default or above it (round 23, L4).
     ceilings, mem_request, above = [], {}, False
@@ -641,23 +630,24 @@ def build_rows(d, x, rt):
     # Protections a container goes without.
     for name, s in containers(d):
         c = s or d
+        container = s["name"] if s is not None else "app"
         relax = c.get("relax", [])
         if "root" in relax:
             add("protections-without", "Each protection a container goes without",
                 f"Container {name} runs as root inside its own container. Only Docker's isolation separates it "
-                "from the server.", "E", request=service_scope(name, relax=["root"]),
-                grant=need(pick("relax", lambda g: g["target"] == name and "root" in g["relax"])))
+                "from the server.", "E", request=service_scope(s, relax=["root"]),
+                grant=need(pick("relax", lambda g: "root" in g["relax"], container=container)))
         if "writable_root" in relax:
             add("protections-without", "Each protection a container goes without",
                 f"Container {name} can write anywhere in its own file system, which the platform does not back "
-                "up.", "E", request=service_scope(name, relax=["writable_root"]),
-                grant=need(pick("relax", lambda g: g["target"] == name and "writable_root" in g["relax"])))
+                "up.", "E", request=service_scope(s, relax=["writable_root"]),
+                grant=need(pick("relax", lambda g: "writable_root" in g["relax"], container=container)))
         for cap in CAPABILITY_LINES:
             if cap in c.get("capabilities", []):
                 add("protections-without", "Each protection a container goes without",
                     f"Container {name} {CAPABILITY_LINES[cap]}, and nothing outside its container.", "E",
-                    request=service_scope(name, capabilities=[cap]),
-                    grant=need(pick("relax", lambda g, cap=cap: g["target"] == name and cap in g["capabilities"])))
+                    request=service_scope(s, capabilities=[cap]),
+                    grant=need(pick("relax", lambda g, cap=cap: cap in g["capabilities"], container=container)))
 
     if cls == "health":
         if "elevated_access_limit" in rt:
@@ -765,6 +755,14 @@ def waiting_line(parts):
     return f"A change is waiting for your approval: {'; '.join(parts)}. Nothing in it is live yet."
 
 
+def summary_container(service):
+    """The summary calls the app web. Give a service named web a distinct
+    label that cannot itself be a service name."""
+    if service == "web":
+        return "the service named web"
+    return service or "web"
+
+
 def grant_items(x):
     """Each grant of a decisions file: a plain name for what it grants, and the whole grant (its reason
     included), so that two files can be compared for a grant added, changed or removed."""
@@ -811,7 +809,7 @@ def grant_items(x):
         put("third-party treatment", g["third_party"])
     for e in g.get("relax", []):
         # The capabilities are named on their own, so a grant is not "changed" by them alone.
-        put(f"{e.get('service', 'web')} going without " + join(e["relax"]),
+        put(f"{summary_container(e.get('service'))} going without " + join(e["relax"]),
             {k: v for k, v in e.items() if k != "capabilities"})
     for e in g.get("unbacked", []):
         put(f"no backup of {e['path']} of container {'web' if e['service'] == 'app' else e['service']}", e)
@@ -824,21 +822,21 @@ def memory_ceilings(d, x):
     default = lib.memory_bytes(lib.DEFAULT_MEMORY)
     out = {"web": lib.memory_bytes(d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY))}
     for sv in d.get("services", []):
-        out[sv["name"]] = lib.memory_bytes(sv.get("memory", lib.DEFAULT_MEMORY))
+        out[f"service:{sv['name']}"] = lib.memory_bytes(sv.get("memory", lib.DEFAULT_MEMORY))
     res = (x or {}).get("grants", {}).get("resources", {})
     if "memory" in res:
         out["grant:web"] = lib.memory_bytes(res["memory"])
     for name, size in res.get("services", {}).items():
-        out[f"grant:{name}"] = lib.memory_bytes(size)
+        out[f"grant:service:{name}"] = lib.memory_bytes(size)
     return default, out
 
 
 def capabilities_of(d, x):
     out = {("web", c) for c in d.get("capabilities", [])}
     for sv in d.get("services", []):
-        out |= {(sv["name"], c) for c in sv.get("capabilities", [])}
+        out |= {(summary_container(sv["name"]), c) for c in sv.get("capabilities", [])}
     for e in (x or {}).get("grants", {}).get("relax", []):
-        out |= {(e.get("service", "web"), c) for c in e.get("capabilities", [])}
+        out |= {(summary_container(e.get("service")), c) for c in e.get("capabilities", [])}
     return out
 
 
@@ -882,7 +880,10 @@ def pair_parts(name, new, old):
     moved = set()
     if raised:
         parts.append("a raised memory ceiling")
-        moved.add("memory")
+        # One raise need not account for the whole grant. Keep reductions
+        # and removals visible, even when a different limit increased.
+        if not any(k.startswith("grant:") and ceilings.get(k, 0) < v for k, v in old_ceilings.items()):
+            moved.add("memory")
     if caps_added:
         parts.append(f"added capabilities: {join(f'{c} of {n}' for n, c in caps_added)}")
     added = [k for k in new_items if k not in old_items]
@@ -900,7 +901,7 @@ def pair_parts(name, new, old):
         web = dd.get("resources", {})
         services = [without(sv, "capabilities") for sv in dd.get("services", [])]
         for sv in services:
-            if sv["name"] in raised:
+            if f"service:{sv['name']}" in raised:
                 sv.pop("memory", None)
         return (without(dd, "routes", "capabilities", "resources", "services"),
                 without(web, "memory") if "web" in raised else web, services)
