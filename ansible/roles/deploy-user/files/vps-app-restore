@@ -43,11 +43,22 @@ if [[ "${1:-}" == --in-unit && $# -eq 4 ]]; then
   if [[ "$rc" == 0 && -n "$stopped" ]]; then
     rc=143
   elif [[ "$rc" == 0 ]]; then
-    "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-deployd" restore "$2" "$3" || rc=$?
+    "$SBIN/vps-heavy-lock" run --owner "a restore" --wait "$WAIT" -- "$SBIN/vps-app-restore" --with-lock "$2" "$3" || rc=$?
   fi
   # The folder is gone when the person's terminal is.
   { echo "$rc" > "$4/result"; } 2> /dev/null || true
   exit "$rc"
+fi
+
+# In the unit, with the heavy-operation lock. A restart of the server waits for the
+# restore as it does for a deploy (vps-deploy): the delay belongs to a process
+# beside this one, and the engine keeps this process ID.
+if [[ "${1:-}" == --with-lock && $# -eq 3 ]]; then
+  delay=(systemd-inhibit --what=shutdown --mode=delay --who=vps-app-restore --why="a restore is running")
+  if command -v systemd-inhibit > /dev/null && "${delay[@]}" true > /dev/null 2>&1; then
+    ( "${delay[@]}" tail --pid="$$" -f /dev/null < /dev/null > /dev/null 2>&1 & )
+  fi
+  exec "$SBIN/vps-deployd" restore "$2" "$3"
 fi
 
 if [[ $# -gt 2 || "${1:-}" == -* || "${2:-}" == -* ]]; then
