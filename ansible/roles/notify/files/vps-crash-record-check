@@ -11,11 +11,12 @@
 #     - alerts when a new record has been archived ("Crash record captured"),
 #       with the file names and the lines of the dmesg record that name the
 #       fault, bounded for ntfy;
-#     - alerts when the record is configured but ramoops did not attach this
-#       boot (the reservation is missing from the command line, or the module
-#       failed);
-#     - confirms once, and clears the reboot-required marker, when the
-#       reservation is first seen live after a reboot;
+#     - reads which store the kernel registered. It registers one only, and a
+#       server with UEFI firmware can have efi_pstore before ramoops loads;
+#     - alerts when the kernel registered no store, or registered ramoops at
+#       another address than the reserved one;
+#     - confirms once, and clears the reboot-required marker, when ramoops is
+#       first registered after a reboot, or when another store is in use;
 #     - proves persistence: ramoops says at probe whether it found its own
 #       header from the previous boot. The first boot after rollout cannot
 #       know; the second can, and the verdict is sent once either way, since a
@@ -37,24 +38,39 @@ CONF="${VPS_CRASH_RECORD_CONF:-/etc/vps-scaffold/crash-record.env}"
 STATE_DIR="${VPS_CRASH_RECORD_STATE_DIR:-/var/lib/vps-notify/crash-record}"
 ARCHIVE="${VPS_CRASH_RECORD_ARCHIVE:-/var/lib/systemd/pstore}"
 PSTORE_FS="${VPS_CRASH_RECORD_PSTORE:-/sys/fs/pstore}"
+PSTORE_BACKEND="${VPS_CRASH_RECORD_BACKEND:-/sys/module/pstore/parameters/backend}"
 RAMOOPS_PARAMS="${VPS_CRASH_RECORD_RAMOOPS:-/sys/module/ramoops/parameters}"
 MARKER_REBOOT="$STATE_DIR/reboot-required"
 MARKER_SEEN="$STATE_DIR/archive-seen"
 MARKER_ACTIVE="$STATE_DIR/active-last-boot"
 MARKER_PROVEN="$STATE_DIR/persistence-proven"
+MARKER_OTHER="$STATE_DIR/other-store"
 
 notify() {
   command -v vps-notify >/dev/null 2>&1 || return 0
   vps-notify "$@" || true
 }
 
-# Kernel lines of this boot that mention ramoops, bounded. The module prints
+# Kernel lines of this boot about ramoops and pstore, bounded and without the
+# command line, which names pstore options too. The module prints
 # "ramoops: using 0x100000@0x7fe00000" when it attaches, and with dyndbg on
 # (the role sets it) either "found existing buffer" / "found existing empty
 # buffer" when its header survived the reboot or "no valid data in buffer"
 # when the region came up blank.
-ramoops_log() {
-  journalctl -b -k --no-pager -q -g 'ramoops' 2>/dev/null | sed 's/^.*kernel: //' | head -n 12
+crash_log() {
+  journalctl -b -k --no-pager -q -g 'ramoops|pstore' 2>/dev/null | sed 's/^.*kernel: //' \
+    | grep -vi 'command line:' | head -n 12
+}
+
+# The store that the kernel registered this boot, or nothing. The backend
+# parameter alone is not enough: it can hold a name that was only asked for on
+# the kernel command line. So the kernel log must name the same store.
+registered_store() {
+  local backend
+  backend="$(cat "$PSTORE_BACKEND" 2>/dev/null)"
+  case "$backend" in ''|'(null)') return 0 ;; esac
+  journalctl -b -k --no-pager -q -g 'pstore: Registered' 2>/dev/null \
+    | grep -qF "Registered $backend as persistent store backend" && printf '%s' "$backend"
 }
 
 cmd_pending() {
@@ -66,7 +82,7 @@ cmd_pending() {
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reason" > "$MARKER_REBOOT"
   notify "Reboot required for crash record" \
     "${reason}
-The reserved RAM region for the kernel's crash record takes effect at the next reboot. Nothing reboots by itself for this: the next patch-window reboot, or an operator reboot, applies it. Until then a panic still leaves no record.
+The reserved RAM region for the kernel's crash record takes effect at the next reboot. Nothing reboots by itself for this: the next patch-window reboot, or an operator reboot, applies it. Until then, ramoops keeps no record of a panic.
 Marker: ${MARKER_REBOOT}" \
     default information_source
   exit 0
@@ -79,13 +95,18 @@ cmd_boot() {
     exit 0
   fi
 
-  # --- is the reservation live this boot? ---------------------------------
-  local active=0 live_addr=""
+  # --- which store did the kernel register this boot? ----------------------
+  # The ramoops parameters show only what the module was given. They are there
+  # even when the kernel refused ramoops because another store came first, so
+  # the kernel's own word on the registered store decides.
+  local active=0 live_addr="" store log
+  store="$(registered_store)"
+  log="$(crash_log)"
   if [ -r "$RAMOOPS_PARAMS/mem_address" ]; then
     live_addr="$(cat "$RAMOOPS_PARAMS/mem_address" 2>/dev/null)"
     case "$live_addr" in
       ''|*[!0-9]*) ;;
-      *) [ "$live_addr" -eq "$((configured_addr))" ] && active=1 ;;
+      *) [ "$store" = ramoops ] && [ "$live_addr" -eq "$((configured_addr))" ] && active=1 ;;
     esac
   fi
   local prev_active=0
@@ -95,14 +116,13 @@ cmd_boot() {
     if [ -e "$MARKER_REBOOT" ]; then
       rm -f "$MARKER_REBOOT"
       notify "Crash record active" \
-        "The kernel now keeps its crash record in reserved RAM at ${configured_addr} (size ${CRASH_RECORD_MEM_SIZE:-?}). A panic from here on is archived to ${ARCHIVE} at the next boot and ships with the hourly log export.
-$(ramoops_log)" \
+        "The kernel has registered ramoops, which keeps its crash record in reserved RAM at ${configured_addr} (size ${CRASH_RECORD_MEM_SIZE:-?}). A panic from here on is archived to ${ARCHIVE} at the next boot and ships with the hourly log export.
+${log}" \
         low white_check_mark
     fi
     # Persistence verdict, once the previous boot also had the region live.
     if [ "$prev_active" -eq 1 ] && [ ! -e "$MARKER_PROVEN" ]; then
-      local log verdict=""
-      log="$(ramoops_log)"
+      local verdict=""
       case "$log" in
         *"found existing"*) verdict=survived ;;
         *"no valid data"*) verdict=cleared ;;
@@ -120,15 +140,26 @@ ${log}" \
           low information_source
       fi
     fi
+    rm -f "$MARKER_OTHER"
     : > "$MARKER_ACTIVE"
+  elif [ -n "$store" ] && [ "$store" != ramoops ]; then
+    rm -f "$MARKER_ACTIVE" "$MARKER_REBOOT"
+    if [ "$(cat "$MARKER_OTHER" 2>/dev/null)" != "$store" ]; then
+      printf '%s\n' "$store" > "$MARKER_OTHER"
+      notify "Crash record active" \
+        "The kernel has registered ${store} as the store for its crash record, so it does not use ramoops and the reserved RAM. The kernel writes a panic to ${store}, and systemd-pstore archives the record to ${ARCHIVE} at the next boot. No panic has tested this store yet.
+${log}" \
+        low white_check_mark
+    fi
   else
-    rm -f "$MARKER_ACTIVE"
-    local cmdline_has=no
+    rm -f "$MARKER_ACTIVE" "$MARKER_OTHER"
+    local cmdline_has=no fault="The kernel has registered no store for its crash record, so a panic leaves no record."
+    [ "$store" = ramoops ] && fault="The kernel has registered ramoops at another address than the reserved one, so a panic may leave no record."
     grep -q 'memmap=' /proc/cmdline 2>/dev/null && cmdline_has=yes
     notify "Crash record not active after boot" \
-      "The crash record is configured for ${configured_addr} but ramoops is not attached this boot (live address: ${live_addr:-none}). memmap= on the kernel command line: ${cmdline_has}. A panic will leave no record until this is fixed.
-Check: cat /proc/cmdline; systemctl status modprobe@ramoops systemd-modules-load; journalctl -b -k -g ramoops
-$(ramoops_log)" \
+      "${fault} The reserved address is ${configured_addr}, and the ramoops module was given ${live_addr:-none}. memmap= on the kernel command line: ${cmdline_has}.
+Check: cat /proc/cmdline /sys/module/pstore/parameters/backend; systemctl status modprobe@ramoops systemd-modules-load; journalctl -b -k -g 'ramoops|pstore'
+${log}" \
       high warning
   fi
 

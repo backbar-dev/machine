@@ -605,7 +605,11 @@ probe_net() {  # probe_net REGISTRY...
 out="$(probe_net silent.example none.example)"
 [[ "$out" == *"net=dns none.example:443 3"* && "$out" == *"net=no silent.example:443 2 3 1"* && "$out" == *"net=ok some.example:80"* ]] \
   && ok_ "a name with no address, or with none that answers, is reported with what was tried" || bad "an unreachable registry: $out"
-rm -f "$net/apt/sources.list" "$net/apt/sources.list.d/ubuntu.sources"
+# A finished server has Docker's apt source as well, in the form that the docker role writes.
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' > "$net/apt/sources.list.d/docker.list"
+[[ "$(probe_net ghcr.io)" == $'net=ok download.docker.com:443\nnet=ok ghcr.io:443\nnet=ok github.com:443\nnet=ok late.example:443\nnet=ok port.example:8080\nnet=ok some.example:80' ]] \
+  && ok_ "a run on a finished server tries Docker's mirror too, and passes" || bad "a finished server: $(probe_net ghcr.io)"
+rm -f "$net/apt/sources.list" "$net/apt/sources.list.d/ubuntu.sources" "$net/apt/sources.list.d/docker.list"
 [[ "$(probe_net ghcr.io)" == *"net=ok archive.ubuntu.com:80"* ]] && ok_ "without apt sources to read, the Ubuntu archive is tried" || bad "no apt sources"
 
 if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/ansible-galaxy" ]]; then

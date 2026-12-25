@@ -756,6 +756,7 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 ansible/roles/notify/files/test_vps_job_freshness.py
           python3 ansible/roles/notify/files/test_vps_intervention.py
+          python3 ansible/roles/notify/files/test_vps_crash_record_check.py
           python3 ansible/roles/notify/files/test_vps_ownership_watch.py
 
       # Monitor's collector role: off by default and inert while off, the
