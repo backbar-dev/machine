@@ -876,7 +876,7 @@ def pair_parts(name, new, old):
         parts.append("a change to the routes in backbar.yaml")
     default, ceilings = memory_ceilings(d, x)
     _, old_ceilings = memory_ceilings(od, ox)
-    raised = any(v > old_ceilings.get(k, default) for k, v in ceilings.items())
+    raised = {k for k, v in ceilings.items() if v > old_ceilings.get(k, default)}
     caps_added = sorted(capabilities_of(d, x) - capabilities_of(od, ox))
     new_items, old_items = grant_items(x), grant_items(ox)
     moved = set()
@@ -894,10 +894,18 @@ def pair_parts(name, new, old):
         parts.append(f"changes the grant {join(changed)}")
     if removed:
         parts.append(f"removes the grant {join(removed)}")
-    rest = lambda dd: without(dd, "routes", "capabilities", "resources", "services")  # noqa: E731
-    svc = lambda dd: [without(sv, "memory", "capabilities") for sv in dd.get("services", [])]  # noqa: E731
-    if rest(d) != rest(od) or svc(d) != svc(od) or without(d.get("resources", {}), "memory") != \
-            without(od.get("resources", {}), "memory"):
+
+    def other_settings(dd):
+        # Only a raise already has a phrase. Keep lower ceilings in the comparison.
+        web = dd.get("resources", {})
+        services = [without(sv, "capabilities") for sv in dd.get("services", [])]
+        for sv in services:
+            if sv["name"] in raised:
+                sv.pop("memory", None)
+        return (without(dd, "routes", "capabilities", "resources", "services"),
+                without(web, "memory") if "web" in raised else web, services)
+
+    if other_settings(d) != other_settings(od):
         parts.append("a change to backbar.yaml")
     return parts
 

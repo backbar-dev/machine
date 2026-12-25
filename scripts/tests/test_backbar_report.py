@@ -875,6 +875,16 @@ class SummaryKinds(unittest.TestCase):
             del x["grants"]["directory"]
         self.assertEqual(self.parts("complete", fn), ["removes the grant the directory group volunteers"])
 
+    def test_a_lower_memory_ceiling_is_a_change_to_the_declaration(self):
+        d, x = example("container-settings")
+        for container in ("web", "worker"):
+            with self.subTest(container=container):
+                new = copy.deepcopy(d)
+                target = new["resources"] if container == "web" else new["services"][0]
+                target["memory"] = "128m"
+                self.assertEqual(br.pair_parts("catalogue", (new, x), (d, x)), ["a change to backbar.yaml"])
+                self.assertEqual(br.pair_parts("catalogue", (d, x), (new, x)), ["a raised memory ceiling"])
+
     def test_a_raised_memory_ceiling(self):
         def fn(d, x):
             d["resources"]["memory"] = "1g"
