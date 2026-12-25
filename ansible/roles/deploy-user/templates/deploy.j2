@@ -23,6 +23,9 @@ cd /opt/deploy
 # AIDE-monitored working tree legitimately changed, which the tail of this
 # script acknowledges (mirrors vps-deploy, the restricted-mode path).
 old_head="$(git rev-parse HEAD)"
+# Git gives up on a connection that cannot be made in 20 seconds or that stays silent for a minute.
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
 git pull --recurse-submodules
 new_head="$(git rev-parse HEAD)"
 # Secrets (docs/13-secrets.md): the render step runs as root, because only root

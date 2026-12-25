@@ -260,3 +260,8 @@ deploy_stack_exception_controls:
   - confined
   - no_devices
   - network_none
+
+# How long a restart of the server waits for a deploy that is running, in
+# seconds (systemd-logind's InhibitDelayMaxSec). A deploy that takes longer is
+# ended, and is finished after the boot.
+deploy_restart_delay_sec: 1200

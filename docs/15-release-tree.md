@@ -45,6 +45,17 @@ configuration or attributes, hooks disabled, replacement objects ignored,
 objects checked on fetch, and only the `https` and `ssh` transports allowed.
 A failed fetch fails the deploy; it never falls back to the cached tip.
 
+Each step that uses the network (`fetch` and `ls-remote`) has a hard limit of
+its own, 300 seconds for a fetch and 25 for a question. `vps-release` ends git
+and its connection at the limit, tries once more, and then exits 69. That is
+no verdict on a commit, and nothing has changed. The limit covers the network
+step only, so it never ends a deploy that is changing containers. Before each
+try, `vps-release` removes the lock files and the partial pack that a killed
+git can leave. `sudo vps-release status` shows the live commit, the held
+commit, the release run at work and when each repository last answered.
+`current`, `held`, `held-why` and `previous` do not wait for a release run at
+work: they say that one is at work, and answer.
+
 1. **Fetch.** `/var/lib/vps-deploy/repo.git` is a root-owned bare mirror of
    the server repo. Root fetches `origin/<deploy_branch>` into it with the
    read-only deploy key at `/etc/vps-scaffold/deploy-key` (root, 0600) and a

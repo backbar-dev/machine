@@ -1036,6 +1036,43 @@ printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
 echo egress-good >>/srv/work/docker-compose.yml && commit "rt-egress-good"
 run >/tmp/out.log 2>&1 || fail "a deploy the egress gate passes failed: $(cat /tmp/out.log)"
 [[ "$(live)" == "$(tip)" ]] || fail "a deploy the egress gate passes is not live"
+# The delay of a restart belongs to a process beside the deploy: it ends with
+# the deploy, a signal that ends the deploy is not turned into a failure, and a
+# signal that ends the delay alone leaves the deploy and its lock as they were.
+cat >/usr/local/bin/systemd-inhibit <<'INHIBIT'
+#!/usr/bin/python3
+import subprocess, sys
+args = sys.argv[1:]
+while args and args[0].startswith("--"):
+    args.pop(0)
+rc = subprocess.run(args).returncode
+sys.exit(1 if rc < 0 else rc)
+INHIBIT
+chmod 0755 /usr/local/bin/systemd-inhibit
+mv /usr/local/sbin/vps-git-heal /tmp/heal.stub
+# shellcheck disable=SC2016  # the stub expands these
+printf '#!/bin/bash\necho "$PPID" >/tmp/deploy-pid\nuntil [[ -e /tmp/heal-go ]]; do sleep 0.2; done\n' >/usr/local/sbin/vps-git-heal; chmod 0755 /usr/local/sbin/vps-git-heal
+delays() { pgrep -f 'systemd-inhibit .*tail --pid' || true; }
+for case in KILL TERM delay; do
+  rm -f /tmp/deploy-pid /tmp/heal-go
+  run >/tmp/out.log 2>&1 & runner=$!
+  for _ in $(seq 100); do [[ -s /tmp/deploy-pid && -n "$(delays)" ]] && break; sleep 0.1; done
+  pid="$(cat /tmp/deploy-pid)"; [[ -n "$(delays)" ]] || fail "$case: nothing delays a restart while a deploy runs"
+  if [[ "$case" == delay ]]; then
+    # shellcheck disable=SC2046  # one process ID on each line
+    kill -TERM $(delays); sleep 1
+    if ! kill -0 "$pid" || flock -n /run/vps-heavy.lock true; then fail "the deploy or its lock ended with the delay"; fi
+    want=0
+  else
+    kill -"$case" "$pid"; want=$((128 + $(kill -l "$case")))
+  fi
+  : >/tmp/heal-go
+  rc=0; wait "$runner" || rc=$?
+  [[ "$rc" == "$want" ]] || fail "$case: the deploy ended with $rc, not $want: $(cat /tmp/out.log)"
+  sleep 2; [[ -z "$(delays)" ]] || fail "$case: the delay outlived the deploy"
+done
+mv /tmp/heal.stub /usr/local/sbin/vps-git-heal; rm -f /usr/local/bin/systemd-inhibit /tmp/heal-go
+ok "a restart is delayed exactly while a deploy runs, and signals and the exit status pass unchanged"
 # A committed .generated that a fresh render does not reproduce is refused
 # before the verifier runs, since the verifier trusts it.
 : >/tmp/notify.log
@@ -1560,7 +1597,10 @@ if grep -qx "$1" /tmp/ad-busy 2>/dev/null; then
   echo "vps-release: another release run holds the lock" >&2; exit 75
 fi
 [[ "$1" == held && -e /tmp/ad-held-fail ]] && exit 1
+offline="$(cat /tmp/ad-offline 2>/dev/null)"
+[[ "$1" == fetch && "$offline" == fetch ]] && exit 69
 case "$1" in
+  no-contact) if [[ "$3" == "$offline" ]]; then echo "the server repository could not be read: no answer"; fi ;;
   current) cat /tmp/ad-current ;;
   fetch) cat /tmp/ad-remote ;;
   held) if [[ -f /tmp/ad-held ]]; then cat /tmp/ad-held; fi ;;
@@ -1694,6 +1734,18 @@ rm -f /tmp/ad-busy
 autodeploy || fail "the clean tick after the alert failed: $(cat /tmp/ad-out.log)"
 [[ ! -e /var/lib/vps-deploy/auto-skip ]] || fail "a clean tick did not clear the skip record"
 [[ "$(skip_alerts)" == 1 ]] || fail "the clean tick sent the skip alert"
+# A repository that cannot be read (69) is a quiet stop with a journal line. A
+# deploy that ended for that reason is the same; any other failure is not.
+: >/tmp/notify.log; echo $A2 >/tmp/ad-remote; echo fetch >/tmp/ad-offline
+autodeploy || fail "a fetch without contact failed auto-deploy (the unit would alert): $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log && ! -s /tmp/notify.log ]] || fail "a fetch without contact deployed or alerted"
+grep -q 'could not be read, so this run changes nothing' /tmp/ad-out.log || fail "a fetch without contact left no journal line: $(cat /tmp/ad-out.log)"
+echo prepare >/tmp/ad-offline; echo 1 >/tmp/ad-rc
+autodeploy || fail "a deploy without contact failed auto-deploy: $(cat /tmp/ad-out.log)"
+grep -q 'The deploy changed nothing' /tmp/ad-out.log || fail "a deploy without contact left no journal line: $(cat /tmp/ad-out.log)"
+rm -f /tmp/ad-offline
+if autodeploy; then fail "a deploy that failed for another reason did not fail auto-deploy"; fi
+rm -f /tmp/ad-rc; echo $A1 >/tmp/ad-remote
 # PR #20 review F3: a held read that fails (not the lock) fails the unit,
 # and nothing is deployed.
 touch /tmp/ad-held-fail

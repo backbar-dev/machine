@@ -146,9 +146,9 @@ file and no deploy holds the deploy lock. It does so twice at most in a day,
 15 minutes apart, and does not count a start that only waited for a busy lock. The engine's
 record and marker have no such limit, by design: while either remains,
 every run of `auto-deploy` retries the deploy, and each failed retry sends
-an alert. If the deploy that would finish the interruption keeps failing
-(for example, because GitHub cannot be reached), the alerts continue on
-every tick until it succeeds or a person runs `sudo vps-deployd status` and
+an alert, unless a repository could not be read, which `vps-deploy-poll`
+alerts by itself (docs/16). If the deploy that would finish the interruption
+keeps failing, the alerts continue on every tick until it succeeds or a person runs `sudo vps-deployd status` and
 deals with the cause. When the tip is held, that run
 brings the live release up again in its place and leaves the hold as it
 is, whatever then fails; a failing candidate in a `--rollback` holds nothing

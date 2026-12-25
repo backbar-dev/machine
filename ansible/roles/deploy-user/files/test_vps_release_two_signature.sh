@@ -794,4 +794,15 @@ rc=0; ( do_check_commit "$Wd" ) 2>/dev/null || rc=$?
 ( do_check_commit "$Ac" ) 2>"$T/cc.err" || fail "check-commit refused an approved change: $(cat "$T/cc.err")"
 ok "check-commit holds a widening change that is unapproved, and passes an approved one"
 
+# The scaffold's repository cannot be read: the check ends with 69, which holds
+# nothing and tells no one, rather than calling the change a widening one.
+rc=0
+(
+  # shellcheck disable=SC2329  # called by set_scaffold_args
+  scaffold_fetch() { NET_FAILED=1; return 69; }
+  set_scaffold_args "$P0" "$PS"
+) || rc=$?
+[[ "$rc" == 69 ]] || fail "a scaffold that cannot be read gave status $rc, not 69"
+ok "a scaffold repository that cannot be read is no verdict on the change"
+
 echo "all two-signature tests passed"
