@@ -778,15 +778,20 @@ do_prepare() {
   echo "$dest"
 }
 
-# write_manifest DIR prints one tab-separated line per file or link, sorted
-# by path:  F <mode> <sha256> <path>   or   L - <target> <path>
+# write_manifest DIR prints one tab-separated line for each entry, sorted by path:
+#   F <mode> <sha256> <path>   a file        L - <target> <path>   a link
+#   D - - <path>               a folder      O - <kind> <path>     anything else
 write_manifest() {
   local dir="$1" f
-  ( cd "$dir" && find . -mindepth 1 \( -type f -o -type l \) ! -path ./.release ! -path ./.manifest -print0 \
+  ( cd "$dir" && find . -mindepth 1 ! -path ./.release ! -path ./.manifest -print0 \
       | LC_ALL=C sort -z \
       | while IFS= read -r -d '' f; do
           if [[ -L "$f" ]]; then
             printf 'L\t-\t%s\t%s\n' "$(readlink -- "$f")" "$f"
+          elif [[ -d "$f" ]]; then
+            printf 'D\t-\t-\t%s\n' "$f"
+          elif [[ ! -f "$f" ]]; then
+            printf 'O\t-\t%s\t%s\n' "$(stat -c %F -- "$f")" "$f"
           else
             printf 'F\t%s\t%s\t%s\n' "$(stat -c %a -- "$f")" "$(sha256sum -- "$f" | cut -d' ' -f1)" "$f"
           fi
@@ -837,6 +842,8 @@ do_verify() {
   fi
   fresh="$(mktemp)"
   write_manifest "$dest" >"$fresh"
+  # A manifest from before folders were listed says nothing about them.
+  grep -q '^D' "$dest/.manifest" || sed -i '/^D/d' "$fresh"
   if cmp -s "$dest/.manifest" "$fresh"; then
     rm -f -- "$fresh"
     echo "vps-release: $(basename "$dest") matches its manifest ($(wc -l <"$dest/.manifest") entries)"
