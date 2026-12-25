@@ -18,9 +18,18 @@
 # triggers start it, and the heavy-operation lock still orders the deploys.
 #
 # Each commit is judged once. A commit the signature gate refuses sends one
-# alert and is not looked at again; a commit whose deploy failed has already
-# alerted through the unit's own failure notice and is not started again. A
-# new commit on the branch is judged afresh. The daily auto-deploy timer
+# alert and is not looked at again, and neither is a commit whose deploy
+# failed. The unit's own failure notice tells the owner of that failure; when
+# the notice did not go out (systemd starts none while the server shuts down),
+# the poll sends an alert itself, at its next run if need be. Until an alert
+# was handed over, the record says "untold". A new commit is judged afresh.
+#
+# A run that was ended by a signal, a restart or a power cut says nothing
+# about its commit. The record then still says "started", or "interrupted", and
+# the next poll takes the commit again, once a deploy that the engine did not
+# finish has been finished (below). After three such runs of one commit the
+# commit counts as failed, with an alert, so that a commit which itself stops
+# the server does not do so without end. The daily auto-deploy timer
 # remains as it was, so nothing here is the only way a deploy starts.
 #
 # Before it asks the repository anything it looks for a deploy that the engine
@@ -43,8 +52,11 @@
 # The record of what it has done lives in the state file, with a copy in /run
 # for a disk that is full. If neither can be written the poll stops before it
 # starts or alerts anything, so a full disk cannot turn into a deploy or an
-# alert every five minutes. After six polls in a row in which the upstream did
-# not answer (about thirty minutes) it sends one alert for that outage.
+# alert every five minutes. After six polls in a row in which a repository
+# could not be read (about thirty minutes) it sends one alert for that outage.
+# That counts every step: the question to the upstream, the fetch, and the
+# deploy that this poll started. A deploy that ended for that reason is not an
+# attempt at the commit, so the next poll starts it again.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -63,6 +75,9 @@ FAIL_ALERT_AFTER="${VPS_DEPLOY_POLL_FAIL_ALERT_AFTER:-6}"
 JOURNAL="${VPS_DEPLOY_POLL_JOURNAL:-/var/lib/vps-deploy/journal}"
 DEPLOY_LOCK="${VPS_DEPLOY_POLL_DEPLOY_LOCK:-/run/vps-deploy.lock}"
 ENGINE_OFF="${VPS_DEPLOY_POLL_ENGINE_OFF:-/etc/vps-scaffold/deploy-engine-off}"
+LAST_DEPLOYED="${VPS_DEPLOY_POLL_LAST_DEPLOYED:-/var/lib/vps-deploy/last-deployed}"
+TOLD_WAIT="${VPS_DEPLOY_POLL_TOLD_WAIT:-60}"
+MAX_CUT=3
 RESUME_STATE="${VPS_DEPLOY_POLL_RESUME_STATE:-/var/lib/vps-deploy/poll-resume}"
 RESUME_RUN_STATE="${VPS_DEPLOY_POLL_RESUME_RUN_STATE:-/run/vps-deploy-poll.resume}"
 export VPS_RELEASE_LOCK_WAIT="${VPS_RELEASE_LOCK_WAIT:-10}"
@@ -94,24 +109,26 @@ if [[ "$(systemctl show -p ActiveState --value auto-deploy.service 2>/dev/null)"
   exit 0
 fi
 
-# recall DISK RUN reads a record (key, outcome, attempts, time) from its two places.
+# recall DISK RUN reads a record (key, outcome, attempts, time, interrupted
+# runs) from its two places.
 recall() {
-  local f f_sha f_state f_n f_at
-  p_sha=""; p_state=""; p_n=0; p_at=0
+  local f f_sha f_state f_n f_at f_cut
+  p_sha=""; p_state=""; p_n=0; p_at=0; p_cut=0
   for f in "$1" "$2"; do
     [[ -f "$f" && ! -L "$f" ]] || continue
-    IFS=$'\t' read -r f_sha f_state f_n f_at <"$f" || continue
+    IFS=$'\t' read -r f_sha f_state f_n f_at f_cut <"$f" || continue
     [[ "$f_at" =~ ^[0-9]+$ ]] || continue
     # Of the two copies, the one written last is the record.
-    if (( f_at >= p_at )); then p_sha=$f_sha; p_state=$f_state; p_n=$f_n; p_at=$f_at; fi
+    if (( f_at >= p_at )); then p_sha=$f_sha; p_state=$f_state; p_n=$f_n; p_at=$f_at; p_cut=$f_cut; fi
   done
   [[ "$p_n" =~ ^[0-9]+$ ]] || p_n=0
+  [[ "$p_cut" =~ ^[0-9]+$ ]] || p_cut=0
 }
 # Succeeds when the record is held in at least one of the two places.
-write_record() {  # write_record DISK RUN KEY STATE ATTEMPTS
+write_record() {  # write_record DISK RUN KEY STATE ATTEMPTS [INTERRUPTED]
   local kept=1 f
   for f in "$1" "$2"; do
-    if { (umask 077; printf '%s\t%s\t%s\t%s\n' "$3" "$4" "$5" "$now" >"$f.tmp") && mv -f "$f.tmp" "$f"; } 2>/dev/null; then
+    if { (umask 077; printf '%s\t%s\t%s\t%s\t%s\n' "$3" "$4" "$5" "$now" "${6:-0}" >"$f.tmp") && mv -f "$f.tmp" "$f"; } 2>/dev/null; then
       kept=0
     else
       rm -f "$f.tmp" 2>/dev/null
@@ -119,8 +136,64 @@ write_record() {  # write_record DISK RUN KEY STATE ATTEMPTS
   done
   return "$kept"
 }
-record() { write_record "$STATE" "$RUN_STATE" "$@"; }  # record SHA STATE ATTEMPTS
+record() { write_record "$STATE" "$RUN_STATE" "$@"; }  # record SHA STATE ATTEMPTS [INTERRUPTED]
 forget() { rm -f "$STATE" "$RUN_STATE" 2>/dev/null; }
+
+unit_prop() { systemctl show -p "$1" --value "$2" 2>/dev/null; }
+# The unit failed with an exit status of its own: a verdict, where a signal, a
+# cancelled start or a server that is shutting down is none.
+unit_gave_verdict() {
+  local status
+  [[ "$(systemctl is-system-running 2>/dev/null)" != stopping ]] || return 1
+  status="$(unit_prop ExecMainStatus auto-deploy.service)"
+  [[ "$(unit_prop ActiveState auto-deploy.service)" == failed && "$(unit_prop Result auto-deploy.service)" == exit-code \
+     && "$status" =~ ^[0-9]+$ ]] && (( status < 128 ))
+}
+# unit_alerted SINCE: the unit's failure notice has run to its end since then.
+unit_alerted() {
+  local at end; end=$(( $(date +%s) + TOLD_WAIT ))
+  while :; do
+    at="$(systemctl show --timestamp=unix -p ExecMainExitTimestamp --value notify@auto-deploy.service.service 2>/dev/null)"; at="${at#@}"
+    if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= $1 )) && [[ "$(unit_prop Result notify@auto-deploy.service.service)" == success ]]; then return 0; fi
+    (( $(date +%s) < end )) || return 1
+    sleep 2
+  done
+}
+# tell SHA KIND ATTEMPTS TITLE BODY sends an alert that must not be lost. The
+# record says KIND-untold until vps-notify has taken the message. With no place
+# to write the record nothing is sent, because it would be sent at every poll.
+tell() {
+  now="$(date +%s)"
+  if ! record "$1" "$2-untold" "$3"; then
+    log "the record of ${1:0:7} could not be written anywhere; stopping before an alert that could repeat"
+    return 1
+  fi
+  "$NOTIFY" "$4" "$5" high warning || { log "the alert for ${1:0:7} was not handed over; the next poll sends it"; return 1; }
+  record "$1" "$2" "$3" || true
+}
+tell_failed() {
+  tell "$1" failed "$2" "Auto-deploy failed for commit ${1:0:7}" \
+"auto-deploy.service failed while it deployed commit ${1:0:7}, and its own alert could not be sent at that time.
+
+sudo journalctl -u auto-deploy.service shows what went wrong. The server does not try this commit again by itself. A new commit on the branch is deployed as usual."
+}
+tell_cut() {
+  tell "$1" cut "$2" "The deploy of commit ${1:0:7} was interrupted ${MAX_CUT} times" \
+"The server started to deploy commit ${1:0:7} ${MAX_CUT} times. Each time the run ended without a result, because the server restarted or the run was stopped.
+
+The server does not try this commit again by itself. sudo journalctl -u auto-deploy.service shows how far each run came. Once the cause is corrected, sudo vps-deploy deploys the commit."
+}
+# interrupted SHA ATTEMPTS counts a run without a result. It fails at the last one allowed.
+interrupted() {
+  p_cut=$((p_cut + 1)); now="$(date +%s)"
+  if (( p_cut >= MAX_CUT )); then
+    log "the deploy of ${1:0:7} was interrupted ${p_cut} times; it will not be started again for that commit"
+    tell_cut "$1" "$2" || true
+    return 1
+  fi
+  log "the deploy of ${1:0:7} was interrupted (${p_cut} of ${MAX_CUT}), which says nothing about the commit"
+  record "$1" interrupted "$2" "$p_cut" || log "the interruption of ${1:0:7} could not be recorded"
+}
 
 # A deploy that the engine did not finish. The same three conditions as in
 # auto-deploy: the shell path cannot finish one.
@@ -158,92 +231,152 @@ else
   fi
 fi
 
-ERRF="$(mktemp)"; trap 'rm -f "$ERRF"' EXIT
-remote="$(timeout 60 "$RELEASE" remote-head 2>"$ERRF")"; rc=$?
-if (( rc != 0 )); then
-  log "upstream did not answer (status $rc); trying again at the next poll"
-  # A busy release lock (75) is a deploy at work, not an outage.
-  if (( rc != 75 )); then
-    n=0; alerted=0
-    if [[ -f "$FAILS" && ! -L "$FAILS" ]]; then read -r n alerted <"$FAILS" || true; fi
-    [[ "$n" =~ ^[0-9]+$ ]] || n=0; [[ "$alerted" == 1 ]] || alerted=0
-    n=$((n + 1))
-    if (( n >= FAIL_ALERT_AFTER && alerted == 0 )); then
-      reason="$(head -n 1 "$ERRF" | cut -c1-300)"
-      "$NOTIFY" "The server cannot reach its repository" \
-"The server has asked the server repository for new commits ${n} times in a row without an answer${reason:+: ${reason}}
+# An alert that an earlier poll could not hand over goes out now.
+recall "$STATE" "$RUN_STATE"
+if [[ "$p_sha" =~ $SHA_RE ]]; then
+  case "$p_state" in
+    failed-untold) tell_failed "$p_sha" "$p_n" || true ;;
+    cut-untold) tell_cut "$p_sha" "$p_n" || true ;;
+    refused-untold)
+      tell "$p_sha" refused 0 "Commit ${p_sha:0:7} was not deployed" \
+"The server has not deployed commit ${p_sha:0:7}, because the signature check refused it. sudo journalctl -u vps-deploy-poll.service gives the reason.
 
-Pushes that skip the deploy ping are not being picked up while this lasts. The daily deploy still runs. The server sends this alert once for each outage and checks again every five minutes." \
-        high warning || true
-      alerted=1
-    fi
-    { printf '%s %s\n' "$n" "$alerted" >"$FAILS"; } 2>/dev/null || true
+The server will not check this commit again. Once a signed commit that passes the check reaches the branch, the server deploys it by itself." || true ;;
+  esac
+fi
+
+# no_contact REASON counts a poll in which a repository could not be read, and
+# sends one alert for each outage. answered ends the outage.
+no_contact() {
+  local n=0 alerted=0
+  if [[ -f "$FAILS" && ! -L "$FAILS" ]]; then read -r n alerted <"$FAILS" || true; fi
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0; [[ "$alerted" == 1 ]] || alerted=0
+  n=$((n + 1))
+  if (( n >= FAIL_ALERT_AFTER && alerted == 0 )); then
+    "$NOTIFY" "The server cannot reach its repository" \
+"The server has tried ${n} times in a row to read new commits, without success${1:+: ${1}}
+
+The server deploys no new commit while this lasts, and the apps keep running. The server tries again every five minutes, and sends this alert once for each outage. sudo vps-release status shows when each repository last answered." \
+      high warning || true
+    alerted=1
   fi
+  { printf '%s %s\n' "$n" "$alerted" >"$FAILS"; } 2>/dev/null || true
+}
+answered() { rm -f "$FAILS"; }
+last_line() { grep '[^[:space:]]' "$ERRF" | tail -n 1 | sed 's/^vps-release: //' | cut -c1-300; }
+
+ERRF="$(mktemp)"; trap 'rm -f "$ERRF"' EXIT
+remote="$(timeout -k 5 90 "$RELEASE" remote-head 2>"$ERRF")"; rc=$?
+if (( rc != 0 )); then
+  log "upstream did not answer (status $rc); trying again at the next poll: $(last_line)"
+  # A busy release lock (75) is a deploy at work, not an outage.
+  (( rc == 75 )) || no_contact "$(last_line)"
   exit 0
 fi
-rm -f "$FAILS"
 [[ "$remote" =~ $SHA_RE ]] || exit 0
 live="$("$RELEASE" current 2>/dev/null || true)"
-[[ "$remote" == "$live" ]] && exit 0
-# A commit rolled back from is held until a new one arrives.
-[[ "$remote" == "$("$RELEASE" held 2>/dev/null || true)" ]] && exit 0
-
-# What this poll has already done about this commit: sha, outcome, attempts, time.
+# What the last poll did about this commit: sha, outcome, attempts, time.
 recall "$STATE" "$RUN_STATE"
 now="$(date +%s)"
+half_done=0
+if [[ "$remote" == "$live" ]]; then
+  # A run that was interrupted between the switch and the end of the bring-up
+  # leaves the commit live but not deployed. auto-deploy finishes it.
+  last="$(head -n 1 "$LAST_DEPLOYED" 2>/dev/null || true)"
+  if [[ "$p_sha" == "$remote" && ( "$p_state" == started || "$p_state" == interrupted ) && "$last" =~ $SHA_RE && "$last" != "$live" ]]; then
+    half_done=1
+  else
+    answered; exit 0
+  fi
+fi
+# A commit rolled back from is held until a new one arrives.
+[[ "$remote" == "$("$RELEASE" held 2>/dev/null || true)" ]] && { answered; exit 0; }
+
 if [[ "$p_sha" == "$remote" ]]; then
   case "$p_state" in
-    refused | failed) exit 0 ;;
+    refused | failed | cut | *-untold) answered; exit 0 ;;
+    # Nobody recorded how that run ended: the poll was ended with it. No run is
+    # under way now, because this poll holds the lock and the unit is not activating.
+    started)
+      if unit_gave_verdict; then
+        log "the deploy of ${remote:0:7} had failed"
+        tell_failed "$remote" "$p_n" || true
+        exit 0
+      fi
+      (( p_n == 0 )) || p_n=$((p_n - 1))
+      interrupted "$remote" "$p_n" || exit 0 ;;
     # The unit finished but the release did not move (a deploy that waited
     # for the lock, say): one more try, no sooner than RETRY_AFTER later.
-    unmoved) (( p_n >= 2 || now - p_at < RETRY_AFTER )) && exit 0 ;;
+    unmoved) (( p_n >= 2 || now - p_at < RETRY_AFTER )) && { answered; exit 0; } ;;
   esac
 else
-  p_n=0
+  p_n=0; p_cut=0
 fi
 
-tip="$(timeout 600 "$RELEASE" fetch 2>/dev/null)" || { log "the fetch did not finish; trying again at the next poll"; exit 0; }
+# The limits here are longer than vps-release's own: two tries of each fetch.
+tip="$(timeout -k 5 700 "$RELEASE" fetch 2>"$ERRF")"; rc=$?
+if (( rc != 0 )); then
+  log "the fetch did not finish (status $rc); trying again at the next poll: $(last_line)"
+  (( rc == 75 )) || no_contact "$(last_line)"
+  exit 0
+fi
 [[ "$tip" =~ $SHA_RE ]] || exit 0
 if [[ "$tip" != "$remote" ]]; then
   # The branch moved between the two calls; judge the commit that was fetched.
-  remote="$tip"; p_n=0
-  [[ "$p_sha" == "$remote" && ( "$p_state" == refused || "$p_state" == failed ) ]] && exit 0
+  remote="$tip"; p_n=0; p_cut=0; half_done=0
+  [[ "$p_sha" == "$remote" && "$p_state" =~ ^(refused|failed|cut)(-untold)?$ ]] && exit 0
 fi
-[[ "$remote" == "$live" ]] && exit 0
+[[ "$remote" == "$live" && "$half_done" == 0 ]] && exit 0
 
-reason="$(timeout 300 "$RELEASE" check-commit "$remote" 2>&1 >/dev/null)"; rc=$?
+reason="$(timeout -k 5 700 "$RELEASE" check-commit "$remote" 2>&1 >/dev/null)"; rc=$?
 if (( rc != 0 && rc != 1 )); then
   # A timeout (124), a busy release lock (75) or a fault is not the gate's verdict.
   log "the check of ${remote:0:7} did not finish (status $rc); trying again at the next poll"
+  # 69: the check could not read the scaffold's repository.
+  (( rc != 69 )) || no_contact "$(tail -n 1 <<<"$reason" | sed 's/^vps-release: //' | cut -c1-300)"
   exit 0
 fi
 if (( rc == 1 )); then
-  if ! record "$remote" refused 0; then
-    log "the record of ${remote:0:7} could not be written anywhere; stopping before an alert that could repeat"
-    exit 0
-  fi
+  answered
   reason="$(head -n 1 <<<"$reason" | cut -c1-300)"
   log "commit ${remote:0:7} refused: $reason"
-  "$NOTIFY" "Commit ${remote:0:7} was not deployed" \
+  tell "$remote" refused 0 "Commit ${remote:0:7} was not deployed" \
 "The server has not deployed commit ${remote:0:7}, because the signature check refused it: ${reason}
 
-The release that is running is ${live:0:7}. The server will not check this commit again. Once a signed commit that passes the check reaches the branch, the server deploys it by itself." \
-    high warning || true
+The release that is running is ${live:0:7}. The server will not check this commit again. Once a signed commit that passes the check reaches the branch, the server deploys it by itself." || true
   exit 0
 fi
 
 p_n=$((p_n + 1))
-if ! record "$remote" started "$p_n"; then
+now="$(date +%s)"
+if ! record "$remote" started "$p_n" "$p_cut"; then
   log "the record of ${remote:0:7} could not be written anywhere; not starting auto-deploy"
   exit 0
 fi
 log "the branch is at ${remote:0:7} and ${live:0:7} is live; starting auto-deploy"
+began=$now
 rc=0
 systemctl start auto-deploy.service || rc=$?
 now="$(date +%s)"
+if (( rc == 0 )) && [[ "$("$RELEASE" current 2>/dev/null || true)" != "$remote" ]]; then
+  offline="$("$RELEASE" no-contact "$began" 2>/dev/null || true)"
+  if [[ -n "$offline" ]]; then
+    # Not an attempt at this commit: the next poll starts auto-deploy again.
+    record "$remote" offline "$((p_n - 1))" "$p_cut" || log "the outcome for ${remote:0:7} could not be recorded"
+    log "auto-deploy changed nothing, because $offline; trying again at the next poll"
+    no_contact "$offline"
+    exit 0
+  fi
+fi
+answered
 if (( rc != 0 )); then
-  # The unit's own failure notice has told the owner; do not start it again for this commit.
-  record "$remote" failed "$p_n" || log "the failure of ${remote:0:7} could not be recorded"
+  if ! unit_gave_verdict; then
+    interrupted "$remote" "$((p_n - 1))" || true
+    exit 0
+  fi
+  # The unit's own failure notice tells the owner. If it does not go out, this poll does.
+  record "$remote" failed-untold "$p_n" || log "the failure of ${remote:0:7} could not be recorded"
+  if unit_alerted "$began"; then record "$remote" failed "$p_n" || true; else tell_failed "$remote" "$p_n" || true; fi
   log "auto-deploy did not succeed for ${remote:0:7}; it will not be started again for that commit"
   exit 0
 fi

@@ -334,9 +334,21 @@ ok "hold and unhold"
 
 # Two runs are serialised by the lock.
 ( exec 8>/run/vps-release.lock; flock 8; sleep 3 ) &
-sleep 0.5; t0=$(date +%s); vps-release current >/dev/null; t1=$(date +%s); wait
+sleep 0.5; t0=$(date +%s); vps-release prune 2>/tmp/lock.err; t1=$(date +%s); wait
 (( t1 - t0 >= 2 )) || fail "a second run did not wait for the lock"
-ok "runs are serialised by the lock"
+grep -q 'a release run is at work .*waiting up to 1800 seconds' /tmp/lock.err || fail "a run that waits does not say so: $(cat /tmp/lock.err)"
+ok "runs are serialised by the lock, and the one that waits says so"
+
+# A command that only reads a record answers at once, and says that a run is at work.
+( exec 8>/run/vps-release.lock; flock 8; echo "prepare $(date +%s)" >&8; sleep 4 ) &
+sleep 0.5; t0=$(date +%s)
+for c in current held held-why previous status; do
+  vps-release "$c" >/tmp/lock.out 2>/tmp/lock.err || fail "$c failed while a run holds the lock"
+  grep -q 'vps-release prepare, since ' /tmp/lock.out /tmp/lock.err || fail "$c does not name the run at work: $(cat /tmp/lock.out /tmp/lock.err)"
+done
+t1=$(date +%s); wait
+(( t1 - t0 <= 2 )) || fail "the reading commands waited for the lock"
+ok "the reading commands say that a run is at work, and do not wait"
 
 # A caller that must not queue (the deploy poll) gives up on a held lock after
 # VPS_RELEASE_LOCK_WAIT seconds with status 75, which is never a verdict.

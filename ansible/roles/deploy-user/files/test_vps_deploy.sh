@@ -1560,7 +1560,10 @@ if grep -qx "$1" /tmp/ad-busy 2>/dev/null; then
   echo "vps-release: another release run holds the lock" >&2; exit 75
 fi
 [[ "$1" == held && -e /tmp/ad-held-fail ]] && exit 1
+offline="$(cat /tmp/ad-offline 2>/dev/null)"
+[[ "$1" == fetch && "$offline" == fetch ]] && exit 69
 case "$1" in
+  no-contact) if [[ "$3" == "$offline" ]]; then echo "the server repository could not be read: no answer"; fi ;;
   current) cat /tmp/ad-current ;;
   fetch) cat /tmp/ad-remote ;;
   held) if [[ -f /tmp/ad-held ]]; then cat /tmp/ad-held; fi ;;
@@ -1694,6 +1697,18 @@ rm -f /tmp/ad-busy
 autodeploy || fail "the clean tick after the alert failed: $(cat /tmp/ad-out.log)"
 [[ ! -e /var/lib/vps-deploy/auto-skip ]] || fail "a clean tick did not clear the skip record"
 [[ "$(skip_alerts)" == 1 ]] || fail "the clean tick sent the skip alert"
+# A repository that cannot be read (69) is a quiet stop with a journal line. A
+# deploy that ended for that reason is the same; any other failure is not.
+: >/tmp/notify.log; echo $A2 >/tmp/ad-remote; echo fetch >/tmp/ad-offline
+autodeploy || fail "a fetch without contact failed auto-deploy (the unit would alert): $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log && ! -s /tmp/notify.log ]] || fail "a fetch without contact deployed or alerted"
+grep -q 'could not be read, so this run changes nothing' /tmp/ad-out.log || fail "a fetch without contact left no journal line: $(cat /tmp/ad-out.log)"
+echo prepare >/tmp/ad-offline; echo 1 >/tmp/ad-rc
+autodeploy || fail "a deploy without contact failed auto-deploy: $(cat /tmp/ad-out.log)"
+grep -q 'The deploy changed nothing' /tmp/ad-out.log || fail "a deploy without contact left no journal line: $(cat /tmp/ad-out.log)"
+rm -f /tmp/ad-offline
+if autodeploy; then fail "a deploy that failed for another reason did not fail auto-deploy"; fi
+rm -f /tmp/ad-rc; echo $A1 >/tmp/ad-remote
 # PR #20 review F3: a held read that fails (not the lock) fails the unit,
 # and nothing is deployed.
 touch /tmp/ad-held-fail

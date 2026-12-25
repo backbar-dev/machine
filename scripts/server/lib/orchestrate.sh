@@ -1655,9 +1655,9 @@ ensure_deploy_key() {
   key="$(deploy_key_path)" || die "deploy_release_key_source in the inventory is '$(inv_value deploy_release_key_source)'. It must be a file in the deploy account's home, such as /home/deploy/.ssh/github-deploy."
   qk="$(printf %q "$key")"
   repo="$(github_repo_slug "$url")"
-  local deploy_test="GIT_SSH_COMMAND='ssh -i $qk -o IdentitiesOnly=yes' git ls-remote $url HEAD"
+  local deploy_test="GIT_SSH_COMMAND='ssh -i $qk -o IdentitiesOnly=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' timeout -k 5 60 git ls-remote $url HEAD"
   # As vps-release fetches: root's copy of the key and the pinned known_hosts.
-  local root_test="sudo -n env GIT_SSH_COMMAND='ssh -F /dev/null -i /etc/vps-scaffold/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/vps-scaffold/known_hosts -o GlobalKnownHostsFile=/dev/null' git ls-remote $url HEAD"
+  local root_test="sudo -n env GIT_SSH_COMMAND='ssh -F /dev/null -i /etc/vps-scaffold/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/vps-scaffold/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4' timeout -k 5 60 git ls-remote $url HEAD"
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
     if remote_test "$root_test" || remote_test "$(deploy_cmd "$deploy_test")"; then ok "the box can read $url with its deploy key"; fi
     if gh_is_repo_admin "$repo"; then

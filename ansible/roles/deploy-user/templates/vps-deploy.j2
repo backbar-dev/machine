@@ -115,6 +115,22 @@ elif [[ -x /usr/local/sbin/vps-heavy-lock ]] && ! /usr/local/sbin/vps-heavy-lock
     --wait {{ deploy_heavy_lock_wait_sec | default(2700) | int }} -- /usr/local/sbin/vps-deploy "$@"
 fi
 
+# A restart of the server (the patch window's, or a person's) waits for a deploy
+# that is running, for at most InhibitDelayMaxSec, which the deploy-user role
+# sets for systemd-logind. A deploy that is still running then is ended, and is
+# finished after the boot. Once a restart is waiting, no automatic deploy starts.
+if [[ "$action" == auto && "$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager PreparingForShutdown 2>/dev/null)" == "b true" ]]; then
+  echo "vps-deploy: the server is about to restart, so this automatic deploy does not start." >&2
+  exit 75
+fi
+if [[ -z "${VPS_DEPLOY_DELAYS_RESTART:-}" ]] && command -v systemd-inhibit >/dev/null; then
+  delay=(systemd-inhibit --what=shutdown --mode=delay --who=vps-deploy --why="a deploy is running")
+  if "${delay[@]}" true >/dev/null 2>&1; then
+    export VPS_DEPLOY_DELAYS_RESTART=1
+    exec "${delay[@]}" /usr/local/sbin/vps-deploy "$@"
+  fi
+fi
+
 # Hand back anything under .git that a hand-run root git has taken (a root-owned
 # index stops the deploy account's pull). Logged and announced by the helper.
 /usr/local/sbin/vps-git-heal || true
@@ -652,6 +668,9 @@ export GIT_NO_REPLACE_OBJECTS=1
 export GIT_OPTIONAL_LOCKS=0
 old_head="$(runuser -u {{ deploy_user }} -- git rev-parse HEAD)"
 old_scaffold="$(runuser -u {{ deploy_user }} -- git -C scaffold rev-parse HEAD 2>/dev/null || echo none)"
+# Git gives up on a connection that cannot be made in 20 seconds or that stays silent for a minute.
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
 runuser -u {{ deploy_user }} -- git pull --recurse-submodules
 new_head="$(runuser -u {{ deploy_user }} -- git rev-parse HEAD)"
 new_scaffold="$(runuser -u {{ deploy_user }} -- git -C scaffold rev-parse HEAD 2>/dev/null || echo none)"

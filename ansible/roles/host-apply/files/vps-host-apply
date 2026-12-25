@@ -614,7 +614,8 @@ trusted_rules() {
 }
 
 handover_release() {
-  VPS_RELEASE_LOCK_WAIT=5 timeout --kill-after=5 60 /usr/local/sbin/vps-release "$@"
+  # Two tries of a network step fit in the minute.
+  VPS_RELEASE_NET_LIMIT=18 VPS_RELEASE_LOCK_WAIT=5 timeout --kill-after=5 60 /usr/local/sbin/vps-release "$@"
 }
 
 upgrade_plan() {

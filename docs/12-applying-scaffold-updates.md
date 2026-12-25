@@ -648,6 +648,14 @@ Three alerts still say when the host layer is behind:
   pointer itself is behind the scaffold's `main`. On a Renovate-managed server
   this clears by itself once the bump merges.
 
+A restart of the server waits for a running deploy, whether the patch window
+or a person asked for it. `vps-deploy` holds a delay on shutdown while it has
+the lock, and systemd-logind respects it for at most
+`deploy_restart_delay_sec` (20 minutes). A deploy that takes longer is ended,
+and is finished after the boot. While a restart is waiting, no automatic deploy
+starts. A restart with `--force`, or one from the provider's panel, does not
+wait.
+
 ## The conformance check
 
 `vps-conformance` compares the server with `ansible/host-expectations.tsv`

@@ -28,6 +28,17 @@
 #   vps-release held-why       print "migration" when that is why it is held
 #   vps-release unhold         clear the hold
 #   vps-release scaffold-behind  commits the deployed scaffold is behind upstream main
+#   vps-release status         the live commit, the hold, a release run at work, and when
+#                              each repository last answered
+#   vps-release no-contact SINCE [COMMAND]
+#                              print why a repository could not be read, when that happened
+#                              at or after SINCE (epoch seconds), in a run of COMMAND
+#
+# A repository that cannot be read (net_git below) ends a run with status 69.
+# That is never a verdict on a commit, and nothing has changed. A busy release
+# lock ends it with 75. The commands that only read a record (current, held,
+# held-why, previous, status, no-contact) do not wait for the lock: they say
+# that a run is at work and answer.
 #
 # The signature gate (VERIFY_SIGNATURE=1) checks every commit from the
 # verified baseline to the tip, not the tip alone: a signed tip says nothing
@@ -119,6 +130,15 @@ LEGACY=/opt/deploy-legacy
 KEY=/etc/vps-scaffold/deploy-key
 KNOWN=/etc/vps-scaffold/known_hosts
 SHA_RE='^[0-9a-f]{40}$'
+LOCK=/run/vps-release.lock
+RUN=""  # the command of this run, for the lock file and the contact record
+# The longest that one try of a git network step may take, in seconds. It
+# covers that step only, so it never ends a deploy that changes containers.
+NET_LIMIT="${VPS_RELEASE_NET_LIMIT:-300}"
+[[ "$NET_LIMIT" =~ ^[1-9][0-9]{0,3}$ ]] || NET_LIMIT=300
+LS_LIMIT=$(( NET_LIMIT < 25 ? NET_LIMIT : 25 ))
+EXIT_NO_CONTACT=69
+NET_FAILED=0
 
 install -d -m 0700 -o root -g root "$STATE"
 
@@ -126,20 +146,99 @@ install -d -m 0700 -o root -g root "$STATE"
 # global configuration or attributes, no hooks, no fsmonitor, no replacement
 # objects, no prompts, objects checked on fetch, and only the https and ssh
 # transports. The ssh command is root's, with the root-owned key and pinned
-# host keys, never ~/.ssh of anyone.
-rgit() {
-  env -i PATH="$PATH" HOME=/root LANG=C GNUPGHOME=/etc/vps-scaffold/gnupg \
+# host keys, never ~/.ssh of anyone. It gives up on a connection that cannot be
+# made in 20 seconds or that stays silent for a minute, and over https on one
+# that carries almost nothing for a minute.
+rgit_command() {  # sets RGIT, which net_git runs under its limit
+  RGIT=(env -i PATH="$PATH" HOME=/root LANG=C GNUPGHOME=/etc/vps-scaffold/gnupg \
       GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 \
       GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
-      GIT_SSH_COMMAND="ssh -F /dev/null -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=/dev/null" \
+      GIT_SSH_COMMAND="ssh -F /dev/null -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4" \
     git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null \
-        -c transfer.fsckObjects=true \
+        -c transfer.fsckObjects=true -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
         -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always \
         -c gpg.program=/usr/bin/gpg -c gpg.openpgp.program=/usr/bin/gpg \
         -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.x509.program=/usr/bin/gpgsm \
         -c "gpg.ssh.allowedSignersFile=$ALLOWED_SIGNERS" \
-        -c tar.umask=022 "$@"
+        -c tar.umask=022)
 }
+rgit() {
+  local RGIT
+  rgit_command
+  "${RGIT[@]}" "$@"
+}
+
+# ---- The network steps ---------------------------------------------------------
+
+# clear_unfinished DIR removes what a git that was killed left in a mirror: a
+# lock file, which would block the next fetch, and a pack that was still being
+# received. The release lock is held, and every git started under it keeps it
+# open, so no other git is writing here. No ref can have a name that ends in
+# .lock.
+clear_unfinished() {
+  [[ -d "$1" ]] || return 0
+  find "$1" -type f -name '*.lock' -delete 2>/dev/null || true
+  find "$1/objects" -type f \( -name 'tmp_pack_*' -o -name 'tmp_idx_*' -o -name 'tmp_rev_*' -o -name 'tmp_obj_*' \) -delete 2>/dev/null || true
+}
+
+# The record of each repository's last answer, $STATE/contact-server and
+# contact-scaffold: one "KEY VALUE" on each line. "failing" is when the run of
+# failures began, and is there only while the repository cannot be read.
+contact_field() { sed -n "s/^$2 //p" "$STATE/contact-$1" 2>/dev/null | head -n 1 || true; }
+record_contact() {  # record_contact server|scaffold [REASON]
+  local file="$STATE/contact-$1" now answered failing
+  now="$(date +%s)"; answered="$(contact_field "$1" answered)"; failing="$(contact_field "$1" failing)"
+  { if [[ -z "${2:-}" ]]; then
+      printf 'answered %s\n' "$now"
+    else
+      if [[ -n "$answered" ]]; then printf 'answered %s\n' "$answered"; fi
+      printf 'failing %s\ntried %s\ncommand %s\nreason %s\n' "${failing:-$now}" "$now" "${RUN:-none}" "$2"
+    fi >"$file.tmp" && mv -f "$file.tmp" "$file"; } 2>/dev/null || true
+}
+
+# net_git server|scaffold LIMIT DIR|- ARGS... runs one git network step, at most
+# twice, with LIMIT seconds for each try. At the limit git and its ssh are ended,
+# and killed five seconds later. The limit is this function's own, so a signal
+# that ends this script is passed on to them. When both tries fail it returns
+# EXIT_NO_CONTACT and sets NET_FAILED for callers in the same shell.
+net_git() {
+  local which="$1" limit="$2" dir="$3" try rc pid="" err reason="" RGIT; shift 3
+  rgit_command
+  [[ "$dir" == - ]] || RGIT+=("--git-dir=$dir")
+  err="$(mktemp)"
+  for try in 1 2; do
+    [[ "$dir" == - ]] || clear_unfinished "$dir"
+    rc=0
+    trap '[[ -z "$pid" ]] || { kill -TERM "$pid" 2>/dev/null; wait "$pid"; }; rm -f -- "$err"; exit 143' TERM INT HUP
+    timeout -k 5 "$limit" "${RGIT[@]}" "$@" 2>"$err" &
+    pid=$!
+    wait "$pid" || rc=$?
+    pid=""
+    trap - TERM INT HUP
+    if (( rc == 0 )); then
+      cat "$err" >&2; rm -f -- "$err"
+      record_contact "$which"
+      return 0
+    fi
+    if (( rc == 124 || rc == 137 )); then
+      reason="no answer within $limit seconds"
+    else
+      reason="$(grep -m1 '[^[:space:]]' "$err" | tr -cd '[:print:]' | cut -c1-200 || true)"
+      reason="${reason:-git ended with status $rc}"
+    fi
+    if (( try == 1 )); then
+      echo "vps-release: the $which repository could not be read ($reason); trying once more." >&2
+      sleep 2
+    fi
+  done
+  rm -f -- "$err"
+  NET_FAILED=1
+  record_contact "$which" "$reason"
+  echo "vps-release: the $which repository could not be read in two tries: $reason. Nothing has changed." >&2
+  return "$EXIT_NO_CONTACT"
+}
+# A caller that would read a failed fetch as a verdict on the commit calls this first.
+stop_without_contact() { (( ! NET_FAILED )) || exit "$EXIT_NO_CONTACT"; }
 
 init_mirror() {
   [[ -d "$1" ]] || rgit init --quiet --bare "$1"
@@ -147,9 +246,10 @@ init_mirror() {
 
 do_fetch() {
   init_mirror "$MIRROR"
-  # A failed fetch must fail the run, never fall back to the cached tip.
-  rgit --git-dir="$MIRROR" fetch --quiet --prune --no-tags "$REPO_URL" \
-    "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+  # A failed fetch must fail the run, never fall back to the cached tip. Git
+  # moves the ref only after every object has arrived and been checked.
+  net_git server "$NET_LIMIT" "$MIRROR" fetch --quiet --prune --no-tags "$REPO_URL" \
+    "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" || return "$?"
   # HEAD names the deployed branch, so 'vps-git log' reads it without a ref.
   rgit --git-dir="$MIRROR" symbolic-ref HEAD "refs/remotes/origin/$BRANCH"
   rgit --git-dir="$MIRROR" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH^{commit}"
@@ -287,7 +387,7 @@ select_scaffold_repository() {
 scaffold_fetch() {  # scaffold_fetch REFSPEC... : root's fetch from the pinned URL
   [[ -n "$SCAFFOLD_URL" && -n "$SCAFFOLD_REMOTE" ]] || return 1
   init_mirror "$SCAFFOLD_MIRROR"
-  rgit --git-dir="$SCAFFOLD_MIRROR" fetch --quiet --prune --no-tags "$SCAFFOLD_URL" "$@"
+  net_git scaffold "$NET_LIMIT" "$SCAFFOLD_MIRROR" fetch --quiet --prune --no-tags "$SCAFFOLD_URL" "$@"
 }
 scaffold_on_main() {
   rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$SCAFFOLD_MAIN" 2>/dev/null
@@ -404,7 +504,7 @@ set_scaffold_args() {
     init_mirror "$SCAFFOLD_MIRROR"
     # A pin the mirror already holds on main needs no fetch.
     if ! { scaffold_on_main "$new" && scaffold_meets_floor "$new" && scaffold_under_ceiling "$new"; }; then
-      scaffold_commit_ok "$new" || return 0
+      scaffold_commit_ok "$new" || { stop_without_contact; return 0; }
     fi
     SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
     return 0
@@ -421,7 +521,7 @@ set_scaffold_args() {
   # Refresh the selected repository's tags with the pin. Keep them out of
   # refs/remotes, where a drill box checks branch membership, and out of
   # refs/tags, where tags from the two authorities could collide.
-  scaffold_commit_ok "$new" "+refs/tags/v*:refs/backbar/$SCAFFOLD_REMOTE/tags/v*" || return 0
+  scaffold_commit_ok "$new" "+refs/tags/v*:refs/backbar/$SCAFFOLD_REMOTE/tags/v*" || { stop_without_contact; return 0; }
   SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
 }
 
@@ -581,7 +681,7 @@ release_field() { sed -n "s/^$2=//p" "$1/.release"; }
 
 do_prepare() {
   local commit scaffold url dest tmp
-  commit="$(do_fetch)"
+  commit="$(do_fetch)" || exit "$?"
   [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: fetch returned '$commit'" >&2; exit 1; }
   # A rebuild starts the same release whose backup set it restored.
   # Both deploy engines still require the freshly fetched, signed tip.
@@ -612,6 +712,7 @@ do_prepare() {
     init_mirror "$SCAFFOLD_MIRROR"
     scaffold_commit_ok "$scaffold" || {
       rm -rf -- "$tmp"
+      stop_without_contact
       echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL, or is older than the stack gate this server needs (scaffold gate level $SCAFFOLD_FLOOR), or is from the old repository after its ceiling — refusing. Bump the scaffold to a newer Machine release." >&2; exit 1; }
     install -d -m 0755 -o root -g root "$tmp/scaffold"
     rgit --git-dir="$SCAFFOLD_MIRROR" archive --format=tar "$scaffold" | tar -x --no-same-owner -C "$tmp/scaffold"
@@ -889,7 +990,7 @@ do_scaffold_behind() {
   [[ "$commit" =~ $SHA_RE ]] || return 1
   url="$(scaffold_url_of "$commit")" || return 1
   select_scaffold_repository "$url" || return 1
-  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return 1
+  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return "$?"
   scaffold_on_main "$scaffold" || return 1
   rgit --git-dir="$SCAFFOLD_MIRROR" rev-list --count "$scaffold..$SCAFFOLD_MAIN"
 }
@@ -909,11 +1010,11 @@ do_trust() {
   echo "vps-release: $commit is now the verified baseline; later deploys check the commits after it."
 }
 
-# The commit the branch points at upstream. Nothing is fetched or written:
+# The commit the branch points at upstream. Nothing is fetched:
 # this is one ls-remote, for a poll that asks only whether the branch moved.
 do_remote_head() {
   local out sha
-  out="$(rgit ls-remote "$REPO_URL" "refs/heads/$BRANCH")" || return 1
+  out="$(net_git server "$LS_LIMIT" - ls-remote "$REPO_URL" "refs/heads/$BRANCH")" || return "$?"
   sha="$(awk -v ref="refs/heads/$BRANCH" '$2 == ref { print $1; exit }' <<<"$out")"
   [[ "$sha" =~ $SHA_RE ]] || { echo "vps-release: upstream has no branch $BRANCH" >&2; return 1; }
   echo "$sha"
@@ -950,17 +1051,73 @@ do_check_applied() {
   printf '%s\n' "$commit"
 }
 
+do_no_contact() {
+  local which tried
+  [[ "$1" =~ ^[0-9]+$ ]] || { echo "vps-release: no-contact needs a time in epoch seconds" >&2; exit 2; }
+  for which in server scaffold; do
+    [[ -n "$(contact_field "$which" failing)" ]] || continue
+    tried="$(contact_field "$which" tried)"
+    [[ "$tried" =~ ^[0-9]+$ ]] || continue
+    (( tried >= $1 )) || continue
+    [[ -z "${2:-}" || "$(contact_field "$which" command)" == "$2" ]] || continue
+    echo "the $which repository could not be read: $(contact_field "$which" reason)"
+    return 0
+  done
+}
+
+when() { date -u -d "@$1" '+%-d %B %Y at %H:%M:%S UTC' 2>/dev/null || echo "$1"; }
+
+# release_run prints which run holds the release lock, for the commands that
+# do not wait for it. The holder writes its command and its start into the file.
+release_run() {
+  local cmd since
+  read -r cmd since <"$LOCK" 2>/dev/null || true
+  [[ "$cmd" =~ ^[a-z-]+$ && "$since" =~ ^[0-9]+$ ]] || { echo "another vps-release run"; return 0; }
+  echo "vps-release $cmd, since $(when "$since")"
+}
+
+do_status() {  # do_status BUSY
+  local which at
+  echo "live commit: $(do_current)"
+  echo "held commit: $( { [[ ! -f "$HOLD" ]] || tr '\n' ' ' <"$HOLD"; } | grep . || echo none)"
+  if (( $1 )); then echo "release run at work: $(release_run)"; else echo "release run at work: none"; fi
+  for which in server scaffold; do
+    at="$(contact_field "$which" answered)"
+    if [[ -n "$(contact_field "$which" failing)" ]]; then
+      echo "$which repository: not read since $(when "$(contact_field "$which" failing)"), last tried $(when "$(contact_field "$which" tried)"): $(contact_field "$which" reason)"
+    else
+      if [[ -n "$at" ]]; then at="last answered $(when "$at")"; fi
+      echo "$which repository: ${at:-not asked yet}"
+    fi
+  done
+}
+
 # Sourced (by the tests): define the functions only.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 # One run at a time: a manual deploy and auto-deploy must never export into,
 # switch or prune the same tree together.
-exec 8>/run/vps-release.lock
+# The file is opened without emptying it, because the holder's note is in it.
+exec 8>>"$LOCK"
+RUN="${1:-}"
 # VPS_RELEASE_LOCK_WAIT shortens the wait for a caller that must not queue (the
 # deploy poll). A run that gives up exits 75, which is never a verdict on a commit.
 LOCK_WAIT="${VPS_RELEASE_LOCK_WAIT:-1800}"
 [[ "$LOCK_WAIT" =~ ^[0-9]+$ ]] || LOCK_WAIT=1800
-flock -w "$LOCK_WAIT" 8 || { echo "vps-release: another release run holds the lock" >&2; exit 75; }
+BUSY=0
+if ! flock -n 8; then
+  BUSY=1
+  case "$RUN" in
+    current | held | held-why | previous)
+      echo "vps-release: a release run is at work ($(release_run)), so a deploy may be in progress. This answer is how things stand now." >&2 ;;
+    status | no-contact) ;;
+    *)
+      (( LOCK_WAIT <= 10 )) || echo "vps-release: a release run is at work ($(release_run)); waiting up to $LOCK_WAIT seconds for it to end." >&2
+      flock -w "$LOCK_WAIT" 8 || { echo "vps-release: another release run holds the lock" >&2; exit 75; }
+      BUSY=0 ;;
+  esac
+fi
+(( BUSY )) || { printf '%s %s\n' "${RUN:-none}" "$(date +%s)" >"$LOCK"; } 2>/dev/null || true
 
 case "${1:-}" in
   fetch) do_fetch ;;
@@ -978,10 +1135,12 @@ case "${1:-}" in
   prune) do_prune ;;
   hold) [[ "${2:-}" =~ $SHA_RE ]] || { echo "vps-release: hold needs a commit" >&2; exit 2; }
         [[ "${3:-}" == "" || "$3" == migration ]] || { echo "vps-release: the reason for a hold is migration, or none" >&2; exit 2; }
-        printf '%s\n' "$2" ${3:+"$3"} >"$HOLD" ;;
+        printf '%s\n' "$2" ${3:+"$3"} >"$HOLD.tmp" && mv -f "$HOLD.tmp" "$HOLD" ;;
   held) if [[ -f "$HOLD" ]]; then sed -n 1p "$HOLD"; fi ;;
   held-why) if [[ -f "$HOLD" ]]; then sed -n 2p "$HOLD"; fi ;;
   unhold) rm -f -- "$HOLD" ;;
   scaffold-behind) do_scaffold_behind ;;
-  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|backup-set DIR [COPY...]|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT [migration]|held|held-why|unhold|scaffold-behind" >&2; exit 2 ;;
+  status) do_status "$BUSY" ;;
+  no-contact) do_no_contact "${2:?time}" "${3:-}" ;;
+  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|backup-set DIR [COPY...]|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT [migration]|held|held-why|unhold|scaffold-behind|status|no-contact SINCE [COMMAND]" >&2; exit 2 ;;
 esac
