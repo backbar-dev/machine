@@ -150,9 +150,9 @@ To see which run holds the lock, run sudo lslocks | grep vps-release.lock on the
   began="$(date +%s)"
   rc=0; /usr/local/sbin/vps-deploy --auto || rc=$?
   # The deploy reads the repositories once more, before it changes anything. A
-  # deploy that ended there is the same quiet stop as above. With 0 it has brought
-  # the live release up again, to finish an interrupted deploy.
-  if [[ $rc -eq 0 || $rc -eq 69 ]]; then
+  # deploy that ended there is the same quiet stop as above. With 0, 4 or 6
+  # it has brought the live release up again, to finish an interrupted deploy.
+  if [[ $rc -eq 0 || $rc -eq 4 || $rc -eq 6 || $rc -eq 69 ]]; then
     no_contact="$(/usr/local/sbin/vps-release no-contact "$began" prepare || true)"
     if [[ -n "$no_contact" ]]; then
       echo "auto-deploy: $no_contact. No new commit was deployed, and the next poll tries again." >&2

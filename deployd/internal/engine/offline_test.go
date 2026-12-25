@@ -85,3 +85,60 @@ func TestALiveReleaseThatDoesNotVerifyStaysAsItIs(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 }
+
+// A release that is rolled back without contact is held, so the next run with
+// contact does not deploy it again, also when the rollback itself was killed.
+func TestARollbackWithoutTheRepositoryHoldsTheCommit(t *testing.T) {
+	for _, killed := range []bool{false, true} {
+		for _, point := range []string{"switched", "hold", "hooks"} {
+			r := newRig(t)
+			killedAt(r, point)
+			for _, k := range []string{"release-offline", "pull", "probes:" + fake.Dir(B)} {
+				r.h.S.Fail[k] = true
+			}
+			r.h.Save()
+			if killed {
+				e := r.engine()
+				e.CrashPoint = func(p string) {
+					if p == "rollback-switched" {
+						panic("killed")
+					}
+				}
+				func() {
+					defer func() {
+						if recover() == nil {
+							t.Fatalf("%s: the run did not reach the rollback\n%s", point, r.out)
+						}
+					}()
+					e.Run(engine.Options{Action: "auto"})
+				}()
+			}
+			want := engine.ExitRolledBack
+			if killed {
+				want = engine.ExitOK
+			}
+			if code := r.run("auto"); code != want || r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B {
+				t.Fatalf("%s, killed %v: exit %d link %s hold %q\n%s", point, killed, code, r.h.S.Link, r.h.S.Hold, r.out)
+			}
+			delete(r.h.S.Fail, "release-offline")
+			delete(r.h.S.Fail, "pull")
+			if code := r.run("auto"); code != engine.ExitHeld || r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B {
+				t.Fatalf("%s, killed %v, with contact: exit %d link %s hold %q\n%s", point, killed, code, r.h.S.Link, r.h.S.Hold, r.out)
+			}
+		}
+	}
+}
+
+// The hold of another commit stays: there is only one.
+func TestABringUpWithoutTheRepositoryKeepsAHold(t *testing.T) {
+	r := newRig(t)
+	killedAt(r, "switched")
+	other := strings.Repeat("c", 40)
+	r.h.S.Hold = other
+	r.h.S.Fail["release-offline"], r.h.S.Fail["pull"] = true, true
+	r.h.Save()
+	if code := r.run("auto"); code != engine.ExitOK || r.h.S.Hold != other {
+		t.Fatalf("exit %d hold %q\n%s", code, r.h.S.Hold, r.out)
+	}
+	r.assertLiveB()
+}

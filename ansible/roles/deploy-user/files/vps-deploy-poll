@@ -407,7 +407,14 @@ systemctl start auto-deploy.service || rc=$?
 now="$(date +%s)"
 if (( rc == 0 )) && [[ "$("$RELEASE" current 2>/dev/null || true)" != "$remote" ]]; then
   offline="$("$RELEASE" no-contact "$began" 2>/dev/null || true)"
-  if [[ -n "$offline" ]]; then
+  find_unfinished
+  if [[ -n "$offline" && -n "$unfinished" ]]; then
+    # It tried to bring the live release up and did not finish: that is an attempt.
+    record "$remote" unmoved "$p_n" "$p_cut" || log "the outcome for ${remote:0:7} could not be recorded"
+    log "auto-deploy did not finish deploy $unfinished, and $offline"
+    no_contact "$offline"
+    exit 0
+  elif [[ -n "$offline" ]]; then
     # Not an attempt at this commit: the next poll starts auto-deploy again.
     record "$remote" offline "$((p_n - 1))" "$p_cut" || log "the outcome for ${remote:0:7} could not be recorded"
     log "auto-deploy changed nothing, because $offline; trying again at the next poll"

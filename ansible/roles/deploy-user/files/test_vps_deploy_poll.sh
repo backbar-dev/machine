@@ -352,6 +352,18 @@ grep -q 'is not finished, so an app may be closed or stopped' "$TMP/sent" && ! g
 cut_off 20261224T000000Z-0123abcd current; echo 69 > "$TMP/status"
 for _ in 1 2 3 4 5 6 7 8; do poll VPS_DEPLOY_POLL_RETRY_AFTER=0; done
 [ "$(resumes)" -eq 2 ] && [ "$(alerts)" -eq 0 ] && ok "a stale 69 counts as a start, and alerts nobody" || bad "starts: $(resumes), alerts: $(alerts)"
+# The server repository answers with a new commit and the scaffold's does not,
+# and the live release does not come up: the bring-up is not repeated at each poll.
+for wait in 900 0; do
+  cut_off 20261224T000000Z-0123abcd converge; echo "$Bc" > "$TMP/remote"; echo 8 > "$TMP/status"
+  echo "the scaffold repository could not be read: no answer" > "$TMP/offline"
+  for _ in $(seq 20); do poll VPS_DEPLOY_POLL_RETRY_AFTER="$wait"; done
+  if [ "$wait" -eq 900 ]; then
+    [ "$(($(resumes) + $(starts)))" -le 2 ] && ok "a bring-up that fails without contact is started twice at most in 20 polls" || bad "starts: $(resumes) and $(starts)"
+  else
+    [ "$(resumes)" -eq 2 ] && [ "$(starts)" -eq 2 ] && ok "and each unit twice at most after the wait" || bad "starts: $(resumes) and $(starts)"
+  fi
+done
 # The shell path cannot finish one, and an unwritable record starts nothing.
 cut_off 20261224T000000Z-0123abcd current; : > "$TMP/engine-off"; poll
 [ "$(resumes)" -eq 0 ] && ok "nothing is started with the engine switched off" || bad "started with the engine off"

@@ -410,7 +410,13 @@ func (e *Engine) doPlan(o Options) error {
 			if err := w.Releases.Recheck(r.OldDir); err != nil {
 				return releaseStop(err, "the live release %s no longer verifies: %v. Nothing has changed.", r.OldDir, err)
 			}
-			dir, r.Converge, e.offline = r.OldDir, true, true
+			dir, e.offline = r.OldDir, true
+			// A run that finishes the deploy of this release judges and holds it as
+			// that deploy would have. Any other run only starts the release again,
+			// and so does one that finds a hold, because there is only one.
+			held, herr := w.Releases.Held()
+			x := e.resume
+			r.Converge = x == nil || x.Release != dir || x.Action == "rollback" || x.Converge || held != "" || herr != nil
 		} else if err != nil {
 			return releaseStop(err, "vps-release could not prepare the release: %v. Nothing has changed.", err)
 		}
