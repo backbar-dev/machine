@@ -765,6 +765,14 @@ def waiting_line(parts):
     return f"A change is waiting for your approval: {'; '.join(parts)}. Nothing in it is live yet."
 
 
+def summary_container(service):
+    """The summary calls the app web. Give a service named web a distinct
+    label that cannot itself be a service name."""
+    if service == "web":
+        return "the service named web"
+    return service or "web"
+
+
 def grant_items(x):
     """Each grant of a decisions file: a plain name for what it grants, and the whole grant (its reason
     included), so that two files can be compared for a grant added, changed or removed."""
@@ -811,7 +819,7 @@ def grant_items(x):
         put("third-party treatment", g["third_party"])
     for e in g.get("relax", []):
         # The capabilities are named on their own, so a grant is not "changed" by them alone.
-        put(f"{e.get('service', 'web')} going without " + join(e["relax"]),
+        put(f"{summary_container(e.get('service'))} going without " + join(e["relax"]),
             {k: v for k, v in e.items() if k != "capabilities"})
     for e in g.get("unbacked", []):
         put(f"no backup of {e['path']} of container {'web' if e['service'] == 'app' else e['service']}", e)
@@ -836,9 +844,9 @@ def memory_ceilings(d, x):
 def capabilities_of(d, x):
     out = {("web", c) for c in d.get("capabilities", [])}
     for sv in d.get("services", []):
-        out |= {(sv["name"], c) for c in sv.get("capabilities", [])}
+        out |= {(summary_container(sv["name"]), c) for c in sv.get("capabilities", [])}
     for e in (x or {}).get("grants", {}).get("relax", []):
-        out |= {(e.get("service", "web"), c) for c in e.get("capabilities", [])}
+        out |= {(summary_container(e.get("service")), c) for c in e.get("capabilities", [])}
     return out
 
 

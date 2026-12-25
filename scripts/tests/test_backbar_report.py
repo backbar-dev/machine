@@ -906,6 +906,26 @@ class SummaryKinds(unittest.TestCase):
         x["grants"]["webhooks"][0]["why"] = "delivery status"
         self.assertEqual(br.pair_parts("pager", (d, x), (d, old)), ["changes the grant deliveries at /hooks/receipts"])
 
+    def test_app_and_service_named_web_have_separate_capabilities_and_grants(self):
+        d, x = example("container-settings")
+        d.update(relax=["root"], capabilities=["CHOWN"])
+        d["services"][0].update(name="web", relax=["root"])
+        x["services"]["web"] = x["services"].pop("cache")
+        x["deploy"]["tiers"] = {"web": "data"}
+        x["grants"] = {"relax": [
+            {"relax": ["root"], "capabilities": ["CHOWN"], "why": "Set the owner of the app files."},
+            {"service": "web", "relax": ["root"], "why": "Start the service."},
+        ]}
+
+        nd, nx = copy.deepcopy((d, x))
+        nd["services"][0]["capabilities"] = ["CHOWN"]
+        nx["grants"]["relax"][1]["capabilities"] = ["CHOWN"]
+        self.assertEqual(br.pair_parts("catalogue", (nd, nx), (d, x)),
+                         ["added capabilities: CHOWN of the service named web"])
+        changed = edit(d, x, lambda d, x: x["grants"]["relax"][0].update(why="Set the owner of the exports."))
+        self.assertEqual(br.pair_parts("catalogue", changed, (d, x)),
+                         ["changes the grant web going without root"])
+
     def test_added_capabilities(self):
         d, x = example("relax-granted-in-any-order")
         nd, nx = copy.deepcopy(d), copy.deepcopy(x)
