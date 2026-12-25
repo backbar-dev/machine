@@ -755,12 +755,12 @@ def waiting_line(parts):
     return f"A change is waiting for your approval: {'; '.join(parts)}. Nothing in it is live yet."
 
 
-def summary_container(service):
-    """The summary calls the app web. Give a service named web a distinct
-    label that cannot itself be a service name."""
+def summary_container(service, *, prefix=""):
+    """Grants name the app as app or omit the service. A service may
+    itself be named web, so distinguish it from the app in a grant."""
     if service == "web":
         return "the service named web"
-    return service or "web"
+    return prefix + ("web" if service in (None, "app") else service)
 
 
 def grant_items(x):
@@ -812,7 +812,7 @@ def grant_items(x):
         put(f"{summary_container(e.get('service'))} going without " + join(e["relax"]),
             {k: v for k, v in e.items() if k != "capabilities"})
     for e in g.get("unbacked", []):
-        put(f"no backup of {e['path']} of container {'web' if e['service'] == 'app' else e['service']}", e)
+        put(f"no backup of {e['path']} of {summary_container(e['service'], prefix='container ')}", e)
     return out
 
 
