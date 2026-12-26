@@ -269,6 +269,9 @@ def server_repository(product):
     sh(["git", "clone", "-q", "https://github.com/backbar-dev/theatre", src])
     sh(["git", "checkout", "-q", os.environ.get("THEATRE") or "origin/main"], cwd=src)
     sh(["git", "submodule", "update", "-q", "--init"], cwd=src)
+    # The runner's own Docker Compose is older than the route renderer accepts.
+    sh([sys.executable, "-c", "import runpy, sys; runpy.run_path(sys.argv[1])['install_compose'](sys.argv[2])",
+        HERE + "/../host-tools.py", os.path.expanduser("~/.docker/cli-plugins")])
     pinned = sh(["git", "rev-parse", "HEAD"], cwd=src + "/scaffold").strip()
     if pinned != product:
         sh(["git", "checkout", "-q", product], cwd=src + "/scaffold")
