@@ -32,7 +32,9 @@ What stands in for the outside world, and what that leaves unproven:
             old answers in caches or IPv6.
   TLS       Pebble: not Let's Encrypt's limits or its own trust. The server's
             Caddyfile names it, and the gateway's Compose file adds the test
-            authority for the mail service. Those two settings are the only
+            authority for the mail service. The blank image trusts both, so the
+            check of the image stops once, and the journey goes on only when
+            its report holds nothing else. The two settings are the only
             ones in the server's repository that a real one does not have.
   GitHub    github.py for the repository, its deploy keys and Git over SSH:
             not branch protection, pull requests, Actions or the sign-in in a
@@ -242,7 +244,7 @@ SETTINGS = {}
 
 @step("Start the network and the services outside the server")
 def start_world(product):
-    SETTINGS.update(DOMAIN=DOMAIN, MAIL_HOST=MAIL_HOST, MAIL_USER="clinic", MAIL_PASSWORD=secrets.token_hex(16), S3_REGION=REGION,
+    SETTINGS.update(DOMAIN=DOMAIN, MAIL_HOST=MAIL_HOST, MAIL_USER="journey-mailer", MAIL_PASSWORD=secrets.token_hex(16), S3_REGION=REGION,
                     S3_KEY_ID="JOURNEY" + secrets.token_hex(6).upper(), S3_SECRET=secrets.token_hex(20),
                     TOPIC="journey-" + secrets.token_hex(8), PING=str(uuid.uuid4()))
     with open(WORLD + "/settings.json", "w", encoding="utf-8") as f:
@@ -476,7 +478,10 @@ def set_up_server():
     # The dry run writes the inventory. The region of the log bucket is a setting that the person adds there.
     op(f"sed -i 's/^        {ALIAS}:$/&\\n          log_export_aws_region: {REGION}/' ansible/inventory.yml && grep -n log_export_aws_region ansible/inventory.yml"
        " && git add ansible/inventory.yml && git commit -q -m 'Name the region of the log bucket' && git push origin main")
-    out = new_server_run("run", "scripts/new-server run", HostKey(FIRST, 2))
+    watch = HostKey(FIRST, 2)
+    out = new_server_run("run", "scripts/new-server run", watch, ok=(0, 3))
+    if out.code == 3:
+        out = new_server_run("run-reviewed", one(printed(out), "--image-findings-reviewed"), watch)
     rows = re.findall(r"^\s+Type:?\s+(\S+)\n\s+Name:?\s+(\S+)\n\s+Value:?\s+(\S+)", out, re.M)
     if not rows:
         raise Failure("ERROR: new-server printed no DNS records")
@@ -490,9 +495,24 @@ def set_up_server():
     return one(printed(out), "TOTP_SETUP_CODE")
 
 
-def new_server_run(name, command, on_line=None):
-    return person(name, command, ["passphrase for .*admin=@admin-key", "[Pp]assphrase=@admin-key", "Value for SMTP_USERNAME=@mail-user", "Value for SMTP_PASSWORD=@mail-password"],
-                  on_line=on_line)
+def review_image(where):
+    """The image check stops on the two authorities that this test puts into the
+    blank image. A person reads the report, and goes on when it holds nothing else."""
+    report = op("cat $(ls -t reports/image-verify-*/report.txt | head -n 1)", where=where, quiet=True)
+    flags = [ln for ln in report.splitlines() if ln.startswith("FLAG")]
+    print("the image check's findings:", *flags, sep="\n")
+    if len(flags) != 1 or not re.fullmatch(r"FLAG\s+2 file\(s\) under /usr/local/share, which no package manages", flags[0].strip()):
+        raise Failure("ERROR: the image check has findings that the test does not explain: " + "; ".join(flags))
+
+
+def new_server_run(name, command, on_line=None, ok=(0,)):
+    out = person(name, command, ["passphrase for .*admin=@admin-key", "[Pp]assphrase=@admin-key", "Value for SMTP_USERNAME=@mail-user", "Value for SMTP_PASSWORD=@mail-password"],
+                 on_line=on_line, ok=ok)
+    if out.code == 3:
+        if "Stop code: image-finding" not in out:
+            raise Failure(out)
+        review_image("server")
+    return out
 
 
 @step("Restart the server and run the final check, as step 10 says")
@@ -792,11 +812,18 @@ def rebuild(mode):
     op(f"gh repo clone {SLUG} rebuild -- --recurse-submodules", where=".")
     person("rebuild-signing", "bash scripts/setup.sh signing", ["passphrase=@signing-key"], where="rebuild")
     command, watch, done = f"scripts/restore.sh --{mode} --root-key ~/.ssh/provider-root {SECOND}", HostKey(SECOND, 4), set()
-    for turn in range(1, 6):
-        out = person(f"restore-{mode}-{turn}", command, ["passphrase for .*admin=@admin-key", "continue connecting=yes"], where="rebuild", on_line=watch, ok=(0, 2))
+    for turn in range(1, 7):
+        out = person(f"restore-{mode}-{turn}", command, ["passphrase for .*admin=@admin-key", "continue connecting=yes"], where="rebuild", on_line=watch, ok=None)
         commands = printed(out)
         if out.code == 0:
             return
+        if "The image has findings" in out and "image" not in done:
+            done.add("image")
+            review_image("rebuild")
+            command = command.replace(" --root-key", " --image-findings-reviewed --root-key")
+            continue
+        if out.code != 2:
+            raise Failure(out)
         # Each checkpoint names what a person has to do. It is done once, as printed.
         if "push the signed re-key commit" in out and "push" not in done:
             done.add("push")
@@ -929,8 +956,8 @@ def unexpected():
     with open(HERE + "/allowed-hosts.txt", encoding="utf-8") as f:
         allowed = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
     known = allowed + [DOMAIN, "amazonaws.com", "ntfy.sh", "hc-ping.com", "acme.journey.internal", MAIL_HOST, "arpa",
-                       # Ubuntu's snap service asks for its shop by itself, and gets no answer here.
-                       "api.snapcraft.io"]
+                       # Ubuntu's snap and Pro services ask for these by themselves, and get no answer here.
+                       "api.snapcraft.io", "contracts.canonical.com"]
 
     def lines(name):
         try:
@@ -965,6 +992,8 @@ def summary():
         with open(WORLD + "/settings.json", encoding="utf-8") as f:
             SETTINGS.update(json.load(f))
         world("logs")
+        sh(["bash", "-c", f"docker cp {OPERATOR}:/home/person/server/reports {LOG}/reports-server; docker cp {OPERATOR}:/home/person/rebuild/reports {LOG}/reports-rebuild; true"],
+           quiet=True)
     except (OSError, Failure) as e:
         print("the logs of the stand-ins could not be kept:", first_error(e))
     try:
