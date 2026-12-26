@@ -275,8 +275,6 @@ def start_world(product):
     SETTINGS.update(DOMAIN=DOMAIN, MAIL_HOST=MAIL_HOST, MAIL_USER="journey-mailer", MAIL_PASSWORD=secrets.token_hex(16), S3_REGION=REGION,
                     S3_KEY_ID="JOURNEY" + secrets.token_hex(6).upper(), S3_SECRET=secrets.token_hex(20),
                     TOPIC="journey-" + secrets.token_hex(8), PING=str(uuid.uuid4()), PRODUCT=product, TAG=os.environ.get("STAND_IN_TAG", ""))
-    with open(WORLD + "/settings.json", "w", encoding="utf-8") as f:
-        json.dump(SETTINGS, f)
     os.makedirs(WORLD + "/github/repos", exist_ok=True)
     with open(WORLD + "/github/token", "w", encoding="utf-8") as f:
         f.write("gho_" + secrets.token_hex(18))
@@ -298,6 +296,14 @@ def machine_repository():
     sh(["git", "clone", "-q", "--bare", "https://github.com/backbar-dev/machine", WORLD + "/machine.git"])
     sh(["git", "tag", SETTINGS["TAG"], SETTINGS["PRODUCT"]], cwd=WORLD + "/machine.git")
     note(f"Machine {SETTINGS['PRODUCT']} is not released yet, so a copy of Machine's repository in which it is {SETTINGS['TAG']} stands in for the real one")
+
+
+def version(name, commit):
+    """What the journey tested, for the summary of each job."""
+    print(f"The journey uses {name} {commit}")
+    SETTINGS.setdefault("VERSIONS", {})[name] = commit
+    with open(WORLD + "/settings.json", "w", encoding="utf-8") as f:
+        json.dump(SETTINGS, f)
 
 
 def server_repository(product):
@@ -346,7 +352,8 @@ def server_repository(product):
     first = sh(["git", "-c", "user.name=clinic-owner", "-c", f"user.email={OWNER}", "commit-tree", tree, "-m", "Initial commit"], cwd=src).strip()
     sh(["git", "init", "-q", "--bare", "-b", "main", dst])
     sh(["git", "push", "-q", dst, f"{first}:refs/heads/main"], cwd=src)
-    print(f"Theatre {sh(['git', 'rev-parse', 'HEAD'], cwd=src, quiet=True).strip()} with Machine {product}")
+    version("Theatre", sh(["git", "rev-parse", "HEAD"], cwd=src, quiet=True).strip())
+    version("Machine", f"{product} {SETTINGS['TAG'] and '(to be released as ' + SETTINGS['TAG'] + ')'}".strip())
 
 
 def edit(path, pattern, new):
@@ -1083,6 +1090,7 @@ def server(product):
     final_check()
     first_sign_in(command)
     new, old = gas_images()
+    version("Gas", f"{old.split('sha-')[1][:40]}, then {new.split('sha-')[1][:40]}")
     install_apps(old)
     save_records("first")
     back_up()
@@ -1231,6 +1239,7 @@ def summary():
     bad = next((s for s in r["steps"] if s["result"] != "passed"), None)
     if bad:
         out += [f"**Failed at:** {bad['name']}", "", "```text", bad["error"] or "the job ended during this step", "```", ""]
+    out += [f"- {name} `{commit}`" for name, commit in SETTINGS.get("VERSIONS", {}).items()] + [""]
     out += ["| Step | Result | Minutes |", "| --- | --- | --- |"]
     out += [f"| {s['name']} | {s['result']} | {s['minutes'] if s['minutes'] is not None else ''} |" for s in r["steps"]]
     for title, rows_ in (("To read", r["notes"]), ("Requests to hosts that the journey does not know", unexpected())):
