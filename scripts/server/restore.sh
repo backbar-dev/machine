@@ -297,6 +297,7 @@ if [[ -n "$GATEWAY_LEDGER" ]]; then
     *.tar.zst|*.tar)
       # Only regular-file members are taken (review L3): a link stored in the
       # archive would otherwise be followed here on the laptop.
+      tar -tf "$ledger_file" >/dev/null 2>&1 || die "--gateway-ledger: tar on this computer cannot read $ledger_file. If it is a log archive (.tar.zst), install the package zstd, or pass the plain tar that fetch-gateway-ledger.py writes, which needs no zstd here."
       members="$(tar -tvf "$ledger_file" 2>/dev/null \
         | awk '$1 ~ /^-/ { print $NF }' \
         | grep -E '^(\./)?files/var/lib/docker/volumes/[^/]+_guard/_data/ledger/revocations\.jsonl$' || true)"
@@ -336,6 +337,10 @@ if n == 0:
   done
 elif ((NO_GATEWAY_LEDGER)); then
   ((GATEWAY_GUARDED == 0)) || warn "--no-gateway-ledger: the gateway will ask its administrators to repeat every removal made since the backup"
+elif ((GATEWAY_GUARDED)) && [[ "$MODE" == real ]]; then
+  info "this run stops before the data restore for the gateway's record of removals, and prints the command that fetches it"
+  python3 -c 'import boto3' >/dev/null 2>&1 \
+    || warn "that command needs the Python module boto3, which this computer's python3 does not have. Install it now with: python3 -m pip install boto3"
 elif ((GATEWAY_GUARDED)) && [[ "$MODE" == drill ]]; then
   info "no --gateway-ledger: the drill restores the gateway without its record of removals, as a rebuild without one would"
 fi
@@ -540,7 +545,8 @@ else
   rekey_secrets_to_box
   if ! secrets_on_main "$SERVER_AGE_PUB"; then
     printf '\n%sCHECKPOINT (a person):%s push the signed re-key commit to main.\n' "$_C_YELLOW" "$_C_RESET"
-    info "  git push origin HEAD:main        (or open a pull request if main is protected, and merge it)"
+    info "  git push origin HEAD:main"
+    info "If main is protected, open a pull request with the commit instead, and merge it."
     info "The old server is gone, so replacing its key on main is correct. Then re-run the same command."
     exit 2
   fi
@@ -623,9 +629,25 @@ if [[ "$data" != pending && "$FORCE_DATA" == 0 ]]; then
 elif [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$NO_GATEWAY_LEDGER" == 0 && "$DRY_RUN" != "1" ]]; then
   printf '\n%sCHECKPOINT (a person):%s fetch the sign-in gateway'\''s record of removals.\n' "$_C_YELLOW" "$_C_RESET"
   info "The gateway repeats the removals made since the backup only from the newest copy of its ledger in the log bucket."
-  info "With credentials that can read the log bucket (the box's own can only write):"
-  info "  python3 scaffold/scripts/server/fetch-gateway-ledger.py --s3-uri $(inv_value log_export_s3_uri) --host $(inv_value vps_hostname || true)${HOST_ALIAS:+ (or $HOST_ALIAS)} --out ledger.tar.zst"
-  info "Then re-run the same command with --gateway-ledger ledger.tar.zst, or with --no-gateway-ledger to go on without it."
+  # The archives are filed under the old server's host name, which bootstrap
+  # takes from vps_hostname, or else from the inventory name, in lower case.
+  ledger_host="$(inv_value vps_hostname)"
+  ledger_host="$(printf '%s' "${ledger_host:-$HOST_ALIAS}" | tr '[:upper:]' '[:lower:]')"
+  ledger_uri="$(inv_value log_export_s3_uri)"
+  if [[ "$ledger_uri" == s3://* && -n "$ledger_host" ]]; then
+    ledger_cmd=(python3 scaffold/scripts/server/fetch-gateway-ledger.py --s3-uri "$ledger_uri" --host "$ledger_host")
+    for v in ${GUARD_VOLS[@]+"${GUARD_VOLS[@]}"}; do ledger_cmd+=(--volume "$v"); done
+    ledger_cmd+=(--unpack-on "$SSH_TARGET")
+    [[ -z "${SSH_IDENTITY:-}" ]] || ledger_cmd+=(--identity "$SSH_IDENTITY")
+    info "This command fetches it, with AWS credentials that can read the log bucket (the box's own can only write):"
+    print_command "${ledger_cmd[@]}" --out ledger.tar
+    info "Then re-run the same command with the record:"
+    print_command scripts/restore.sh "${ORIG_ARGS[@]}" --gateway-ledger ledger.tar
+    info "To go on without the record:"
+  else
+    info "The inventory names no log bucket (log_export_s3_uri), so there is none to fetch it from. If you have a copy, re-run the same command with --gateway-ledger and the file. To go on without the record:"
+  fi
+  print_command scripts/restore.sh "${ORIG_ARGS[@]}" --no-gateway-ledger
   exit 2
 elif [[ "$DRY_RUN" == "1" ]]; then
   if [[ -n "$GATEWAY_LEDGER" ]]; then
@@ -679,10 +701,15 @@ smoke() {
 }
 if [[ "$MODE" == drill ]]; then
   stage "10/11 No DNS change (drill)"
-  info "Leave DNS on production. Check the drill box by its address, for example:"
-  info "  curl -sk --resolve <site host>:443:$NEW_IP https://<site host>/"
+  info "Leave DNS on production. Check the drill box by its address, not by the hostnames in DNS."
   if [[ "$DRY_RUN" != 1 ]]; then
     [[ "$(rebuild status)" == restored ]] || die "could not verify drill isolation"
+    domain="$(ssh_box "sudo -n sed -n 's/^DOMAIN=//p' /opt/deploy/.env" | tr -d '"')" || domain=""
+    site="$(site_hosts "$domain" deployed | head -1)" || site=""
+    if [[ -n "$domain" && -n "$site" ]]; then
+      info "This command asks it for $site:"
+      print_command curl -sk --resolve "$site:443:$NEW_IP" "https://$site/"
+    fi
   fi
   export RESTORE_DRILL_IP="$NEW_IP"
 elif [[ "$data" == live ]]; then

@@ -182,10 +182,12 @@ class Rebuild(unittest.TestCase):
         run = trap + """
             trap on_exit EXIT
             data=restored FORCE_DATA=1 _C_YELLOW="" _C_RESET="" MODE=real DRY_RUN=0
-            HOST_ALIAS="" GATEWAY_GUARDED=1 GATEWAY_LEDGER="" NO_GATEWAY_LEDGER=0
+            HOST_ALIAS=web1 GATEWAY_GUARDED=1 GATEWAY_LEDGER="" NO_GATEWAY_LEDGER=0
+            SSH_TARGET=admin@192.0.2.20 ORIG_ARGS=(--real --force-data 192.0.2.20)
             stage() { :; }
             info() { echo "$*"; }
-            inv_value() { :; }
+            print_command() { echo "$*"; }
+            inv_value() { [[ $1 != log_export_s3_uri ]] || echo s3://logs/web1; }
             skip() { exit 3; }
         """ + stage
         for before in ("exit 1", ""):
@@ -194,7 +196,7 @@ class Rebuild(unittest.TestCase):
                 proc = subprocess.run(["bash", "-eu", "-c", script], capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 1 if before else 2, proc.stderr)
                 if not before:
-                    self.assertIn("--gateway-ledger ledger.tar.zst", proc.stdout)
+                    self.assertIn("--force-data 192.0.2.20 --gateway-ledger ledger.tar\n", proc.stdout)
                 self.assertIn("re-run the same command", proc.stderr)
                 self.assertNotIn("without --force-data", proc.stderr)
 

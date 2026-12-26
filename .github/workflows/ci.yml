@@ -248,6 +248,7 @@ jobs:
           python3 scripts/tests/test_dns_route53.py
           python3 scripts/tests/test_dns_route53_review.py
           python3 scripts/tests/test_rebuild.py
+          python3 scripts/tests/test_printed_commands.py
           python3 scripts/tests/test_server_push.py
           python3 scripts/tests/test_check_ownership.py
           python3 scripts/tests/test_webflow_key_watch.py

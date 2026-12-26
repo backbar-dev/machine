@@ -184,13 +184,20 @@ it, and an administrator signs everyone out from the admin pages.
 
 On a rebuilt host the guard starts empty, and the ledger in it is gone. The
 newest copy is in the log bucket, which the box's own credentials can only
-write to. With credentials that can read the bucket, fetch it on the laptop:
+write to. The rebuild stops before the data restore and prints the complete
+command that fetches it, for you to run on your computer with credentials that
+can read the bucket and the Python module `boto3`:
 
 ```bash
 python3 scaffold/scripts/server/fetch-gateway-ledger.py \
-  --s3-uri s3://myorg-vps-logs/prod-host1 --host prod-host1 --out ledger.tar
+  --s3-uri s3://myorg-vps-logs/prod-host1 --host prod-host1 \
+  --volume deploy_auth_guard --unpack-on admin@<new-ip> --out ledger.tar
 scripts/restore.sh --real --gateway-ledger ledger.tar <new-ip>
 ```
+
+The archives are compressed with zstd. If your computer has no `zstd`, the
+server named with `--unpack-on` unpacks them over SSH. To fetch the copy
+before the new server is ready, install the package `zstd` on your computer.
 
 `fetch-gateway-ledger.py` keeps the newest copy of each guard's ledger, and
 prints how far each copy reaches. A second gateway's guard is named with
