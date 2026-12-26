@@ -821,7 +821,7 @@ jobs:
           sudo unshare --net sudo -u "$USER" env "PATH=$PATH" "HOME=$HOME" \
             python3 -I scripts/install-collections.py --molecule >/dev/null
           ansible-playbook --syntax-check \
-            ansible/bootstrap.yml ansible/prepare-first-run.yml ansible/site-first-run.yml ansible/site-quick.yml \
+            ansible/bootstrap.yml ansible/prepare-first-run.yml ansible/site-first-run.yml ansible/site-quick.yml ansible/rebuild-open.yml \
             ansible/audit-all.yml ansible/audit-openscap.yml ansible/audit-docker.yml \
             ansible/audit-compose.yml ansible/audit-lynis.yml ansible/audit-vuln.yml \
             ansible/image-verify.yml

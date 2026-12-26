@@ -45,6 +45,11 @@ Auto-apply: yes
   to re-run with. Until now the host name in it could be empty. The command
   needs `zstd` and `boto3` on your computer, and the text names each one that is
   missing. On a repeated run the new server unpacks the archives instead.
+- A rebuild with `scripts/restore.sh --real` opens the sites as soon as the DNS
+  records are right, and runs the full site play afterwards. Until now visitors
+  got a certificate error until that play had ended, which can take most of an
+  hour. Backups, automatic updates and alerts start again with the play, and the
+  screen says so. If the play fails, a repeated run goes on with it.
 - A deploy or a site play that waits for the server's lock for heavy jobs says
   at once which job holds the lock and how long it waits at most, and prints a
   line every 5 minutes.

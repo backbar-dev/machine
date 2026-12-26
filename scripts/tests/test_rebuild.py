@@ -101,15 +101,28 @@ class Rebuild(unittest.TestCase):
         self.step("cutover")
         self.assertEqual(self.step("status"), "activating")
         self.step("restore", force=1, refuse=True)
+        # The containers may not call outside services yet, so nothing opens.
+        self.step("finish", refuse=True)
+        self.assertTrue(self.marker.exists())
+        self.step("settle", refuse=True)
+        self.tool("usr/local/sbin/vps-scaffold-docker-firewall", "")
         self.tool("vps-deploy", "exit 1")
         self.step("finish", refuse=True)
         self.assertEqual(self.step("status"), "activating")
+        self.step("cutover")  # a repeated run comes through here again
         self.tool("vps-deploy", "echo deploy >> calls")
         self.step("finish")
         self.assertFalse(self.marker.exists())
+        self.assertEqual(self.step("status"), "open")
+        # The sites serve: no data restore, no second opening.
+        for action in ("restore", "deploy", "cutover", "finish"):
+            self.step(action, refuse=True)
+        self.step("status", force=1, refuse=True)
+        self.step("settle")
         self.assertEqual(self.step("status"), "live")
         self.step("status", force=1, refuse=True)
         self.step("finish", refuse=True)
+        self.step("settle", refuse=True)
         self.assertEqual((self.root / "calls").read_text().split(),
                          ["prepare-restore", "restore", "deploy", "deploy"])
 
@@ -210,6 +223,7 @@ class Rebuild(unittest.TestCase):
         for remote, force, want in (("replacing", "1", "before repeating --force-data"),
                                     ("loaded", "1", "without --force-data"),
                                     ("restored", "0", "without --force-data"),
+                                    ("open", "0", "without --force-data"),
                                     ("restored", "1", "check the restore state"),
                                     ("pending", "1", "without --force-data"),
                                     ("", "1", "check the restore state"),

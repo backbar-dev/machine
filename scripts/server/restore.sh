@@ -192,7 +192,7 @@ read_restore_state() {
   data=uncertain
   phase="$(rebuild status)" || return 1
   case "$phase" in
-    pending|loaded|restored|activating|live|replacing) data="$phase" ;;
+    pending|loaded|restored|activating|open|live|replacing) data="$phase" ;;
     *) return 1 ;;
   esac
 }
@@ -206,7 +206,7 @@ on_exit() {
       # Keep the requested replacement through deployment and the
       # ledger checkpoint, until we call the data restore.
       ((FORCE_DATA)) || retry="re-run without --force-data" ;;
-    activating|live) retry="re-run without --force-data" ;;
+    activating|open|live) retry="re-run without --force-data" ;;
     uncertain) retry="check the restore state before trying again" ;;
   esac
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
@@ -723,6 +723,26 @@ fi
 smoke() {
   bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" "$@" ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"}
 }
+# report_open_sites HOSTS — say which sites answer with a public certificate.
+# Caddy asks for the certificates once it has started, so a site can need a few
+# minutes. One that does not answer never stops the rebuild: stage 11 checks.
+report_open_sites() {
+  local h waiting="$1" next until=$((SECONDS + ${OPEN_WAIT_SEC:-180}))
+  while :; do
+    next=""
+    for h in $waiting; do
+      curl -s -o /dev/null --connect-timeout 5 --max-time 15 --resolve "$h:443:$NEW_IP" "https://$h/" || next+="$h "
+    done
+    waiting="$next"
+    [[ -n "$waiting" && $SECONDS -lt $until ]] || break
+    sleep "${OPEN_RETRY_SEC:-10}"
+  done
+  if [[ -z "$waiting" ]]; then
+    ok "The sites are open: every hostname answers at $NEW_IP with a public certificate."
+  else
+    warn "The server is open, but these hostnames do not answer with a public certificate yet: $waiting. Caddy keeps trying by itself."
+  fi
+}
 if [[ "$MODE" == drill ]]; then
   stage "10/11 No DNS change (drill)"
   info "Leave DNS on production. Check the drill box by its address, not by the hostnames in DNS."
@@ -738,6 +758,8 @@ if [[ "$MODE" == drill ]]; then
   export RESTORE_DRILL_IP="$NEW_IP"
 elif [[ "$data" == live ]]; then
   skip "DNS cutover and deploy already complete"
+elif [[ "$data" == open ]]; then
+  skip "DNS cutover and deploy already complete; the sites are open"
 else
   stage "10/11 DNS cutover (manual)"
   if [[ "$DRY_RUN" != 1 ]]; then
@@ -755,12 +777,26 @@ else
     ((${#GATE_FAILS[@]} == 0)) || exit 2
     rebuild cutover || die "could not verify the restored server before cutover"
   fi
-  # Use the regular signed deploy to replace the temporary Caddy container.
-  # Only a real rebuild can resume scheduled work or obtain public certs.
-  ans scaffold/ansible/site-quick.yml
-  if [[ ! -f secrets/backup/config.env.sops ]]; then ans ansible/backup.yml; fi
+  # Only a real rebuild can obtain public certificates or resume scheduled
+  # work. The certificates need the containers' way out and nothing else of the
+  # site play, which can take most of an hour, so that play comes after the
+  # sites are open. The regular signed deploy replaces the temporary Caddy
+  # container.
+  ans scaffold/ansible/rebuild-open.yml
   if [[ "$DRY_RUN" != 1 ]]; then
     rebuild finish || die "could not complete the cutover deploy"
+    data=open
+    report_open_sites "$hosts"
+  fi
+fi
+
+if [[ "$MODE" == real && "$data" != live ]]; then
+  info "The rebuild continues with the site play, which can take most of an hour. It starts the backups, the automatic updates and the alerts again, which are still off."
+  { ans scaffold/ansible/site-quick.yml && { [[ -f secrets/backup/config.env.sops ]] || ans ansible/backup.yml; }; } \
+    || die "the site play did not finish. The sites are open, but backups, automatic updates and alerts can still be off. Correct the cause, then re-run"
+  if [[ "$DRY_RUN" != 1 ]]; then
+    rebuild settle || die "could not record that the rebuild is complete"
+    data=live
   fi
   if [[ "$DRY_RUN" != 1 ]] && inv_true notify_heartbeat_cloudwatch; then
     if aws configure export-credentials --format process 2>/dev/null | grep -q '"AccessKeyId": *"ASIA'; then

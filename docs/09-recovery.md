@@ -242,8 +242,13 @@ orchestrator enforces it).
     If port 53 is unreachable, the script checks the same resolver over
     HTTPS. A stale or invalid answer still stops cutover. If either resolver
     cannot confirm the move, the script stops with exit code 2. Resume
-    without `--force-data`. Only then can the normal site play and signed
-    deploy resume scheduled work and public certificate issuance.
+    without `--force-data`. After that, `rebuild-open.yml`
+    lets the containers call outside services again, and the signed deploy
+    replaces Caddy, which obtains public certificates. `restore.sh` says that
+    the sites are open. The site play follows, and starts the backups, the
+    automatic updates and the alerts again. If that play fails, the sites
+    stay open and the script says so. Re-run the same command, which goes on
+    with the site play.
 11. **Verify.** Both modes run the smoke test with `--require-backup
     --strict`. Check `audit-all.yml` and, for a real rebuild, confirm the
     heartbeat and ntfy alerts point at the new host. A failed final check
@@ -285,7 +290,8 @@ out of the production inventory.
 While `/etc/vps-scaffold/restore-isolated` exists, Caddy uses local
 certificates and stores their data under `/tmp` in the container. For a
 drill check the site with `curl -k --resolve <host>:443:<new-ip>
-https://<host>/`. A real rebuild replaces this container at cutover.
+https://<host>/`. A real rebuild replaces this container at cutover,
+before the full site play.
 Check public TLS without `-k` after that deploy.
 
 ### Restoring one app's data

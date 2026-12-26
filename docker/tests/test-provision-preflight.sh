@@ -224,7 +224,13 @@ cutover_case() {
   }
   check_cutover_dns() { if [[ $stale == yes ]]; then GATE_FAILS=(dns); fi; }
   rebuild() { if [[ $1 == status ]]; then echo restored; else echo "$1"; fi; }
-  ans() { :; }
+  ans() {
+    echo "$1"
+    [[ $stale != fail-play || $1 != */site-quick.yml ]]
+  }
+  curl() { return 0; }
+  ok() { [[ $1 != "The sites are open"* ]] || echo open; }
+  warn() { echo "warn $*"; }
   inv_true() { [[ $1 == notify_heartbeat_cloudwatch ]]; }
   aws() { echo '"AccessKeyId":"ASIA"'; }
   run() { echo "$*"; }
@@ -236,8 +242,23 @@ HOST
 gate_rc=0
 gate_out="$(cutover_case real restored yes)" || gate_rc=$?
 [[ $gate_rc == 2 && "$gate_out" == --access-only ]] && ok_ "stale DNS stops before cutover" || bad "stale DNS did not stop cutover"
-[[ $(cutover_case real restored no) == $'--access-only\ncutover\nfinish\npython3 scripts/heartbeat-setup.py enable\n--require-backup --strict' ]] \
-  && ok_ "a rebuild re-checks the CloudWatch heartbeat after activation" || bad "rebuild heartbeat order"
+# The sites open after the check of access, and before the long site play. Only
+# the play that lets Caddy obtain certificates comes first.
+opening=$'--access-only\ncutover\nscaffold/ansible/rebuild-open.yml\nfinish\nopen\n'
+rest=$'scaffold/ansible/site-quick.yml\nansible/backup.yml\nsettle\npython3 scripts/heartbeat-setup.py enable\n--require-backup --strict'
+[[ $(cutover_case real restored no) == "$opening$rest" ]] \
+  && ok_ "a rebuild opens the sites before the site play, then checks the heartbeat" || bad "rebuild order: $(cutover_case real restored no)"
+[[ $(cutover_case real activating no) == "$opening$rest" ]] \
+  && ok_ "a rebuild that stopped before the sites were open repeats the opening" || bad "rebuild order from activating"
+[[ $(cutover_case real open no) == "$rest" ]] \
+  && ok_ "a rebuild whose sites are open goes on with the site play" || bad "rebuild order from open: $(cutover_case real open no)"
+for from in restored open; do
+  gate_rc=0
+  gate_out="$(cutover_case real "$from" fail-play)" || gate_rc=$?
+  want=$'scaffold/ansible/site-quick.yml'; [[ $from == open ]] || want="$opening$want"
+  [[ $gate_rc == 1 && "$gate_out" == "$want" ]] \
+    && ok_ "a site play that fails after the opening is not recorded as complete ($from)" || bad "failed play from $from (rc $gate_rc): $gate_out"
+done
 for pair in 'drill restored' 'real live'; do
   [[ $(cutover_case "${pair% *}" "${pair#* }" no) == '--require-backup --strict' ]] \
     && ok_ "$pair only checks smoke" || bad "$pair repeated cutover or heartbeat"

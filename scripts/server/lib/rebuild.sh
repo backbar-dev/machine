@@ -16,7 +16,7 @@ if [[ -e "$record" ]]; then
 fi
 case "$phase" in
   pending|replacing|loaded|restored) ;;
-  activating|live) [[ "$branch" == main && "$force" == 0 ]] || exit 1 ;;
+  activating|open|live) [[ "$branch" == main && "$force" == 0 ]] || exit 1 ;;
   *) exit 1 ;;
 esac
 
@@ -91,7 +91,7 @@ check_isolation() {
 }
 
 case "$phase" in
-  live) "$deployed"; test ! -e "$marker" ;;
+  open|live) "$deployed"; test ! -e "$marker" ;;
   activating) "$deployed" ;;
   *)
     if "$deployed" || [[ "$phase" != pending || -e "$marker" ]]; then
@@ -145,8 +145,19 @@ case "$action" in
   finish)
     "$deployed"
     test "$phase" = activating
+    # Caddy cannot obtain a public certificate while the containers may not
+    # call outside services (ansible/rebuild-open.yml ends that).
+    if grep -q '^# Container egress is BLOCKED' /usr/local/sbin/vps-scaffold-docker-firewall; then
+      echo "The containers may not call outside services yet, so the sites are not opened." >&2
+      exit 1
+    fi
     rm -f "$marker"
     vps-deploy </dev/null
+    record_phase open ;;
+  settle)
+    # The sites are open, and the site play has started the scheduled jobs.
+    "$deployed"
+    test "$phase" = open
     record_phase live ;;
   *) exit 1 ;;
 esac
