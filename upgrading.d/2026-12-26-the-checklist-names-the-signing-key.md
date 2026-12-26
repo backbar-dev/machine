@@ -12,6 +12,13 @@ Auto-apply: yes
 - Once an interrupted deploy has been finished without contact, the commit that
   waits is started again without waiting for the daily deploy. A deploy that
   ended at its own fetch no longer counts as a start.
+- A deploy that renames an app with a fixed subnet is refused before anything
+  changes, by `server-push check` and by the server's stack gate. The text names
+  both apps, the subnet and the line to change. Until now Docker refused the new
+  network in the middle of the deploy.
+- The stack gate removes a network that an app left behind when a new network
+  needs its subnet, no container has it, and the release that a rollback returns
+  to does not define it.
 - The setup guide and the help of `scripts/new-server` say what the dry run
   checks for a server that you have already rented.
 

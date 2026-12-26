@@ -1100,8 +1100,7 @@ starting its replacement. If the declaration check holds the web service
 or its relay, both stay on the previous version. The new relay must never
 forward notices to a different listener on an older copy. The relay
 keeps its own configuration across restarts during a hold. When moving
-the grant to another copy, retire the old proxy first and check for an
-unused network still occupying its subnet before assigning the new one.
+the grant to another copy, retire the old proxy first, in a push of its own.
 
 This needs [Docker 28 or later](https://docs.docker.com/engine/network/port-publishing/).
 On older engines, other machines on the same network could reach a port

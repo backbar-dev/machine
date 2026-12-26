@@ -155,7 +155,8 @@ and of the scaffold at the commit the tree records, so no real `.env` file is
 read or altered and the checks see what the server's CI sees. It confirms
 that `.generated` is current, runs `check-inventory`, `check-server-files`,
 `check-template-consistency` and `check-image-pins` where the pinned scaffold
-has them, resolves the stack with Docker Compose 5.0.0 or later (no Docker is needed
+has them, refuses an app that takes the fixed subnet of an app on `main`, as a
+renamed app does (docs/15, "The subnets of the networks"), resolves the stack with Docker Compose 5.0.0 or later (no Docker is needed
 for that) using throwaway
 `.env` files and `DOMAIN=example.org`, refuses an empty result, and runs the
 deploy's stack gate on it: the Compose settings, outbound access, volume owners, and the privilege

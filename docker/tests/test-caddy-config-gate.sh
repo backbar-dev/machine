@@ -464,8 +464,59 @@ for engine in shell deployd; do
   done
   ok "$engine: the check of the mounted files says when it cannot tell"
 
+  # The subnets of the networks. Two apps with a fixed subnet in turn: the
+  # second is a rename of the first, and Docker gives a subnet to one network.
+  fixed() {  # fixed APP N: an app with the subnet 10.232.N.0/24, beside notes
+    mkdir -p "apps/$1"; { echo "# scaffold-proxy-subnet: 10.232.$2.0/24"; sed "s/notes/$1/g" /tmp/notes.yml; } >"apps/$1/docker-compose.yml"
+    printf '# scaffold-lint: public -- the test\n%s.{$DOMAIN} {\n\timport strip_client_identity\n\treverse_proxy %s:8080 {\n\t\timport strip_auth_cookie\n\t}\n}\n' "$1" "$1" >"apps/$1/$1.caddy"
+    grep -q "apps/$1/" docker-compose.yml || echo "  - apps/$1/docker-compose.yml" >>docker-compose.yml
+  }
+  gone_app() { rm -r "apps/$1"; sed -i "\|apps/$1/|d" docker-compose.yml; }
+  renders() { site "$good$engine $1\"
+}"; }
+  app_says() { curl -fsSk -m 5 --retry 20 --retry-delay 1 --retry-all-errors --resolve "$1.clinic-fictional.example:443:127.0.0.1" "https://$1.clinic-fictional.example/" 2>&1 || true; }
+  fixed oldname 5; renders subnets; deploy; went_live "an app with a fixed subnet"
+  [[ "$(app_says oldname)" == oldname ]] || fail "$engine: the app with a fixed subnet does not answer"
+  gone_app oldname; fixed newname 5; renders renamed
+  refused "a renamed app that keeps its subnet" "The app newname needs the subnet 10.232.5.0/24 for its new network deploy_newname_proxy. The app oldname holds that subnet with the network deploy_oldname_proxy" "a subnet is in use"
+  grep -qF '"# scaffold-proxy-subnet: 10.232.1.0/24"' /tmp/notify.log || fail "$engine: the alert does not name a free subnet"
+  [[ "$(app_says oldname)" == oldname ]] || fail "$engine: the refused rename took the old app down"
+  # With the subnet that the alert names. The first try fails its health wait,
+  # so the engine and the shell both go back to the old name.
+  fixed newname 1; cp apps/newname/docker-compose.yml /tmp/newname.yml
+  printf '    healthcheck: {test: ["CMD", "false"], interval: 1s, retries: 1}\n' >>apps/newname/docker-compose.yml
+  renders unhealthy; oldest="$(live)"; deploy
+  [[ $rc -eq 7 && "$(live)" == "$oldest" ]] || fail "$engine: a rename that fails its health wait was not rolled back (exit $rc)"
+  [[ "$(app_says oldname)" == oldname ]] || fail "$engine: after the rollback of a rename the old app does not answer"
+  [[ -z "$(docker ps -aq --filter name=deploy-newname)" ]] || fail "$engine: the rollback of a rename left the new app"
+  cp /tmp/newname.yml apps/newname/docker-compose.yml; renders renamed; deploy; went_live "the rename with a subnet of its own"
+  [[ "$(app_says newname)" == newname ]] || fail "$engine: the renamed app does not answer"
+  # The rollback finds the old network, or makes it again.
+  deploy --rollback; went_live "the rollback of a rename" "$oldest"
+  [[ "$(app_says oldname)" == oldname ]] || fail "$engine: after a rollback by hand the old app does not answer"
+  ok "$engine: a renamed app gets a subnet of its own, and a rollback brings the old name back"
+  # An app leaves in one release, and a later one gives its subnet away.
+  gone_app newname; renders without; deploy; went_live "the release without the app"
+  docker network inspect deploy_oldname_proxy >/dev/null || fail "$engine: Compose removes the network of an app that has gone, so the gate no longer has to"
+  docker run -d --name guest --network deploy_oldname_proxy --entrypoint sleep "$image" 300 >/dev/null
+  fixed third 5; renders third
+  refused "a subnet that a container still uses" "containers on the server still use it" "a subnet is in use"
+  docker stop -t 0 guest >/dev/null
+  refused "a subnet that a stopped container still has" "containers on the server still use it" "a subnet is in use"
+  docker rm guest >/dev/null; before="$(live)"; deploy; went_live "an app on a subnet that another app left"
+  if docker network inspect deploy_oldname_proxy >/dev/null 2>&1; then fail "$engine: the unused network is still there"; fi
+  [[ "$(app_says third)" == third ]] || fail "$engine: the app on a subnet that another left does not answer"
+  deploy --rollback; went_live "the rollback after an unused network was removed" "$before"
+  answers "release $engine without" "after the unused network was removed and the deploy rolled back"
+  docker network create --subnet 10.232.9.0/24 elsewhere >/dev/null
+  gone_app third; fixed third 9; renders other
+  refused "a subnet of a network that is not the server's" "it does not belong to this server's apps" "a subnet is in use"
+  docker network rm elsewhere >/dev/null; gone_app third
+  ok "$engine: an unused network is removed, and one that is in use or not ours is not"
+
   if [[ $engine == shell ]]; then
     (cd /opt/deploy && docker compose -p deploy down -v >/dev/null 2>&1)
+    docker network ls -q --filter label=com.docker.compose.project=deploy | xargs -r docker network rm >/dev/null
     rm -rf /opt/deploy /var/lib/vps-deploy/{history,last-deployed,hold,ran}
   fi
 done

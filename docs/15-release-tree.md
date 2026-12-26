@@ -186,6 +186,39 @@ not need for its answer are not mentioned. A setting with a dot in its name
 cannot be checked when a route reads it, and renaming the setting ends the
 alert.
 
+### The subnets of the networks
+
+The proxy network of an app declared in `backbar.yaml` has a fixed subnet, and
+so has the network that an enforced app shares with its egress proxy
+([docs/04](04-server-repo.md)). Docker does not give one subnet to two
+networks. Compose creates the networks of a new release before it stops the
+containers of the old one, and it never removes the network of an app that has
+left the release. After its other checks, the stack gate therefore compares each
+network that the release adds with the networks on the server.
+
+| What holds the subnet | What the deploy does |
+|---|---|
+| Nothing | The deploy goes on. |
+| The network of an app that has left the release. No container has it, and the release that a rollback returns to does not define it | The gate removes that network, and the deploy goes on. |
+| Any other network, such as that of an app that this release renames | The deploy is refused with the alert "Deploy refused: a subnet is in use". The alert names both apps, the subnet and the line to change. The sites and `/opt/deploy` are unchanged. |
+
+`server-push check` finds a renamed app before the push, by comparing the
+change with `main`. An app that is renamed therefore needs a subnet of its own:
+
+1. In `apps/<new name>/docker-compose.yml`, change the line
+   `# scaffold-proxy-subnet: 10.232.N.0/24` to a number that no app uses. The
+   refusal names one.
+2. For an app declared in `backbar.yaml`, run
+   `python3 scaffold/scripts/server/render-backbar-compose.py <new name>`.
+3. Run `bash scaffold/docker/render-caddy-routes.sh`, and push the result.
+
+For an egress proxy's network, give the app another /28 in
+`.generated/caddy/egress-subnets.tsv` and do step 3. The renderer keeps the
+subnet that this file gives an app.
+
+A rollback brings the old name back with its old network. A rollback that a
+person runs is refused as a deploy is, because Docker would refuse the network.
+
 ### What a deploy recreates
 
 A deploy after a stopped one recreates everything that changed since the last

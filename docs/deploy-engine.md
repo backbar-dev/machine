@@ -454,7 +454,8 @@ resolve the release, when `render-egress.py --verify` finds the separation
 between apps broken (including declared links), or when
 `render-app-uids.py --verify` finds a service on another app's uid. It also refuses a release whose
 configuration the release's pinned Caddy refuses (docs/15, "The Caddy
-check"). The one host path an app may bind from outside its own
+check"), and one whose new network needs a subnet that another network on the
+server holds (docs/15, "The subnets of the networks"). The one host path an app may bind from outside its own
 folder is Monitor's evidence, `/var/lib/backbar-monitor/public`, written
 exactly, read-only, into the service `monitor` of the app `monitor`; the
 compose audit allows the same mount and nothing wider. A gate
