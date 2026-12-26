@@ -682,7 +682,7 @@ def rows(ip, app, file="app.db"):
 
 # What the sign-in gateway keeps for good. The authenticator secrets, which it stores encrypted, are shown as hashes.
 GATEWAY_ROWS = r'''
-import glob, hashlib, json, os, sqlite3, subprocess, sys, tempfile
+import hashlib, json, sqlite3, subprocess
 def read(path):
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     out = {}
@@ -690,33 +690,22 @@ def read(path):
         found = [list(r) for r in db.execute(f"select * from {t} order by 1, 2")]
         out[t] = [[r[0], hashlib.sha256(str(r[1]).encode()).hexdigest()[:16]] for r in found] if t == "totp_secrets" else found
     return out
-if sys.argv[1] == "live":
-    names = subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.service=auth"], capture_output=True, text=True, check=True).stdout.split()
-    data = {m["Source"] for c in json.loads(subprocess.run(["docker", "inspect", *names], capture_output=True, text=True, check=True).stdout) for m in c["Mounts"] if m["Destination"] == "/data"}
-    assert len(data) == 1, f"ERROR: the gateway has the data folders {data}"
-    print("ROWS " + json.dumps(read(data.pop() + "/auth.db")))
-else:
-    with tempfile.TemporaryDirectory(dir="/root") as d:
-        subprocess.run(["bash", "-c", "set -a; . /etc/restic/config.env; . /etc/restic/services/auth.env; restic restore latest --no-lock --tag auth-files --target \"$1\" >/dev/null", "_", d], check=True)
-        found = [p for p in glob.glob(d + "/var/lib/vps-backup/sqlite/auth/**", recursive=True) if os.path.basename(p) == "auth.db"]
-        assert len(found) == 1, f"ERROR: the snapshot holds {len(found)} copies of the gateway's database"
-        print("ROWS " + json.dumps(read(found[0])))
+names = subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.service=auth"], capture_output=True, text=True, check=True).stdout.split()
+data = {m["Source"] for c in json.loads(subprocess.run(["docker", "inspect", *names], capture_output=True, text=True, check=True).stdout) for m in c["Mounts"] if m["Destination"] == "/data"}
+assert len(data) == 1, f"ERROR: the gateway has the data folders {data}"
+print("ROWS " + json.dumps(read(data.pop() + "/auth.db")))
 '''
 
 
-def gateway_rows(ip, where="live"):
-    out = box(ip, f"sudo -n python3 -I - {where}", stdin=GATEWAY_ROWS, quiet=True)
+def gateway_rows(ip):
+    out = box(ip, "sudo -n python3 -I -", stdin=GATEWAY_ROWS, quiet=True)
     return json.loads(out[out.index("ROWS ") + 5:].splitlines()[0])
 
 
 def check_gateway(ip):
     """The gateway's groups, roles, authenticators and administrators' actions."""
-    try:
-        with open(WORLD + "/gateway.json", encoding="utf-8") as f:
-            want = json.load(f)
-    except FileNotFoundError:
-        note("The kept backup has no list of the gateway's records, so they are compared with the snapshot")
-        want = gateway_rows(ip, "backup")
+    with open(WORLD + "/gateway.json", encoding="utf-8") as f:
+        want = json.load(f)
     have = gateway_rows(ip)
     for table, rows_ in want.items():
         lost = [r for r in rows_ if r not in have[table]]
