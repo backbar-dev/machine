@@ -9,12 +9,20 @@ beside the database that the app opens. This finds that database.
   sqlite-live.py find VOLUMES PATHS SQLITE NAME LIVE < restic ls --json
       One line for each copy that belongs somewhere else: the path of the
       database that the app opens, the path of the copy, and the time of the
-      copy, with tabs between them. When it cannot tell, the reasons go to
+      copy, with tabs between them. When SQLITE_LIVE names the database and
+      nothing says which of several copies is meant, the line begins with
+      "untouched" and a tab, and names the newest copy: a restore leaves that
+      database as it is. Otherwise, when it cannot tell, the reasons go to
       standard error, and it exits 1.
   sqlite-live.py warn VOLUMES PATHS LIVE LIST
       For a new backup of the databases in LIST, each followed by a NUL: one
       line for each copy that a restore would treat in that way, or refuse. It
-      holds the path of the copy, a tab, and the database or nothing.
+      holds the path of the copy, a tab, and the database or nothing. When
+      LIVE is set, only databases that a restore would leave as they are have
+      a line: "untouched", a tab, and the database.
+  sqlite-live.py fold FILE
+      Write what the -wal or -journal file beside a private copy of a database
+      holds into the database, and check it.
   sqlite-live.py counts FILE
       The tables of a database and their numbers of rows, as JSON.
 
@@ -166,9 +174,12 @@ class Service:
         return (found if copied else set()) if found or copied else None
 
     def find(self, copies, held):
-        """What belongs where, {database: copy}, and [(copy, reason)] for what
-        cannot be told."""
+        """What belongs where, {database: copy}, [(copy, reason)] for what
+        cannot be told, and {database: copies} for each database of
+        SQLITE_LIVE that a restore leaves alone, as one of several copies
+        would have to be chosen."""
         wanted, unknown, places, refused = {}, [], {}, []
+        unsure = []
         for copy in sorted(copies):
             found = self.judge(copy, held)
             if found is not None and len(found) == 1:
@@ -179,6 +190,9 @@ class Service:
             named = [c for c in of if any(path == c for _, path, _ in self.settings(c))]
             of = named if len(of) > 1 and len(named) == 1 else of
             why = f"The file {target!r} {self.refusal(target, of[0])}." if self.refusal(target, of[0]) else None
+            if len(of) > 1 and not why and target in self.live:
+                unsure += of
+                continue
             if len(of) > 1:
                 why = f"Each of these files can be a copy of {target!r}: {', '.join(map(repr, of))}."
             if why:
@@ -194,9 +208,22 @@ class Service:
             named = {p for _, p, for_copies in self.settings(copy) if DATABASE.search(p) and not for_copies}
             if any(p in places.values() for p in beside) and not named - set(places):
                 continue
+            if self.live:
+                unsure.append(copy)
+                continue
             refused.append((copy, f"The backup holds {copy!r}, which seems to be a copy that the app makes of its database, and nothing says for certain which file the app opens."
                             + (f" The settings of its containers name {', '.join(map(repr, sorted(named)))}." if named else "")))
-        return places, refused
+        untouched = {}
+        for target in self.live if unsure else ():
+            # A database that the backup holds needs no copy.
+            if target in held or target in places:
+                continue
+            of = [c for c in unsure if os.path.basename(c) == os.path.basename(target)] or unsure
+            if self.refusal(target, of[0]):
+                refused.append((of[0], f"The file {target!r} {self.refusal(target, of[0])}."))
+            else:
+                untouched[target] = of
+        return places, refused, untouched
 
 
 def containers():
@@ -231,9 +258,9 @@ def find(volumes, paths, sqlite, name, live):
     # An old snapshot, or one with SQLITE_SNAPSHOT=false, holds the files as
     # they stood. Whether such a file is a database is seen once it is read, so
     # it is only given a place, and never the reason for a refusal.
-    places, refused = service.find(copies or held, held)
+    places, refused, untouched = service.find(copies or held, held)
     refused, times = [r for r in refused if copies], {**plain, **times}
-    for target in places:
+    for target in [*places, *untouched]:
         if ":" in target:
             refused.append((target, f"The path {target!r} holds a colon."))
     if refused:
@@ -242,12 +269,17 @@ def find(volumes, paths, sqlite, name, live):
         print(f"Set SQLITE_LIVE in the settings of {name!r} to the file that the app opens (docs/09-recovery.md, \"A backup of the app's own copy\"), and restore again.", file=sys.stderr)
         sys.exit(1)
     for target, copy in places.items():
-        at = re.match(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)$", times[copy])
-        at = utc(*at.groups()) if at else "an unknown time"
-        sys.stdout.buffer.write(os.fsencode(f"{target}\t{copy}\t{at}\n"))
+        sys.stdout.buffer.write(os.fsencode(f"{target}\t{copy}\t{utc(times[copy]) or 'an unknown time'}\n"))
+    for target, of in untouched.items():
+        copy = max(of, key=lambda c: (utc(times[c]), c))
+        sys.stdout.buffer.write(os.fsencode(f"untouched\t{target}\t{copy}\t{utc(times[copy]) or 'an unknown time'}\n"))
 
 
-def utc(day, clock, zone):
+def utc(time_of_file):
+    at = re.match(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)$", time_of_file)
+    if not at:
+        return ""
+    day, clock, zone = at.groups()
     at = datetime.datetime.fromisoformat(f"{day}T{clock}{zone.replace('Z', '+00:00')}")
     return at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -255,7 +287,10 @@ def utc(day, clock, zone):
 def warn(volumes, paths, live, names):
     with open(names, "rb") as f:
         held = {os.fsdecode(n) for n in f.read().split(b"\0") if n}
-    places, refused = Service(volumes, paths, live, containers()).find(held, held)
+    places, refused, untouched = Service(volumes, paths, live, containers()).find(held, held)
+    if live:
+        sys.stdout.buffer.writelines(os.fsencode(f"untouched\t{t}\n") for t in untouched)
+        return
     for copy, target in [(c, t) for t, c in places.items()] + [(c, "") for c, _ in refused]:
         sys.stdout.buffer.write(os.fsencode(f"{copy}\t{target}\n"))
 
@@ -272,5 +307,20 @@ def counts(path):
     print(json.dumps(found))
 
 
+def fold(path):
+    c = sqlite3.connect(path, isolation_level=None)
+    c.execute("PRAGMA trusted_schema = OFF")
+    c.execute("SELECT count(*) FROM sqlite_master").fetchone()  # rolls a -journal back
+    if c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+        sys.exit("The -wal file could not be written into the database.")
+    result = c.execute("PRAGMA quick_check(1)").fetchone()[0]
+    c.close()
+    if result != "ok":
+        sys.exit(f"The database is damaged: {result}")
+    for side in "-wal", "-shm", "-journal":
+        if os.path.lexists(path + side):
+            os.unlink(path + side)
+
+
 if __name__ == "__main__":
-    {"find": find, "warn": warn, "counts": counts}[sys.argv[1]](*sys.argv[2:])
+    {"find": find, "warn": warn, "counts": counts, "fold": fold}[sys.argv[1]](*sys.argv[2:])

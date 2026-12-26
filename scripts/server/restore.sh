@@ -214,7 +214,7 @@ on_exit() {
   if [[ $rc -eq 2 ]]; then
     printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then %s.\n' \
       "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" "$retry" >&2
-  elif [[ $rc -ne 0 ]]; then
+  elif [[ $rc -ne 0 && -z "${by_hand:-}" ]]; then
     printf '\n%sInterrupted at:%s %s. Fix the problem, then %s.\n' \
       "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" "$retry" >&2
   fi
@@ -784,7 +784,7 @@ else
   # container.
   ans scaffold/ansible/rebuild-open.yml
   if [[ "$DRY_RUN" != 1 ]]; then
-    rebuild finish || die "could not complete the cutover deploy"
+    rebuild finish || die "the deploy that opens the sites did not finish. The sites may be open already, but backups, automatic updates and alerts are still off. Run the same command again"
     data=open
     report_open_sites "$hosts"
   fi
@@ -815,6 +815,7 @@ else
 fi
 
 stage "Done"
+by_hand=""
 if [[ "$DRY_RUN" != 1 ]]; then
   # Written by /opt/backup/restore.sh, perhaps in an earlier run of this script.
   if ! folders="$(ssh_box 'sudo -n sh -c "cat /var/lib/vps-backup/rebuild-folders 2>/dev/null || :"')"; then
@@ -823,6 +824,15 @@ if [[ "$DRY_RUN" != 1 ]]; then
     warn "The folders of these snapshots and the folders that are backed up now differ:"
     while IFS= read -r line; do warn "  $line"; done <<< "$folders"
   fi
+  by_hand="$(ssh_box 'sudo -n sh -c "cat /var/lib/vps-backup/rebuild-by-hand 2>/dev/null || :"')" \
+    || by_hand="The server did not say whether every database is in its place. Read /var/lib/vps-backup/rebuild-by-hand there."
+fi
+if [[ -n "$by_hand" ]]; then
+  warn "The rest of this run is done, but it is not complete. These databases are still open:"
+  while IFS= read -r line; do warn "  $line"; done <<< "$by_hand"
+  warn "Put each copy in its place before people use the app again (scaffold/docs/09-recovery.md, \"Several copies of one database\"). Then delete /var/lib/vps-backup/rebuild-by-hand on the server and re-run this command."
+  # The exit code of /opt/backup/restore.sh for the same case.
+  exit 94
 fi
 if [[ "$MODE" == drill ]]; then
   ok "Drill complete. Record the time-to-serving in scaffold/docs/09-recovery.md (RTO log)."

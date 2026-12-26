@@ -110,7 +110,11 @@ class Rebuild(unittest.TestCase):
         self.step("finish", refuse=True)
         self.assertEqual(self.step("status"), "activating")
         self.step("cutover")  # a repeated run comes through here again
-        self.tool("vps-deploy", "echo deploy >> calls")
+        # The certificates have only just been asked for, so a deploy that
+        # checks the sites from outside would fail (exit 6).
+        self.tool("vps-deploy", "! grep -q DEPLOY_VERIFY_EXTERNAL=1 etc/vps-scaffold/release.env || exit 6; echo deploy >> calls")
+        self.assertNotIn("DEPLOY_VERIFY_EXTERNAL", (SERVER.parents[1] / "ansible/rebuild-open.yml").read_text())
+        self.tool("vps-notify", 'echo "$1" >> sent; exit 1')  # never stops a rebuild
         self.step("finish")
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.step("status"), "open")
@@ -118,7 +122,10 @@ class Rebuild(unittest.TestCase):
         for action in ("restore", "deploy", "cutover", "finish"):
             self.step(action, refuse=True)
         self.step("status", force=1, refuse=True)
+        self.assertEqual((self.root / "sent").read_text().splitlines(),
+                         ["The sites are open, and backups are not running yet"])
         self.step("settle")
+        self.assertEqual((self.root / "sent").read_text().splitlines()[1:], ["The rebuilt server is backed up again"])
         self.assertEqual(self.step("status"), "live")
         self.step("status", force=1, refuse=True)
         self.step("finish", refuse=True)
@@ -156,6 +163,27 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(self.step("status"), "restored")
         self.assertEqual((self.root / "calls").read_text().splitlines(),
                          ["prepare-restore", "restore", "Orchard shift"])
+
+    def test_a_database_that_a_person_has_to_place_does_not_hold_the_rebuild(self):
+        self.step("prepare")
+        self.step("deploy")
+        self.tool("opt/backup/restore.sh", "exit 94")
+        self.step("restore")
+        self.assertEqual(self.step("status"), "loaded")
+
+    def test_the_end_of_a_rebuild_names_a_database_that_is_not_in_place(self):
+        end = (SERVER / "restore.sh").read_text().split('stage "Done"\n')[1]
+        stubs = """
+            stage() { :; }; info() { echo "$*"; }; ok() { echo "$*"; }; warn() { echo "WARN $*"; }
+            ssh_box() { case "$1" in *rebuild-by-hand*) cat notes ;; esac; }
+            DRY_RUN=0 MODE=real MARKER=x DRILL_BRANCH=x
+        """
+        for notes, code in ("", 0), ("myapp: the app started without its records\n", 94):
+            (self.root / "notes").write_text(notes)
+            done = subprocess.run(["bash", "-euc", stubs + end], cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(done.returncode, code, done.stderr)
+            self.assertEqual("Rebuild complete" in done.stdout, not notes)
+            self.assertIn(notes.strip(), done.stdout)
 
     def test_a_gap_in_the_gateways_record_does_not_hold_the_rebuild(self):
         self.step("prepare")

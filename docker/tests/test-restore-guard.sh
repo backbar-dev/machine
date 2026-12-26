@@ -1301,7 +1301,7 @@ EOF
   member() { printf 'files/var/lib/docker/volumes/%s/_data/ledger/revocations.jsonl' "$1"; }
   mk_archive() {  # mk_archive <out.tar> <volume>...: a log archive holding those ledgers
     local d; d="$(mktemp -d "$work/arch.XXXX")"
-    for v in "${@:2}"; do mkdir -p "$d/$(dirname "$(member "$v")")"; printf '{"t":1765090000,"v":"%s"}\n' "$v" > "$d/$(member "$v")"; done
+    for v in "${@:2}"; do mkdir -p "$d/$(dirname "$(member "$v")")"; printf '{"t":%s,"v":"%s"}\n' "${ledger_time:-1765090000}" "$v" > "$d/$(member "$v")"; done
     case "$1" in
       *.zst) (cd "$d" && tar -cf - files | zstd -q > "$1") ;;
       *) (cd "$d" && tar -cf "$1" files) ;;
@@ -1370,6 +1370,13 @@ EOF
      && "$out" == *"deploy_auth_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T010000Z"* \
      && "$out" == *"deploy_auth_quizbot_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T000000Z"* ]] \
     && ok "M3: fetch-gateway-ledger.py keeps the newest copy of each guard's ledger" || bad "M3: fetch per guard (rc $rc): $out / $got"
+  mkdir -p "$bucket/srv/web2/$y"
+  [[ "$out" == *"WARNING: the record of deploy_auth_guard ends more than 3 hours ago"* ]] \
+    && ok "a record that ends more than 3 hours ago gives a warning" || bad "old record: $out"
+  ledger_time="$(date +%s)" mk_archive "$bucket/srv/web2/$y/logs-web2-${y}0101T000000Z.tar.zst" deploy_auth_guard
+  rc=0; out="$(FAKE_BUCKET="$bucket" PYTHONPATH="$fake" python3 "$here/scripts/server/fetch-gateway-ledger.py" \
+    --s3-uri s3://b/srv --host web2 --out "$work/fresh.tar" --volume deploy_auth_guard 2>&1)" || rc=$?
+  [[ $rc -eq 0 && "$out" != *WARNING* ]] && ok "a record that reaches the present gives none" || bad "fresh record (rc $rc): $out"
 
   # Without zstd on this computer, the server unpacks the archive over SSH and
   # the checks stay here. bare holds only python3 and a stand-in ssh, which

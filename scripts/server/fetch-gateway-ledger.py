@@ -107,7 +107,7 @@ def newest_time(path):
                 pass
     if t > 10**11:
         t //= 1000
-    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if t else "an unknown time"
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc) if t else None
 
 
 def main(argv):
@@ -172,7 +172,12 @@ def main(argv):
         with tarfile.open(args.out, "w") as tar:
             for vol, (f, key) in sorted(got.items()):
                 tar.add(f, arcname=f"files/var/lib/docker/volumes/{vol}/_data/ledger/revocations.jsonl", recursive=False)
-                print(f"fetch-gateway-ledger: {vol}: from s3://{bucket}/{key}, the newest line from {newest_time(f)}")
+                print(f"fetch-gateway-ledger: {vol}: from s3://{bucket}/{key}, the newest line from {newest_time(f).strftime('%Y-%m-%d %H:%M UTC') if newest_time(f) else 'an unknown time'}")
+                newest, now = newest_time(f), datetime.datetime.now(datetime.timezone.utc)
+                # The gateway writes a line every hour, and the export runs hourly.
+                if newest is None or now - newest > datetime.timedelta(hours=3):
+                    print(f"WARNING: the record of {vol} ends more than 3 hours ago, so it lacks every removal made since then. "
+                          "Remove again by hand any access that was removed later.", file=sys.stderr)
         os.chmod(args.out, 0o600)
         print(f"fetch-gateway-ledger: written to {args.out}; pass it to restore.sh with --gateway-ledger")
         return 0

@@ -439,13 +439,44 @@ The file has to be in a volume or folder that the app's containers can write
 to, and no part of its path may be a link. If the app does open the file in
 that folder, set `SQLITE_LIVE` to that file.
 
+#### Several copies of one database
+
+An app can also keep a copy for each day, such as `backups/app-2026-12-26.db`.
+With `SQLITE_LIVE` set, `restore.sh` puts these copies in their own places and
+leaves the database itself as it is, because nothing says which copy to use.
+It names the newest copy at the end, and exits with code 94 instead of 0. A
+rebuild carries on, and ends with the same list and the same code. The app has
+started without its records then, so put a copy in place before people use the
+app. As root on the server, with the paths and the container of your app:
+
+```bash
+live=/var/lib/docker/volumes/deploy_myapp_data/_data/app.db
+copy=/var/lib/docker/volumes/deploy_myapp_data/_data/backups/app-2026-12-26.db
+docker stop deploy-myapp-1
+for side in "" -wal -shm -journal; do
+  [ ! -e "$live$side" ] || mv "$live$side" "$live.before$side"
+done
+for side in "" -wal -journal; do
+  [ ! -e "$copy$side" ] || cp -p "$copy$side" "$live$side"
+done
+docker start deploy-myapp-1
+```
+
+Check the app, and then delete the files whose names begin with
+`app.db.before`.
+
 For new backups, set `BACKUP_PATHS` to the whole data folder, such as
 `/var/lib/docker/volumes/deploy_myapp_data/_data`. The backup makes its own
 consistent copy of each SQLite database there, so the app's copy is not needed.
 Older snapshots can still be restored. Add `--keep-missing-folders` then, since
 they do not hold the rest of the folder. The server sends one alert for a
 service that backs up only such a copy. If the database is left out on purpose,
-set `SQLITE_LIVE`, and the alert is not sent.
+set `SQLITE_LIVE`, and the alert is not sent, unless the service backs up
+several copies.
+
+A copy that was backed up as it stood (`SQLITE_SNAPSHOT=false`) can have a
+`-wal` or `-journal` file of its own. The restore writes the rows of that file
+into the copy before it uses the copy.
 
 ### A snapshot of other folders
 

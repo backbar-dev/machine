@@ -265,6 +265,10 @@ GATEWAY_NO_RECORD=""
 # here exits with that code of its own.
 GATEWAY_GAP=""
 EXIT_RECORD_GAP=93
+# The restore is complete, apart from a database that a person has to put in
+# place (FILES_UNTOUCHED). A rebuild carries on after this code too.
+EXIT_BY_HAND=94
+BY_HAND=false
 
 resolve_container_name() {
   # The container a service file names, matched exactly: the name itself, or
@@ -934,6 +938,8 @@ RESTORE_STAGING_DIR="${RESTORE_STAGING_DIR:-/var/lib/vps-backup/restore-staging}
 #   app        the ID and name of a container that the restore stopped
 #   database   a database that the app opens, the name that the one before the
 #              restore is kept under, and the copy that replaces it
+#   untouched  a database that the app opens and that this restore leaves as it
+#              is, the newest of the app's own copies, and the time of that copy
 # .NAME.aside beside it is restore-files.py's own (ASIDE), and .NAME.new is a
 # record that is being written.
 RESTORE_UNFINISHED_DIR="${RESTORE_UNFINISHED_DIR:-/var/lib/vps-backup/restore-unfinished}"
@@ -946,6 +952,9 @@ FILES_SNAP="" FILES_HELD="" FILES_PATHS="" FILES_LIVE="" FILES_GWS="" FILES_VOLU
 # each "path TAB name of the kept one TAB path of the copy" (sqlite-live.py).
 # Their paths are in FILES_PATHS too, once the snapshot has been read.
 FILES_DATABASES=()
+# The databases that the app opens and that stay as they are, because the
+# snapshot holds several copies of them, each "path TAB newest copy TAB time".
+FILES_UNTOUCHED=()
 # Whether this run has written the record, and the state it holds.
 FILES_BEGUN=false RECORD_STATE=""
 # What an earlier run's record holds.
@@ -987,7 +996,7 @@ aside_file() { printf '%s/.%s.aside\n' "$RESTORE_UNFINISHED_DIR" "$SERVICE_NAME"
 
 forget_record() {
   RECORD_FOUND=false RECORD_SNAP="" RECORD_STATE="" RECORD_COMPONENT="" RECORD_HOST="" RECORD_LEDGER="" RECORD_NO_LEDGER=false RECORD_PATHS=""
-  RECORD_GATEWAYS=() UPDATES=() APPS_STOPPED=() DUMP_SNAPS=() DBS_KEPT=() FILES_DATABASES=()
+  RECORD_GATEWAYS=() UPDATES=() APPS_STOPPED=() DUMP_SNAPS=() DBS_KEPT=() FILES_DATABASES=() FILES_UNTOUCHED=()
 }
 
 read_record() {
@@ -1010,6 +1019,7 @@ read_record() {
       no-ledger) RECORD_NO_LEDGER=true ;;
       app) APPS_STOPPED+=("$value"$'\t'"$name") ;;
       database) FILES_DATABASES+=("$value"$'\t'"$name") ;;
+      untouched) FILES_UNTOUCHED+=("$value"$'\t'"$name") ;;
     esac
   done < "$(record_file)"
 }
@@ -1024,6 +1034,7 @@ write_record() {  # write_record STATE
            printf 'snapshot\t%s\nstate\t%s\n' "$FILES_SNAP" "$1"
            [[ -z "$FILES_SNAP" ]] || printf 'folder\t%s\n' "${folders//:/$'\n'folder$'\t'}"
            [[ ${#FILES_DATABASES[@]} -eq 0 ]] || printf 'database\t%s\n' "${FILES_DATABASES[@]}"
+           [[ ${#FILES_UNTOUCHED[@]} -eq 0 ]] || printf 'untouched\t%s\n' "${FILES_UNTOUCHED[@]}"
            [[ -z "$COMPONENT" ]] || printf 'component\t%s\n' "$COMPONENT"
            [[ -z "$RESTORE_HOST" ]] || printf 'host\t%s\n' "$RESTORE_HOST"
            [[ ${#UPDATES[@]} -eq 0 ]] || printf 'update\t%s\n' "${UPDATES[@]}"
@@ -1069,17 +1080,22 @@ keep_staged() {
       return 1
     fi
   done
-  (umask 077; printf '%s\n' "$FILES_SNAP" "$FILES_PATHS" "$FILES_SQLITE" "$FILES_LIVE" ${FILES_DATABASES[@]+"${FILES_DATABASES[@]}"} > "$RESTORE_STAGING_DIR.new") \
+  (umask 077; printf '%s\n' "$FILES_SNAP" "$FILES_PATHS" "$FILES_SQLITE" "$FILES_LIVE" ${FILES_DATABASES[@]+"${FILES_DATABASES[@]}"} \
+     ${FILES_UNTOUCHED[@]+"${FILES_UNTOUCHED[@]/#/untouched$'\t'}"} > "$RESTORE_STAGING_DIR.new") \
     && sync && mv -f "$RESTORE_STAGING_DIR.new" "$RESTORE_STAGING_DIR.read" && sync
 }
 load_staged() {
   local -a had=()
+  local line
   mapfile -t had 2> /dev/null < "$RESTORE_STAGING_DIR.read" || true
   if [[ ${#had[@]} -lt 4 || "${had[0]}" != "$1" || ! -d "$RESTORE_STAGING_DIR" ]]; then
     warn "[$SERVICE_NAME] The snapshot $1 has not been read into $RESTORE_STAGING_DIR, so nothing has been stopped or restored."
     return 1
   fi
-  FILES_SNAP="${had[0]}" FILES_PATHS="${had[1]}" FILES_SQLITE="${had[2]}" FILES_LIVE="${had[3]}" FILES_DATABASES=("${had[@]:4}")
+  FILES_SNAP="${had[0]}" FILES_PATHS="${had[1]}" FILES_SQLITE="${had[2]}" FILES_LIVE="${had[3]}" FILES_DATABASES=() FILES_UNTOUCHED=()
+  for line in "${had[@]:4}"; do
+    if [[ "$line" == untouched$'\t'* ]]; then FILES_UNTOUCHED+=("${line#*$'\t'}"); else FILES_DATABASES+=("$line"); fi
+  done
   no_update_unfinished || return 1
   FILES_GWS="$(gateways_for_paths "$FILES_PATHS")" || return 1
   if [[ -n "$FILES_GWS" ]]; then
@@ -1236,7 +1252,7 @@ service_setting() {
 
 # give_up: a person will not finish the last restore of SERVICE_NAME.
 give_up() {
-  local svc word stopped="" why line entry live seen="" others again state ledger_dir updates
+  local svc word stopped="" why line entry live kept="" seen="" others again state ledger_dir updates
   local -a gateways=() steps=()
   read_record
   if ! "$RECORD_FOUND"; then
@@ -1261,6 +1277,13 @@ give_up() {
     return 1
   fi
   [[ -z "$why" ]] || while IFS= read -r line; do warn "[$SERVICE_NAME] $line"; done <<< "$why"
+  if [[ ${#FILES_DATABASES[@]} -gt 0 ]]; then
+    if ! why="$(docker_places)" || ! kept="$(python3 -I "$FILES_HELPER" unkeep "$VOLUMES_DIR" "$why" "$(printf '%s\n' "${FILES_DATABASES[@]}" | cut -f 1,2)" 2>&1)"; then
+      warn "[$SERVICE_NAME] The second name that the restore gave to a database could not be removed, so the restore has not been given up. Run the command again."
+      [[ -z "$kept" ]] || while IFS= read -r line; do warn "  $line"; done <<< "$kept"
+      return 1
+    fi
+  fi
   DB_PASSWORD="$(service_setting DB_PASSWORD)" PG_PASSWORD_INSIDE=false
   [[ -z "$(service_setting BACKUP_DUMPS)" ]] || PG_PASSWORD_INSIDE=true
   for entry in ${DBS_KEPT[@]+"${DBS_KEPT[@]}"}; do
@@ -1284,10 +1307,9 @@ give_up() {
       info "[$SERVICE_NAME] The data of '${entry%%$'\t'*}' as it was before the restore is kept in $ENGINE_SNAPSHOTS/${entry#*$'\t'}/present for up to 7 days."
     done
   fi
-  for entry in ${FILES_DATABASES[@]+"${FILES_DATABASES[@]}"}; do
-    IFS=$'\t' LC_ALL=C read -r live seen _ <<< "$entry"
-    [[ ! -f "${live%/*}/$seen" ]] || info "[$SERVICE_NAME] The database '$live' as it was before the restore is kept as '${live%/*}/$seen'."
-  done
+  while IFS= LC_ALL=C read -r live; do
+    [[ -z "$live" ]] || info "[$SERVICE_NAME] The database '${live%.before-restore-*}' as it was before the restore is kept as '$live'."
+  done <<< "$kept"
   remove_record
   others="$(report_unfinished)" why="[$SERVICE_NAME] The restore has been given up."
   if [[ -f "$SERVICES_DIR/$SERVICE_NAME.env" ]]; then
@@ -1639,6 +1661,8 @@ restored_paths() { sed -n 's/^restore\t//p' <<< "$1" | paste -sd: -; }
 # note_folders LINE: say that the folders of the snapshot and of the settings
 # differ. During a rebuild the line is also kept, for the summary at its end.
 RESTORE_FOLDER_NOTES="${RESTORE_FOLDER_NOTES:-/var/lib/vps-backup/rebuild-folders}"
+# In a rebuild, one line for each database of FILES_UNTOUCHED, for the end.
+RESTORE_BY_HAND_NOTES="${RESTORE_BY_HAND_NOTES:-$(dirname "$RESTORE_FOLDER_NOTES")/rebuild-by-hand}"
 note_folders() {
   warn "$1"
   if [[ "${RESTORE_START_DATABASES:-}" == true ]] && ! "$DRY_RUN"; then printf '%s\n' "$1" >> "$RESTORE_FOLDER_NOTES"; fi
@@ -1691,7 +1715,7 @@ sqlite_staging() {
 # is in the snapshot and nothing says which file the app opens.
 find_databases() {
   local listed found path copy at now kept
-  [[ ${#FILES_DATABASES[@]} -eq 0 ]] || return 0  # a repeat uses the same places
+  [[ $((${#FILES_DATABASES[@]} + ${#FILES_UNTOUCHED[@]})) -eq 0 ]] || return 0  # a repeat uses the same places
   listed="$(restic ls --json --recursive "$FILES_SNAP" 2> /dev/null)" || { repository_unread; return 1; }
   if ! found="$(python3 -I "$LIVE_HELPER" find "$VOLUMES_DIR" "$FILES_PATHS" "$FILES_SQLITE" "$SERVICE_NAME" "${SQLITE_LIVE:-}" 2>&1 <<< "$listed")"; then
     warn "[$SERVICE_NAME] It is not certain that the app would open what this snapshot holds, so nothing has been stopped or restored:"
@@ -1701,6 +1725,11 @@ find_databases() {
   now="$(date -u +%Y%m%dT%H%M%SZ)"
   while IFS=$'\t' LC_ALL=C read -r path copy at; do
     [[ -n "$path" ]] || continue
+    if [[ "$path" == untouched ]]; then
+      FILES_UNTOUCHED+=("$copy"$'\t'"$at")
+      warn "[$SERVICE_NAME] The snapshot holds several copies that the app made of its database '$copy', and nothing says which one to use. The restore puts these copies in their own places, and leaves '$copy' as it is."
+      continue
+    fi
     kept="${path##*/}.before-restore-$now"
     FILES_DATABASES+=("$path"$'\t'"$kept"$'\t'"$copy")
     info "[$SERVICE_NAME] The snapshot holds the database '$path' only as a copy that the app made, '$copy'. The app made that copy at $at or earlier, so the copy holds nothing that was saved later. The restore puts the copy in the place of the database too."
@@ -1721,7 +1750,8 @@ find_databases() {
 # FILES_DATABASES, for the place where the app opens it. The rest of the
 # restore then treats that place like any other path.
 place_databases() {
-  local entry path kept copy held why at
+  local entry path kept copy held why at side size
+  local -a sides
   [[ ${#FILES_DATABASES[@]} -gt 0 ]] || return 0
   for entry in "${FILES_DATABASES[@]}"; do
     IFS=$'\t' LC_ALL=C read -r path kept copy <<< "$entry"
@@ -1731,19 +1761,32 @@ place_databases() {
       warn "[$SERVICE_NAME] The file '$copy' in the snapshot is not an SQLite database, so nothing has been stopped or restored."
       return 1
     fi
-    at="$RESTORE_STAGING_DIR$FILES_SQLITE$path"
+    at="$RESTORE_STAGING_DIR$FILES_SQLITE$path" size="$(stat -c %s -- "$held")"
+    # The newest rows of a file that was backed up as it stood can be in the
+    # -wal or -journal file beside it. A copy that backup.sh made has neither.
+    sides=()
+    for side in -wal -journal; do
+      if [[ -s "$held$side" ]]; then sides+=("$side"); size=$((size + $(stat -c %s -- "$held$side"))); fi
+    done
     # What stands in the way there is found, and the space is counted, as for
     # the other files, before anything is stopped.
-    if ! why="$(python3 -I -c 'import json, os, sys; print(json.dumps({"path": sys.argv[1], "type": "file", "size": os.stat(sys.argv[2]).st_size}))' "$path" "$held" \
+    if ! why="$(python3 -I -c 'import json, os, sys; print(json.dumps({"path": sys.argv[1], "type": "file", "size": int(sys.argv[2])}))' "$path" "$size" \
                 | FILES_PATHS="$path" files_helper check 2>&1)"; then
       warn "[$SERVICE_NAME] The database that the app opens cannot be restored, so nothing has been stopped or restored:"
       while IFS= read -r entry; do warn "  $entry"; done <<< "$why"
       return 1
     fi
     FILES_LIVE+=":$why"
-    if ! mkdir -p "$(dirname "$at")" || ! cp --sparse=always --reflink=auto -- "$held" "$at"; then
+    if ! mkdir -p "$(dirname "$at")" || ! rm -f -- "$at"{,-wal,-shm,-journal} || ! cp --sparse=always --reflink=auto -- "$held" "$at"; then
       warn "[$SERVICE_NAME] The database '$copy' could not be copied in $RESTORE_STAGING_DIR, so nothing has been stopped or restored."
       return 1
+    fi
+    if [[ ${#sides[@]} -gt 0 ]]; then
+      for side in "${sides[@]}"; do cp -- "$held$side" "$at$side" || return 1; done
+      if ! why="$(python3 -I "$LIVE_HELPER" fold "$at" 2>&1)"; then
+        warn "[$SERVICE_NAME] The database '$copy' has rows in the file beside it (${sides[*]}) that could not be read, so nothing has been stopped or restored: ${why##*$'\n'}"
+        return 1
+      fi
     fi
     FILES_PATHS+=":$path"
   done
@@ -2109,6 +2152,8 @@ restore_live_files() {
     [[ ! -f "$svc" ]] || warn "[$SERVICE_NAME] The database as it was before the restore is kept as '$svc'. Delete this file, and any '-wal' or '-journal' file of the same name, once you do not need them."
   done
 
+  say_untouched
+
   while IFS=$'\t' read -r svc gvol _; do
     [[ -z "$svc" ]] || gateway_mark "$svc" "$gvol" < /dev/null || return 1
   done <<< "$FILES_GWS"
@@ -2117,6 +2162,27 @@ restore_live_files() {
   settle_updates || return 1
   write_record placed || true
   start_all
+}
+
+# say_untouched: what a person does about FILES_UNTOUCHED. The names are kept
+# until the end, because the record goes once the restore has finished.
+say_untouched() {
+  local entry path copy at
+  for entry in ${FILES_UNTOUCHED[@]+"${FILES_UNTOUCHED[@]}"}; do
+    IFS=$'\t' LC_ALL=C read -r path copy at <<< "$entry"
+    BY_HAND=true
+    [[ "${RESTORE_START_DATABASES:-}" != true ]] || printf '%s\n' "$SERVICE_NAME: the app started without its records in '$path'. They are still in '$copy', which the app made at $at or earlier." >> "$RESTORE_BY_HAND_NOTES"
+    warn "[$SERVICE_NAME] The database that the app opens, '$path', has not been restored. The snapshot holds several copies of it, which are in their own places now. The newest is '$copy', which the app made at $at or earlier. To use a copy, stop the app, put the copy in the place of the database and start the app again (docs/09-recovery.md, \"Several copies of one database\")."
+  done
+}
+
+# say_complete TEXT: the last line of a restore.
+say_complete() {
+  if "$BY_HAND"; then
+    warn "The restore of $SERVICE_NAME is not complete: the database that the app opens is as it was before. The warning above says what is left to do."
+  else
+    info "Restore complete — $1."
+  fi
 }
 
 # start_all: start the apps and the gateways again. The restore has finished
@@ -2164,7 +2230,7 @@ finish_placed() {
     say_kept "$live" "${names[@]}"
   done
   start_all || return 1
-  info "Restore complete — $SERVICE_NAME."
+  say_complete "$SERVICE_NAME"
 }
 
 # ---------------------------------------------------------------------------
@@ -2542,7 +2608,7 @@ pg_restore_done() {
   local _preserved="$ROLLBACK_DB"
 
   info "================================================================="
-  info "Restore complete — $SERVICE_NAME -> $TARGET_DB."
+  say_complete "$SERVICE_NAME -> $TARGET_DB"
   info "================================================================="
 
   if [[ -n "$_preserved" ]]; then
@@ -2712,7 +2778,7 @@ restore_plan_service() {
     restore_live_files || return 1
   fi
   "$any" || { warn "[$SERVICE_NAME] has no part named $COMPONENT."; return 1; }
-  "$DRY_RUN" || info "Restore complete — $SERVICE_NAME."
+  "$DRY_RUN" || say_complete "$SERVICE_NAME"
 }
 
 # ---------------------------------------------------------------------------
@@ -2820,7 +2886,7 @@ restore_service() {
     restore_live_files true || return 1
 
     info "================================================================="
-    info "Restore complete — $SERVICE_NAME (files-only)."
+    say_complete "$SERVICE_NAME (files-only)"
     info "================================================================="
     return 0
   fi
@@ -3014,6 +3080,7 @@ main() {
       # A new server has not backed anything up, so nothing has made the folder.
       (umask 077; mkdir -p "$(dirname "$RESTORE_FOLDER_NOTES")")
       : > "$RESTORE_FOLDER_NOTES"
+      : > "$RESTORE_BY_HAND_NOTES"
     fi
   fi
 
@@ -3029,26 +3096,32 @@ main() {
     # Single service: direct call so the ERR trap and rollback work at this level.
     restore_service "${service_files[0]}"
     [[ -z "$GATEWAY_GAP" ]] || exit "$EXIT_RECORD_GAP"
+    if "$BY_HAND"; then exit "$EXIT_BY_HAND"; fi
   else
     # Multiple services: run each in a subshell. The ERR trap is inherited (-E)
     # so rollback fires correctly inside each subshell. Failures are accumulated.
     local failed_services=()
     local gap=false line
+    local -a by_hand=()
     for env_file in "${service_files[@]}"; do
       # Not "if ! ( ... )": inside a condition Bash ignores errexit, in the
       # subshell too, so a failed step would not stop the service.
       local rc=0
       set +e
-      ( set -e; restore_service "$env_file"; [[ -z "$GATEWAY_GAP" ]] || exit "$EXIT_RECORD_GAP" )
+      ( set -e; restore_service "$env_file"; [[ -z "$GATEWAY_GAP" ]] || exit "$EXIT_RECORD_GAP"; if "$BY_HAND"; then exit "$EXIT_BY_HAND"; fi )
       rc=$?
       set -e
       if [[ $rc -eq $EXIT_RECORD_GAP ]]; then gap=true; rc=0; fi
+      if [[ $rc -eq $EXIT_BY_HAND ]]; then by_hand+=("$(basename "$env_file" .env)"); rc=0; fi
       [[ $rc -eq 0 ]] || failed_services+=("$(basename "$env_file" .env)")
     done
 
     if [[ "${RESTORE_START_DATABASES:-}" == true && -s "$RESTORE_FOLDER_NOTES" ]] && ! "$DRY_RUN"; then
       warn "The folders of these snapshots and the folders that are backed up now differ:"
       while IFS= LC_ALL=C read -r line; do warn "  $line"; done < "$RESTORE_FOLDER_NOTES"
+    fi
+    if [[ ${#by_hand[@]} -gt 0 ]]; then
+      warn "The database that the app opens has not been restored for: ${by_hand[*]}. The warnings above say what is left to do."
     fi
     if [[ ${#failed_services[@]} -gt 0 ]]; then
       warn "================================================================="
@@ -3060,6 +3133,7 @@ main() {
       exit 1
     fi
     if "$gap"; then exit "$EXIT_RECORD_GAP"; fi
+    if [[ ${#by_hand[@]} -gt 0 ]]; then exit "$EXIT_BY_HAND"; fi
   fi
 }
 

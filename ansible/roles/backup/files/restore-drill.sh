@@ -321,8 +321,8 @@ PY
 # app opens it, it prints why, and fails. DRILLED counts them for the report.
 drill_databases() {
   local svc="$1" snapshot="$2" scratch="$3" stage found listed copy path held rows tables=0 total=0 n=0
-  local volumes="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}" live="$3/live" again="$3/again" db
-  local -A place=() counts=()
+  local volumes="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}" live="$3/live" again="$3/again" db byhand="" why
+  local -A place=() counts=() made=()
   local -a files=()
   stage="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/$SERVICE_NAME")" || return 1
   listed="$(restic ls --json --recursive "$snapshot" 2> /dev/null)" || { echo "the snapshot could not be listed"; return 1; }
@@ -331,8 +331,13 @@ drill_databases() {
     echo "a restore would be refused, because it is not certain which database the app opens"
     return 1
   fi
-  while IFS=$'\t' LC_ALL=C read -r path copy _; do
-    [[ -z "$path" ]] || place["$copy"]="$path"
+  while IFS=$'\t' LC_ALL=C read -r path copy held _; do
+    if [[ "$path" == untouched ]]; then
+      warn "[$svc] A restore leaves the database that the app opens, $copy, as it is, because the snapshot holds several copies of it. The newest is $held." >&2
+      byhand="database-by-hand=yes "
+      continue
+    fi
+    [[ -z "$path" ]] || { place["$copy"]="$path" made["$path"]="$held"; }
   done <<< "$found"
   mkdir -p "$live" "$again"
   while IFS= LC_ALL=C read -r -d '' held; do
@@ -343,6 +348,13 @@ drill_databases() {
            [[ ! -d "$scratch$stage" ]] || find "$scratch$stage" -type f -print0)
   for held in ${files[@]+"${files[@]}"}; do
     copy="${held#"$scratch$stage"}"; copy="${copy#"$scratch"}" path="$live${place["$copy"]:-$copy}"
+    # As restore.sh does with a database that was backed up as it stood.
+    if [[ "$held" != "$scratch$stage"/* ]] && [[ -s "$held-wal" || -s "$held-journal" ]] \
+       && ! why="$(python3 -I "$SCRIPT_DIR/sqlite-live.py" fold "$held" 2>&1)"; then
+      warn "[$svc] ${why##*$'\n'}" >&2
+      echo "the -wal or -journal file of $copy could not be read"
+      return 1
+    fi
     if ! counts["$path"]="$(python3 -I "$SCRIPT_DIR/sqlite-live.py" counts "$held" 2> /dev/null)"; then echo "$copy could not be read"; return 1; fi
     mkdir -p "$(dirname "$again$stage$path")" && mv -- "$held" "$again$stage$path" || return 1
   done
@@ -360,9 +372,13 @@ drill_databases() {
     fi
     rows="$(python3 -c 'import json, sys; c = json.loads(sys.argv[1]); print(len(c), sum(v or 0 for v in c.values()))' "${counts["$path"]}")"
     info "[$svc] The restored database $db holds ${rows% *} tables and ${rows#* } rows, as the backup does." >&2
+    if [[ -n "${made["$db"]:-}" ]]; then
+      info "[$svc] $db comes from a copy that the app made at ${made["$db"]} or earlier, so the copy holds nothing that was saved later." >&2
+      [[ "${rows#* }" != 0 ]] || warn "[$svc] The copy that would become $db holds no rows. Check that the app still makes its copy." >&2
+    fi
     n=$((n + 1)) tables=$((tables + ${rows% *})) total=$((total + ${rows#* }))
   done
-  echo "databases=$n tables=$tables rows=$total | "
+  echo "${byhand}databases=$n tables=$tables rows=$total | "
 }
 
 # drill_component SVC LABEL MODE TAG ARGS...: one part of a declared copy's

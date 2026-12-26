@@ -228,7 +228,9 @@ cutover_case() {
     echo "$1"
     [[ $stale != fail-play || $1 != */site-quick.yml ]]
   }
-  curl() { return 0; }
+  # With fail-curl, the certificate is not there yet at the first question.
+  curl() { [[ $stale != fail-curl ]] || { stale=no; return 60; }; }
+  OPEN_RETRY_SEC=0
   ok() { [[ $1 != "The sites are open"* ]] || echo open; }
   warn() { echo "warn $*"; }
   inv_true() { [[ $1 == notify_heartbeat_cloudwatch ]]; }
@@ -252,6 +254,8 @@ rest=$'scaffold/ansible/site-quick.yml\nansible/backup.yml\nsettle\npython3 scri
   && ok_ "a rebuild that stopped before the sites were open repeats the opening" || bad "rebuild order from activating"
 [[ $(cutover_case real open no) == "$rest" ]] \
   && ok_ "a rebuild whose sites are open goes on with the site play" || bad "rebuild order from open: $(cutover_case real open no)"
+[[ $(cutover_case real restored fail-curl) == "$opening$rest" ]] \
+  && ok_ "a certificate that comes a little later is waited for" || bad "late certificate: $(cutover_case real restored fail-curl)"
 for from in restored open; do
   gate_rc=0
   gate_out="$(cutover_case real "$from" fail-play)" || gate_rc=$?

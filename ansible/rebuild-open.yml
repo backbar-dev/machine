@@ -3,10 +3,12 @@
 #
 # restore.sh --real runs it once the DNS records name the new server, before
 # the deploy that opens the sites. Until then the containers may not call
-# outside services, so Caddy could not obtain public certificates, and the
-# deploy does not check the sites from outside. Nothing else in the site play
-# has to come first, so the sites need not wait for it: site-quick.yml runs
-# after the deploy, and starts the scheduled jobs again. This play records
+# outside services, so Caddy could not obtain public certificates. Nothing else
+# in the site play has to come first, so the sites need not wait for it:
+# site-quick.yml runs after the deploy, and starts the scheduled jobs again.
+# That deploy does not check the sites from outside, because Caddy has only
+# just asked for the certificates. restore.sh checks them itself, and
+# site-quick.yml turns the deploy's own check on again. This play records
 # nothing as applied.
 - name: Prepare a rebuilt server to serve the public
   hosts: all
@@ -25,14 +27,6 @@
 
         - name: Load the rules now
           ansible.builtin.meta: flush_handlers
-
-        # The role deploy-user writes this file, with the same default.
-        - name: Have the deploy check the sites from outside
-          ansible.builtin.lineinfile:
-            path: /etc/vps-scaffold/release.env
-            regexp: '^DEPLOY_VERIFY_EXTERNAL='
-            line: "DEPLOY_VERIFY_EXTERNAL={{ '1' if deploy_engine_verify_external | default(true) | bool else '0' }}"
-            backrefs: true
       always:
         - name: Release the site-play lock
           ansible.builtin.import_tasks: tasks/site-lock-release.yml

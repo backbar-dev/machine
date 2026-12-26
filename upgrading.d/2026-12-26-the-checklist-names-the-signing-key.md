@@ -36,7 +36,13 @@ Auto-apply: yes
   `SQLITE_LIVE`. Older snapshots are covered too.
 - The restore drill puts each SQLite database where a restore would put it, and
   compares its tables and numbers of rows with the backup's. A drill can
-  therefore fail for a service whose restore would be refused.
+  therefore fail for a service whose restore would be refused. The report says
+  when the app made its copy, and warns when the copy holds no rows.
+- When the backup holds several copies of the database that `SQLITE_LIVE` names,
+  such as one for each day, the restore puts them in their own places, leaves
+  the database as it is and exits with code 94. It names the newest copy, and
+  docs/09-recovery.md says how to use it. A rebuild goes on, and ends in the
+  same way.
 - The server sends one alert for each service that backs up only such a copy,
   and the check of the server repository warns about it. Nothing fails.
 - A rebuild with `scripts/restore.sh --real` asks for the sign-in gateway's
@@ -49,7 +55,9 @@ Auto-apply: yes
   records are right, and runs the full site play afterwards. Until now visitors
   got a certificate error until that play had ended, which can take most of an
   hour. Backups, automatic updates and alerts start again with the play, and the
-  screen says so. If the play fails, a repeated run goes on with it.
+  screen says so. The server also sends an alert when the sites are open, and
+  another when the backups run again. If the play fails, a repeated run goes on
+  with it.
 - A deploy or a site play that waits for the server's lock for heavy jobs says
   at once which job holds the lock and how long it waits at most, and prints a
   line every 5 minutes.

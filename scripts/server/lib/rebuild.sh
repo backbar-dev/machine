@@ -41,6 +41,10 @@ record_phase() {
   mv -f "$file" "$record"
 }
 
+# tell TITLE TEXT TAG: an alert from the server, for a person whose terminal
+# is closed or has lost the connection. It never stops a rebuild.
+tell() { ! command -v vps-notify >/dev/null || vps-notify "$1" "$2" high "$3" </dev/null || true; }
+
 # An active unit cannot prove that a later change left the jumps and
 # egress drops in place. Check one filter-table snapshot per family.
 check_rules() {
@@ -126,12 +130,15 @@ case "$action" in
     # 93: the data is restored, and a gateway's record of removals has a gap
     # that a person has to accept (EXIT_RECORD_GAP there, which has sent the
     # alert). Restoring again would not fill it.
+    # 94: the data is restored, apart from a database that a person has to put
+    # in place (EXIT_BY_HAND there).
     result=0
     RESTORE_DEPLOY_DIR="$prepared" RESTORE_NO_CONFIRM=true RESTORE_START_DATABASES=true \
       /opt/backup/restore.sh "$@" </dev/null || result=$?
-    [[ "$result" == 0 || "$result" == 93 ]] || exit "$result"
+    [[ "$result" == 0 || "$result" == 93 || "$result" == 94 ]] || exit "$result"
     record_phase loaded
-    [[ "$result" == 0 ]] || echo "WARNING: the data is restored, and the sign-in gateway's record of removals has a gap. The alert says how to accept the gap. The rebuild carries on." >&2 ;;
+    [[ "$result" != 94 ]] || echo "WARNING: the data is restored, apart from a database that a person has to put in place. The warnings above name it and say what to do. The rebuild carries on." >&2
+    [[ "$result" != 93 ]] || echo "WARNING: the data is restored, and the sign-in gateway's record of removals has a gap. The alert says how to accept the gap. The rebuild carries on." >&2 ;;
   start)
     test -L "$prepared"
     test "$phase" = loaded
@@ -153,11 +160,14 @@ case "$action" in
     fi
     rm -f "$marker"
     vps-deploy </dev/null
-    record_phase open ;;
+    record_phase open
+    tell "The sites are open, and backups are not running yet" \
+      "The rebuilt server is open to the public. Backups, automatic updates and the other alerts start with the site play that scripts/restore.sh runs next, which can take most of an hour. If no second message says that they run, repeat the same scripts/restore.sh --real command." warning ;;
   settle)
     # The sites are open, and the site play has started the scheduled jobs.
     "$deployed"
     test "$phase" = open
-    record_phase live ;;
+    record_phase live
+    tell "The rebuilt server is backed up again" "The site play has finished, so backups, automatic updates and alerts run again." white_check_mark ;;
   *) exit 1 ;;
 esac

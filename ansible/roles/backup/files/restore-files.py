@@ -25,6 +25,10 @@ and then calls this script, which moves each file into its live folder.
       After a restore that was killed: put back the side files (-wal, -shm and
       -journal) of each database that it had not replaced yet.
 
+  restore-files.py unkeep VOLUMES DOCKER KEEP
+      For a restore that is given up: a kept name that is still a second name
+      of the live database is removed. The others are printed, one on a line.
+
 VOLUMES is Docker's folder of volumes, HELD the snapshot's paths separated by
 colons, PLAN the paths that the service backs up now, PATHS the paths to
 restore, as "folders" prints them, SQLITE the folder in the snapshot that holds the copies of SQLite
@@ -443,16 +447,44 @@ class Restore:
         that hold its newest rows. A repeat does not keep what was restored."""
         here, rest = self.walk(self.live(os.path.dirname(path)))
         base = os.path.basename(path)
-        st = None if rest else here.lstat(base)
-        if st is None:
+        if rest or here.lstat(base) is None:
             return
+        kept = here.lstat(name)
+        if kept and not same_file(kept, here.lstat(base)):
+            return
+        # The app can have written to the database since an earlier run was
+        # killed, so side files that were kept then need not fit it now.
+        self.remove_sides(here, name)
         for side in ("", "-wal", "-journal"):
-            kept = here.lstat(name + side)
-            if kept is None and here.lstat(base + side):
+            if not (kept and not side) and here.lstat(base + side):
                 os.link(base + side, name + side, src_dir_fd=here.fd, dst_dir_fd=here.fd, follow_symlinks=False)
-            elif not side and kept and (kept.st_dev, kept.st_ino) != (st.st_dev, st.st_ino):
-                return
         os.fsync(here.fd)
+
+    def remove_sides(self, here, name):
+        for side in SIDES:
+            if here.lstat(name + side):
+                os.unlink(name + side, dir_fd=here.fd)
+
+    def unkeep(self):
+        """Two names of one database are dangerous once the app uses it again:
+        SQLite finds the -wal file by the name, so opening the second name
+        would write old rows into the live database."""
+        for line in filter(None, self.keep.split("\n")):
+            path, name = line.split("\t")
+            self.attempt(self.unkeep_live, path, path, name)
+
+    def unkeep_live(self, path, name):
+        here, rest = self.walk(self.live(os.path.dirname(path)))
+        kept = None if rest else here.lstat(name)
+        if kept is None:
+            return
+        live = here.lstat(os.path.basename(path))
+        if live and same_file(kept, live):
+            self.remove_sides(here, name)
+            os.unlink(name, dir_fd=here.fd)
+            os.fsync(here.fd)
+        else:
+            self.kept.append(os.path.join(os.path.dirname(path), name))
 
     def place(self):
         self.undo()
@@ -705,6 +737,10 @@ class Restore:
         return True
 
 
+def same_file(one, other):
+    return (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
+
+
 def is_database(source, name, st=None):
     st = st or os.stat(name, dir_fd=source, follow_symlinks=False)
     if not stat.S_ISREG(st.st_mode):
@@ -793,11 +829,18 @@ def main():
         if soft < hard and hard != resource.RLIM_INFINITY:
             resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
         sys.setrecursionlimit(DEEPEST * 10)
-        restore = Restore("/", "", "/", "", "", *args) if mode == "undo" else Restore(*args)
+        if mode == "undo":
+            restore = Restore("/", "", "/", "", "", *args)
+        elif mode == "unkeep":
+            restore = Restore(args[0], "", "/", "", args[1], "", args[2])
+        else:
+            restore = Restore(*args)
         if mode == "check":
             restore.check(sys.stdin)
         elif mode == "undo":
             restore.undo()
+        elif mode == "unkeep":
+            restore.unkeep()
         else:
             restore.place()
         for line in dict.fromkeys(restore.kept):

@@ -277,17 +277,20 @@ notify_app_copies() {
   shift
   state="${BACKUP_ALERT_STATE_DIR:-/var/lib/vps-backup/alerts}/$SERVICE_NAME.app-copies"
   "$DRY_RUN" && return 0
-  if [[ -n "${SQLITE_LIVE:-}" ]]; then rm -f -- "$state"; return 0; fi
-  found="$(python3 -I "$(dirname "$0")/sqlite-live.py" warn "${volumes%/}" "$(IFS=:; echo "$*")" "" "$list" 2> /dev/null)" || return 0
+  found="$(python3 -I "$(dirname "$0")/sqlite-live.py" warn "${volumes%/}" "$(IFS=:; echo "$*")" "${SQLITE_LIVE:-}" "$list" 2> /dev/null)" || return 0
   if [[ -z "$found" ]]; then rm -f -- "$state"; return 0; fi
   while IFS=$'\t' LC_ALL=C read -r copy database; do
-    if [[ -n "$database" ]]; then
+    if [[ "$copy" == untouched ]]; then
+      text+="The $SERVICE_NAME backup holds several copies that the app makes of $database, the database that the app opens, and nothing says which one to use. A restore puts the copies back, but leaves the database itself as it is, so a person has to put a copy in its place by hand. To back up the database itself, set BACKUP_PATHS to ${database%/*}."
+    elif [[ -n "$database" ]]; then
       text+="The $SERVICE_NAME backup holds $copy, a copy that the app makes, and not $database, the database that the app opens. A restore puts the copy in the place of the database, so whatever the app saved after it made the copy is lost. To back up the database itself, set BACKUP_PATHS to ${database%/*}. If the database is left out on purpose, set SQLITE_LIVE to $database, and leave BACKUP_PATHS as it is."
     else
       text+="The $SERVICE_NAME backup holds $copy, which seems to be a copy that the app makes of its database, and nothing says which file the app opens. A restore would be refused. Set BACKUP_PATHS to the folder that holds the database itself, or set SQLITE_LIVE to the file that the app opens."
     fi
     text+=$'\n'
   done <<< "$found"
+  # Dated copies have new names every day, which is no reason for a new alert.
+  found="$(sed 's/[0-9][0-9]*/0/g' <<< "$found" | sort -u)"
   if [[ -f "$state" ]] && [[ "$(cat -- "$state" 2> /dev/null)" == "$found" ]]; then return 0; fi
   warn "[$SERVICE_NAME] ${text%$'\n'}"
   [[ -x "$notifier" ]] || return 0
