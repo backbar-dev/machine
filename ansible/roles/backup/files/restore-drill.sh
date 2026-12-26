@@ -323,6 +323,7 @@ drill_databases() {
   local svc="$1" snapshot="$2" scratch="$3" stage found listed copy path held rows tables=0 total=0 n=0
   local volumes="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}" live="$3/live" again="$3/again" db
   local -A place=() counts=()
+  local -a files=()
   stage="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/$SERVICE_NAME")" || return 1
   listed="$(restic ls --json --recursive "$snapshot" 2> /dev/null)" || { echo "the snapshot could not be listed"; return 1; }
   if ! found="$(python3 -I "$SCRIPT_DIR/sqlite-live.py" find "${volumes%/}" "$BACKUP_PATHS" "$stage" "$svc" "${SQLITE_LIVE:-}" 2>&1 <<< "$listed")"; then
@@ -337,11 +338,14 @@ drill_databases() {
   while IFS= LC_ALL=C read -r -d '' held; do
     # The integrity check leaves -wal and -shm files beside a copy.
     if [[ "$held" == *-wal || "$held" == *-shm ]] && [[ -f "${held%-*}" && "$(head -c 15 -- "$held" 2> /dev/null | tr -d '\0')" != "SQLite format 3" ]]; then continue; fi
+    files+=("$held")
+  done < <(for copy in ${place[@]+"${!place[@]}"}; do [[ -f "$scratch$stage$copy" ]] || printf '%s\0' "$scratch$copy"; done
+           [[ ! -d "$scratch$stage" ]] || find "$scratch$stage" -type f -print0)
+  for held in ${files[@]+"${files[@]}"}; do
     copy="${held#"$scratch$stage"}"; copy="${copy#"$scratch"}" path="$live${place["$copy"]:-$copy}"
     if ! counts["$path"]="$(python3 -I "$SCRIPT_DIR/sqlite-live.py" counts "$held" 2> /dev/null)"; then echo "$copy could not be read"; return 1; fi
     mkdir -p "$(dirname "$again$stage$path")" && mv -- "$held" "$again$stage$path" || return 1
-  done < <(for copy in ${place[@]+"${!place[@]}"}; do [[ -f "$scratch$stage$copy" ]] || printf '%s\0' "$scratch$copy"; done
-           [[ ! -d "$scratch$stage" ]] || find "$scratch$stage" -type f -print0)
+  done
   [[ ${#counts[@]} -gt 0 ]] || return 0
   if ! found="$(python3 -I "$SCRIPT_DIR/restore-files.py" place "$live${volumes%/}" "$live" "$stage" "$again" "" "$scratch/aside" 2>&1 > /dev/null)"; then
     warn "[$svc] $found" >&2
