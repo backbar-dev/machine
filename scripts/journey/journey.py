@@ -491,7 +491,7 @@ def set_up_server():
 
 
 def new_server_run(name, command, on_line=None):
-    return person(name, command, ["passphrase for .*admin=@admin-key", "[Pp]assphrase=@admin-key", "SMTP_USERNAME=@mail-user", "SMTP_PASSWORD=@mail-password"],
+    return person(name, command, ["passphrase for .*admin=@admin-key", "[Pp]assphrase=@admin-key", "Value for SMTP_USERNAME=@mail-user", "Value for SMTP_PASSWORD=@mail-password"],
                   on_line=on_line)
 
 
