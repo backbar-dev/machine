@@ -21,6 +21,11 @@ Auto-apply: yes
   to does not define it.
 - The alert "Auto-reboot disarmed" begins by saying that you need do nothing if
   you forced the restart or the power failed. The guard itself has not changed.
+- The host play stops and masks `cloud-init-hotplugd.socket`, and clears the
+  failed state of its service, on a server that has them. The hook failed for
+  Docker's network interfaces, and systemd then called the server "degraded". A
+  network card that you add at the provider later needs a restart, or
+  configuration by hand.
 - The setup guide and the help of `scripts/new-server` say what the dry run
   checks for a server that you have already rented.
 

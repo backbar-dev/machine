@@ -1344,6 +1344,52 @@
           - host_apply_helpers.results | map(attribute='stat.mode') | unique == ['0755']
         msg: "the host-apply role did not install the pinned Ansible or its helpers"
 
+- name: Cloud-init's hotplug hook
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    # prepare.yml gave the server the units, with a hook that had failed.
+    - name: Read the state of the hotplug units
+      ansible.builtin.shell: |
+        systemctl is-enabled cloud-init-hotplugd.socket
+        systemctl is-active cloud-init-hotplugd.socket
+        systemctl is-failed cloud-init-hotplugd.service
+      register: hotplug_units
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the socket is masked and stopped, and the failure is cleared
+      ansible.builtin.assert:
+        that: "hotplug_units.stdout_lines == ['masked', 'inactive', 'inactive']"
+        msg: "the hotplug units are {{ hotplug_units.stdout_lines }}"
+
+    - name: Take the units away, as on an image without them
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
+      ansible.builtin.shell: |
+        set -eu
+        rm /etc/systemd/system/cloud-init-hotplugd.socket /usr/lib/systemd/system/cloud-init-hotplugd.*
+        systemctl daemon-reload
+      changed_when: false
+
+    - name: Apply the same tasks to a server without the units
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: cloud-init-hotplug.yml
+
+    - name: Look for a mask on a unit that does not exist
+      ansible.builtin.stat:
+        path: /etc/systemd/system/cloud-init-hotplugd.socket
+        follow: false
+      register: hotplug_mask
+
+    - name: Assert a server without the units is left alone
+      ansible.builtin.assert:
+        that: not hotplug_mask.stat.exists
+        msg: "the play masked a unit that the server does not have"
+
 - name: Container egress block
   ansible.builtin.import_playbook: verify-container-egress.yml
 

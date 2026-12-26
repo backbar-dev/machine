@@ -1,0 +1,35 @@
+---
+# Cloud-init's hotplug hook runs whenever a network interface appears, so it
+# also runs for each one that Docker makes for a container. A provider's
+# metadata does not know those: the hook then fails, cloud-init-hotplugd.service
+# stays failed, and systemd calls the server "degraded" (seen at Hetzner). The
+# socket that starts the hook is masked, because a mask survives an upgrade of
+# cloud-init. The rest of cloud-init is left alone. A server without the socket
+# is left alone too (docs/08, "Docker networks").
+- name: Read the state of cloud-init's hotplug socket
+  ansible.builtin.command: systemctl show --property=LoadState --property=UnitFileState cloud-init-hotplugd.socket
+  register: common_hotplug_socket
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Stop and mask cloud-init's hotplug socket
+  ansible.builtin.systemd_service:
+    name: cloud-init-hotplugd.socket
+    state: stopped
+    masked: true
+  when:
+    - common_hotplug_socket.rc == 0
+    - "'LoadState=not-found' not in common_hotplug_socket.stdout_lines"
+
+- name: Read whether cloud-init's hotplug hook has failed
+  ansible.builtin.command: systemctl is-failed cloud-init-hotplugd.service
+  register: common_hotplug_failed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Clear the failed state of cloud-init's hotplug hook
+  ansible.builtin.command: systemctl reset-failed cloud-init-hotplugd.service
+  changed_when: true
+  when: common_hotplug_failed.stdout == 'failed'

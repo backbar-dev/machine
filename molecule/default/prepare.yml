@@ -19,3 +19,21 @@
         id admin >/dev/null 2>&1 || useradd -m -s /bin/bash admin;
         usermod -aG docker admin
       changed_when: false
+
+    # The image has no cloud-init. A provider's image does, and its hotplug hook
+    # has failed there by the time a play runs (verify.yml asserts the cure).
+    - name: Give the server cloud-init's hotplug units, with a hook that has failed
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
+      ansible.builtin.shell: |
+        set -eu
+        cd /usr/lib/systemd/system
+        printf '[Socket]\nListenFIFO=/run/hook-hotplug-cmd\n\n[Install]\nWantedBy=sockets.target\n' > cloud-init-hotplugd.socket
+        printf '[Service]\nType=oneshot\nExecStart=/bin/false\n' > cloud-init-hotplugd.service
+        systemctl daemon-reload
+        systemctl start cloud-init-hotplugd.socket
+        systemctl start cloud-init-hotplugd.service || true
+        systemctl is-active cloud-init-hotplugd.socket
+        systemctl is-failed cloud-init-hotplugd.service
+      changed_when: false
