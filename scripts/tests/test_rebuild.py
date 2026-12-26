@@ -179,7 +179,8 @@ class Rebuild(unittest.TestCase):
         src = (SERVER / "restore.sh").read_text()
         trap = src[src.index('PREVIEW_INVENTORY="" LEDGER_STAGE=""'):src.index('trap on_exit EXIT')]
         stage = src[src.index('stage "9/11'):src.index('# --- 10/11')]
-        run = trap + """
+        ask = src[src.index("gateway_record_missing() {"):src.index("if ((STOP_BEFORE_DEPLOY == 0)) && gateway_record_missing")]
+        run = trap + ask + """
             trap on_exit EXIT
             data=restored FORCE_DATA=1 _C_YELLOW="" _C_RESET="" MODE=real DRY_RUN=0
             HOST_ALIAS=web1 GATEWAY_GUARDED=1 GATEWAY_LEDGER="" NO_GATEWAY_LEDGER=0

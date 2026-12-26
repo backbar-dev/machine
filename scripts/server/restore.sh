@@ -67,9 +67,10 @@
 #                      on the restored database, so the removals made since
 #                      the backup are made again
 #                      (docs/gateway-restores.md).
-#                      A real rebuild of a server whose gateway
-#                      has a restore guard stops before the data restore
-#                      without this or --no-gateway-ledger
+#                      A real rebuild of a server whose gateway has a
+#                      restore guard stops before bootstrap without this or
+#                      --no-gateway-ledger, and prints the command that
+#                      fetches the record
 #     --no-gateway-ledger  restore without the record: the gateway asks the
 #                      administrators to repeat every removal since the backup
 #     --stop-before-deploy  stop after the site play and the backup units,
@@ -337,10 +338,6 @@ if n == 0:
   done
 elif ((NO_GATEWAY_LEDGER)); then
   ((GATEWAY_GUARDED == 0)) || warn "--no-gateway-ledger: the gateway will ask its administrators to repeat every removal made since the backup"
-elif ((GATEWAY_GUARDED)) && [[ "$MODE" == real ]]; then
-  info "this run stops before the data restore for the gateway's record of removals, and prints the command that fetches it"
-  python3 -c 'import boto3' >/dev/null 2>&1 \
-    || warn "that command needs the Python module boto3, which this computer's python3 does not have. Install it now with: python3 -m pip install boto3"
 elif ((GATEWAY_GUARDED)) && [[ "$MODE" == drill ]]; then
   info "no --gateway-ledger: the drill restores the gateway without its record of removals, as a rebuild without one would"
 fi
@@ -447,6 +444,48 @@ SSH_TARGET="$(connect_user)@$NEW_IP"
 export SSH_TARGET
 DEPLOY_URL="$(inv_value deploy_repo_url)"
 ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_IDENTITY}), deploying $DEPLOY_URL"
+
+# A real rebuild needs the gateway's record of removals, or the decision to go
+# on without it, before the data restore. It is asked for before the long
+# stages: here when this server has never been bootstrapped, so its data cannot
+# be restored yet, and after stage 4 when only the server can say that.
+gateway_record_missing() {
+  [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$NO_GATEWAY_LEDGER" == 0 && "$DRY_RUN" != 1 ]]
+}
+ask_for_gateway_record() {  # ask_for_gateway_record [server]: the new server has zstd
+  local host uri v cmd
+  printf '\n%sCHECKPOINT (a person):%s fetch the sign-in gateway'\''s record of removals.\n' "$_C_YELLOW" "$_C_RESET"
+  info "The gateway repeats the removals made since the backup only from the newest copy of its ledger in the log bucket."
+  # The archives are filed under the old server's host name, which bootstrap
+  # takes from vps_hostname, or else from the inventory name, in lower case.
+  host="$(inv_value vps_hostname)"
+  host="$(printf '%s' "${host:-$HOST_ALIAS}" | tr '[:upper:]' '[:lower:]')"
+  uri="$(inv_value log_export_s3_uri)"
+  if [[ "$uri" == s3://* && -n "$host" ]]; then
+    cmd=(python3 scaffold/scripts/server/fetch-gateway-ledger.py --s3-uri "$uri" --host "$host")
+    for v in ${GUARD_VOLS[@]+"${GUARD_VOLS[@]}"}; do cmd+=(--volume "$v"); done
+    if [[ "${1:-}" == server ]]; then
+      cmd+=(--unpack-on "$SSH_TARGET")
+      [[ -z "${SSH_IDENTITY:-}" ]] || cmd+=(--identity "$SSH_IDENTITY")
+    elif ! command -v zstd >/dev/null 2>&1; then
+      info "The command below needs the program zstd, which this computer does not have. Install the package zstd first (brew install zstd, or sudo apt-get install zstd)."
+    fi
+    python3 -c 'import boto3' >/dev/null 2>&1 \
+      || info "The command below needs the Python module boto3, which this computer's python3 does not have. Install it first with: python3 -m pip install boto3"
+    info "This command fetches the record, with AWS credentials that can read the log bucket (the box's own can only write):"
+    print_command "${cmd[@]}" --out ledger.tar
+    info "Then re-run the same command with the record:"
+    print_command scripts/restore.sh "${ORIG_ARGS[@]}" --gateway-ledger ledger.tar
+    info "To go on without the record:"
+  else
+    info "The inventory names no log bucket (log_export_s3_uri), so there is none to fetch the record from. If you have a copy, re-run the same command with --gateway-ledger and the file. To go on without the record:"
+  fi
+  print_command scripts/restore.sh "${ORIG_ARGS[@]}" --no-gateway-ledger
+  exit 2
+}
+if ((STOP_BEFORE_DEPLOY == 0)) && gateway_record_missing && ! grep -qxF "bootstrapped=$NEW_IP" "$MARKER" 2>/dev/null; then
+  ask_for_gateway_record
+fi
 
 # --- 3/11 bootstrap (the prompt) ---------------------------------------------
 # The box is not asked whether the deploy account exists until this rebuild
@@ -564,6 +603,10 @@ if [[ "$DRY_RUN" != 1 ]]; then
   if [[ "$data" == replacing ]] && ! ((FORCE_DATA)); then
     die "the forced data restore was interrupted. Check the data before repeating --force-data"
   fi
+  if ((STOP_BEFORE_DEPLOY == 0)) && [[ "$data" == pending || "$FORCE_DATA" == 1 ]] && gateway_record_missing; then
+    # The first site play installs zstd on the server, and may not have run.
+    if remote_test 'command -v zstd'; then ask_for_gateway_record server; else ask_for_gateway_record; fi
+  fi
 fi
 
 # --- 5/11 the read-only deploy key ---------------------------------------------
@@ -626,29 +669,10 @@ fi
 stage "9/11 Restore data from backups"
 if [[ "$data" != pending && "$FORCE_DATA" == 0 ]]; then
   skip "data already restored this rebuild"
-elif [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$NO_GATEWAY_LEDGER" == 0 && "$DRY_RUN" != "1" ]]; then
-  printf '\n%sCHECKPOINT (a person):%s fetch the sign-in gateway'\''s record of removals.\n' "$_C_YELLOW" "$_C_RESET"
-  info "The gateway repeats the removals made since the backup only from the newest copy of its ledger in the log bucket."
-  # The archives are filed under the old server's host name, which bootstrap
-  # takes from vps_hostname, or else from the inventory name, in lower case.
-  ledger_host="$(inv_value vps_hostname)"
-  ledger_host="$(printf '%s' "${ledger_host:-$HOST_ALIAS}" | tr '[:upper:]' '[:lower:]')"
-  ledger_uri="$(inv_value log_export_s3_uri)"
-  if [[ "$ledger_uri" == s3://* && -n "$ledger_host" ]]; then
-    ledger_cmd=(python3 scaffold/scripts/server/fetch-gateway-ledger.py --s3-uri "$ledger_uri" --host "$ledger_host")
-    for v in ${GUARD_VOLS[@]+"${GUARD_VOLS[@]}"}; do ledger_cmd+=(--volume "$v"); done
-    ledger_cmd+=(--unpack-on "$SSH_TARGET")
-    [[ -z "${SSH_IDENTITY:-}" ]] || ledger_cmd+=(--identity "$SSH_IDENTITY")
-    info "This command fetches it, with AWS credentials that can read the log bucket (the box's own can only write):"
-    print_command "${ledger_cmd[@]}" --out ledger.tar
-    info "Then re-run the same command with the record:"
-    print_command scripts/restore.sh "${ORIG_ARGS[@]}" --gateway-ledger ledger.tar
-    info "To go on without the record:"
-  else
-    info "The inventory names no log bucket (log_export_s3_uri), so there is none to fetch it from. If you have a copy, re-run the same command with --gateway-ledger and the file. To go on without the record:"
-  fi
-  print_command scripts/restore.sh "${ORIG_ARGS[@]}" --no-gateway-ledger
-  exit 2
+elif gateway_record_missing; then
+  # The checks before the long stages have asked already. This one keeps the
+  # restore from starting without an answer.
+  ask_for_gateway_record server
 elif [[ "$DRY_RUN" == "1" ]]; then
   if [[ -n "$GATEWAY_LEDGER" ]]; then
     info "[dry-run] would copy the gateway ledger ($GATEWAY_LEDGER) to /root/restore-ledger/ on the box"

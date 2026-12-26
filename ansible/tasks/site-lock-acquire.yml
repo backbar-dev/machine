@@ -17,7 +17,29 @@
   check_mode: false
   tags: [always]
 
-- name: Take the site-play lock
+# Ansible prints nothing while a task runs, so the holder is named before the
+# wait, and the wait of 30 minutes is cut into pieces of 5 that each print a
+# line. A lock that another site play holds is refused at once, as before.
+- name: Ask who holds the server's lock for heavy jobs
+  ansible.builtin.command: /usr/local/sbin/vps-heavy-lock status
+  register: site_lock_now
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - site_lock_helper.stat.exists
+    - vps_site_lock_token | default('') | length == 0
+  tags: [always]
+
+- name: Say what this play waits for
+  ansible.builtin.debug:
+    msg: "This play waits for up to 30 minutes for the server's lock for heavy jobs, which is {{ site_lock_now.stdout }}. It goes on by itself once the lock is free."
+  when:
+    - (site_lock_now.stdout | default('')).startswith('held')
+    - "'a site play' not in site_lock_now.stdout"
+  tags: [always]
+
+- name: Take the site-play lock, waiting up to 30 minutes in pieces of 5
   ansible.builtin.command:
     argv:
       - /usr/local/sbin/vps-site-lock
@@ -28,7 +50,12 @@
         (' (' ~ vps_site_lock_holder ~ ')') if vps_site_lock_holder | default('') | length > 0 else '' }}
       - --token
       - "{{ vps_site_lock_token | default('') }}"
+      - --wait
+      - "{{ site_lock_wait_sec | default(300) }}"
   register: site_lock
+  retries: 6
+  delay: 1
+  until: site_lock.rc | default(1) == 0 or 'another job held' not in site_lock.stderr | default('')
   changed_when: false
   # The lock is taken in --check runs too, so a dry run never overlaps a real one.
   check_mode: false

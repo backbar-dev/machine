@@ -620,6 +620,10 @@ Each job waits for the lock for a bounded time, and then does the following:
 | The backup verify and the restore drill | 2 hours | fails, so the usual failure alert is sent |
 | The daily AIDE check and the re-baseline | 4 hours | runs without the lock |
 
+A command that waits says at once which job holds the lock, since when, and how
+long it waits at most. A deploy says so again every 5 minutes, and a site play
+prints a line for each of its six tries of 5 minutes.
+
 The unattended upgrade waits up to four hours for the lock to be free before
 it starts, and does not take it. Hugo builds run inside the orchestrator's
 container, not on the host, so the lock does not cover them.

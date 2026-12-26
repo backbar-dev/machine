@@ -28,7 +28,7 @@ SSH_TARGET=admin@192.0.2.20 SSH_IDENTITY=/keys/id repo=owner/server title='web1 
 pubkey='ssh-ed25519 AAAA' key=/keys/id sha=0123abc url=https://github.com/owner/server/pull/1 name=ubuntu br=provision/rekey
 target=main slug=owner/server play=scaffold/ansible/preflight-local.yml out=/keys/id scopes=gist site=www.example.org
 ledger_file=ledger.tar.zst _C_YELLOW= _C_RESET= v=deploy_auth_guard sign=false fmt=openpgp
-ORIG_ARGS=(--real 192.0.2.20) ledger_cmd=(python3 scaffold/scripts/server/fetch-gateway-ledger.py)
+ORIG_ARGS=(--real 192.0.2.20) cmd=(python3 scaffold/scripts/server/fetch-gateway-ledger.py)
 connect_user() { printf admin; }; _bootstrap_file() { printf .git/bootstrapped; }
 warn() { info "$@"; }; die() { info "$@"; }; gate_fail() { info "$@"; }; _rekey_checkpoint() { info "$@"; }
 """
@@ -144,35 +144,78 @@ class ThePrintedCommands(unittest.TestCase):
 
 
 class TheGatewayCheckpoint(unittest.TestCase):
-    def run_stage(self, variables, guards="deploy_auth_guard", identity="/keys/my key"):
+    def run_check(self, variables="log_export_s3_uri=s3://logs/web1\n", where="start", settings="", answer=0, tools="zstd boto3"):
+        """Run one of the three checks: at the start, once the server can be
+        asked (resumed), or before the data restore."""
         source = (SERVER / "restore.sh").read_text()
-        stage = source[source.index('stage "9/11'):source.index('elif [[ "$DRY_RUN" == "1" ]]; then\n  if [[ -n "$GATEWAY_LEDGER" ]]')] + "fi\n"
+        start = source[source.index("gateway_record_missing() {"):source.index("# --- 3/11 bootstrap")]
+        resumed = source[source.index("  if ((STOP_BEFORE_DEPLOY == 0)) && [[ \"$data\" == pending"):]
+        resumed = resumed[:resumed.index("\nfi\n")]
+        last = source[source.index("elif gateway_record_missing; then"):source.index('elif [[ "$DRY_RUN" == "1" ]]; then\n  if [[ -n "$GATEWAY_LEDGER" ]]')]
         with tempfile.TemporaryDirectory() as box:
-            hosts = Path(box, "hosts")
+            hosts, marker = Path(box, "hosts"), Path(box, "marker")
             hosts.write_text("[servers]\nWeb1 ansible_host=192.0.2.20\n\n[servers:vars]\n" + variables)
+            if where != "start":
+                marker.write_text("mode=real\nbootstrapped=192.0.2.20\n")
             script = library() + """
-                stage() { :; }; skip() { :; }; die() { echo "$*" >&2; exit 1; }
-                data=pending FORCE_DATA=0 MODE=real GATEWAY_GUARDED=1 GATEWAY_LEDGER="" NO_GATEWAY_LEDGER=0 DRY_RUN=0
-                _C_YELLOW="" _C_RESET="" HOST_ALIAS=Web1 SSH_TARGET=admin@192.0.2.20
-                INVENTORY_FILE=$1 SSH_IDENTITY=$2 GUARD_VOLS=($3) ORIG_ARGS=(--real --root-key "/keys/root key" 192.0.2.20)
-            """ + stage
-            p = subprocess.run(["bash", "-euc", script, "x", str(hosts), identity, guards], capture_output=True, text=True)
-        self.assertEqual((p.returncode, p.stderr), (2, ""))
+                die() { echo "$*" >&2; exit 1; }
+                python3() { [[ " $TOOLS " == *" boto3 "* ]]; }
+                command() { [[ "$2" != zstd || " $TOOLS " == *" zstd "* ]]; }
+                remote_test() { return "$ANSWER"; }
+                data=pending FORCE_DATA=0 STOP_BEFORE_DEPLOY=0 MODE=real GATEWAY_GUARDED=1 GATEWAY_LEDGER="" NO_GATEWAY_LEDGER=0 DRY_RUN=0
+                _C_YELLOW="" _C_RESET="" HOST_ALIAS=Web1 SSH_TARGET=admin@192.0.2.20 NEW_IP=192.0.2.20 SSH_IDENTITY="/keys/my key"
+                INVENTORY_FILE=$1 MARKER=$2 ANSWER=$3 TOOLS=$4 GUARD_VOLS=(deploy_auth_guard)
+                ORIG_ARGS=(--real --root-key "/keys/root key" 192.0.2.20)
+            """ + settings + "\n" + start + {"start": "", "resumed": resumed, "last": "if false; then :\n" + last + "fi"}[where] + "\necho WENT ON\n"
+            p = subprocess.run(["bash", "-euc", script, "x", str(hosts), str(marker), str(answer), tools], capture_output=True, text=True)
+        self.assertEqual(p.stderr, "")
+        self.assertEqual(p.returncode, 0 if "WENT ON" in p.stdout else 2)
         found = commands(p.stdout)
         for command in found:
             self.assertIsNone(problem(command), command)
         return p.stdout, [shlex.split(c) for c in found]
 
-    def test_one_complete_command_with_the_inventory_name(self):
-        _, found = self.run_stage("log_export_s3_uri=s3://logs/web1\n")
-        self.assertEqual(found, [
-            ["python3", "scaffold/scripts/server/fetch-gateway-ledger.py", "--s3-uri", "s3://logs/web1", "--host", "web1",
-             "--volume", "deploy_auth_guard", "--unpack-on", "admin@192.0.2.20", "--identity", "/keys/my key", "--out", "ledger.tar"],
-            ["scripts/restore.sh", "--real", "--root-key", "/keys/root key", "192.0.2.20", "--gateway-ledger", "ledger.tar"],
-            ["scripts/restore.sh", "--real", "--root-key", "/keys/root key", "192.0.2.20", "--no-gateway-ledger"]])
+    AGAIN = ["scripts/restore.sh", "--real", "--root-key", "/keys/root key", "192.0.2.20"]
+    FETCH = ["python3", "scaffold/scripts/server/fetch-gateway-ledger.py", "--s3-uri", "s3://logs/web1", "--host", "web1",
+             "--volume", "deploy_auth_guard"]
+    ON_SERVER = ["--unpack-on", "admin@192.0.2.20", "--identity", "/keys/my key"]
+    ENDS = [[*AGAIN, "--gateway-ledger", "ledger.tar"], [*AGAIN, "--no-gateway-ledger"]]
+
+    def test_the_start_asks_before_the_server_is_bootstrapped(self):
+        source = (SERVER / "restore.sh").read_text()
+        self.assertLess(source.index("  ask_for_gateway_record\nfi"), source.index('stage "3/11'))
+        self.assertLess(source.index("then ask_for_gateway_record server; else"), source.index('stage "6/11'))
+        out, found = self.run_check()
+        self.assertEqual(found, [[*self.FETCH, "--out", "ledger.tar"], *self.ENDS])
+        self.assertNotIn("needs the", out)
+
+    def test_the_start_names_what_is_missing_here(self):
+        out, _ = self.run_check(tools="")
+        self.assertIn("Install the package zstd first", out)
+        self.assertIn("python3 -m pip install boto3", out)
+
+    def test_it_asks_only_when_the_record_is_needed(self):
+        for settings in ("GATEWAY_LEDGER=ledger.tar", "NO_GATEWAY_LEDGER=1", "GATEWAY_GUARDED=0", "MODE=drill", "DRY_RUN=1", "STOP_BEFORE_DEPLOY=1"):
+            for where in ("start", "resumed"):
+                self.assertEqual(self.run_check(where=where, settings=settings)[0], "WENT ON\n", settings)
+        for phase in ("loaded", "restored", "live"):
+            self.assertEqual(self.run_check(where="resumed", settings=f"data={phase}")[0], "WENT ON\n", phase)
+        self.assertNotIn("WENT ON", self.run_check(where="resumed", settings="data=restored FORCE_DATA=1")[0])
+
+    def test_a_resumed_run_has_the_server_unpack_when_it_can(self):
+        _, found = self.run_check(where="resumed", tools="boto3")
+        self.assertEqual(found[0], [*self.FETCH, *self.ON_SERVER, "--out", "ledger.tar"])
+        out, found = self.run_check(where="resumed", answer=1, tools="boto3")
+        self.assertEqual(found[0], [*self.FETCH, "--out", "ledger.tar"])
+        self.assertIn("Install the package zstd first", out)
+
+    def test_the_check_before_the_data_restore_stays(self):
+        _, found = self.run_check(where="last", tools="boto3")
+        self.assertEqual(found, [[*self.FETCH, *self.ON_SERVER, "--out", "ledger.tar"], *self.ENDS])
 
     def test_vps_hostname_and_every_guard(self):
-        _, found = self.run_stage('log_export_s3_uri="s3://logs/x"\nvps_hostname=Prod-A\n', "deploy_auth_guard deploy_auth_two_guard", "")
+        _, found = self.run_check('log_export_s3_uri="s3://logs/x"\nvps_hostname=Prod-A\n', "last",
+                                  'GUARD_VOLS=(deploy_auth_guard deploy_auth_two_guard) SSH_IDENTITY=""')
         fetch = found[0]
         self.assertEqual(fetch[fetch.index("--host") + 1], "prod-a")
         self.assertEqual([fetch[n + 1] for n, w in enumerate(fetch) if w == "--volume"], ["deploy_auth_guard", "deploy_auth_two_guard"])
@@ -180,9 +223,9 @@ class TheGatewayCheckpoint(unittest.TestCase):
 
     def test_no_log_bucket(self):
         for variables in ("", "log_export_s3_uri=\n"):
-            out, found = self.run_stage(variables)
+            out, found = self.run_check(variables)
             self.assertIn("names no log bucket", out)
-            self.assertEqual([c[-1] for c in found], ["--no-gateway-ledger"])
+            self.assertEqual(found, self.ENDS[1:])
 
 
 if __name__ == "__main__":

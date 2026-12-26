@@ -80,6 +80,23 @@ rc=0; $H run --owner "patient job" --wait 10 -- true || rc=$?
 [[ $rc -eq 0 ]] && ok || bad "a run should get the lock once the holder finishes (rc=$rc)"
 wait
 
+# A wait says at once who holds the lock and how long it lasts at most, and
+# says so again while it goes on. A free lock is taken without a word.
+$H run --owner "long job" --wait 5 -- sleep 5 &
+sleep 1
+err="$(VPS_HEAVY_LOCK_NOTICE_SEC=1 $H run --owner "a deploy" --wait 200 -- true 2>&1)" && rc=0 || rc=$?
+[[ $rc -eq 0 && "$(head -1 <<< "$err")" == "vps-heavy-lock: a deploy waits for the server's lock for heavy jobs, which is held by long job since "*" UTC. It waits for up to 3 minutes, and starts by itself once the lock is free." ]] \
+  && ok || bad "a wait should say at once who holds the lock and for how long (rc=$rc): $err"
+[[ "$(grep -c "a deploy has waited .* which is held by long job since .* It waits for up to 3 minutes more" <<< "$err")" -ge 2 ]] && ok || bad "a wait should be reported again: $err"
+wait
+out="$($H run --owner quick --wait 5 -- true 2>&1)"
+[[ -z "$out" ]] && ok || bad "a run that does not wait should print nothing: $out"
+# A command that ends with flock's own status is run once.
+rm -f /run/vps-heavy-count
+rc=0; $H run --owner odd --wait 5 -- sh -c 'echo x >> /run/vps-heavy-count; exit 111' || rc=$?
+[[ $rc -ne 0 && "$(grep -c x /run/vps-heavy-count)" == 1 ]] && ok || bad "a command that exits 111 ran $(grep -c x /run/vps-heavy-count) times (rc=$rc)"
+rm -f /run/vps-heavy-count
+
 # A run inside a run, and a run inside a site play holding its token, go
 # straight through: a holder never waits for itself.
 rc=0; timeout 20 $H run --owner outer --wait 5 -- $H run --owner inner --wait 5 -- true || rc=$?

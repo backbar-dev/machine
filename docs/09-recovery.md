@@ -91,9 +91,9 @@ On a server whose sign-in gateway has a restore guard, a real rebuild also
 needs the newest copy of the gateway's record of removals from the log
 bucket. Pass it with `--gateway-ledger <archive>`, or pass
 `--no-gateway-ledger` to go on without it. Without either, the run stops
-before the data restore and gives the command that fetches the copy, which
-needs the Python module `boto3` on your computer and AWS credentials that can
-read the log bucket.
+before it bootstraps the server and gives the command that fetches the copy,
+which needs the Python module `boto3` and the package `zstd` on your computer,
+and AWS credentials that can read the log bucket.
 [gateway-restores.md](gateway-restores.md) describes the whole procedure.
 
 `restore.sh` needs `sops`, the owner or recovery age key in

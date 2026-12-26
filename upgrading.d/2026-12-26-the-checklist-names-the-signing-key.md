@@ -39,12 +39,15 @@ Auto-apply: yes
   therefore fail for a service whose restore would be refused.
 - The server sends one alert for each service that backs up only such a copy,
   and the check of the server repository warns about it. Nothing fails.
-- A rebuild with `scripts/restore.sh --real` prints one complete command that
-  fetches the sign-in gateway's record of removals, and complete commands to
-  re-run with. Until now the host name in it could be empty. The rebuilt server
-  unpacks the log archives when your computer has no `zstd`, and
-  `fetch-gateway-ledger.py` gives its reason in one line when it cannot go on.
-  A missing `boto3` is reported at the start of the rebuild.
+- A rebuild with `scripts/restore.sh --real` asks for the sign-in gateway's
+  record of removals before it bootstraps the server, not after the site play.
+  It prints one complete command that fetches the record, and complete commands
+  to re-run with. Until now the host name in it could be empty. The command
+  needs `zstd` and `boto3` on your computer, and the text names each one that is
+  missing. On a repeated run the new server unpacks the archives instead.
+- A deploy or a site play that waits for the server's lock for heavy jobs says
+  at once which job holds the lock and how long it waits at most, and prints a
+  line every 5 minutes.
 - The setup guide and the help of `scripts/new-server` say what the dry run
   checks for a server that you have already rented.
 

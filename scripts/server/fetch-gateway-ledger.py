@@ -28,7 +28,7 @@ needs the Python module boto3.
 
 The archives are compressed with zstd. This computer's own zstd unpacks them
 when it is installed. Otherwise --unpack-on names a server that does it over
-SSH, normally the rebuilt one, where the site play has installed zstd. The
+SSH, such as the rebuilt one once the site play has installed zstd. The
 server returns the plain tar and stores nothing, and every check of the
 archive's contents is made here.
 

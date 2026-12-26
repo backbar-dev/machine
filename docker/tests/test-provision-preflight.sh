@@ -213,6 +213,7 @@ cutover_case() {
   GATE_FAILS=()
   stage() { :; }
   info() { :; }
+  print_command() { :; }
   skip() { :; }
   die() { exit 1; }
   ssh_box() { echo example.test; }

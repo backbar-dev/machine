@@ -47,9 +47,9 @@ later. `bash scripts/setup.sh` checks both versions.
 With an AWS profile, `scripts/new-server run` also needs the AWS CLI.
 The [AWS setup scripts](03-provisioning-a-server.md#step-9--backups-and-off-host-logs)
 need boto3 in the Python environment that runs `new-server`.
-A rebuild of a server whose sign-in gateway has a restore guard needs `boto3`
-too, to [fetch the gateway's record of removals](gateway-restores.md#rebuilding-a-host).
-The rebuilt server unpacks that record, so your computer needs no `zstd`.
+A real rebuild of a server whose sign-in gateway has a restore guard needs
+`boto3` and the package `zstd` on your computer, to
+[fetch the gateway's record of removals](gateway-restores.md#rebuilding-a-host).
 
 ## Reference for manual setup
 
