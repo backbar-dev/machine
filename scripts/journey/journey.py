@@ -46,6 +46,7 @@ What stands in for the outside world, and what that leaves unproven:
   server    QEMU: not a provider's image, console, firewall or network.
 """
 import io
+import hashlib
 import json
 import os
 import re
@@ -1005,6 +1006,11 @@ def leaks(path):
               "a checkout credential": re.compile(rb"AUTHORIZATION: basic", re.I)}
     found = set()
 
+    def public(data):
+        """Whether this is, byte for byte, a file from Machine's own public history, such as a test with an invented token."""
+        blob = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+        return subprocess.run(["git", "-C", HERE, "cat-file", "-e", blob], capture_output=True, check=False).returncode == 0
+
     def look(tar, where):
         for m in tar:
             if not m.isfile():
@@ -1016,7 +1022,9 @@ def leaks(path):
             found.update((k, where + m.name) for k, v in values.items() if v in data)
             # The tools' own files and tests hold examples of such tokens.
             if not re.search(r"\.(pack|idx|so|pyc|py)$|/(ansible|boto3|botocore|\.local)/", m.name):
-                found.update((k, where + m.name) for k, p in shapes.items() if p.search(data))
+                hits = [k for k, p in shapes.items() if p.search(data)]
+                if hits and not public(data):
+                    found.update((k, where + m.name) for k in hits)
     with tarfile.open(path) as t:
         look(t, "")
     print(f"looked for the values of {', '.join(names) or 'no variable'} and for the shapes of {', '.join(shapes)}")
