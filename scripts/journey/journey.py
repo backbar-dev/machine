@@ -979,7 +979,8 @@ def rebuild(mode):
         opened.check()
     else:
         page = op(one(commands, "^curl -sk --resolve"), where="rebuild", quiet=True)
-        if "<html" not in page.lower():
+        # The first site can be the gateway, which answers with the way to its sign-in page.
+        if "<html" not in page.lower() and '<a href="/login">' not in page:
             raise Failure("ERROR: the printed command shows no page of the drill server: " + page[:300])
 
 
