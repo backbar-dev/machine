@@ -373,7 +373,6 @@ def snapshot(src_path, dest, top):
         return "copied", size if beyond else 0
 
     try:
-        saved = os.lstat(src_path).st_mtime
         said, size = read(src_path, top, copy, prepare)
         if said == "no space":
             raise NoSpace(size)
@@ -391,7 +390,12 @@ def snapshot(src_path, dest, top):
         raise
     os.chmod(tmp, 0o600)
     # A database can itself be a copy that its app made. A restore says when.
-    os.utime(tmp, (saved, saved))
+    # The time is read after the copying, so that it is never too early.
+    try:
+        saved = os.lstat(src_path).st_mtime
+        os.utime(tmp, (saved, saved))
+    except FileNotFoundError:
+        pass  # the app has removed it since
     os.replace(tmp, dest)
 
 
