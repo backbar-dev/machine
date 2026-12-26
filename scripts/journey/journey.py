@@ -301,7 +301,8 @@ def machine_repository():
 def version(name, commit):
     """What the journey tested, for the summary of each job."""
     print(f"The journey uses {name} {commit}")
-    SETTINGS.setdefault("VERSIONS", {})[name] = commit
+    # A text, because world.sh gets every setting in its environment.
+    SETTINGS["TESTED"] = SETTINGS.get("TESTED", "") + f"- {name} `{commit}`\n"
     with open(WORLD + "/settings.json", "w", encoding="utf-8") as f:
         json.dump(SETTINGS, f)
 
@@ -1239,7 +1240,7 @@ def summary():
     bad = next((s for s in r["steps"] if s["result"] != "passed"), None)
     if bad:
         out += [f"**Failed at:** {bad['name']}", "", "```text", bad["error"] or "the job ended during this step", "```", ""]
-    out += [f"- {name} `{commit}`" for name, commit in SETTINGS.get("VERSIONS", {}).items()] + [""]
+    out += [SETTINGS.get("TESTED", "")]
     out += ["| Step | Result | Minutes |", "| --- | --- | --- |"]
     out += [f"| {s['name']} | {s['result']} | {s['minutes'] if s['minutes'] is not None else ''} |" for s in r["steps"]]
     for title, rows_ in (("To read", r["notes"]), ("Requests to hosts that the journey does not know", unexpected())):
