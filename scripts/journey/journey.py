@@ -13,8 +13,8 @@ night and by hand. It blocks no merge and no release. The servers are virtual
 machines on the runner. The operator is a container that holds only what
 SETTING-UP.md tells a person to have, and everything that the person needs
 beyond that comes from the commands that the scripts print. PRODUCT is the
-Machine commit under test and must be on main, because the server fetches it
-from GitHub; THEATRE and GAS name the commits of the other two repositories.
+Machine commit under test. It must be a release on main, because a server
+accepts nothing else; THEATRE and GAS name the commits of the other two repositories.
 
 The three copies of Gas are:
   notes       from backbar.yaml, with the backup plan that Machine generates
