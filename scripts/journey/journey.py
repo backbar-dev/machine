@@ -62,6 +62,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORLD = "/srv/journey"
 LOG = WORLD + "/log"
 DOMAIN, ALIAS, OWNER = "clinic.example", "clinic-example", "owner@clinic.example"
+# STAYS and LEAVES are in a group, AWAY is suspended before the last backup, and GONE after it.
+STAYS, LEAVES, AWAY, GONE = (f"{n}@{DOMAIN}" for n in ("stays", "leaves", "away", "gone"))
 STAND_INS, FIRST, SECOND = "192.88.99.2", "192.88.99.10", "192.88.99.11"
 REGION, MAIL_HOST, SLUG = "ap-southeast-2", "smtp.mail.example", "clinic/server"
 OPERATOR = "journey-operator"
@@ -720,13 +722,16 @@ def check_gateway(ip):
         want = json.load(f)
     have = gateway_rows(ip)
     for table, rows_ in want.items():
+        if table == "suspensions":
+            # A suspension that the gateway repeats names the restore, and not the administrator.
+            rows_, have[table] = [r[:1] for r in rows_], [r[:1] for r in have[table]]
         lost = [r for r in rows_ if r not in have[table]]
         new = [r for r in have[table] if r not in rows_]
         # Work after the rebuild adds actions, and nothing else.
         if lost or (new and table != "admin_events"):
             raise Failure(f"ERROR: the gateway's table {table} has lost {len(lost)} of {len(rows_)} rows (first {lost[:1]}) and gained {len(new)} (first {new[:1]})")
-    if not want["totp_secrets"] or not want["role_assignments"]:
-        raise Failure("ERROR: the gateway had no authenticator or no role to compare")
+    if empty := [t for t, r in want.items() if not r]:
+        raise Failure(f"ERROR: the gateway had nothing to compare in {empty}")
     print("the gateway has the same " + ", ".join(f"{len(r)} {t}" for t, r in want.items()))
 
 
@@ -847,10 +852,40 @@ def back_up():
         except Failure:
             return False
     until("the hourly copy of the restarted app", 5, written, 5)
-    for unit in ("backup", "log-export"):
-        r = box(FIRST, f"sudo -n systemctl start {unit}.service; systemctl show {unit}.service -p Result --value")
-        if r.strip().splitlines()[-1] != "success":
-            raise Failure(box(FIRST, f"sudo -n journalctl -u {unit}.service -o cat --no-pager -n 40", ok=None) + f"\nERROR: {unit}.service did not succeed")
+    start_unit("backup")
+    start_unit("log-export")
+
+
+def start_unit(unit):
+    r = box(FIRST, f"sudo -n systemctl start {unit}.service; systemctl show {unit}.service -p Result --value")
+    if r.strip().splitlines()[-1] != "success":
+        raise Failure(box(FIRST, f"sudo -n journalctl -u {unit}.service -o cat --no-pager -n 40", ok=None) + f"\nERROR: {unit}.service did not succeed")
+
+
+@step("Make a group and suspend a person")
+def people():
+    browser(f"group theatre-staff {STAYS} {LEAVES}")
+    browser(f"give notes user {STAYS}")
+    browser(f"give notes user {LEAVES}")
+    browser(f"suspend {AWAY}")
+
+
+@step("Remove one person and suspend another after the last backup")
+def removals():
+    """Only the gateway's own record of removals, which leaves the server with the logs, can bring these back."""
+    held = gateway_rows(FIRST)
+    browser(f"take notes user {LEAVES}")
+    browser(f"leave theatre-staff {LEAVES}")
+    browser(f"suspend {GONE}")
+    now = gateway_rows(FIRST)
+    counts = [(t, len(held[t]), len(now[t])) for t in ("group_members", "role_assignments", "suspensions")]
+    if [b - a for _, a, b in counts] != [-1, -1, 1]:
+        raise Failure(f"ERROR: the gateway does not hold what the administrator did: {counts}")
+    # The administrator's last actions are in no backup, so a rebuild cannot have them.
+    now["admin_events"] = held["admin_events"]
+    with open(WORLD + "/gateway.json", "w", encoding="utf-8") as f:
+        json.dump(now, f)
+    start_unit("log-export")
 
 
 @step("Keep what a rebuild needs")
@@ -859,8 +894,6 @@ def keep():
     check_all(FIRST, want)
     with open(WORLD + "/want.json", "w", encoding="utf-8") as f:
         json.dump(want, f)
-    with open(WORLD + "/gateway.json", "w", encoding="utf-8") as f:
-        json.dump(gateway_rows(FIRST), f)
     print({a: len(r) for a, r in want.items()})
     world("destroy", "first")
     # The tools are installed again on the next computer, as the guide says.
@@ -1044,7 +1077,9 @@ def server(product):
     power_cut()
     browser(f"signin {OWNER}")
     save_records("second")
+    people()
     back_up()
+    removals()
     printed_commands()
     keep()
 
