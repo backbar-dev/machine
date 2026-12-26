@@ -233,10 +233,19 @@ def printed(text):
 BAD_COMMANDS = []
 
 
+FAULTS = []
+
+
 @step("Every printed command can be run as it stands")
 def printed_commands():
     if BAD_COMMANDS:
         raise Failure("ERROR: " + BAD_COMMANDS[0])
+
+
+@step("No script needed a second attempt")
+def second_attempts():
+    if FAULTS:
+        raise Failure("ERROR: " + FAULTS[0])
 
 
 def one(commands, pattern):
@@ -931,6 +940,14 @@ def rebuild(mode):
             done.add(misplaced[1])
             to_inventory(misplaced[1])
             continue
+        # The restore was refused before it began. A person can only run the command again, so
+        # the journey does that once, goes on to look for more, and fails at its end.
+        if "restoring all services from the latest snapshots..." in out and "could not confirm the data restore" in out \
+                and "Restoring service:" not in out and "refused" not in done:
+            done.add("refused")
+            FAULTS.append("restore.sh stopped at the data restore before it began, and gave no reason, so the same command was run again")
+            note(FAULTS[-1])
+            continue
         # Each stop names what a person has to do. It is done once, as printed.
         todo = next((t for t, text in (("image", "The image has findings"), ("push", "push the signed re-key commit"),
                                        ("ledger", "record of removals.\n"), ("dns", "10/11 DNS cutover")) if text in out and t not in done), None)
@@ -1090,6 +1107,7 @@ def main():
         if mode == "real":
             save_after()
         printed_commands()
+        second_attempts()
     elif sys.argv[1:2] == ["leaks"] and len(sys.argv) == 3:
         leaks(sys.argv[2])
     elif sys.argv[1:] == ["summary"]:
