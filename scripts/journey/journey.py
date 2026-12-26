@@ -14,13 +14,20 @@ machines on the runner. The operator is a container that holds only what
 SETTING-UP.md tells a person to have, and everything that the person needs
 beyond that comes from the commands that the scripts print. PRODUCT is the
 Machine commit under test, which must be on main, and STAND_IN_TAG the release
-tag that it would get if it has none yet; THEATRE and GAS name the commits of the other two repositories.
+tag that it would get if it has none yet; THEATRE and GAS name the commits of
+the other two repositories.
 
 The three copies of Gas are:
   notes       from backbar.yaml, with the backup plan that Machine generates
   starterapp  from Gas's own Compose file and its published backup example
   olderapp    the same Compose file, with a backup that names only the folder
               of the hourly snapshot, as a server with older settings has
+
+After the last backup, the administrator takes a role and a membership away
+and suspends a person. A real rebuild gets the gateway's record of removals
+from the log bucket and must repeat them. A drill gets no such record, as
+restore.sh says, and must show the gateway as the backup held it. The journey
+reads the gateway's tables; the removed person does not try to sign in.
 
 What stands in for the outside world, and what that leaves unproven:
   S3        versitygw at Amazon's hostnames: not IAM, lifecycle rules, object
@@ -39,8 +46,11 @@ What stands in for the outside world, and what that leaves unproven:
   GitHub    github.py for the repository, its deploy keys and Git over SSH:
             not branch protection, pull requests, Actions or the sign-in in a
             browser. Its host key is added to the server's known hosts beside
-            GitHub's own. Machine itself and every image come from the real
-            GitHub.
+            GitHub's own. Every image comes from the real GitHub, and so does
+            a Machine release. For a Machine commit that is not released yet,
+            github.py serves a copy of Machine's repository in which the
+            commit has the tag: not the release itself, its record at GitHub
+            or the check of who published it.
   alerts    ntfy at ntfy.sh, and an answer at hc-ping.com: not a phone, and
             not the alarm when the server falls silent.
   server    QEMU: not a provider's image, console, firewall or network.
