@@ -458,12 +458,14 @@ on each cycle. Thirty minutes of uptime redeems the strike and re-arms it, and
 an orderly shutdown (a patch reboot, your own `reboot`) is never counted as a
 crash. Both transitions announce themselves over ntfy.
 
-So a single "Auto-reboot disarmed" alert means the host crashed, came back by
-itself, and is now deliberately unprotected — treat it as a summons, not as an
-all-clear. If the box is still down, **read the console in the provider panel
-before rebooting**: while the machine sits at the panic, the console is where
-the panic text is. If the box has come back, the crash record below is where
-the same text has been kept.
+The guard sees only that the last stop was not orderly. If you forced the
+restart, or the power failed, an "Auto-reboot disarmed" alert therefore needs
+nothing from you. If nobody forced a restart and the power did not fail, the
+kernel may have crashed and restarted the host, so look for the cause. If the
+box is still down, **read the console in the provider panel before
+rebooting**: while the machine sits at the panic, the console is where the
+panic text is. If the box has come back, the crash record below is where the
+same text has been kept.
 
     systemctl status vps-panic-guard           # armed this boot?
     sysctl kernel.panic kernel.panic_on_oops   # 0 means disarmed

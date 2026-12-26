@@ -19,6 +19,8 @@ Auto-apply: yes
 - The stack gate removes a network that an app left behind when a new network
   needs its subnet, no container has it, and the release that a rollback returns
   to does not define it.
+- The alert "Auto-reboot disarmed" begins by saying that you need do nothing if
+  you forced the restart or the power failed. The guard itself has not changed.
 - The setup guide and the help of `scripts/new-server` say what the dry run
   checks for a server that you have already rented.
 

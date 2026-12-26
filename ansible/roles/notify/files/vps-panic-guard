@@ -119,10 +119,18 @@ cmd_arm() {
 
   if [ "$strikes" -ge "$MAX_REBOOTS" ] && [ "$strikes" -gt 0 ]; then
     apply 0
+    # A forced restart and a power cut leave the same trace as a crash, so the
+    # text begins with the case in which nobody has anything to do.
+    local yours="If you forced the restart, or the power failed, you need do nothing."
+    local happened="The server stopped once without an orderly shutdown."
+    if [ "$strikes" -gt 1 ]; then
+      yours="If you forced each restart, or the power failed each time, you need do nothing."
+      happened="The server has stopped ${strikes} times without an orderly shutdown, and has not run for ${STABLE_MIN} minutes in between."
+    fi
     notify "Auto-reboot disarmed" \
-      "This host stopped uncleanly ${strikes}x without a stable run in between, so its automatic reboot is now OFF: the next panic or lockup will leave the box down and intact for inspection rather than rebooting.
-If the box is down, read the console in the provider panel before rebooting it. If it has come back, the previous boot's crash record (when ramoops kept one) is under /var/lib/systemd/pstore and ships with the hourly log export.
-Re-arms by itself after ${STABLE_MIN} min of uptime." \
+      "${yours}
+${happened} Its automatic restart after a kernel crash is therefore off. The automatic restart turns on again by itself once the server has run for ${STABLE_MIN} minutes. Until then, a kernel crash or lockup leaves the server down.
+If nobody forced a restart and the power did not fail, the kernel may have crashed. Read the crash record, if the server kept one, under /var/lib/systemd/pstore or in the hourly log export. If the server goes down again, read the console in the provider panel before you restart it." \
       high rotating_light
   else
     apply 1
