@@ -11,3 +11,5 @@ r2.cloudflarestorage.com
 pypi.org
 pythonhosted.org
 awscli.amazonaws.com
+# Docker Hub keeps some layers here.
+docker-images-prod.s3.dualstack.us-east-1.amazonaws.com

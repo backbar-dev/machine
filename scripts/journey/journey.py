@@ -66,7 +66,7 @@ REGION, MAIL_HOST, SLUG = "ap-southeast-2", "smtp.mail.example", "clinic/server"
 OPERATOR = "journey-operator"
 APPS = ("notes", "starterapp", "olderapp")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-FAULT = re.compile(r"FAILED!|^fatal:|fatal: \[|\bERROR\b|\[FAIL\]|✗|^E: |new-server has stopped|panicked")
+FAULT = re.compile(r"FAILED!|^fatal:|fatal: \[|\bERROR\b|\[FAIL\]|✗|^E: |^failed to |^vps-deployd: .*failed|new-server has stopped|panicked")
 
 
 class Failure(Exception):
@@ -965,9 +965,11 @@ def unexpected():
                 return f.read().splitlines()
         except OSError:
             return []
+    # A name that an answer led to, such as a content network's, is no request of its own.
+    answers = {m[1].lower() for ln in lines("dns.log") if (m := re.search(r"\b(?:reply|cached) (\S+) is ", ln))}
     for ln in lines("dns.log"):
         m = re.search(r"query\[(\w+)\] (\S+) from", ln)
-        if m and "." in m[2] and not any(m[2].lower() == k or m[2].lower().endswith("." + k) for k in known):
+        if m and "." in m[2] and m[2].lower() not in answers and not any(m[2].lower() == k or m[2].lower().endswith("." + k) for k in known):
             found.add(f"DNS asked for {m[2].lower()}, which is not on the list")
     for name in ("github-api.log", "github-git.log"):
         found |= {"GitHub was asked for something the journey does not know: " + ln.split("UNEXPECTED ", 1)[1] for ln in lines(name) if "UNEXPECTED " in ln}
