@@ -448,7 +448,7 @@ mkdir -p ~/passwords && cp {recovery} ~/passwords/recovery-key && rm -r $(dirnam
         put(f"--backup-config {key}", value)
     for app in ("ntfy", "auth"):
         backup_settings(app, op(f"cat backup/services/{app}.env.example", quiet=True))
-    for key, value in (("log_export_s3_uri", f"s3://{ALIAS}-logs/logs"), ("log_export_aws_region", REGION),
+    for key, value in (("log_export_s3_uri", f"s3://{ALIAS}-logs/logs"),
                        ("log_export_aws_access_key_id", SETTINGS["S3_KEY_ID"]), ("log_export_aws_secret_access_key", SETTINGS["S3_SECRET"]),
                        ("notify_fallback_url", "https://ntfy.sh/" + SETTINGS["TOPIC"])):
         put(f"--host {key}", value)
@@ -473,6 +473,9 @@ def set_up_server():
         "The AWS CLI profile=", f"The SMTP server={MAIL_HOST}", "The sender address=", "DNS records are set:=manual",
         f"The ping URL=https://hc-ping.com/{SETTINGS['PING']}", "passphrase=@admin-key"])
     op("scripts/new-server run --dry-run")
+    # The dry run writes the inventory. The region of the log bucket is a setting that the person adds there.
+    op(f"sed -i 's/^        {ALIAS}:$/&\\n          log_export_aws_region: {REGION}/' ansible/inventory.yml && grep -n log_export_aws_region ansible/inventory.yml"
+       " && git add ansible/inventory.yml && git commit -q -m 'Name the region of the log bucket' && git push origin main")
     out = new_server_run("run", "scripts/new-server run", HostKey(FIRST, 2))
     rows = re.findall(r"^\s+Type:?\s+(\S+)\n\s+Name:?\s+(\S+)\n\s+Value:?\s+(\S+)", out, re.M)
     if not rows:
