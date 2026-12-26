@@ -562,7 +562,7 @@ def gas_images():
 
 def push(message):
     """Check, sign and push a change as docs/16 says, and wait until the server runs it."""
-    op("python3 scripts/server-push check")
+    op("git add -A && python3 scripts/server-push check")
     op("cat >~/message && python3 scripts/server-push sign ~/message", stdin=message + "\n")
     return op("git rev-parse HEAD", quiet=True).strip()
 
@@ -595,7 +595,13 @@ def put_file(path, text):
 def declared(image):
     with open(WORLD + "/gas/backbar.yaml", encoding="utf-8") as f:
         put_file("apps/notes/backbar.yaml", f.read())
-    put_file("apps/notes/backbar-decisions.yaml", f"backbar-decisions: 1\nimage: {image}\n")
+    decisions = f"backbar-decisions: 1\nimage: {image}\n"
+    put_file("apps/notes/backbar-decisions.yaml", decisions)
+    # The check names each public page that the app asks for. A person reads the list, and grants it.
+    asked = re.findall(r"Add under grants: public: \[\{ (path: \S+, methods: \[[A-Z, ]+\]), why", op("python3 scaffold/scripts/server/check-backbar.py notes", ok=None))
+    if asked:
+        put_file("apps/notes/backbar-decisions.yaml", decisions + "grants:\n  public:\n"
+                 + "".join(f'    - {{ {a}, why: "The public pages of the notes app" }}\n' for a in asked))
     op("python3 scaffold/scripts/server/check-backbar.py notes && python3 scaffold/scripts/server/render-backbar-compose.py notes")
 
 
