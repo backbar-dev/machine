@@ -57,6 +57,19 @@ https://api.github.com {
 	import stand_in
 	reverse_proxy 127.0.0.1:7081
 }
+# Asked only when a Machine commit that is not on main yet is tried.
+https://github.com {
+	import stand_in
+	@machine path /backbar-dev/machine/info/refs /backbar-dev/machine/git-upload-pack /backbar-dev/machine.git/info/refs /backbar-dev/machine.git/git-upload-pack
+	handle @machine {
+		reverse_proxy 127.0.0.1:7082
+	}
+	handle {
+		reverse_proxy https://github.com {
+			header_up Host github.com
+		}
+	}
+}
 https://acme.journey.internal {
 	import stand_in
 	reverse_proxy https://127.0.0.1:14000 {

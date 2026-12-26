@@ -51,6 +51,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -670,6 +671,55 @@ def rows(ip, app, file="app.db"):
     return json.loads(out[out.index("ROWS ") + 5:].splitlines()[0])
 
 
+# What the sign-in gateway keeps for good. The authenticator secrets, which it stores encrypted, are shown as hashes.
+GATEWAY_ROWS = r'''
+import glob, hashlib, json, os, sqlite3, subprocess, sys, tempfile
+def read(path):
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    out = {}
+    for t in ("groups", "group_members", "role_assignments", "suspensions", "totp_secrets", "admin_events"):
+        found = [list(r) for r in db.execute(f"select * from {t} order by 1, 2")]
+        out[t] = [[r[0], hashlib.sha256(str(r[1]).encode()).hexdigest()[:16]] for r in found] if t == "totp_secrets" else found
+    return out
+if sys.argv[1] == "live":
+    names = subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.service=auth"], capture_output=True, text=True, check=True).stdout.split()
+    data = {m["Source"] for c in json.loads(subprocess.run(["docker", "inspect", *names], capture_output=True, text=True, check=True).stdout) for m in c["Mounts"] if m["Destination"] == "/data"}
+    assert len(data) == 1, f"ERROR: the gateway has the data folders {data}"
+    print("ROWS " + json.dumps(read(data.pop() + "/auth.db")))
+else:
+    with tempfile.TemporaryDirectory(dir="/root") as d:
+        subprocess.run(["bash", "-c", "set -a; . /etc/restic/config.env; . /etc/restic/services/auth.env; restic restore latest --no-lock --tag auth-files --target \"$1\" >/dev/null", "_", d], check=True)
+        found = [p for p in glob.glob(d + "/var/lib/vps-backup/sqlite/auth/**", recursive=True) if os.path.basename(p) == "auth.db"]
+        assert len(found) == 1, f"ERROR: the snapshot holds {len(found)} copies of the gateway's database"
+        print("ROWS " + json.dumps(read(found[0])))
+'''
+
+
+def gateway_rows(ip, where="live"):
+    out = box(ip, f"sudo -n python3 -I - {where}", stdin=GATEWAY_ROWS, quiet=True)
+    return json.loads(out[out.index("ROWS ") + 5:].splitlines()[0])
+
+
+def check_gateway(ip):
+    """The gateway's groups, roles, authenticators and administrators' actions."""
+    try:
+        with open(WORLD + "/gateway.json", encoding="utf-8") as f:
+            want = json.load(f)
+    except FileNotFoundError:
+        note("The kept backup has no list of the gateway's records, so they are compared with the snapshot")
+        want = gateway_rows(ip, "backup")
+    have = gateway_rows(ip)
+    for table, rows_ in want.items():
+        lost = [r for r in rows_ if r not in have[table]]
+        new = [r for r in have[table] if r not in rows_]
+        # Work after the rebuild adds actions, and nothing else.
+        if lost or (new and table != "admin_events"):
+            raise Failure(f"ERROR: the gateway's table {table} has lost {len(lost)} of {len(rows_)} rows (first {lost[:1]}) and gained {len(new)} (first {new[:1]})")
+    if not want["totp_secrets"] or not want["role_assignments"]:
+        raise Failure("ERROR: the gateway had no authenticator or no role to compare")
+    print("the gateway has the same " + ", ".join(f"{len(r)} {t}" for t, r in want.items()))
+
+
 def shown(app):
     return [json.loads(ln) for ln in browser(f"notes {url(app)}", quiet=True).splitlines() if ln.startswith('"')]
 
@@ -799,13 +849,15 @@ def keep():
     check_all(FIRST, want)
     with open(WORLD + "/want.json", "w", encoding="utf-8") as f:
         json.dump(want, f)
+    with open(WORLD + "/gateway.json", "w", encoding="utf-8") as f:
+        json.dump(gateway_rows(FIRST), f)
     print({a: len(r) for a, r in want.items()})
     world("destroy", "first")
     # The tools are installed again on the next computer, as the guide says.
     sh(["bash", "-c", f"docker exec {OPERATOR} tar cf - -C /home/person --exclude=./.ssh/agent.sock --exclude=./.cache --exclude=./.local . >{WORLD}/home.tar"])
     world("stop")
     sh(["sudo", "tar", "czf", "/tmp/journey-kept.tar.gz", "-C", WORLD, "s3", "github", "tls/ca.pem", "tls/ca.key", "root-key", "root-key.pub",
-        "settings.json", "records", "want.json", "home.tar"])
+        "settings.json", "records", "want.json", "gateway.json", "home.tar"])
     sh(["sudo", "chown", str(os.getuid()), "/tmp/journey-kept.tar.gz"])
 
 
@@ -816,9 +868,35 @@ def return_to_world():
     sh(["sudo", "chown", "-R", str(os.getuid()), WORLD])
     with open(WORLD + "/settings.json", encoding="utf-8") as f:
         SETTINGS.update(json.load(f))
+    if rebuild_with():
+        machine_repository(rebuild_with())
     world("up")
     start_operator()
     sh(["bash", "-c", f"docker exec -i {OPERATOR} tar xpf - -C /home/person <{WORLD}/home.tar"])
+
+
+def rebuild_with():
+    """A Machine commit that the rebuild uses in place of the lost server's: named by hand, or in a file while it is being tried."""
+    try:
+        with open(HERE + "/rebuild-with", encoding="utf-8") as f:
+            return os.environ.get("REBUILD_WITH") or f.read().strip()
+    except FileNotFoundError:
+        return os.environ.get("REBUILD_WITH", "")
+
+
+def machine_repository(commit):
+    """A server accepts only a Machine commit that is on Machine's main. For one that is not merged yet,
+    world.sh answers for this one repository at github.com with a copy whose main is that commit."""
+    repo = WORLD + "/machine.git"
+    sh(["git", "clone", "-q", "--bare", "https://github.com/backbar-dev/machine", repo])
+    sh(["git", "fetch", "-q", "origin", commit], cwd=repo)
+    if sh(["git", "merge-base", "--is-ancestor", commit, "refs/heads/main"], cwd=repo, ok=(0, 1)).code == 0:
+        shutil.rmtree(repo)
+        return
+    sh(["git", "merge-base", "--is-ancestor", "refs/heads/main", commit], cwd=repo)
+    sh(["git", "update-ref", "refs/heads/main", commit], cwd=repo)
+    sh(["git", "config", "uploadpack.allowAnySHA1InWant", "true"], cwd=repo)
+    note(f"Machine {commit} is not on main, so a copy of Machine's repository whose main is that commit stands in for the real one")
 
 
 @step("Install the same tools on the operator's computer again")
@@ -834,7 +912,11 @@ def rebuild(mode):
     # docs/09: a fresh clone of the server's repository, with signing set up in it.
     op(f"gh repo clone {SLUG} rebuild -- --recurse-submodules", where=".")
     person("rebuild-signing", "bash scripts/setup.sh signing", ["passphrase=@signing-key"], where="rebuild")
+    if rebuild_with() and mode == "real":
+        newer_machine(rebuild_with())
     command, host_key, opened, done = f"scripts/restore.sh --{mode} --root-key ~/.ssh/provider-root {SECOND}", HostKey(SECOND, 4), Opened(), set()
+    if rebuild_with() and mode == "drill":
+        command = command.replace("--drill", f"--drill --scaffold {rebuild_with()}")
 
     def watch(line):
         host_key(line)
@@ -844,6 +926,11 @@ def rebuild(mode):
         commands = printed(out)
         if out.code == 0:
             break
+        misplaced = re.search(r"vars\.env\.sops sets (\w+), which a drill must override\. Move it to ansible/inventory\.yml", out)
+        if misplaced and mode == "drill" and misplaced[1] not in done:
+            done.add(misplaced[1])
+            to_inventory(misplaced[1])
+            continue
         # Each stop names what a person has to do. It is done once, as printed.
         todo = next((t for t, text in (("image", "The image has findings"), ("push", "push the signed re-key commit"),
                                        ("ledger", "record of removals.\n"), ("dns", "10/11 DNS cutover")) if text in out and t not in done), None)
@@ -873,6 +960,31 @@ def rebuild(mode):
         page = op(one(commands, "^curl -sk --resolve"), where="rebuild", quiet=True)
         if "<html" not in page.lower():
             raise Failure("ERROR: the printed command shows no page of the drill server: " + page[:300])
+
+
+def to_inventory(name):
+    """Move a setting that is no secret from secrets/host to the inventory, as a drill asks."""
+    note(f"The drill asked for {name} to be moved from secrets/host to the inventory first")
+    op(f"""set -e
+f=secrets/host/vars.env.sops
+value=$(sops --decrypt --input-type dotenv --extract '["{name}"]' $f)
+sed -i "s#^        {ALIAS}:\\$#&\\n          {name}: $value#" ansible/inventory.yml
+grep -q '^          {name}: .' ansible/inventory.yml
+sops unset --input-type dotenv --output-type dotenv $f '["{name}"]'
+git commit -q -m 'Move {name} to the inventory' ansible/inventory.yml $f
+git push -q origin HEAD:main""", where="rebuild")
+
+
+def newer_machine(commit):
+    """Point the server's repository at a newer Machine commit before the rebuild."""
+    note(f"The rebuild uses Machine {commit}, and not the version that the lost server ran")
+    op(f"""set -e
+git -C scaffold fetch -q origin {commit} && git -C scaffold checkout -q {commit}
+bash scaffold/scripts/server/check-server-files.sh --fix || true
+bash scaffold/docker/render-caddy-routes.sh
+git add -A
+git commit -q -m 'Update Machine before the rebuild'
+git push -q origin HEAD:main""", where="rebuild")
 
 
 class Opened:
@@ -923,6 +1035,7 @@ def sign_in_again():
 @step("Compare every record with the ones before the rebuild")
 def compare_records(page):
     check_all(SECOND, wanted(), page)
+    check_gateway(SECOND)
 
 
 @step("Save a new record on the rebuilt server")
@@ -1051,7 +1164,7 @@ def unexpected():
         m = re.search(r"query\[(\w+)\] (\S+) from", ln)
         if m and "." in m[2] and not any(m[2].lower() == k or m[2].lower().endswith("." + k) for k in known):
             found.add(f"DNS asked for {m[2].lower()}, which is not on the list")
-    for name in ("github-api.log", "github-git.log"):
+    for name in ("github-api.log", "github-git.log", "github-machine.log"):
         found |= {"GitHub was asked for something the journey does not know: " + ln.split("UNEXPECTED ", 1)[1] for ln in lines(name) if "UNEXPECTED " in ln}
     for ln in lines("front.json"):
         try:

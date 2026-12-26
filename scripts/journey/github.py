@@ -2,6 +2,7 @@
 """github.py -- the journey's stand-in for GitHub: one private repository.
 
   github.py api ADDRESS:PORT   the few API requests that the scripts make
+  github.py machine ADDRESS:PORT REPOSITORY   Machine's repository over HTTPS, read only
   github.py key TYPE KEY       for sshd: whose key this is, or nothing
   github.py serve NAME ACCESS  for sshd: git over SSH for that key
 
@@ -14,6 +15,7 @@ import http.server
 import json
 import os
 import re
+import subprocess
 import sys
 
 SLUG = "clinic/server"
@@ -114,6 +116,46 @@ class Api(http.server.BaseHTTPRequestHandler):
         print(form % args, flush=True)
 
 
+class Machine(http.server.BaseHTTPRequestHandler):
+    """Git's own server for one public repository, which nobody can write to."""
+    protocol_version = "HTTP/1.1"
+    repository = ""
+
+    def answer(self):
+        path, _, query = self.path.partition("?")
+        m = re.fullmatch(r"/backbar-dev/machine(?:\.git)?(/info/refs|/git-upload-pack)", path)
+        if not m or "receive-pack" in query:
+            print("UNEXPECTED", self.command, path, flush=True)
+            self.send_error(403)
+            return
+        env = {"PATH": os.environ["PATH"], "GIT_PROJECT_ROOT": self.repository, "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": m[1], "REQUEST_METHOD": self.command,
+               "QUERY_STRING": query, "CONTENT_TYPE": self.headers.get("Content-Type", ""), "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+               "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            body = b""
+            while size := int(self.rfile.readline().split(b";")[0], 16):
+                body += self.rfile.read(size)
+                self.rfile.readline()
+            self.rfile.readline()
+        else:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        env["CONTENT_LENGTH"] = str(len(body))
+        head, _, data = subprocess.run(["git", "http-backend"], input=body, env=env, stdout=subprocess.PIPE, check=False).stdout.partition(b"\r\n\r\n")
+        fields = [ln.split(": ", 1) for ln in head.decode().split("\r\n") if ": " in ln]
+        self.send_response(int(dict(fields).get("Status", "200").split()[0]))
+        for name, value in fields:
+            if name not in ("Status", "Content-Length"):
+                self.send_header(name, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = answer
+
+    def log_message(self, form, *args):
+        print(form % args, flush=True)
+
+
 def key(kind, blob):
     for k in keys():
         if k["key"] == f"{kind} {blob}":
@@ -139,6 +181,10 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["api"] and len(sys.argv) == 3:
         host, port = sys.argv[2].rsplit(":", 1)
         http.server.ThreadingHTTPServer((host, int(port)), Api).serve_forever()
+    elif sys.argv[1:2] == ["machine"] and len(sys.argv) == 4:
+        host, port = sys.argv[2].rsplit(":", 1)
+        Machine.repository = sys.argv[3]
+        http.server.ThreadingHTTPServer((host, int(port)), Machine).serve_forever()
     elif sys.argv[1:2] == ["key"] and len(sys.argv) == 4:
         key(*sys.argv[2:])
     elif sys.argv[1:2] == ["serve"] and len(sys.argv) == 4:

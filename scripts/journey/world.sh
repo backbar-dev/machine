@@ -46,6 +46,7 @@ table inet journey {
   chain pre {
     type nat hook prerouting priority -110;
     iifname { "$BRIDGE", "$OPERATOR" } ip daddr != $NET meta l4proto { tcp, udp } th dport 53 dnat ip to $ROUTER:53
+    iifname { "$BRIDGE", "$OPERATOR" } ip daddr $STAND_INS tcp dport 22 dnat ip to $STAND_INS:2022
     iifname { "$BRIDGE", "$OPERATOR" } ip daddr != $NET tcp dport 22 dnat ip to $STAND_INS:2022
   }
   chain forward {
@@ -88,6 +89,13 @@ CONF
       printf 'server=/%s/%s\nnftset=/%s/4#inet#journey#allowed\n' "$host" "$up" "$host"
     done < <(grep -v '^#' "$HERE/allowed-hosts.txt")
   } >"$WORLD/dnsmasq.conf"
+  # Only for a Machine commit that is not on main yet. The front passes
+  # everything else at github.com on to GitHub.
+  if [[ -d $WORLD/machine.git ]]; then
+    echo "$STAND_INS github.com" >"$WORLD/machine-record"
+    echo "addn-hosts=$WORLD/machine-record" >>"$WORLD/dnsmasq.conf"
+    setsid python3 -I "$HERE/github.py" machine 127.0.0.1:7082 "$WORLD/machine.git" >>"$WORLD/log/github-machine.log" 2>&1 </dev/null &
+  fi
   : >"$WORLD/dhcp"
   touch "$WORLD/records"
   sudo dnsmasq --conf-file="$WORLD/dnsmasq.conf"
@@ -100,7 +108,7 @@ authority() {
   openssl req -newkey rsa:2048 -nodes -subj "/CN=Journey stand-ins" -keyout "$WORLD/tls/stand-ins.key" -out "$WORLD/tls/stand-ins.csr" 2>/dev/null
   local names="" n
   for n in "s3.amazonaws.com" "s3.$S3_REGION.amazonaws.com" "s3.dualstack.$S3_REGION.amazonaws.com"; do names+="DNS:$n,DNS:*.$n,"; done
-  printf 'subjectAltName=%sDNS:ntfy.sh,DNS:hc-ping.com,DNS:api.github.com,DNS:acme.journey.internal,DNS:%s\nextendedKeyUsage=serverAuth\n' "$names" "$MAIL_HOST" >"$WORLD/tls/san"
+  printf 'subjectAltName=%sDNS:ntfy.sh,DNS:hc-ping.com,DNS:api.github.com,DNS:github.com,DNS:acme.journey.internal,DNS:%s\nextendedKeyUsage=serverAuth\n' "$names" "$MAIL_HOST" >"$WORLD/tls/san"
   openssl x509 -req -in "$WORLD/tls/stand-ins.csr" -CA "$WORLD/tls/ca.pem" -CAkey "$WORLD/tls/ca.key" -CAcreateserial -days 7 \
     -extfile "$WORLD/tls/san" -out "$WORLD/tls/stand-ins.pem" 2>/dev/null
   chmod 0644 "$WORLD"/tls/*  # throwaway keys, read by containers that run as other users
