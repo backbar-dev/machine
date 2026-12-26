@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  THEATRE: 1de214366c6ee688419b33d1b0be85b880b397db
+  THEATRE: ${{ inputs.theatre }}
   GAS: ${{ inputs.gas }}
 
 jobs:
@@ -68,7 +68,7 @@ jobs:
       # and the journey follows only when the head of main is a release.
       - id: product
         env:
-          WANTED: v2026.12.25.5
+          WANTED: ${{ inputs.machine }}
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -103,7 +103,7 @@ jobs:
       - name: Walk from a blank server to the second backup
         env:
           PRODUCT: ${{ needs.product.outputs.commit }}
-          STAND_IN_TAG: ${{ needs.product.outputs.tag }}
+          STAND_IN_TAG: v2026.12.26.4
         run: python3 -I scripts/journey/journey.py server
 
       # Everybody can read the artifacts of a public repository. This one holds
