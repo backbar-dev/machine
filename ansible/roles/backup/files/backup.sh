@@ -290,7 +290,7 @@ notify_app_copies() {
     text+=$'\n'
   done <<< "$found"
   # Dated copies have new names every day, which is no reason for a new alert.
-  found="$(sed 's/[0-9][0-9]*/0/g' <<< "$found" | sort -u)"
+  found="$(tr -s '0-9' '[0*]' <<< "$found" | sort -u)"
   if [[ -f "$state" ]] && [[ "$(cat -- "$state" 2> /dev/null)" == "$found" ]]; then return 0; fi
   warn "[$SERVICE_NAME] ${text%$'\n'}"
   [[ -x "$notifier" ]] || return 0
