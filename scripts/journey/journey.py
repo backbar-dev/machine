@@ -971,6 +971,10 @@ def rebuild(mode):
                 dns([ln.split()[1] for ln in f if ln.strip()], SECOND)
     else:
         raise Failure("ERROR: restore.sh stopped more often than docs/09 says")
+    phase = box(SECOND, "sudo -n cat /var/lib/vps-deploy/restore-data-done", quiet=True).split()
+    print("the server's record of the rebuild:", *phase)
+    if phase[:1] != ["live" if mode == "real" else "restored"]:
+        raise Failure(f"ERROR: the rebuild ended, and the server's record of it says {phase}")
     if mode == "real":
         opened.check()
     else:
@@ -1106,6 +1110,7 @@ def main():
         compare_records(page=mode == "real")
         if mode == "real":
             save_after()
+        diagnose()
         printed_commands()
         second_attempts()
     elif sys.argv[1:2] == ["leaks"] and len(sys.argv) == 3:
@@ -1117,7 +1122,7 @@ def main():
 
 
 def diagnose():
-    """Keep the server's own account of a failure, when it still answers."""
+    """Keep the server's own account, when it still answers."""
     for ip in (FIRST, SECOND):
         out = box(ip, """sudo -n sh -c 'systemctl --failed --no-pager; docker ps -a; vps-deployd status --summary; free -m; df -h /;
                   for f in $(ls -t /var/lib/vps-host-apply/logs/* | head -n 2); do echo "== $f"; tail -n 150 "$f"; done; echo "== how the journal filed the refusals of root";

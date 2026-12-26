@@ -36,7 +36,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: whole-journey-${{ github.event_name }}-${{ inputs.machine }}
+  # While the journey is being built, a push does not stop a repeated rebuild.
+  group: whole-journey-${{ github.event_name }}-${{ inputs.machine }}${{ github.head_ref && github.run_id }}
   cancel-in-progress: true
 
 env:
