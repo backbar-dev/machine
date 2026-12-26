@@ -323,7 +323,7 @@ def server_repository(product):
     pinned = sh(["git", "rev-parse", "HEAD"], cwd=src + "/scaffold").strip()
     if SETTINGS["TAG"]:
         sh(["git", "fetch", "-q", "--no-tags", WORLD + "/machine.git", f"refs/tags/{SETTINGS['TAG']}:refs/tags/{SETTINGS['TAG']}"], cwd=src + "/scaffold")
-    if pinned != product:
+    if pinned != product or SETTINGS["TAG"]:
         sh(["git", "checkout", "-q", product], cwd=src + "/scaffold")
         sh(["git", "add", "scaffold"], cwd=src)
         sh(["bash", "scaffold/scripts/server/check-server-files.sh", "--fix"], cwd=src, ok=None)
