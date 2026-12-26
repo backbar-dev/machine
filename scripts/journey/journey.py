@@ -112,7 +112,7 @@ def first_error(e):
     if trace is not None and (found is None or trace < found):
         found = next((i for i in range(trace + 1, len(lines)) if re.match(r"[\w.]+(Error|Exception|Exit)\b", lines[i])), trace)
     if found is None:
-        found = max(len(lines) - 1, 0)
+        found = max(len(lines) - 2, 0)
     return " ".join(lines[found:found + 2])[:600] if lines else type(e).__name__
 
 
