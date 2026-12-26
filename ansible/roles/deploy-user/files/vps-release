@@ -690,7 +690,8 @@ do_prepare() {
   # Both deploy engines still require the freshly fetched, signed tip.
   if [[ -f /etc/vps-scaffold/restore-isolated && -f "$STATE/restore-data-done" ]] &&
      grep -q '^loaded ' "$STATE/restore-data-done"; then
-    [[ "$(readlink "$STATE/restore-release")" == "$RELEASES/$commit" ]] || exit 1
+    [[ "$(readlink "$STATE/restore-release")" == "$RELEASES/$commit" ]] || {
+      echo "vps-release: the data was restored for commit $(basename "$(readlink "$STATE/restore-release")"), but main is now at $commit. Run the rebuild again with --force-data, which restores the data for the new commit." >&2; exit 1; }
   fi
   refuse_rewind "$commit" || exit 1
   verify "$commit" record

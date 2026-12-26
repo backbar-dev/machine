@@ -1359,9 +1359,13 @@ jobs:
         run: bash backup/tests/integration/test_databases.sh
 
       # As root on this runner, as a server runs it.
+      # The renderer that it runs needs a newer Compose than the runner has.
       - name: Check restores with running apps, and restores that are killed
         if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
-        run: sudo env PATH="$PATH" bash backup/tests/integration/test_restore_stops_apps.sh
+        run: |
+          sudo python3 -I -c 'import runpy; runpy.run_path("scripts/host-tools.py")["install_compose"]("/usr/local/lib/docker/cli-plugins")'
+          sudo docker compose version
+          sudo env PATH="$PATH" bash backup/tests/integration/test_restore_stops_apps.sh
 
   # The required check. The result of a job with a matrix is success only when
   # every one of its jobs succeeded, so a failed, cancelled or skipped one

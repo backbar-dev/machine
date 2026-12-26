@@ -215,7 +215,8 @@ orchestrator enforces it).
    rebuild then runs `vps-deploy` to start the stack with temporary local
    certificates. If startup fails after the data was restored, the box keeps
    the phase at `loaded`. Resume without `--force-data` to retry startup using
-   the restored data.
+   the restored data. If `main` has a newer commit by then, the rebuild stops
+   and names both commits. Run it again with `--force-data`.
 
    The rebuild selects the latest snapshot for each PostgreSQL dump and for
    the files separately. The snapshots can come from different backup runs.
@@ -432,8 +433,13 @@ printf '%s' /var/lib/docker/volumes/deploy_myapp_data/_data/app.db |
   bash scripts/set-app-secret.sh --backup myapp SQLITE_LIVE
 ```
 
-Commit and push the change, and wait until the server has deployed it. During
-a rebuild, push it and run the rebuild again.
+Commit and push the change, and wait until the server has deployed it.
+
+A rebuild is not refused for this reason. It puts the files of the app in their
+own places, changes no database, names the file and carries on. At the end it
+says so again and exits with code 94. If the app opens another file, set
+`SQLITE_LIVE` to that file and restore the app again. If the file is only an
+old one, set `SQLITE_LIVE` to the file itself.
 
 The file has to be in a volume or folder that the app's containers can write
 to, and no part of its path may be a link. If the app does open the file in

@@ -69,12 +69,18 @@ def clean(path):
 
 
 def is_database(path):
+    """Whether the path is a regular file that begins as an SQLite database. A
+    setting can name anything: a folder, a device, or nothing that is here."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return False
-    with open(fd, "rb") as f:
-        return stat.S_ISREG(os.fstat(fd).st_mode) and f.read(len(HEADER)) == HEADER
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, len(HEADER)) == HEADER
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def paths_in(environment, words):
@@ -98,6 +104,7 @@ class Service:
         self.paths = [clean(p) for p in paths.split(":") if p]
         self.live = [p for p in live.split(":") if p]
         self.containers = []
+        self.uncertain = set()  # the reasons for which only a person can tell
         for mounts, environment, entrypoint, arguments in containers:
             found = {}
             for m in mounts or []:
@@ -148,6 +155,8 @@ class Service:
                 kind = os.lstat(path).st_mode
             except (FileNotFoundError, NotADirectoryError):
                 return None
+            except OSError as e:
+                return f"cannot be restored, because {path!r} cannot be read ({e.strerror})"
             if stat.S_ISLNK(kind):
                 return f"cannot be restored, because {path!r} is a link"
         return None if stat.S_ISREG(kind) else "is not a regular file"
@@ -196,6 +205,7 @@ class Service:
                 continue
             if len(of) > 1:
                 why = f"Each of these files can be a copy of {target!r}: {', '.join(map(repr, of))}."
+                self.uncertain.add(why)
             if why:
                 refused.append((of[0], why))
             else:
@@ -212,8 +222,10 @@ class Service:
             if self.live:
                 unsure.append(copy)
                 continue
-            refused.append((copy, f"The backup holds {copy!r}, which seems to be a copy that the app makes of its database, and nothing says for certain which file the app opens."
-                            + (f" The settings of its containers name {', '.join(map(repr, sorted(named)))}." if named else "")))
+            why = (f"The backup holds {copy!r}, which seems to be a copy that the app makes of its database, and nothing says for certain which file the app opens."
+                   + (f" The settings of its containers name {', '.join(map(repr, sorted(named)))}." if named else ""))
+            self.uncertain.add(why)
+            refused.append((copy, why))
         untouched = {}
         for target in self.live if unsure else ():
             # A database that the backup holds needs no copy.
@@ -264,6 +276,12 @@ def find(volumes, paths, sqlite, name, live):
     for target in [*places, *untouched]:
         if ":" in target:
             refused.append((target, f"The path {target!r} holds a colon."))
+    # On a new server no database of the app can be lost, so a file that only a
+    # person can place does not keep the others from coming back.
+    if os.environ.get("RESTORE_START_DATABASES") == "true" and all(why in service.uncertain and not CONTROL.search(c) for c, why in refused):
+        for copy, _ in refused:
+            sys.stdout.buffer.write(os.fsencode(f"unsure\t{copy}\t{utc(times[copy]) or 'an unknown time'}\n"))
+        refused = []
     if refused:
         for _, why in refused:
             print(why.encode("utf-8", "backslashreplace").decode(), file=sys.stderr)
@@ -312,6 +330,8 @@ def fold(path):
     # At its end a -journal file can name another file, which SQLite deletes
     # once the changes are taken back. The app wrote that name.
     if os.path.lexists(path + "-journal"):
+        if not stat.S_ISREG(os.lstat(path + "-journal").st_mode):
+            sys.exit("The -journal file is not a regular file.")
         with open(os.open(path + "-journal", os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - 8))
             if f.read() == JOURNAL_MAGIC:

@@ -754,8 +754,11 @@ def has_header(name, source=None):
     """Whether the file begins as an SQLite database. An app can put something
     else in its place at any time, so the open never waits, and what was opened
     is looked at again."""
-    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source), "rb") as f:
-        return stat.S_ISREG(os.fstat(f.fileno()).st_mode) and f.read(len(HEADER)) == HEADER
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source)
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, len(HEADER)) == HEADER
+    finally:
+        os.close(fd)
 
 
 def same_attributes(source, live, st):

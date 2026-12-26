@@ -315,7 +315,7 @@ out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/s
 awk '
   /^[[:space:]]+rebuild deploy / { prepare = NR }
   /test -f \/etc\/restic\/config\.env/ { config = NR }
-  /if ! rebuild restore / { restore = NR }
+  /^[[:space:]]+rebuild restore / { restore = NR }
   END { exit !(prepare && prepare < config && config < restore) }
 ' "$here/scripts/server/restore.sh" \
   && ok_ "restore.sh checks the restic configuration between preparation and restore" \

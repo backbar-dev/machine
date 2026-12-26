@@ -5,6 +5,7 @@ import socket
 import sqlite3
 from pathlib import Path
 import runpy
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -179,13 +180,42 @@ class Rebuild(unittest.TestCase):
             report_open_sites() { echo "asked $1"; }
             DRY_RUN=0 MODE=real MARKER=x DRILL_BRANCH=x hosts=example.test
         """
-        for notes, code in ("", 0), ("myapp: the app started without its records\n", 94):
+        for notes, code in ("", 0), ("myapp: the app started without its records\n", 94), ("myapp: nothing says whether 'old.db' is a copy\n", 94):
             (self.root / "notes").write_text(notes)
             done = subprocess.run(["bash", "-euc", stubs + end], cwd=self.root, capture_output=True, text=True)
             self.assertEqual(done.returncode, code, done.stderr)
             self.assertEqual("Rebuild complete" in done.stdout, not notes)
             self.assertIn(notes.strip(), done.stdout)
             self.assertIn("asked example.test", done.stdout)
+
+    @unittest.skipUnless(shutil.which("flock"), "needs flock")
+    def test_a_process_that_the_last_action_left_behind_holds_the_next_one_up(self):
+        text = (SERVER / "restore.sh").read_text()
+        functions = text[text.index("rebuild() {"):text.index("data=pending\nif")]
+        functions = functions.replace("sudo -n ", "").replace("/run/", f"{self.root}/")
+        (self.root / "lib").mkdir()
+        (self.root / "lib/rebuild.sh").write_text('echo "$1"; [ "$1" != deploy ] || sleep "$3" >/dev/null 2>&1 &\n')
+        for seconds, limit, code in (2, 20, 0), (4, 1, 99):
+            done = subprocess.run(["bash", "-euc", """
+                warn() { echo "WARN $*" >&2; }; die() { echo "DIE $*" >&2; exit 1; }
+                ssh_box() { bash -c "$1"; }
+                rebuild_branch=main
+                """ + functions + """
+                rebuild deploy || refused "deploy failed"
+                rebuild restore || refused "restore failed"
+                """], env={**os.environ, "SCRIPT_DIR": str(self.root), "FORCE_DATA": str(seconds), "REBUILD_LOCK_WAIT": str(limit)},
+                                  capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout.split()), (code, ["deploy", "restore"][:2 if code == 0 else 1]), done.stderr)
+            self.assertEqual("still holds" in done.stderr and "run the same command again" in done.stderr, code == 99, done.stderr)
+            self.assertNotIn("DIE", done.stderr)
+
+    def test_the_advice_after_a_lock_that_stayed_held(self):
+        text = (SERVER / "restore.sh").read_text()
+        on_exit = text[text.index("on_exit() {"):text.index("trap on_exit EXIT")]
+        for phase, advice in ("pending", "re-run the same command"), ("uncertain", "re-run the same command"), ("open", "re-run without --force-data"):
+            done = subprocess.run(["bash", "-uc", on_exit + "\n(exit 99); on_exit"], capture_output=True, text=True,
+                                  env={**os.environ, "data": phase, "FORCE_DATA": "0", "PREVIEW_INVENTORY": "", "LEDGER_STAGE": "", "_C_YELLOW": "", "_C_RESET": ""})
+            self.assertIn(f"then {advice}.", done.stderr, phase)
 
     def test_a_gap_in_the_gateways_record_does_not_hold_the_rebuild(self):
         self.step("prepare")

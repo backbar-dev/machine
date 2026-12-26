@@ -285,7 +285,7 @@ notify_app_copies() {
     elif [[ -n "$database" ]]; then
       text+="The $SERVICE_NAME backup holds $copy, a copy that the app makes, and not $database, the database that the app opens. A restore puts the copy in the place of the database, so whatever the app saved after it made the copy is lost. To back up the database itself, set BACKUP_PATHS to ${database%/*}. If the database is left out on purpose, set SQLITE_LIVE to $database, and leave BACKUP_PATHS as it is."
     else
-      text+="The $SERVICE_NAME backup holds $copy, which seems to be a copy that the app makes of its database, and nothing says which file the app opens. A restore would be refused. Set BACKUP_PATHS to the folder that holds the database itself, or set SQLITE_LIVE to the file that the app opens."
+      text+="The $SERVICE_NAME backup holds $copy, which seems to be a copy that the app makes of its database, and nothing says which file the app opens. A restore on this server would be refused, and a rebuild would leave the database to a person. Set BACKUP_PATHS to the folder that holds the database itself, or set SQLITE_LIVE to the file that the app opens."
     fi
     text+=$'\n'
   done <<< "$found"

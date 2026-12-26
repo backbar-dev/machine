@@ -190,7 +190,7 @@ read_restore_state() {
   # Only a complete reply can guide a retry after a lost connection.
   local phase
   data=uncertain
-  phase="$(rebuild status)" || return 1
+  phase="$(rebuild status)" || return
   case "$phase" in
     pending|loaded|restored|activating|open|live|replacing) data="$phase" ;;
     *) return 1 ;;
@@ -209,6 +209,7 @@ on_exit() {
     activating|open|live) retry="re-run without --force-data" ;;
     uncertain) retry="check the restore state before trying again" ;;
   esac
+  [[ $rc -ne 99 || "${data:-}" =~ ^(activating|open|live)$ ]] || retry="re-run the same command"
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
   [[ -z "$LEDGER_STAGE" ]] || rm -rf "$LEDGER_STAGE"
   if [[ $rc -eq 2 ]]; then
@@ -594,12 +595,23 @@ fi
 
 # The remote helper owns the state transitions. Its arguments are internal
 # action names, the checked branch, a boolean and the fixed ledger options.
+# A process that the last action left behind keeps the lock, because it may
+# still be at work. The wait is for that one. Exit code 99: the lock was never
+# free, so the action has not begun.
 rebuild() {
-  ssh_box "sudo -n flock -n /run/vps-rebuild.lock bash -s -- $1 $rebuild_branch $FORCE_DATA${2:-}" < "$SCRIPT_DIR/lib/rebuild.sh"
+  local rc=0
+  ssh_box "sudo -n flock -w ${REBUILD_LOCK_WAIT:-60} -E 99 /run/vps-rebuild.lock bash -s -- $1 $rebuild_branch $FORCE_DATA${2:-}" < "$SCRIPT_DIR/lib/rebuild.sh" || rc=$?
+  [[ $rc -ne 99 ]] || warn "Another step of a rebuild still holds /run/vps-rebuild.lock on the server, so this step has not begun. Wait a few minutes, and then run the same command again."
+  return "$rc"
+}
+refused() {  # refused TEXT, after a rebuild action that failed
+  local rc=$?
+  [[ $rc -ne 99 ]] || exit 99
+  die "$1"
 }
 data=pending
 if [[ "$DRY_RUN" != 1 ]]; then
-  read_restore_state || die "could not verify the rebuild state and isolation"
+  read_restore_state || refused "could not verify the rebuild state and isolation"
   if [[ "$data" == replacing ]] && ! ((FORCE_DATA)); then
     die "the forced data restore was interrupted. Check the data before repeating --force-data"
   fi
@@ -637,7 +649,7 @@ if [[ "$data" == pending || "$FORCE_DATA" == 1 ]]; then
   fi
   release=new
   if [[ "$DRY_RUN" != 1 ]]; then
-    release="$(rebuild prepare)" || die "could not verify isolation before deploy"
+    release="$(rebuild prepare)" || refused "could not verify isolation before deploy"
   fi
   if ((STOP_BEFORE_DEPLOY)); then
     if [[ "$release" == new ]]; then
@@ -654,7 +666,7 @@ if [[ "$data" == pending || "$FORCE_DATA" == 1 ]]; then
   if [[ "$DRY_RUN" == 1 ]]; then
     run_box 'sudo -n vps-deploy --prepare-restore'
   else
-    rebuild deploy || die "could not prepare the release and verify isolation"
+    rebuild deploy || refused "could not prepare the release and verify isolation"
     remote_test 'sudo -n test -f /etc/restic/config.env' \
       || die "/etc/restic/config.env is missing after preparing the release, so there is nothing to restore from. Check secrets/backup/config.env.sops on the deployed branch."
   fi
@@ -698,7 +710,10 @@ else
   # A failed connection can mean the reply was lost after a good
   # restore. Use the record on the box before suggesting another run.
   data=uncertain
-  if ! rebuild restore "$ledger_arg"; then
+  rc=0
+  rebuild restore "$ledger_arg" || rc=$?
+  [[ $rc -ne 99 ]] || exit 99
+  if [[ $rc -ne 0 ]]; then
     read_restore_state || :  # A failed lookup leaves data=uncertain.
     # A restored record can be the previous run's. Preparation has
     # already changed a previous loaded record to replacing.
@@ -715,7 +730,7 @@ fi
 if [[ "$DRY_RUN" == 1 ]]; then
   run_box 'sudo -n vps-deploy'
 elif [[ "$data" == loaded ]]; then
-  rebuild start || die "could not deploy and verify isolation"
+  rebuild start || refused "could not deploy and verify isolation"
   data=restored
 fi
 
@@ -747,7 +762,8 @@ if [[ "$MODE" == drill ]]; then
   stage "10/11 No DNS change (drill)"
   info "Leave DNS on production. Check the drill box by its address, not by the hostnames in DNS."
   if [[ "$DRY_RUN" != 1 ]]; then
-    [[ "$(rebuild status)" == restored ]] || die "could not verify drill isolation"
+    phase="$(rebuild status)" || refused "could not verify drill isolation"
+    [[ "$phase" == restored ]] || die "could not verify drill isolation"
     domain="$(ssh_box "sudo -n sed -n 's/^DOMAIN=//p' /opt/deploy/.env" | tr -d '"')" || domain=""
     site="$(site_hosts "$domain" deployed | head -1)" || site=""
     if [[ -n "$domain" && -n "$site" ]]; then
@@ -775,7 +791,7 @@ else
     ip6="$(ssh_box "ip -6 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -1")"
     check_cutover_dns "$domain" "$NEW_IP" "$ip6" "$hosts"
     ((${#GATE_FAILS[@]} == 0)) || exit 2
-    rebuild cutover || die "could not verify the restored server before cutover"
+    rebuild cutover || refused "could not verify the restored server before cutover"
   fi
   # Only a real rebuild can obtain public certificates or resume scheduled
   # work. The certificates need the containers' way out and nothing else of the
@@ -784,7 +800,7 @@ else
   # container.
   ans scaffold/ansible/rebuild-open.yml
   if [[ "$DRY_RUN" != 1 ]]; then
-    rebuild finish || die "the deploy that opens the sites did not finish. The sites may be open already, but backups, automatic updates and alerts are still off. Run the same command again"
+    rebuild finish || refused "the deploy that opens the sites did not finish. The sites may be open already, but backups, automatic updates and alerts are still off. Run the same command again"
     data=open
     report_open_sites "$hosts"
   fi
@@ -795,7 +811,7 @@ if [[ "$MODE" == real && "$data" != live ]]; then
   { ans scaffold/ansible/site-quick.yml && { [[ -f secrets/backup/config.env.sops ]] || ans ansible/backup.yml; }; } \
     || die "the site play did not finish. The sites are open, but backups, automatic updates and alerts can still be off. Correct the cause, then re-run"
   if [[ "$DRY_RUN" != 1 ]]; then
-    rebuild settle || die "could not record that the rebuild is complete"
+    rebuild settle || refused "could not record that the rebuild is complete"
     data=live
   fi
   if [[ "$DRY_RUN" != 1 ]] && inv_true notify_heartbeat_cloudwatch; then
@@ -832,7 +848,7 @@ fi
 if [[ -n "$by_hand" ]]; then
   warn "The rest of this run is done, but it is not complete. These databases are still open:"
   while IFS= read -r line; do warn "  $line"; done <<< "$by_hand"
-  warn "Put each copy in its place before people use the app again (scaffold/docs/09-recovery.md, \"Several copies of one database\"). Then delete /var/lib/vps-backup/rebuild-by-hand on the server and re-run this command."
+  warn "Do what each line says, or put its copy in place, before people use the app again (scaffold/docs/09-recovery.md, \"Several copies of one database\"). Then delete /var/lib/vps-backup/rebuild-by-hand on the server and re-run this command."
   # The exit code of /opt/backup/restore.sh for the same case.
   exit 94
 fi
