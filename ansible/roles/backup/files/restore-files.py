@@ -18,11 +18,16 @@ and then calls this script, which moves each file into its live folder.
       there either. The reasons for a refusal go to standard error.
   restore-files.py copies PRIVATE SQLITE PATHS
       Whether each SQLite copy in the private folder is a database.
-  restore-files.py place VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE
-      Move the files into place.
+  restore-files.py place VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE [KEEP]
+      Move the files into place. KEEP has a line for each live database that
+      is also kept under another name: its path, a tab and that name.
   restore-files.py undo ASIDE
       After a restore that was killed: put back the side files (-wal, -shm and
       -journal) of each database that it had not replaced yet.
+
+  restore-files.py unkeep VOLUMES DOCKER KEEP
+      For a restore that is given up: a kept name that is still a second name
+      of the live database is removed. The others are printed, one on a line.
 
 VOLUMES is Docker's folder of volumes, HELD the snapshot's paths separated by
 colons, PLAN the paths that the service backs up now, PATHS the paths to
@@ -171,7 +176,7 @@ class Restore:
         self.sqlite = os.path.normpath(sqlite)
         self.private, self.aside, self.listed = private, aside, set()
         self.paths = [p for p in clean_paths(paths) if p != self.sqlite]
-        self.plan = clean_paths(plan)
+        self.plan, self.keep = clean_paths(plan), plan
         self.devices, self.unmounted, folders = {}, {}, set()
         for line in filter(None, docker.splitlines()):
             line = json.loads(line)
@@ -437,8 +442,54 @@ class Restore:
                 raise
         self.sweep(here)
 
+    def keep_live(self, path, name):
+        """Give the live database PATH the second name NAME, with the side files
+        that hold its newest rows. A repeat does not keep what was restored."""
+        here, rest = self.walk(self.live(os.path.dirname(path)))
+        base = os.path.basename(path)
+        if rest or here.lstat(base) is None:
+            return
+        kept = here.lstat(name)
+        if kept and not same_file(kept, here.lstat(base)):
+            return
+        # The app can have written to the database since an earlier run was
+        # killed, so side files that were kept then need not fit it now.
+        self.remove_sides(here, name)
+        for side in ("", "-wal", "-journal"):
+            if not (kept and not side) and here.lstat(base + side):
+                os.link(base + side, name + side, src_dir_fd=here.fd, dst_dir_fd=here.fd, follow_symlinks=False)
+        os.fsync(here.fd)
+
+    def remove_sides(self, here, name):
+        for side in SIDES:
+            if here.lstat(name + side):
+                os.unlink(name + side, dir_fd=here.fd)
+
+    def unkeep(self):
+        """Two names of one database are dangerous once the app uses it again:
+        SQLite finds the -wal file by the name, so opening the second name
+        would write old rows into the live database."""
+        for line in filter(None, self.keep.split("\n")):
+            path, name = line.split("\t")
+            self.attempt(self.unkeep_live, path, path, name)
+
+    def unkeep_live(self, path, name):
+        here, rest = self.walk(self.live(os.path.dirname(path)))
+        kept = None if rest else here.lstat(name)
+        if kept is None:
+            return
+        live = here.lstat(os.path.basename(path))
+        if live and same_file(kept, live):
+            self.remove_sides(here, name)
+            os.unlink(name, dir_fd=here.fd)
+            os.fsync(here.fd)
+        else:
+            self.kept.append(os.path.join(os.path.dirname(path), name))
+
     def place(self):
         self.undo()
+        for line in filter(None, self.keep.split("\n")) if not self.failed else ():
+            self.attempt(self.keep_live, line.split("\t")[0], *line.split("\t"))
         if self.failed:
             return
         for path in self.paths:
@@ -686,6 +737,10 @@ class Restore:
         return True
 
 
+def same_file(one, other):
+    return (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
+
+
 def is_database(source, name, st=None):
     st = st or os.stat(name, dir_fd=source, follow_symlinks=False)
     if not stat.S_ISREG(st.st_mode):
@@ -774,11 +829,18 @@ def main():
         if soft < hard and hard != resource.RLIM_INFINITY:
             resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
         sys.setrecursionlimit(DEEPEST * 10)
-        restore = Restore("/", "", "/", "", "", *args) if mode == "undo" else Restore(*args)
+        if mode == "undo":
+            restore = Restore("/", "", "/", "", "", *args)
+        elif mode == "unkeep":
+            restore = Restore(args[0], "", "/", "", args[1], "", args[2])
+        else:
+            restore = Restore(*args)
         if mode == "check":
             restore.check(sys.stdin)
         elif mode == "undo":
             restore.undo()
+        elif mode == "unkeep":
+            restore.unkeep()
         else:
             restore.place()
         for line in dict.fromkeys(restore.kept):

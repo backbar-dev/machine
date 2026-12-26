@@ -89,6 +89,7 @@ case "$1" in
     for c in gateway peer; do
       [[ " $* " == *" $c "* ]] || continue
       svc=auth; [[ $c == gateway ]] || svc=peer
+      if [[ "$*" == *".Config.Env"* ]]; then printf '[[{"Type":"volume","Name":"deploy_auth_data","Source":"","Destination":"/data","RW":true}],[],null,null]\n'; continue; fi
       printf '["%s","/%s",false,{"com.docker.compose.project":"deploy","com.docker.compose.service":"%s"},[{"Type":"volume","Name":"deploy_auth_data","Source":""}],"2026-01-01T00:00:00Z"]\n' "$c" "$c" "$svc"
     done ;;
   volume) ;;

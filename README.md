@@ -47,6 +47,7 @@ provides everything specific to that VPS.
 | `ansible/bootstrap.yml` | Run once as root — creates the deploy and admin users |
 | `ansible/prepare-first-run.yml` | Prepares a bootstrapped server to run its own first site play |
 | `ansible/site-first-run.yml` | Heavier first-run/compliance pass — includes safe upgrade + AIDE init |
+| `ansible/rebuild-open.yml` | Ends what keeps a rebuilt server from serving the public, before the full site play |
 | `ansible/site-quick.yml` | Explicit fast day-to-day apply path |
 | `ansible/site-common.yml` | The play both of those run; run one of them, not this file |
 | `ansible/audit-*.yml` | `audit-all` (the evidence bundle), OpenSCAP, Lynis, docker-bench, `audit-compose` (CIS Docker §5), `audit-vuln` (Trivy) |
@@ -138,6 +139,7 @@ machine/
 │   ├── prepare-first-run.yml
 │   ├── site-first-run.yml
 │   ├── site-quick.yml
+│   ├── rebuild-open.yml
 │   ├── site-common.yml
 │   ├── audit-all.yml
 │   ├── audit-lynis.yml

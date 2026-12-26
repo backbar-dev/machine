@@ -51,6 +51,7 @@ checklist() { (cd "$repo" && bash "$here/scripts/server/setup.sh" 2>&1 || true);
 # The checklist asks for the keys while they are missing.
 out="$(checklist)"
 [[ "$out" == *"has no SESSION_SECRET DATA_ENCRYPTION_KEY"*"setup.sh gateway-keys"* ]] \
+  && [[ "$out" == *"DATA_ENCRYPTION_KEY AUTH_SIGNING_KEY."*"apps/auth/signing-keys.pub"* && "$out" != *"--public-line"* ]] \
   && ok "the checklist asks for the missing keys" || bad "the checklist asks for the missing keys"
 
 # A new gateway: both keys are generated.
@@ -80,6 +81,20 @@ seed="$(value AUTH_SIGNING_KEY)"
   && ok "a new gateway gets a signing key, and its public line is published" || bad "the signing key: $(published)"
 grep -qF "$seed" "$pubfile" "$repo/$f" && bad "the signing key is in a file in the clear"
 kept="$(cksum "$pubfile")"
+checklist | grep -q -e AUTH_SIGNING_KEY -e signing-keys.pub && bad "the checklist names a signing key that is there" || ok "the checklist is satisfied with the signing key and its public line"
+cp "$pubfile" "$work/pub"
+for content in none "" "# only a comment"; do
+  if [[ "$content" == none ]]; then rm "$pubfile"; else printf '%s\n' "$content" > "$pubfile"; fi
+  [[ "$(checklist)" == *"signing-keys.pub is missing or lists no key"*"gateway-keys auth --public-line"* ]] \
+    && ok "the checklist names a signing-keys.pub without a key ('$content')" || bad "the checklist with signing-keys.pub '$content'"
+done
+cp "$work/pub" "$pubfile"
+cp "$repo/$f" "$work/sealed"
+(cd "$repo" && "$real_sops" unset --input-type dotenv --output-type dotenv "$f" '["AUTH_SIGNING_KEY"]')
+out="$(checklist)"
+[[ "$out" == *"has no AUTH_SIGNING_KEY"*"scaffold/docs/07-auth.md"* ]] \
+  && ok "the checklist names a missing signing key of a gateway that has its other keys" || bad "a missing AUTH_SIGNING_KEY: $out"
+cp "$work/sealed" "$repo/$f"
 keys >/dev/null; keys --new-gateway >/dev/null
 [[ "$(value AUTH_SIGNING_KEY)" == "$seed" && "$(cksum "$pubfile")" == "$kept" ]] && ok "a re-run keeps the signing key and its public line" || bad "a re-run changed the signing key"
 [[ "$(keys)" != *" ! "* ]] && ok "a key with its public line gives no warning" || bad "a warning without a cause"

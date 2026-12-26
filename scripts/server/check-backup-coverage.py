@@ -34,10 +34,15 @@ How a volume counts as covered:
     owner's grant) counts as exempt. The platform leaves those volumes
     out of the backup.
 
+A service that backs up only a folder in which the app puts copies of its
+database (such as .../_data/snapshot) gets a warning too, because a restore
+then brings back the last of those copies, and not the database as it was at
+the backup. SQLITE_LIVE in the service file says that this is on purpose.
+
 The service files are secrets/backup/services/*.env.sops, or on a server
 not yet on SOPS, backup/services/*.env. A SOPS file is decrypted in memory
 with the operator's key when sops can do so; only BACKUP_PATHS,
-CONTAINER_NAME and DB_NAME are read, and nothing is printed or written.
+SQLITE_LIVE, CONTAINER_NAME and DB_NAME are read, and nothing is printed or written.
 Set BACKUP_COVERAGE_NO_DECRYPT=1 to skip decryption and match by name.
 
 The exemptions file holds one volume per line, the compose name first and
@@ -58,7 +63,9 @@ import sys
 from pathlib import Path
 
 EXEMPT_FILE = "backup/exempt-volumes.txt"
-WANTED_KEYS = ("BACKUP_PATHS", "CONTAINER_NAME", "DB_NAME", "BACKUP_DUMPS")
+WANTED_KEYS = ("BACKUP_PATHS", "CONTAINER_NAME", "DB_NAME", "BACKUP_DUMPS", "SQLITE_LIVE")
+# A folder's name that is for copies, as sqlite-live.py knows them.
+COPIES = re.compile(r"(?i)(^|[^a-z0-9])(snapshots?|backups?|dumps?|cop(y|ies)|exports?|bak)([^a-z0-9]|$)")
 
 
 def strip_comment(line):
@@ -332,7 +339,19 @@ def main(argv):
                 if app == name:
                     covered.setdefault(vol, f"service {name} (by app name; the file could not be decrypted here)")
             continue
-        for entry in filter(None, values.get("BACKUP_PATHS", "").split(":")):
+        entries = [e.rstrip("/") for e in values.get("BACKUP_PATHS", "").split(":") if e]
+        for entry in entries:
+            m = re.match(r"(/var/lib/docker/volumes/[^/]+/_data)/(.+)$", entry)
+            above = entry.rpartition("/")[0]
+            if m and COPIES.search(m.group(2)) and not values.get("SQLITE_LIVE") \
+                    and not any(e != entry and (e + "/").startswith(m.group(1) + "/") and not COPIES.search(e[len(m.group(1)):]) for e in entries):
+                file = services.get(name)
+                warn(str(file.relative_to(root)) if file else EXEMPT_FILE,
+                     f"The backup service {name} backs up {entry} and nothing else of that volume. If the app puts copies of its "
+                     f"SQLite database there, set BACKUP_PATHS to {above} instead: the backup makes its own consistent copy of each "
+                     "SQLite database. A restore of the app's copy brings back only what the app had saved when it made that copy. "
+                     "If the database is left out on purpose, set SQLITE_LIVE to the file that the app opens (docs/09-recovery.md).")
+        for entry in entries:
             m = re.match(r"/var/lib/docker/volumes/([^/]+)/_data(/|$)", entry)
             if not m:
                 continue

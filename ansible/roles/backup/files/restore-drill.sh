@@ -22,7 +22,11 @@
 #                     ($DRILL_SCRATCH_DIR), asserted non-empty, then deleted.
 #                     The drill first checks the disk has room for the
 #                     restore plus $DRILL_MIN_FREE_MB to spare, and records
-#                     FAIL (no room) rather than filling the disk.
+#                     FAIL (no room) rather than filling the disk. Each
+#                     SQLite database is then put, in the scratch directory,
+#                     where a restore would put it for the app to open
+#                     (sqlite-live.py, restore-files.py), and its tables and
+#                     their rows are compared with the backup's. No app runs.
 #
 # Live data is never touched: --no-files skips the restore-to-/ file step and
 # the drill database name never equals the live one.
@@ -215,6 +219,9 @@ pg_has_db() {
 # A throwaway database's name, never made from the live one's.
 drill_db_name() { printf 'drill_%s_%s\n' "$(date -u +%s)" "$$"; }
 
+# What drill_databases found, for the line in the report.
+DRILLED=""
+
 # Both file-only services and the @files part of a dump plan restore into
 # scratch. A partial backup must fail the same way in both reports.
 drill_files() {
@@ -302,6 +309,76 @@ PY
     echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (integrity: $bad_dbs)" >> "$REPORT"
     return 1
   fi
+  if ! DRILLED="$(drill_databases "$svc" "$snapshot" "$scratch")"; then
+    warn "[$svc] ${DRILLED:=The databases could not be put in place}."
+    echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL ($DRILLED)" >> "$REPORT"
+    return 1
+  fi
+}
+
+# drill_databases SVC SNAPSHOT SCRATCH: what a restore does with the SQLite
+# databases, beneath SCRATCH/live. When one would not come back whole where the
+# app opens it, it prints why, and fails. DRILLED counts them for the report.
+drill_databases() {
+  local svc="$1" snapshot="$2" scratch="$3" stage found listed copy path held rows tables=0 total=0 n=0
+  local volumes="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}" live="$3/live" again="$3/again" db byhand="" why
+  local -A place=() counts=() made=()
+  local -a files=()
+  stage="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/$SERVICE_NAME")" || return 1
+  listed="$(restic ls --json --recursive "$snapshot" 2> /dev/null)" || { echo "the snapshot could not be listed"; return 1; }
+  if ! found="$(python3 -I "$SCRIPT_DIR/sqlite-live.py" find "${volumes%/}" "$BACKUP_PATHS" "$stage" "$svc" "${SQLITE_LIVE:-}" 2>&1 <<< "$listed")"; then
+    while IFS= read -r path; do warn "[$svc] $path" >&2; done <<< "$found"
+    echo "a restore would be refused, because it is not certain which database the app opens"
+    return 1
+  fi
+  while IFS=$'\t' LC_ALL=C read -r path copy held _; do
+    if [[ "$path" == untouched ]]; then
+      warn "[$svc] A restore leaves the database that the app opens, $copy, as it is, because the snapshot holds several copies of it. The newest is $held." >&2
+      byhand="database-by-hand=yes "
+      continue
+    fi
+    [[ -z "$path" ]] || { place["$copy"]="$path" made["$path"]="$held"; }
+  done <<< "$found"
+  mkdir -p "$live" "$again"
+  while IFS= LC_ALL=C read -r -d '' held; do
+    # The integrity check leaves -wal and -shm files beside a copy.
+    if [[ "$held" == *-wal || "$held" == *-shm ]] && [[ -f "${held%-*}" && "$(head -c 15 -- "$held" 2> /dev/null | tr -d '\0')" != "SQLite format 3" ]]; then continue; fi
+    files+=("$held")
+  done < <(for copy in ${place[@]+"${!place[@]}"}; do [[ -f "$scratch$stage$copy" ]] || printf '%s\0' "$scratch$copy"; done
+           [[ ! -d "$scratch$stage" ]] || find "$scratch$stage" -type f -print0)
+  for held in ${files[@]+"${files[@]}"}; do
+    copy="${held#"$scratch$stage"}"; copy="${copy#"$scratch"}" path="$live${place["$copy"]:-$copy}"
+    # As restore.sh does with a database that was backed up as it stood.
+    if [[ "$held" != "$scratch$stage"/* ]] && [[ -s "$held-wal" || -s "$held-journal" ]] \
+       && ! why="$(python3 -I "$SCRIPT_DIR/sqlite-live.py" fold "$held" 2>&1)"; then
+      warn "[$svc] ${why##*$'\n'}" >&2
+      echo "the -wal or -journal file of $copy could not be read"
+      return 1
+    fi
+    if ! counts["$path"]="$(python3 -I "$SCRIPT_DIR/sqlite-live.py" counts "$held" 2> /dev/null)"; then echo "$copy could not be read"; return 1; fi
+    mkdir -p "$(dirname "$again$stage$path")" && mv -- "$held" "$again$stage$path" || return 1
+  done
+  [[ ${#counts[@]} -gt 0 ]] || return 0
+  if ! found="$(python3 -I "$SCRIPT_DIR/restore-files.py" place "$live${volumes%/}" "$live" "$stage" "$again" "" "$scratch/aside" 2>&1 > /dev/null)"; then
+    warn "[$svc] $found" >&2
+    echo "the databases could not be put in place"
+    return 1
+  fi
+  for path in "${!counts[@]}"; do
+    db="${path#"$live"}"
+    if [[ "$(python3 -I "$SCRIPT_DIR/sqlite-live.py" counts "$path" 2> /dev/null)" != "${counts["$path"]}" ]]; then
+      echo "$db does not hold the tables and rows of the backup"
+      return 1
+    fi
+    rows="$(python3 -c 'import json, sys; c = json.loads(sys.argv[1]); print(len(c), sum(v or 0 for v in c.values()))' "${counts["$path"]}")"
+    info "[$svc] The restored database $db holds ${rows% *} tables and ${rows#* } rows, as the backup does." >&2
+    if [[ -n "${made["$db"]:-}" ]]; then
+      info "[$svc] $db comes from a copy that the app made at ${made["$db"]} or earlier, so the copy holds nothing that was saved later." >&2
+      [[ "${rows#* }" != 0 ]] || warn "[$svc] The copy that would become $db holds no rows. Check that the app still makes its copy." >&2
+    fi
+    n=$((n + 1)) tables=$((tables + ${rows% *})) total=$((total + ${rows#* }))
+  done
+  echo "${byhand}databases=$n tables=$tables rows=$total | "
 }
 
 # drill_component SVC LABEL MODE TAG ARGS...: one part of a declared copy's
@@ -365,7 +442,7 @@ drill_component() {
     return 1
   fi
   info "[$label] Drill passed — RPO $(format_duration "$age"), RTO $(format_duration "$rto")."
-  echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | PASS" >> "$REPORT"
+  echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | ${DRILLED}PASS" >> "$REPORT"
 }
 
 # drill_plan_service SVC: every part of a declared copy's service.
@@ -400,7 +477,7 @@ drill_service() {
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   # shellcheck disable=SC2034  # reset before source to prevent bleed-through
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
-  local BACKUP_DUMPS="" SQLITE_REQUIRED=""
+  local BACKUP_DUMPS="" SQLITE_REQUIRED="" SQLITE_LIVE=""
   # shellcheck source=/dev/null
   source "$env_file"
 
@@ -491,7 +568,7 @@ drill_service() {
   fi
 
   info "[$svc] Drill passed — RPO $(format_duration "$age"), RTO $(format_duration "$rto")."
-  echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | PASS" >> "$REPORT"
+  echo "$svc | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | ${DRILLED}PASS" >> "$REPORT"
 }
 
 # ---------------------------------------------------------------------------

@@ -207,12 +207,14 @@ check "each PostgreSQL service is its own snapshot family" \
 check "the files and the SQLite copy are one snapshot family" [ "$(snapshots "$COPY-files")" = 1 ]
 check "no password was on a docker command line: each dump reads it inside its container" \
   bash -c "! grep -q -- 'pw-db\|pw-reports\|PGPASSWORD=pw' <<< \"\$1\"" _ "$out"
+# grep reads to the end here: with -q it stops at the first match, which can end
+# restic before it has removed its lock, and "forget" is refused later on.
 check "files: plain files named like SQLite's side files, with no database beside them, are taken" \
-  bash -c "restic -r $REPO ls latest --tag $COPY-files | grep -q '/a/notes-wal\$' && restic -r $REPO ls latest --tag $COPY-files | grep -q '/a/upload-journal\$'"
+  bash -c "restic -r $REPO ls latest --tag $COPY-files | grep '/a/notes-wal\$' > /dev/null && restic -r $REPO ls latest --tag $COPY-files | grep '/a/upload-journal\$' > /dev/null"
 check "files: the live database's own -wal is left out, its consistent copy taken instead" \
-  bash -c "! restic -r $REPO ls latest --tag $COPY-files | grep -q '$(path_of "$SQLV")/app.sqlite-wal\$'"
+  bash -c "! restic -r $REPO ls latest --tag $COPY-files | grep '$(path_of "$SQLV")/app.sqlite-wal\$' > /dev/null"
 check "the volume with backup: none is in no snapshot" \
-  bash -c "! restic -r $REPO ls latest --tag $COPY-files | grep -q thumbnails"
+  bash -c "! restic -r $REPO ls latest --tag $COPY-files | grep thumbnails > /dev/null"
 
 n_sum="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
 r_sum="$(pq reports reports "select count(*) || ' ' || sum(total) from r")"

@@ -150,7 +150,9 @@ hour; a deploy that records its commit clears that record. `vps-deploy-poll`, wh
 runs every five minutes, starts the boot oneshot as well when it finds either
 file and no deploy holds the deploy lock. It does so twice at most in a day,
 15 minutes apart, and does not count a start that only waited for a busy lock or could not read a
-repository. The engine's
+repository. When `auto-deploy` could not read a repository and could not bring
+the live release up either, `vps-deploy-poll` starts it twice at most for that
+commit. The commit has its starts again once the live release is up. The engine's
 record and marker have no such limit, by design: while either remains,
 every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert, unless a repository could not be read, which `vps-deploy-poll`
@@ -452,7 +454,8 @@ resolve the release, when `render-egress.py --verify` finds the separation
 between apps broken (including declared links), or when
 `render-app-uids.py --verify` finds a service on another app's uid. It also refuses a release whose
 configuration the release's pinned Caddy refuses (docs/15, "The Caddy
-check"). The one host path an app may bind from outside its own
+check"), and one whose new network needs a subnet that another network on the
+server holds (docs/15, "The subnets of the networks"). The one host path an app may bind from outside its own
 folder is Monitor's evidence, `/var/lib/backbar-monitor/public`, written
 exactly, read-only, into the service `monitor` of the app `monitor`; the
 compose audit allows the same mount and nothing wider. A gate

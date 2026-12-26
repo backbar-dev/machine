@@ -257,6 +257,39 @@ class Check(unittest.TestCase):
         self.assertFalse(json.loads(r.stdout)["ok"])
         self.assertEqual(fx.leftovers(), [])
 
+    def test_a_renamed_app_needs_a_subnet_of_its_own(self):
+        fx = Fixture(self)
+        app = fx.srv / "apps" / "ntfy" / "docker-compose.yml"
+        app.write_text("# scaffold-proxy-subnet: 10.232.1.0/24\n" + app.read_text())
+        fx.render()
+        self.assertEqual(fx.sp("check").returncode, 0)  # a subnet that no app had
+        fx.git("commit", "-q", "-m", "a fixed subnet")
+        fx.git("mv", "apps/ntfy/ntfy.caddy", "apps/ntfy/alerts.caddy")
+        fx.git("mv", "apps/ntfy", "apps/alerts")
+        for f in ("docker-compose.yml", "apps/alerts/docker-compose.yml", "apps/alerts/alerts.caddy"):
+            p = fx.srv / f
+            p.write_text(p.read_text().replace("ntfy", "alerts"))
+        fx.render()
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, EXIT["not_ready"], r.stderr)
+        self.assertIn("The app alerts has the subnet 10.232.1.0/24, which ntfy has on main", r.stderr)
+        self.assertIn('to "# scaffold-proxy-subnet: 10.232.2.0/24"', r.stderr)
+        # What the text says to do passes.
+        p = fx.srv / "apps" / "alerts" / "docker-compose.yml"
+        p.write_text(p.read_text().replace("10.232.1.0/24", "10.232.2.0/24"))
+        fx.render()
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_egress_subnet_that_another_app_has_on_main(self):
+        fx = Fixture(self)
+        rows = fx.srv / ".generated" / "caddy" / "egress-subnets.tsv"
+        rows.write_text("# header\nold\t10.231.0.0/28\n")
+        fx.git("add", "-A")
+        fx.git("commit", "-q", "-m", "an egress subnet")
+        rows.write_text("# header\nnew\t10.231.0.0/28\n")
+        self.assertIn("The app new has the subnet 10.231.0.0/28, which old has on main", fx.sp("check").stderr)
+
     def test_stale_generated_bundle(self):
         fx = Fixture(self)
         make_stale(fx)

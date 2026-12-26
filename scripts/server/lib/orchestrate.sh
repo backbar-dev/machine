@@ -89,6 +89,17 @@ run() {
 }
 
 # --- preflight -------------------------------------------------------------
+# print_command ARG... — print one command on a line of its own, quoted so
+# that it can be pasted. A command with an empty value is never printed.
+print_command() {
+  local a line=""
+  for a in "$@"; do
+    [[ -n "$a" ]] || die "this command has an empty value, so it is not printed as one to run: $*"
+    line+=" $(printf '%q' "$a")"
+  done
+  info " $line"
+}
+
 require_cmd() {
   local missing=()
   local c
@@ -535,7 +546,7 @@ deploy_reachable_reset() { _DEPLOY_REACHABLE=""; }
 # FAIL2BAN_NOTE — what the operator needs to know when a run is refused at
 # sign-in. Kept in one place for both orchestrators and the docs.
 # shellcheck disable=SC2034  # read by provision.sh and restore.sh
-FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this computer from the provider's console: sudo fail2ban-client set sshd unbanip <this computer's public address>"
+FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this computer from the provider's console: sudo fail2ban-client unban --all"
 
 # --- inventory (INI) -------------------------------------------------------
 # First non-comment host alias (first token of the host line under [servers]).

@@ -980,7 +980,7 @@ EOF
     fail "drill_files_only: drill with room exited $exit_code"
   elif ! grep -Eq "^stats (.* )?$snapshot( |$)" "$drill_state/selected" ||
        ! grep -Eq "^restore (.* )?$snapshot( |$)" "$drill_state/selected" ||
-       ! grep -Eq "^drillfiles [|] mode=files [|] snapshot=${snapshot:0:8} [|] rpo=[^ ]+ [|] rto=[^ ]+ [|] PASS$" <<< "$report"; then
+       ! grep -Eq "^drillfiles [|] mode=files [|] snapshot=${snapshot:0:8} [|] rpo=[^ ]+ [|] rto=[^ ]+ [|] databases=1 tables=1 rows=1 [|] PASS$" <<< "$report"; then
     fail "drill_files_only: size, restore and report should use the measured snapshot"
   elif [[ "$leftover" -ne 0 ]]; then
     fail "drill_files_only: $leftover item(s) left in $drill_state/scratch"

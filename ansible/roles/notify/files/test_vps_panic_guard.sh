@@ -39,6 +39,7 @@ EOF
 cat > "$TMP/bin/vps-notify" <<EOF
 #!/bin/sh
 printf '%s\n' "\$1" >> "$TMP/sent"
+printf '%s\n' "\$2" > "$TMP/text"
 EOF
 chmod +x "$TMP/bin/"*
 
@@ -104,6 +105,20 @@ guard arm
 ! armed && [[ "$(strikes)" == 1 ]] \
   && ok "a crash after adopt still disarms the guard" \
   || bad "a crash after adopt: strikes $(strikes)"
+
+# 6. The alert begins with the case in which nobody has anything to do, and
+#    its count and its minutes are the guard's own.
+says() { grep -qF -- "$1" "$TMP/text"; }
+[[ "$(head -1 "$TMP/text")" == "If you forced the restart, or the power failed, you need do nothing." ]] \
+  && says "stopped once without an orderly shutdown" && says "has run for 30 minutes" && says "If nobody forced a restart" \
+  && ok "the alert after one unclean stop begins with a forced restart" \
+  || bad "the alert after one unclean stop says: $(cat "$TMP/text")"
+echo 'PANIC_GUARD_STABLE_MIN=45' > "$TMP/conf"
+rm -f "$TMP/active"; guard arm
+[[ "$(strikes)" == 2 && "$(head -1 "$TMP/text")" == "If you forced each restart, or the power failed each time, you need do nothing." ]] \
+  && says "stopped 2 times without an orderly shutdown, and has not run for 45 minutes in between" \
+  && ok "the alert after two unclean stops speaks of both" \
+  || bad "the alert after two unclean stops says: $(cat "$TMP/text")"
 
 echo
 if ((fails)); then echo "$fails check(s) failed"; exit 1; fi

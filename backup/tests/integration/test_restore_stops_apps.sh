@@ -6,7 +6,9 @@
 # restore.sh reads the snapshot into a private folder, then stops every
 # container that uses the files, whatever kind of container it is, moves the
 # files into place, and starts again only what was running. A restore that was
-# killed is repeated from the same snapshot, or given up. This runs restore.sh
+# killed is repeated from the same snapshot, or given up. When a backup holds
+# only a copy that the app makes of its database, the restored rows reach the
+# database that the app opens. This runs restore.sh
 # and the pinned restic against real containers.
 #
 # Run as root on Linux, with Docker and restic on the PATH:
@@ -837,6 +839,310 @@ for args in "" --dry-run; do
   check "${args:-a restore}: a volume that restore.sh cannot write to is refused" refused nfs
   check "${args:-a restore}: the report names it" said "The volume 'bbrs_nfs'"
 done
+
+# An app that keeps its data in app.db and puts a copy of it into snapshot/
+# every second. At its start it makes an empty app.db when there is none.
+cat > "$WORK/bin/db" <<'PY'
+#!/usr/bin/env python3
+import os, sqlite3, sys
+what, path, *rows = sys.argv[1:]
+if what == "make":
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    c = sqlite3.connect(path)
+    c.execute("PRAGMA journal_mode=wal")
+    c.execute("CREATE TABLE notes (text)")
+    c.executemany("INSERT INTO notes VALUES (?)", [(r,) for r in rows])
+    c.commit()
+else:
+    c = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    print(*[r[0] for r in c.execute("SELECT text FROM notes")])
+c.close()
+PY
+chmod +x "$WORK/bin/db"
+db() { python3 -I "$WORK/bin/db" "$@"; }
+mkdir "$OUT/seed"; db make "$OUT/seed/empty.db"
+# shellcheck disable=SC2016  # expanded by the container's shell
+KIT='[ -s "$SQLITE_PATH" ] || cp /seed/empty.db "$SQLITE_PATH"
+while :; do mkdir -p "${SNAPSHOT_PATH%/*}"; cp "$SQLITE_PATH" "$SNAPSHOT_PATH.new"; mv "$SNAPSHOT_PATH.new" "$SNAPSHOT_PATH"; sleep 1; done'
+kit() {  # kit NAME [DOCKER-ARGUMENT]...: the app, with a volume of its own
+  docker volume create --label bbrs "bbrs_$1" > /dev/null
+  "${KIT_START:-run}" "$1" -v "bbrs_$1:/data" -v "$OUT/seed:/seed:ro" -e SQLITE_PATH=/data/app.db -e SNAPSHOT_PATH=/data/snapshot/app.db "${@:2}" "$IMAGE" sh -c "$KIT"
+}
+created() { docker create --pull=never --label bbrs --name "bbrs-$1" --stop-timeout 1 "${@:2}" > /dev/null; }
+backup() { "$REPO_ROOT/ansible/roles/backup/files/backup.sh" --service "$1" > "$WORK/b.log" 2>&1; }
+export BACKUP_STAMP_DIR="$WORK/stamps" BACKUP_ALERT_STATE_DIR="$WORK/alerts" DRILL_STATE_DIR="$WORK/drills" BACKUP_NOTIFY="$WORK/bin/notify"
+# shellcheck disable=SC2016  # expanded by the script that it writes
+printf '#!/bin/bash\nprintf "%%s\\n" "$1: $2" >> "%s/sent"\n' "$WORK" > "$WORK/bin/notify"; chmod +x "$WORK/bin/notify"
+drill() { rc=0; "$REPO_ROOT/ansible/roles/backup/files/restore-drill.sh" --service "$1" > "$WORK/r.log" 2>&1 || rc=$?; }
+settled() { sleep 2.5; }  # the app has made its next copy
+
+echo "--- An app whose service backs up only the copy that the app makes"
+KITDATA="$VOLUMES/bbrs_kit/_data"
+docker volume create --label bbrs bbrs_kit > /dev/null
+db make "$KITDATA/app.db" first second
+kit kit; settled
+service kit "$KITDATA/snapshot"
+check "the backup succeeds" backup kit
+docker stop bbrs-kit > /dev/null; rm "$KITDATA/app.db"; db make "$KITDATA/app.db" newer
+docker start bbrs-kit > /dev/null; settled
+restore kit
+settled
+check "one service: the database that the app opens holds the restored rows" same "$rc $(db rows "$KITDATA/app.db")" "0 first second"
+check "one service: and so does the next copy that the app makes" same "$(db rows "$KITDATA/snapshot/app.db")" "first second"
+
+docker rm -f bbrs-kit > /dev/null; docker volume rm bbrs_kit > /dev/null
+KIT_START=created kit kit
+rc=0; RESTORE_START_DATABASES=true "$RESTORE" > "$WORK/r.log" 2>&1 || rc=$?
+docker start bbrs-kit > /dev/null; settled
+check "a new server: the database that the app opens holds the restored rows" same "$(db rows "$KITDATA/app.db")" "first second"
+check "a new server: and so does the next copy that the app makes" same "$(db rows "$KITDATA/snapshot/app.db")" "first second"
+drill kit
+check "the drill passes" same "$rc" 0
+check "the drill names the database that the app opens" said "$KITDATA/app.db"
+check "and reports its tables and rows" said "databases=1 tables=1 rows=2 | PASS"
+check "and says when the app made the copy" grep -qE "app.db comes from a copy that the app made at 20[0-9-]+ [0-9:]+ UTC" "$WORK/r.log"
+check "and has no warning about rows" no said "holds no rows"
+# A drill with a step that loses the rows on the way.
+cp -a "$REPO_ROOT/ansible/roles/backup/files" "$WORK/files"
+cat >> "$WORK/files/restore-files.py" <<'PY'
+    import glob, sqlite3
+    for path in glob.glob(sys.argv[3] + "/**/app.db", recursive=True):
+        with sqlite3.connect(path) as c:
+            c.execute("DELETE FROM notes")
+PY
+sed -i 's/^        sys.exit(bool(failed))$/        pass/; s/^    sys.exit(bool(failed))$/    pass/' "$WORK/files/restore-files.py"
+rc=0; "$WORK/files/restore-drill.sh" --service kit > "$WORK/r.log" 2>&1 || rc=$?
+check "a drill whose database comes back without its rows fails" same "$rc $(grep -c 'FAIL (.*app.db does not hold the tables and rows' "$WORK/r.log")" "1 1"
+
+echo "--- The database that is replaced is kept, with its newest rows"
+kept() { find "$1" -maxdepth 1 -name 'app.db.before-restore-*Z'; }
+docker stop bbrs-kit > /dev/null
+python3 -I - "$KITDATA/app.db" <<'PY'
+import os, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("PRAGMA journal_mode=wal")
+c.execute("INSERT INTO notes VALUES ('newest')")
+c.commit()
+os._exit(0)  # the row stays in the -wal file
+PY
+docker start bbrs-kit > /dev/null
+for moved in 0 1 2; do
+  echo "KILL $moved" > "$WORK/kill"
+  restore kit
+  check "killed after $moved: the record names the database that the app opens" same "$(record kit state) $(record kit database | cut -f 1)" "changing $KITDATA/app.db"
+  check "killed after $moved: the database is never missing" test -s "$KITDATA/app.db"
+  : "${first:="$(kept "$KITDATA")"}"
+done
+rm "$WORK/kill"
+restore kit; settled
+check "its repeat puts the copy in the same place" same "$rc $(db rows "$KITDATA/app.db")" "0 first second"
+check "the first run's kept database is the only one" same "$(kept "$KITDATA")" "$first"
+check "the kept database holds the newest rows" same "$(python3 -I -c 'import sqlite3, sys; print(*[r[0] for r in sqlite3.connect(sys.argv[1]).execute("SELECT text FROM notes")])' "$first")" "first second newest"
+check "the report names the kept database" said "is kept as '$first'"
+restore kit --dry-run
+check "a dry run says when the copy was made" grep -qE "The app made that copy at 20[0-9-]+ [0-9:]+ UTC or earlier" "$WORK/r.log"
+rm -f "$KITDATA"/app.db.before-restore-*
+
+echo "--- The service backs up the whole folder now"
+service kit "$KITDATA"
+restore kit
+check "an older snapshot of the copy alone asks about the rest of the folder" refused kit
+restore kit --keep-missing-folders; settled
+check "and is then restored to the database that the app opens" same "$rc $(db rows "$KITDATA/app.db")" "0 first second"
+drill kit
+check "the drill passes with the older snapshot" same "$rc $(grep -c 'rows=2 | PASS' "$WORK/r.log")" "0 1"
+rm -f "$KITDATA"/app.db.before-restore-* "$WORK/sent"
+docker stop bbrs-kit > /dev/null; rm "$KITDATA/app.db"; db make "$KITDATA/app.db" whole
+backup kit
+docker start bbrs-kit > /dev/null; settled
+restore kit
+check "a new snapshot is restored as it is" same "$rc $(db rows "$KITDATA/app.db") $(kept "$KITDATA")" "0 whole "
+check "and sends no alert" no test -e "$WORK/sent"
+
+echo "--- A restore in two steps of a backup of the copy alone"
+service kit "$KITDATA/snapshot"; echo "SQLITE_REQUIRED=$KITDATA/snapshot" >> "$WORK/etc/services/kit.env"
+backup kit; id="$(latest kit)"
+docker stop bbrs-kit > /dev/null; rm "$KITDATA/app.db"; db make "$KITDATA/app.db" newer; docker start bbrs-kit > /dev/null
+restore kit --component @files --snapshot "$id" --stage
+check "the first step changes nothing" same "$rc $(db rows "$KITDATA/app.db")" "0 newer"
+touch "$WORK/no-repository"
+restore kit --component @files --snapshot "$id" --staged; settled
+rm "$WORK/no-repository"
+check "the second reaches the database that the app opens, without the repository" same "$rc $(db rows "$KITDATA/app.db") $(db rows "$(kept "$KITDATA")")" "0 whole newer"
+rm -f "$KITDATA"/app.db.before-restore-* "$WORK/sent" "$WORK/alerts/kit.app-copies"
+
+echo "--- The alert about a backup of the copy alone"
+service kit "$KITDATA/snapshot"
+backup kit; backup kit
+check "it is sent once" same "$(grep -c "A backup holds only an app's own copy" "$WORK/sent")" 1
+check "it names the setting, the folder and SQLITE_LIVE" grep -q "set BACKUP_PATHS to $KITDATA\. .*set SQLITE_LIVE to $KITDATA/app.db" "$WORK/sent"
+rm "$WORK/sent" "$WORK/alerts/kit.app-copies"
+echo "SQLITE_LIVE=$KITDATA/app.db" >> "$WORK/etc/services/kit.env"; backup kit
+check "it is not sent with SQLITE_LIVE" no test -e "$WORK/sent"
+service kit "$KITDATA/snapshot:$KITDATA/app.db"; backup kit
+check "nor when another path holds the database" no test -e "$WORK/sent"
+
+echo "--- Nothing says which file the app opens"
+MUTE="$VOLUMES/bbrs_mute/_data"
+docker volume create --label bbrs bbrs_mute > /dev/null
+db make "$MUTE/snapshot/copy.db" saved; db make "$MUTE/app.db" live
+run mute -v bbrs_mute:/data "${SLEEP[@]}"
+service mute "$MUTE/snapshot"
+check "the backup still succeeds" backup mute
+check "the alert says that a restore would be refused" grep -q "A restore would be refused" "$WORK/sent"
+since="$(started mute)"
+for args in "" --dry-run; do
+  # shellcheck disable=SC2086  # no argument, or one
+  restore mute $args
+  check "${args:-a restore}: it is refused before a container is stopped" same "$rc $(started mute) $(db rows "$MUTE/app.db")" "1 $since live"
+  check "${args:-a restore}: the report names the copy and the setting" same "$(grep -c "$MUTE/snapshot/copy.db" "$WORK/r.log") $(grep -c 'Set SQLITE_LIVE' "$WORK/r.log")" "1 1"
+done
+drill mute
+check "the drill fails" same "$rc $(grep -c 'FAIL (a restore would be refused' "$WORK/r.log")" "1 1"
+mkdir "$OUT/away"; ln -s "$OUT/away" "$MUTE/link"
+for wrong in "$OUT/away/app.db" "$MUTE/../../bbrs_other/_data/app.db" "$MUTE/link/app.db" "$VOLUMES/bbrs_other/_data/app.db" app.db; do
+  service mute "$MUTE/snapshot"; echo "SQLITE_LIVE=$wrong" >> "$WORK/etc/services/mute.env"
+  restore mute
+  check "SQLITE_LIVE=$wrong is refused" same "$rc $(started mute) $(ls "$OUT/away")" "1 $since "
+done
+service mute "$MUTE/snapshot"; echo "SQLITE_LIVE=$MUTE/app.db" >> "$WORK/etc/services/mute.env"
+restore mute
+check "with SQLITE_LIVE the copy goes to that file" same "$rc $(db rows "$MUTE/app.db") $(db rows "$(kept "$MUTE")")" "0 saved live"
+drill mute
+check "and the drill passes" same "$rc" 0
+
+echo "--- A restore that is given up leaves no second name of the live database"
+wal() {  # wal DATABASE FIRST LAST: rows that stay in the -wal file
+  python3 -I - "$@" <<'PY'
+import os, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("PRAGMA journal_mode=wal")
+c.execute("PRAGMA wal_autocheckpoint=0")
+c.executemany("INSERT INTO notes VALUES (?)", [(f"row{i}",) for i in range(int(sys.argv[2]), int(sys.argv[3]))])
+c.commit()
+os._exit(0)
+PY
+}
+folded() { python3 -I -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(c.execute("SELECT count(*) FROM notes").fetchone()[0], c.execute("PRAGMA integrity_check").fetchone()[0])' "$1"; }
+TWICE="$VOLUMES/bbrs_twice/_data"
+docker volume create --label bbrs bbrs_twice > /dev/null
+db make "$TWICE/snapshot/app.db" saved; db make "$TWICE/app.db" live
+service twice "$TWICE/snapshot"; echo "SQLITE_LIVE=$TWICE/app.db" >> "$WORK/etc/services/twice.env"
+backup twice
+wal "$TWICE/app.db" 0 300
+echo "KILL 0" > "$WORK/kill"; restore twice; rm "$WORK/kill"
+check "killed before the replacement: both names are the live database" test "$(kept "$TWICE")" -ef "$TWICE/app.db"
+# The app writes the first rows into the database, and more into a new -wal.
+folded "$TWICE/app.db" > /dev/null; wal "$TWICE/app.db" 300 3300
+restore twice --give-up
+check "given up: the second names are gone" same "$rc $(find "$TWICE" -name '*before-restore*' | wc -l)" "0 0"
+check "given up: no kept database is announced" no said "is kept as"
+check "the live database holds every row" same "$(folded "$TWICE/app.db")" "3301 ok"
+rm -f "$TWICE"/app.db*; wal_from() { db make "$TWICE/app.db" live; wal "$TWICE/app.db" 0 300; }; wal_from
+echo "KILL 0" > "$WORK/kill"; restore twice; rm "$WORK/kill"
+folded "$TWICE/app.db" > /dev/null; wal "$TWICE/app.db" 300 3300
+restore twice
+check "a repeat after the app was used keeps every row" same "$rc $(db rows "$TWICE/app.db") $(folded "$(kept "$TWICE")")" "0 saved 3301 ok"
+for moved in 1 2 3 4 5; do
+  rm -rf "$TWICE"/app.db*; wal_from
+  echo "KILL $moved" > "$WORK/kill"; restore twice; rm "$WORK/kill"
+  [[ "$rc" == 0 || "$(db rows "$TWICE/app.db")" != saved ]] || break
+  restore twice --give-up
+done
+restore twice --give-up
+check "given up after the replacement: the older database stays and is named" same "$rc $(folded "$(kept "$TWICE")") $(grep -c 'is kept as' "$WORK/r.log")" "0 301 ok 1"
+
+echo "--- A copy that was backed up as it stood, with rows beside it"
+for side in wal journal; do
+  RAW="$VOLUMES/bbrs_raw$side/_data"
+  docker volume create --label bbrs "bbrs_raw$side" > /dev/null
+  db make "$RAW/snapshot/app.db" one; db make "$RAW/app.db" live
+  if [[ $side == wal ]]; then wal "$RAW/snapshot/app.db" 0 2; else
+    python3 -I - "$RAW/snapshot/app.db" <<'PY'
+import os, sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("PRAGMA journal_mode=delete")
+c.execute("PRAGMA cache_size=1")
+c.execute("PRAGMA cache_spill=1")
+c.executemany("INSERT INTO notes VALUES (?)", [("two",), ("three",)])
+c.execute("BEGIN")
+c.executemany("INSERT INTO notes VALUES (?)", [("unfinished" * 50,)] * 2000)
+os._exit(0)  # the change is half in the file, and -journal takes it back
+PY
+  fi
+  check "$side: the copy has the file" test -s "$RAW/snapshot/app.db-$side"
+  service "raw$side" "$RAW/snapshot"; printf 'SQLITE_SNAPSHOT=false\nSQLITE_LIVE=%s\n' "$RAW/app.db" >> "$WORK/etc/services/raw$side.env"
+  check "$side: the backup succeeds" backup "raw$side"
+  restore "raw$side"
+  check "$side: the database that the app opens holds every row" same "$rc $(folded "$RAW/app.db")" "0 3 ok"
+done
+drill rawwal
+check "the drill counts the rows of the -wal file" said "tables=1 rows=3 | PASS"
+sed -i 's/^    if result != "ok":$/    if True:/' "$WORK/files/sqlite-live.py"
+rc=0; "$WORK/files/restore.sh" --service rawwal > "$WORK/r.log" 2>&1 < /dev/null || rc=$?
+check "rows that cannot be read: the database stays as it is, and a person is told" same "$rc $(grep -c "app.db', has not been restored" "$WORK/r.log") $(db rows "$VOLUMES/bbrs_rawwal/_data/app.db" | wc -w)" "94 1 3"
+
+echo "--- A -journal file that names another file of the server"
+VICTIM="$WORK/victim"; echo root > "$VICTIM"; chmod 600 "$VICTIM"
+RAW="$VOLUMES/bbrs_rawjournal/_data"
+rm -f "$RAW"/app.db* "$RAW/snapshot"/*; db make "$RAW/app.db" live; db make "$RAW/snapshot/app.db" one
+python3 -I - "$RAW/snapshot/app.db" "$VICTIM" <<'PY'
+import os, sqlite3, struct, sys
+if os.fork() == 0:
+    c = sqlite3.connect(sys.argv[1], isolation_level=None)
+    c.execute("PRAGMA journal_mode=delete")
+    c.execute("PRAGMA cache_size=1")
+    c.execute("BEGIN")
+    c.executemany("INSERT INTO notes VALUES (?)", [("unfinished" * 50,)] * 2000)
+    os._exit(0)
+os.wait()
+name = sys.argv[2].encode()
+with open(sys.argv[1] + "-journal", "ab") as f:
+    f.write(struct.pack(">I", 0x40000000 // 4096 + 1) + name + struct.pack(">II", len(name), sum(name)) + bytes.fromhex("d9d505f920a163d7"))
+PY
+cp -a "$RAW/snapshot" "$WORK/plain"
+check "the backup succeeds" backup rawjournal
+echo gone > "$RAW/snapshot/app.db"
+restore rawjournal
+check "the restore leaves that file, and the database as it is" same "$(cat "$VICTIM") $rc $(db rows "$RAW/app.db")" "root 94 live"
+check "it puts the other files back" cmp -s "$RAW/snapshot/app.db" "$WORK/plain/app.db"
+check "the report names the -journal file" grep -q "The rows in the file '$RAW/snapshot/app.db-journal' could not be read" "$WORK/r.log"
+drill rawjournal
+check "a drill leaves that file, and fails" same "$(cat "$VICTIM") $rc" "root 1"
+# The file is a real danger: SQLite itself, without these checks, deletes it.
+folded "$WORK/plain/app.db" > /dev/null
+check "without the check SQLite deletes the file" no test -e "$VICTIM"
+
+docker volume create --label bbrs bbrs_empty > /dev/null
+db make "$VOLUMES/bbrs_empty/_data/snapshot/app.db"; db make "$VOLUMES/bbrs_empty/_data/app.db" live
+service empty "$VOLUMES/bbrs_empty/_data/snapshot"; backup empty; drill empty
+check "the drill warns about a copy without rows" same "$rc $(grep -c "app.db holds no rows" "$WORK/r.log")" "0 1"
+
+echo "--- Several copies of one database"
+DATED="$VOLUMES/bbrs_dated/_data"
+docker volume create --label bbrs bbrs_dated > /dev/null
+db make "$DATED/app.db" live
+for day in 24 25 26; do db make "$DATED/backups/app-2026-12-$day.db" "day$day"; touch -d "2026-12-$day 03:00 UTC" "$DATED/backups/app-2026-12-$day.db"; done
+touch -d "2026-12-27 03:00 UTC" "$DATED/backups/app-2026-12-25.db"  # the newest by its time
+run dated -v bbrs_dated:/data -e DB=/data/app.db "${SLEEP[@]}"
+service dated "$DATED/backups"; echo "SQLITE_LIVE=$DATED/app.db" >> "$WORK/etc/services/dated.env"
+rm -f "$WORK/sent"; backup dated
+db make "$DATED/backups/app-2026-12-28.db" day28; touch -d "2026-12-23 03:00 UTC" "$DATED/backups/app-2026-12-28.db"; backup dated
+check "the alert is sent once with SQLITE_LIVE too" same "$(grep -c "leaves the database itself as it is" "$WORK/sent")" 1
+rm "$DATED/backups/app-2026-12-24.db"
+restore dated
+check "the copies are back, and the database is untouched" same "$rc $(db rows "$DATED/backups/app-2026-12-24.db") $(db rows "$DATED/app.db") $(kept "$DATED")" "94 day24 live "
+check "the report names the newest copy and the database" grep -q "'$DATED/app.db', has not been restored.*The newest copy is '$DATED/backups/app-2026-12-25.db'" "$WORK/r.log"
+check "and does not end as a complete restore" no said "Restore complete"
+check "the app runs again, and no record is left" same "$(docker inspect -f '{{.State.Running}}' bbrs-dated) $(test -e "$WORK/unfinished/dated" && echo left)" "true "
+echo "KILL 1" > "$WORK/kill"; restore dated; rm "$WORK/kill"
+restore dated
+check "its repeat says the same" same "$rc $(grep -c 'has not been restored' "$WORK/r.log")" "94 1"
+drill dated
+check "the drill says that a person has to put it in place" said "database-by-hand=yes databases=4"
+echo "SQLITE_LIVE=$DATED/backups/app-2026-12-26.db" >> "$WORK/etc/services/dated.env"
+restore dated
+check "SQLITE_LIVE can name one of the copies" same "$rc $(db rows "$DATED/app.db")" "0 live"
 
 echo
 echo "$PASS passed, $FAIL failed"

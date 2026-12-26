@@ -389,6 +389,13 @@ def snapshot(src_path, dest, top):
         discard()
         raise
     os.chmod(tmp, 0o600)
+    # A database can itself be a copy that its app made. A restore says when.
+    # The time is read after the copying, so that it is never too early.
+    try:
+        saved = os.lstat(src_path).st_mtime
+        os.utime(tmp, (saved, saved))
+    except FileNotFoundError:
+        pass  # the app has removed it since
     os.replace(tmp, dest)
 
 

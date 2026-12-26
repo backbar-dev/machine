@@ -27,12 +27,12 @@ SYSTEM = {"bash", "sh", "python3", "ps", "mktemp", "base64", "awk", "sed", "date
 OPTIONAL = {
     "caffeinate": "keeps a Mac awake", "systemd-inhibit": "keeps a Linux computer awake", "security": "macOS's keychain",
     "brew": "installs the tools on macOS", "dig": "a fallback for a DNS lookup", "docker": "Compose's other form",
-    "sha256sum": "or shasum", "shasum": "or sha256sum",
+    "zstd": "or the rebuilt server's, over SSH", "sha256sum": "or shasum", "shasum": "or sha256sum",
     "ssh-add": "part of openssh", "scp": "part of openssh", "ansible-inventory": "part of ansible", "ansible-config": "part of ansible",
 }
 
 # Called on the server, through SSH.
-ON_THE_SERVER = {"cloud-init", "setpriv", "ip6tables-save"}
+ON_THE_SERVER = {"cloud-init", "setpriv", "ip6tables-save", "vps-notify"}
 # check-tls-pq.sh, which a person runs apart from the setup.
 NOT_IN_THE_SETUP = {"go"}
 

@@ -538,6 +538,13 @@ requests a second to a published port through the restart, and two of 113
 failed. The change therefore waits for a person, as every change to the
 Docker role does.
 
+Cloud-init's hotplug hook also runs for each interface that Docker makes. It
+fails where the provider's metadata does not know that interface, and systemd
+then calls the server "degraded", so the host play masks
+`cloud-init-hotplugd.socket` where it exists. A network card that you add at the
+provider later therefore comes up only after a restart, or when you configure it
+by hand.
+
 ## Disk use
 
 Docker volumes have no quota. Every volume lives on the host's root file

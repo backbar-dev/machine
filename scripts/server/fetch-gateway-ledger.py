@@ -22,11 +22,19 @@ line is sealed with the gateway's DATA_ENCRYPTION_KEY, and the gateway
 refuses a line it did not seal.
 
 The box's own log-export credentials can only write, so this runs on the
-laptop with credentials that can read the log bucket (the owner's AWS
-profile: AWS_PROFILE, or the usual environment variables).
+operator's computer with credentials that can read the log bucket (the
+owner's AWS profile: AWS_PROFILE, or the usual environment variables). It
+needs the Python module boto3.
+
+The archives are compressed with zstd. This computer's own zstd unpacks them
+when it is installed. Otherwise --unpack-on names a server that does it over
+SSH, such as the rebuilt one once the site play has installed zstd. The
+server returns the plain tar and stores nothing, and every check of the
+archive's contents is made here.
 
     python3 scaffold/scripts/server/fetch-gateway-ledger.py \\
-        --s3-uri s3://myorg-vps-logs/prod-host1 --host prod-host1 --out ledger.tar
+        --s3-uri s3://myorg-vps-logs/prod-host1 --host prod-host1 \\
+        --unpack-on admin@203.0.113.10 --out ledger.tar
 
 --s3-uri is the inventory's log_export_s3_uri, and --host the old box's
 short host name (vps_hostname, or its inventory name). --max-archives limits
@@ -48,19 +56,44 @@ import tempfile
 LEDGER = re.compile(r"^(\./)?files/var/lib/docker/volumes/([^/]+_guard)/_data/ledger/revocations\.jsonl$")
 
 
-def regular_ledgers(path):
-    """{volume: member} for the ledger members stored as regular files."""
-    out = subprocess.run(["tar", "-tvf", path], capture_output=True, text=True, check=False)
-    if out.returncode != 0:
-        raise RuntimeError(f"tar could not list {path}: {out.stderr.strip()}")
+class Refused(Exception):
+    """A reason to stop, printed as one line."""
+
+
+def unpacker(target, identity):
+    """The command that reads a zstd archive on stdin and writes the tar."""
+    if shutil.which("zstd"):
+        return ["zstd", "-dc"]
+    if not target:
+        raise Refused("this computer has no zstd program, which unpacks the log archives. Install the package zstd "
+                      "(brew install zstd, or sudo apt-get install zstd), or name a server that has it with --unpack-on USER@ADDRESS")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*", target):
+        raise Refused("--unpack-on must be a server's SSH name or USER@ADDRESS")
+    return (["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+            + (["-i", identity, "-o", "IdentitiesOnly=yes"] if identity else []) + [target, "zstd -dc"])
+
+
+def unpack(command, archive, out, name):
+    with open(archive, "rb") as src, open(out, "wb") as dst:
+        p = subprocess.run(command, stdin=src, stdout=dst, stderr=subprocess.PIPE, check=False)
+    if p.returncode != 0:
+        said = p.stderr.decode(errors="replace").strip().splitlines()
+        where = f"the server {command[-2]}" if command[0] == "ssh" else "zstd on this computer"
+        raise Refused(f"{where} could not unpack {name}: {said[-1] if said else 'exit status %d' % p.returncode}")
+
+
+def regular_ledgers(path, want):
+    """{volume: contents} for the wanted ledgers stored as regular files. A
+    link in the archive is never followed, and nothing else is written out."""
     found = {}
-    for line in out.stdout.splitlines():
-        parts = line.split()
-        if not parts or not parts[0].startswith("-"):
-            continue
-        m = LEDGER.match(parts[-1])
-        if m:
-            found[m.group(2)] = parts[-1]
+    try:
+        with tarfile.open(path, "r:") as tar:
+            for member in tar:
+                m = LEDGER.match(member.name)
+                if m and member.isreg() and m.group(2) in want:
+                    found[m.group(2)] = tar.extractfile(member).read()
+    except tarfile.TarError as e:
+        raise Refused(f"the unpacked archive is not a complete tar file: {e}") from None
     return found
 
 
@@ -74,7 +107,7 @@ def newest_time(path):
                 pass
     if t > 10**11:
         t //= 1000
-    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if t else "an unknown time"
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc) if t else None
 
 
 def main(argv):
@@ -84,6 +117,8 @@ def main(argv):
     ap.add_argument("--out", required=True, help="where to write the tar of ledger copies")
     ap.add_argument("--volume", action="append", default=[],
                     help="a guard volume to fetch (repeat for each gateway; default deploy_auth_guard)")
+    ap.add_argument("--unpack-on", metavar="USER@ADDRESS", help="a server that unpacks the archives when this computer has no zstd")
+    ap.add_argument("--identity", help="the SSH private key for --unpack-on")
     ap.add_argument("--max-archives", type=int, default=96)
     args = ap.parse_args(argv)
     want = args.volume or ["deploy_auth_guard"]
@@ -97,6 +132,7 @@ def main(argv):
     bucket, prefix = m.group(1), m.group(2).strip("/")
     if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", args.host):
         sys.exit("fetch-gateway-ledger: --host must be a plain host name")
+    command = unpacker(args.unpack_on, args.identity)
     try:
         import boto3
     except ImportError:
@@ -119,18 +155,13 @@ def main(argv):
     got = {}  # volume -> (local file, archive key)
     try:
         for key in keys[: args.max_archives]:
-            local = os.path.join(work, "a.tar.zst")
-            s3.download_file(bucket, key, local)
-            for vol, member in regular_ledgers(local).items():
-                if vol not in want or vol in got:
-                    continue
-                dest = os.path.join(work, vol)
-                os.makedirs(dest)
-                if subprocess.run(["tar", "-xf", local, "-C", dest, member], check=False).returncode != 0:
-                    sys.exit(f"fetch-gateway-ledger: could not extract {member} from {key}")
-                f = os.path.join(dest, member[2:] if member.startswith("./") else member)
-                if not os.path.isfile(f) or os.path.islink(f):
-                    sys.exit(f"fetch-gateway-ledger: {member} in {key} is not a regular file")
+            packed, plain = os.path.join(work, "a.tar.zst"), os.path.join(work, "a.tar")
+            s3.download_file(bucket, key, packed)
+            unpack(command, packed, plain, f"s3://{bucket}/{key}")
+            for vol, data in regular_ledgers(plain, [v for v in want if v not in got]).items():
+                f = os.path.join(work, vol)
+                with open(f, "wb") as out:
+                    out.write(data)
                 got[vol] = (f, key)
             if len(got) == len(want):
                 break
@@ -141,7 +172,12 @@ def main(argv):
         with tarfile.open(args.out, "w") as tar:
             for vol, (f, key) in sorted(got.items()):
                 tar.add(f, arcname=f"files/var/lib/docker/volumes/{vol}/_data/ledger/revocations.jsonl", recursive=False)
-                print(f"fetch-gateway-ledger: {vol}: from s3://{bucket}/{key}, the newest line from {newest_time(f)}")
+                print(f"fetch-gateway-ledger: {vol}: from s3://{bucket}/{key}, the newest line from {newest_time(f).strftime('%Y-%m-%d %H:%M UTC') if newest_time(f) else 'an unknown time'}")
+                newest, now = newest_time(f), datetime.datetime.now(datetime.timezone.utc)
+                # The gateway writes a line every hour, and the export runs hourly.
+                if newest is None or now - newest > datetime.timedelta(hours=3):
+                    print(f"WARNING: the record of {vol} ends more than 3 hours ago, so it lacks every removal made since then. "
+                          "Remove again by hand any access that was removed later.", file=sys.stderr)
         os.chmod(args.out, 0o600)
         print(f"fetch-gateway-ledger: written to {args.out}; pass it to restore.sh with --gateway-ledger")
         return 0
@@ -150,4 +186,12 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (Refused, OSError) as e:
+        sys.exit(f"fetch-gateway-ledger: {e}")
+    except Exception as e:
+        # boto3's own errors, such as missing credentials or a refused read.
+        if type(e).__module__.split(".")[0] not in ("boto3", "botocore", "s3transfer"):
+            raise
+        sys.exit(f"fetch-gateway-ledger: AWS did not give the archive: {e}")

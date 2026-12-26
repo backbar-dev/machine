@@ -60,6 +60,13 @@ class StageGuards(unittest.TestCase):
         self.assertIn(self.db, listed)
         self.assertNotIn(os.path.join(self.data, "app.db-wal"), listed)
 
+    def test_a_copy_keeps_the_time_of_the_database(self):
+        stage = os.path.join(self.tmp, "stage")
+        os.mkdir(stage)
+        os.utime(self.db, (1700000000, 1700000000))
+        self.assertEqual(self.run_snap(stage).returncode, 0)
+        self.assertEqual(os.stat(stage + self.db).st_mtime, 1700000000)
+
     def test_paths_are_nul_separated_and_a_control_character_is_not_copied(self):
         # A name with a line break must not read as two names.
         stage = os.path.join(self.tmp, "stage")

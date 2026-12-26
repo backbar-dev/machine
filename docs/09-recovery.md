@@ -91,7 +91,9 @@ On a server whose sign-in gateway has a restore guard, a real rebuild also
 needs the newest copy of the gateway's record of removals from the log
 bucket. Pass it with `--gateway-ledger <archive>`, or pass
 `--no-gateway-ledger` to go on without it. Without either, the run stops
-before the data restore and gives the command that fetches the copy.
+before it bootstraps the server and gives the command that fetches the copy,
+which needs the Python module `boto3` and the package `zstd` on your computer,
+and AWS credentials that can read the log bucket.
 [gateway-restores.md](gateway-restores.md) describes the whole procedure.
 
 `restore.sh` needs `sops`, the owner or recovery age key in
@@ -240,8 +242,13 @@ orchestrator enforces it).
     If port 53 is unreachable, the script checks the same resolver over
     HTTPS. A stale or invalid answer still stops cutover. If either resolver
     cannot confirm the move, the script stops with exit code 2. Resume
-    without `--force-data`. Only then can the normal site play and signed
-    deploy resume scheduled work and public certificate issuance.
+    without `--force-data`. After that, `rebuild-open.yml`
+    lets the containers call outside services again, and the signed deploy
+    replaces Caddy, which obtains public certificates. `restore.sh` says that
+    the sites are open. The site play follows, and starts the backups, the
+    automatic updates and the alerts again. If that play fails, the sites
+    stay open and the script says so. Re-run the same command, which goes on
+    with the site play.
 11. **Verify.** Both modes run the smoke test with `--require-backup
     --strict`. Check `audit-all.yml` and, for a real rebuild, confirm the
     heartbeat and ntfy alerts point at the new host. A failed final check
@@ -283,7 +290,8 @@ out of the production inventory.
 While `/etc/vps-scaffold/restore-isolated` exists, Caddy uses local
 certificates and stores their data under `/tmp` in the container. For a
 drill check the site with `curl -k --resolve <host>:443:<new-ip>
-https://<host>/`. A real rebuild replaces this container at cutover.
+https://<host>/`. A real rebuild replaces this container at cutover,
+before the full site play.
 Check public TLS without `-k` after that deploy.
 
 ### Restoring one app's data
@@ -400,6 +408,79 @@ A restore has these limits:
   restic does not report them. The restored file has its holes again.
 - Folders more than 1000 deep are refused before anything stops.
 
+### A backup of the app's own copy
+
+Some apps write a copy of their SQLite database into a folder of its own, such
+as `/data/snapshot/app.db` beside `/data/app.db`, and a service can back up
+that folder alone. The app never opens the copy. `restore.sh` therefore puts
+the copy in the place of the database too, before it starts the app. It says
+which file that is and when the app made the copy, which can be earlier than
+the backup. The database that was there is kept beside it as
+`app.db.before-restore-` and the time, with its `-wal` or `-journal` file.
+Delete these files once you do not need them.
+
+The script finds the database in the settings and arguments of the containers
+that can write to the folder: a path with the same file name outside a folder
+for copies. If no setting names a database, a database of the same name in the
+folder above counts. When neither gives exactly one file, the restore is
+refused before anything is stopped. Then set `SQLITE_LIVE` in the service's
+[settings](13-secrets.md) to the path of the database on the server, and
+restore again:
+
+```bash
+printf '%s' /var/lib/docker/volumes/deploy_myapp_data/_data/app.db |
+  bash scripts/set-app-secret.sh --backup myapp SQLITE_LIVE
+```
+
+Commit and push the change, and wait until the server has deployed it. During
+a rebuild, push it and run the rebuild again.
+
+The file has to be in a volume or folder that the app's containers can write
+to, and no part of its path may be a link. If the app does open the file in
+that folder, set `SQLITE_LIVE` to that file.
+
+#### Several copies of one database
+
+An app can also keep a copy for each day, such as `backups/app-2026-12-26.db`.
+With `SQLITE_LIVE` set, `restore.sh` puts these copies in their own places and
+leaves the database itself as it is, because nothing says which copy to use.
+It names the newest copy at the end, and exits with code 94 instead of 0. A
+rebuild carries on, and ends with the same list and the same code. The app has
+started without its records then, so put a copy in place before people use the
+app. As root on the server, with the paths and the container of your app:
+
+```bash
+live=/var/lib/docker/volumes/deploy_myapp_data/_data/app.db
+copy=/var/lib/docker/volumes/deploy_myapp_data/_data/backups/app-2026-12-26.db
+docker stop deploy-myapp-1
+for side in "" -wal -shm -journal; do
+  [ ! -e "$live$side" ] || mv "$live$side" "$live.before$side"
+done
+for side in "" -wal -journal; do
+  [ ! -e "$copy$side" ] || cp -p "$copy$side" "$live$side"
+done
+docker start deploy-myapp-1
+```
+
+Check the app, and then delete the files whose names begin with
+`app.db.before`.
+
+For new backups, set `BACKUP_PATHS` to the whole data folder, such as
+`/var/lib/docker/volumes/deploy_myapp_data/_data`. The backup makes its own
+consistent copy of each SQLite database there, so the app's copy is not needed.
+Older snapshots can still be restored. Add `--keep-missing-folders` then, since
+they do not hold the rest of the folder. The server sends one alert for a
+service that backs up only such a copy. If the database is left out on purpose,
+set `SQLITE_LIVE`, and the alert is not sent, unless the service backs up
+several copies.
+
+A copy that was backed up as it stood (`SQLITE_SNAPSHOT=false`) can have a
+`-wal` or `-journal` file of its own. The restore writes the rows of that file
+into the copy before it uses the copy. If the script cannot read the file, or
+the `-journal` file names another file of the server, the database stays as it
+is, the other files are restored, and the restore ends with code 94 too. Do not
+open such a copy as root yourself. SQLite would delete the file that it names.
+
 ### A snapshot of other folders
 
 `restore.sh` refuses a snapshot that holds none of the folders that the
@@ -458,12 +539,14 @@ on each cycle. Thirty minutes of uptime redeems the strike and re-arms it, and
 an orderly shutdown (a patch reboot, your own `reboot`) is never counted as a
 crash. Both transitions announce themselves over ntfy.
 
-So a single "Auto-reboot disarmed" alert means the host crashed, came back by
-itself, and is now deliberately unprotected — treat it as a summons, not as an
-all-clear. If the box is still down, **read the console in the provider panel
-before rebooting**: while the machine sits at the panic, the console is where
-the panic text is. If the box has come back, the crash record below is where
-the same text has been kept.
+The guard sees only that the last stop was not orderly. If you forced the
+restart, or the power failed, an "Auto-reboot disarmed" alert therefore needs
+nothing from you. If nobody forced a restart and the power did not fail, the
+kernel may have crashed and restarted the host, so look for the cause. If the
+box is still down, **read the console in the provider panel before
+rebooting**: while the machine sits at the panic, the console is where the
+panic text is. If the box has come back, the crash record below is where the
+same text has been kept.
 
     systemctl status vps-panic-guard           # armed this boot?
     sysctl kernel.panic kernel.panic_on_oops   # 0 means disarmed

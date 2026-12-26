@@ -12,8 +12,9 @@
 #   vps-heavy-lock run --owner TEXT --wait SECONDS [--notify] -- COMMAND...
 #       Wait up to SECONDS for the lock, run COMMAND holding it, and exit with
 #       COMMAND's status. If the wait runs out, print who holds the lock and
-#       exit 75 (with --notify, also send one ntfy alert). vps-deploy runs
-#       itself this way.
+#       exit 75 (with --notify, also send one ntfy alert). A wait says on
+#       stderr at once who holds the lock and how long it lasts at most, and
+#       again every 5 minutes. vps-deploy runs itself this way.
 #   vps-heavy-lock hold-for UNIT --owner TEXT --wait SECONDS --max-seconds N
 #                           --on-timeout skip|fail|proceed
 #       For a systemd unit's ExecCondition=+: take the lock for as long as UNIT
@@ -45,6 +46,9 @@ NOTIFY=/usr/local/bin/vps-notify
 # flock's exit status when its wait runs out; translated to 75 below, so that
 # a command that itself exits 75 is never mistaken for a timeout.
 FLOCK_TIMEOUT=111
+# Seconds between two lines about a wait; the tests shorten it.
+NOTICE="${VPS_HEAVY_LOCK_NOTICE_SEC:-300}"
+[[ "$NOTICE" =~ ^[1-9][0-9]{0,4}$ ]] || NOTICE=300
 
 die() { echo "vps-heavy-lock: $*" >&2; exit "${2:-1}"; }
 [[ "$(id -u)" -eq 0 ]] || die "must run as root"
@@ -118,7 +122,25 @@ case "$cmd" in
     rc=0
     # -o: the command does not inherit the lock's descriptor, so a process it
     # leaves behind cannot keep the lock after the command ends.
-    flock -o -w "$wait" -E "$FLOCK_TIMEOUT" "$LOCK" "$SELF" _run "$token" "$text" -- "$@" || rc=$?
+    # The first try does not wait. The rest of the wait is cut into pieces, so
+    # that each says how it stands. flock promises no order among the jobs
+    # that wait, so trying again loses no place.
+    started=$SECONDS left=$wait slice=0
+    while :; do
+      rc=0
+      flock -o -w "$slice" -E "$FLOCK_TIMEOUT" "$LOCK" "$SELF" _run "$token" "$text" -- "$@" || rc=$?
+      waited=$((SECONDS - started)) left=$((wait - SECONDS + started))
+      [[ $rc -eq $FLOCK_TIMEOUT && $left -gt 0 ]] || break
+      holder="$(describe)"
+      if [[ "$holder" != free ]]; then
+        if ((slice == 0)); then
+          echo "vps-heavy-lock: $text waits for the server's lock for heavy jobs, which is $holder. It waits for up to $(span "$left"), and starts by itself once the lock is free." >&2
+        else
+          echo "vps-heavy-lock: $text has waited $(span "$waited") for the server's lock for heavy jobs, which is $holder. It waits for up to $(span "$left") more." >&2
+        fi
+      fi
+      slice=$((left < NOTICE ? left : NOTICE))
+    done
     if [[ $rc -eq $FLOCK_TIMEOUT ]]; then
       holder="$(describe)"
       echo "vps-heavy-lock: $text waited $(span "$wait") for the heavy-operation lock and did not run; the lock is $holder." >&2
@@ -143,6 +165,9 @@ case "$cmd" in
     trap 'exit 143' TERM INT HUP
     rc=0
     VPS_HEAVY_LOCK_TOKEN="$token" "$@" || rc=$?
+    # This status means to run that the lock was not free, and it would start
+    # the command a second time.
+    [[ $rc -ne $FLOCK_TIMEOUT ]] || rc=1
     exit "$rc"
     ;;
 

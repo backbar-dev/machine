@@ -362,6 +362,7 @@ def do_check():
                               ("check-template-consistency.sh", "template consistency"),
                               ("check-image-pins.sh", "image pins")):
             run_scaffold_check(tmp, script, label, results)
+        results.append(subnets_free(repo, head, tree))
         mode, exceptions, gate_source = stack_gate_settings(repo, "HEAD")
         results.append(compose_and_gate(tmp, aux, env, mode, exceptions))
     finally:
@@ -377,6 +378,48 @@ def do_check():
     say(f"server-push: ready (tree {tree[:10]}). The owner signs and pushes with:")
     say("  python3 scripts/server-push sign MESSAGE_FILE")
     return 0
+
+
+def fixed_subnets(repo, ref):
+    """{subnet: (app, kind)} of the networks that the renderers gave a fixed
+    subnet at ref: an app's proxy network, and the one it shares with its
+    egress proxy."""
+    out = {}
+    code, text, _ = repo.git("show", f"{ref}:.generated/caddy/networks.yml", check=False)
+    if code == 0:
+        for app, subnet in re.findall(r"(?m)^  (\S+)_proxy:\n    enable_ipv6: false\n    ipam:\n      config:\n        - subnet: (\S+)$", text):
+            out[subnet] = (app, "proxy")
+    code, text, _ = repo.git("show", f"{ref}:.generated/caddy/egress-subnets.tsv", check=False)
+    if code == 0:
+        for app, subnet in re.findall(r"(?m)^([^#\t\n]+)\t(\S+)$", text):
+            out[subnet] = (app, "egress")
+    return out
+
+
+def subnets_free(repo, head, tree):
+    """Does the change give an app the subnet of an app that main has now, as
+    a rename does? The server still has the first app's network when it creates
+    the second one's, and Docker does not give one subnet to two networks. The
+    stack gate asks the server's own Docker the same at every deploy."""
+    before, after = fixed_subnets(repo, head), fixed_subnets(repo, tree)
+    lines = []
+    for subnet, (app, kind) in sorted(after.items()):
+        old = before.get(subnet, (app, kind))[0]
+        if old == app:
+            continue
+        lines.append(f"    The app {app} has the subnet {subnet}, which {old} has on main. The server still has the network of {old} "
+                     f"when it creates the one of {app}, and Docker does not give one subnet to two networks.")
+        if kind == "proxy":
+            free = next((s for s in (f"10.232.{n}.0/24" for n in range(1, 255)) if s not in before and s not in after), "a free 10.232.N.0/24")
+            after[free] = (app, kind)
+            copy = repo.git("cat-file", "-e", f"{tree}:apps/{app}/backbar.yaml", check=False)[0] == 0
+            lines.append(f'    In apps/{app}/docker-compose.yml, change the line "# scaffold-proxy-subnet: {subnet}" to "# scaffold-proxy-subnet: {free}". Then run '
+                         + (f"python3 scaffold/scripts/server/render-backbar-compose.py {app} and " if copy else "")
+                         + "bash scaffold/docker/render-caddy-routes.sh, and run check again.")
+        else:
+            lines.append(f"    In .generated/caddy/egress-subnets.tsv, give {app} a /28 that no app has. Then run "
+                         "bash scaffold/docker/render-caddy-routes.sh, and run check again.")
+    return step("subnets of the networks", not lines, "\n".join(lines))
 
 
 def stack_gate_settings(repo, ref):

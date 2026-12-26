@@ -1301,8 +1301,11 @@ EOF
   member() { printf 'files/var/lib/docker/volumes/%s/_data/ledger/revocations.jsonl' "$1"; }
   mk_archive() {  # mk_archive <out.tar> <volume>...: a log archive holding those ledgers
     local d; d="$(mktemp -d "$work/arch.XXXX")"
-    for v in "${@:2}"; do mkdir -p "$d/$(dirname "$(member "$v")")"; printf '{"t":1765090000,"v":"%s"}\n' "$v" > "$d/$(member "$v")"; done
-    (cd "$d" && tar -cf "$1" files)
+    for v in "${@:2}"; do mkdir -p "$d/$(dirname "$(member "$v")")"; printf '{"t":%s,"v":"%s"}\n' "${ledger_time:-1765090000}" "$v" > "$d/$(member "$v")"; done
+    case "$1" in
+      *.zst) (cd "$d" && tar -cf - files | zstd -q > "$1") ;;
+      *) (cd "$d" && tar -cf "$1" files) ;;
+    esac
   }
 
   repo="$work/two-bare"; new_repo "$repo" "$here"; two_guards "$repo"
@@ -1352,6 +1355,11 @@ class _S3:
     def download_file(self, Bucket, Key, Filename): shutil.copyfile(os.path.join(ROOT, Key), Filename)
 def client(name): return _S3()
 EOF
+  # The checks that fetch an archive need zstd, which the CI runner has.
+  if ! command -v zstd >/dev/null 2>&1; then
+    [[ -z "${CI:-}" ]] || bad "this runner has no zstd, so fetch-gateway-ledger.py was not tested"
+    echo "skip: no zstd here, so fetching a log archive was not tested"
+  else
   y="$(date -u +%Y)"
   mk_archive "$bucket/srv/web1/$y/logs-web1-${y}0101T000000Z.tar.zst" deploy_auth_guard deploy_auth_quizbot_guard
   mk_archive "$bucket/srv/web1/$y/logs-web1-${y}0101T010000Z.tar.zst" deploy_auth_guard
@@ -1362,6 +1370,58 @@ EOF
      && "$out" == *"deploy_auth_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T010000Z"* \
      && "$out" == *"deploy_auth_quizbot_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T000000Z"* ]] \
     && ok "M3: fetch-gateway-ledger.py keeps the newest copy of each guard's ledger" || bad "M3: fetch per guard (rc $rc): $out / $got"
+  mkdir -p "$bucket/srv/web2/$y"
+  [[ "$out" == *"WARNING: the record of deploy_auth_guard ends more than 3 hours ago"* ]] \
+    && ok "a record that ends more than 3 hours ago gives a warning" || bad "old record: $out"
+  ledger_time="$(date +%s)" mk_archive "$bucket/srv/web2/$y/logs-web2-${y}0101T000000Z.tar.zst" deploy_auth_guard
+  rc=0; out="$(FAKE_BUCKET="$bucket" PYTHONPATH="$fake" python3 "$here/scripts/server/fetch-gateway-ledger.py" \
+    --s3-uri s3://b/srv --host web2 --out "$work/fresh.tar" --volume deploy_auth_guard 2>&1)" || rc=$?
+  [[ $rc -eq 0 && "$out" != *WARNING* ]] && ok "a record that reaches the present gives none" || bad "fresh record (rc $rc): $out"
+
+  # Without zstd on this computer, the server unpacks the archive over SSH and
+  # the checks stay here. bare holds only python3 and a stand-in ssh, which
+  # runs the command that it is given.
+  bare="$work/bare"; mkdir -p "$bare"
+  py="$(python3 -c 'import sys; print(sys.executable)')"; ln -s "$py" "$bare/python3"
+  # shellcheck disable=SC2016  # the stand-in expands these when it runs
+  printf '#!/bin/sh\nfor last; do :; done\necho "$@" > "%s/ssh.args"\n[ ! -f "%s/no-zstd" ] || { echo "sh: zstd: not found" >&2; exit 127; }\nPATH="%s"; export PATH\nexec sh -c "$last"\n' "$work" "$work" "$PATH" > "$bare/ssh"
+  chmod +x "$bare/ssh"
+  fetch_bare() {  # fetch_bare OUT [ARG...]
+    local to="$1"; shift
+    PATH="$bare:/nonexistent" FAKE_BUCKET="$bucket" PYTHONPATH="$fake" "$py" "$here/scripts/server/fetch-gateway-ledger.py" \
+      --s3-uri s3://b/srv --host web1 --out "$to" "$@" 2>&1
+  }
+  one_line() { [[ "$1" != *Traceback* && "$(wc -l <<<"$1" | tr -d ' ')" == 1 ]]; }
+    rc=0; out="$(fetch_bare "$work/none.tar")" || rc=$?
+    [[ $rc -eq 1 && ! -e "$work/none.tar" && "$out" == *"has no zstd program"*"Install the package zstd"*"--unpack-on"* ]] && one_line "$out" \
+    && ok "without zstd and without a server, fetch-gateway-ledger.py says what to install" || bad "fetch without zstd (rc $rc): $out"
+    rc=0; out="$(fetch_bare "$work/remote.tar" --unpack-on admin@192.0.2.20 --identity /keys/id --volume deploy_auth_guard --volume deploy_auth_quizbot_guard)" || rc=$?
+    [[ $rc -eq 0 && "$(cat "$work/ssh.args")" == *"StrictHostKeyChecking=yes"*"-i /keys/id"*"admin@192.0.2.20 zstd -dc" ]] \
+        && cmp -s <(tar -xOf "$work/remote.tar") <(tar -xOf "$work/fetched.tar") \
+        && ok "the server unpacks the archives when this computer has no zstd" || bad "fetch --unpack-on (rc $rc): $out"
+    # A link stored in the newest archive is passed over for the older copy.
+    (cd "$d" && tar -cf - files | zstd -q > "$bucket/srv/web1/$y/logs-web1-${y}0101T020000Z.tar.zst")
+    rc=0; out="$(fetch_bare "$work/link-out.tar" --unpack-on admin@192.0.2.20)" || rc=$?
+    [[ $rc -eq 0 && "$out" == *"T010000Z"* ]] && ! tar -xOf "$work/link-out.tar" | grep -q laptop-secret \
+        && ok "L3: a ledger stored as a link in a fetched archive is never followed" || bad "fetch with a link member (rc $rc): $out"
+    # Half an archive is refused.
+    whole="$bucket/srv/web1/$y/logs-web1-${y}0101T010000Z.tar.zst"
+    head -c "$(($(wc -c < "$whole") / 2))" "$whole" > "$bucket/srv/web1/$y/logs-web1-${y}0101T030000Z.tar.zst"
+    rc=0; out="$(fetch_bare "$work/half.tar" --unpack-on admin@192.0.2.20)" || rc=$?
+    [[ $rc -eq 1 && ! -e "$work/half.tar" && "$out" == *"the server admin@192.0.2.20 could not unpack"* ]] && one_line "$out" \
+        && ok "an incomplete archive is refused" || bad "fetch of half an archive (rc $rc): $out"
+    : > "$work/no-zstd"
+    rc=0; out="$(fetch_bare "$work/none.tar" --unpack-on admin@192.0.2.20)" || rc=$?
+    [[ $rc -eq 1 && "$out" == *"the server admin@192.0.2.20 could not unpack"*"zstd: not found"* ]] && one_line "$out" \
+    && ok "a server without zstd is named in one line" || bad "fetch --unpack-on a server without zstd (rc $rc): $out"
+  fi
+
+  # restore.sh says so at the start when tar cannot read the file.
+  repo="$work/unreadable"; new_repo "$repo" "$here"
+  printf 'not an archive\n' > "$work/bad.tar.zst"
+  rc=0; out="$(orchestrate "$repo" --real --dry-run --gateway-ledger "$work/bad.tar.zst" 192.0.2.20)" || rc=$?
+  [[ $rc -ne 0 && "$out" == *"cannot read $work/bad.tar.zst"*"install the package zstd"* && "$out" != *"1/11"* ]] \
+    && ok "a log archive that tar cannot read is refused at the start, with the package to install" || bad "unreadable archive (rc $rc): $(tail -n3 <<<"$out")"
 
   export PATH="$orig_path" HOME="$orig_home"
 fi

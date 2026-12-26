@@ -184,13 +184,23 @@ it, and an administrator signs everyone out from the admin pages.
 
 On a rebuilt host the guard starts empty, and the ledger in it is gone. The
 newest copy is in the log bucket, which the box's own credentials can only
-write to. With credentials that can read the bucket, fetch it on the laptop:
+write to. `restore.sh --real` stops before it bootstraps the server and prints
+the complete command that fetches the copy. Run it on your computer, with
+credentials that can read the bucket, the Python module `boto3` and the package
+`zstd`:
 
 ```bash
 python3 scaffold/scripts/server/fetch-gateway-ledger.py \
-  --s3-uri s3://myorg-vps-logs/prod-host1 --host prod-host1 --out ledger.tar
+  --s3-uri s3://myorg-vps-logs/prod-host1 --host prod-host1 \
+  --volume deploy_auth_guard --out ledger.tar
 scripts/restore.sh --real --gateway-ledger ledger.tar <new-ip>
 ```
+
+When a run is repeated after the site play has installed `zstd` on the new
+server, the printed command names that server with `--unpack-on`, and your
+computer needs no `zstd`. If the old server was still running when you fetched
+the copy, fetch it again before the data restore, because removals made since
+then are not in it.
 
 `fetch-gateway-ledger.py` keeps the newest copy of each guard's ledger, and
 prints how far each copy reaches. A second gateway's guard is named with
@@ -211,8 +221,8 @@ file is never restored. The gateway then repeats the
 removals the copy holds and tells the administrators how far the copy
 reached.
 
-A real rebuild of a server whose gateway has a guard stops before the data
-restore until `--gateway-ledger` or `--no-gateway-ledger` is given. Without
+A real rebuild of a server whose gateway has a guard stops at the start
+until `--gateway-ledger` or `--no-gateway-ledger` is given. Without
 the ledger, the gateway asks its administrators to repeat every removal made
 since the backup.
 

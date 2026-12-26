@@ -310,6 +310,11 @@
     mode: "0644"
   when: common_disable_desktop_apt_hooks | bool
 
+# --- Cloud-init's hotplug hook -----------------------------------------------
+
+- name: Keep cloud-init's hotplug hook off Docker's network interfaces
+  ansible.builtin.include_tasks: cloud-init-hotplug.yml
+
 # --- Ubuntu Pro apt hooks ----------------------------------------------------
 
 - name: Check for the Ubuntu Pro client

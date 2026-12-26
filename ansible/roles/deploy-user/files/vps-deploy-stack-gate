@@ -45,6 +45,13 @@
 #   not an attacker, the health wait still follows, and the deploy it would
 #   stop may be the one that repairs the server. For a rollback that a person
 #   runs, a refusal is a warning too, because that release has already run.
+# - no network that the release adds may need a subnet that another network
+#   holds. Compose creates new networks before it stops an old container, and
+#   it never removes the network of an app that has gone. A network that an app
+#   left behind is removed here, when no container has it and the release that a
+#   rollback returns to does not define it. Any other one refuses the deploy,
+#   and a rollback too, because Docker would refuse the new network
+#   (docs/15, "The subnets of the networks").
 #
 # Exit 0: the stack passed. A release whose scaffold predates the gate (no
 # render-egress.py) is refused.
@@ -266,5 +273,129 @@ elif [[ $rc -ne 0 ]]; then
 $out
 
 If the sites are up, nothing is needed now. If this alert comes with every deploy, the check needs attention (docs/15-release-tree.md, \"The Caddy check\")."
+fi
+# The networks, last: this may remove one, so everything else has passed.
+rc=0
+out="$(python3 -I -B - "$cfg" "$dir" <<'PY'
+import ipaddress, json, os, subprocess, sys
+
+LIVE = "/opt/deploy"
+with open(sys.argv[1]) as f:
+    cfg = json.load(f)
+release = os.path.realpath(sys.argv[2])
+
+
+def docker(*args, cwd="/"):
+    return subprocess.run(["docker", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=120).stdout
+
+
+def subnets(pools, key):
+    return [ipaddress.ip_network(p[key], strict=False) for p in pools or [] if p.get(key)]
+
+
+def names(stack):
+    return {(n or {}).get("name") or k for k, n in (stack.get("networks") or {}).items()}
+
+
+def app_of(key):
+    for end in ("_proxy", "_egress", "_members", "_private"):
+        if key.endswith(end):
+            return key.removesuffix(end)
+    return ""
+
+
+def kept_for_rollback(name):
+    """Does the release that a rollback returns to define this network? That is
+    the live one, or the one before it when the live one is deployed again. An
+    answer that cannot be had counts as yes."""
+    back = os.path.realpath(LIVE)
+    if back == release:
+        try:
+            back = subprocess.run(["vps-release", "previous"], check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+        except FileNotFoundError:
+            back = ""  # a checkout, which has no rollback
+        except (OSError, subprocess.SubprocessError):
+            return True
+    if not back or not os.path.exists(back):
+        return False
+    try:
+        return name in names(json.loads(docker("compose", "config", "--format", "json", cwd=back)))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+
+
+wanted = {}
+for key, net in (cfg.get("networks") or {}).items():
+    net = net or {}
+    nets = subnets((net.get("ipam") or {}).get("config"), "subnet")
+    if nets and not net.get("external"):
+        wanted[net.get("name") or key] = (key, nets)
+if not wanted:
+    sys.exit(0)
+try:
+    ids = docker("network", "ls", "-q", "--no-trunc").split()
+    live = json.loads(docker("network", "inspect", *ids)) if ids else []
+except (OSError, ValueError, subprocess.SubprocessError) as e:
+    print(f"the networks on the server could not be read: {e}")
+    sys.exit(3)
+held = {n["Name"]: (n, subnets((n.get("IPAM") or {}).get("Config"), "Subnet")) for n in live}
+taken = [s for _, nets in held.values() for s in nets] + [s for _, nets in wanted.values() for s in nets]
+found, unused = [], {}
+for name, (key, nets) in sorted(wanted.items()):
+    if name in held and set(nets) <= set(held[name][1]):
+        continue  # it exists already
+    for other, (net, theirs) in sorted(held.items()):
+        clash = [s for s in nets for t in theirs if s.version == t.version and s.overlaps(t)]
+        if other == name or not clash:
+            continue
+        labels = net.get("Labels") or {}
+        ours = labels.get("com.docker.compose.project") == "deploy"
+        why = "containers on the server still use it"
+        try:
+            if not docker("ps", "-aq", "--filter", "network=" + net["Id"]).strip():
+                if not ours or other in names(cfg) or kept_for_rollback(other):
+                    why = "this release or the one before it still defines it" if ours else "it does not belong to this server's apps"
+                else:
+                    unused[net["Id"]] = f"{other}, which held {clash[0]}"
+                    continue
+        except (OSError, subprocess.SubprocessError):
+            pass
+        app, old = app_of(key), app_of(labels.get("com.docker.compose.network", "")) if ours else ""
+        subnet = str(clash[0])
+        text = (f"{'The app ' + app if app else 'This release'} needs the subnet {subnet} for its new network {name}. "
+                f"{'The app ' + old + ' holds that subnet' if old else 'That subnet is held'} with the network {other}, and {why}. "
+                "Docker does not give one subnet to two networks.\n")
+        if key == app + "_proxy" and subnet.startswith("10.232."):
+            free = next((n for n in map(ipaddress.ip_network, (f"10.232.{i}.0/24" for i in range(1, 255)))
+                         if not any(t.version == 4 and n.overlaps(t) for t in taken)), "a free 10.232.N.0/24")
+            taken += [free] if not isinstance(free, str) else []
+            copy = f"python3 scaffold/scripts/server/render-backbar-compose.py {app} and then " \
+                if os.path.isfile(f"{release}/apps/{app}/backbar.yaml") else ""
+            text += (f'In apps/{app}/docker-compose.yml, change the line "# scaffold-proxy-subnet: {subnet}" to '
+                     f'"# scaffold-proxy-subnet: {free}", run {copy}bash scaffold/docker/render-caddy-routes.sh, and push the result.')
+        elif key == app + "_egress":
+            text += (f"In .generated/caddy/egress-subnets.tsv, give {app} a /28 that no other app has, "
+                     "run bash scaffold/docker/render-caddy-routes.sh, and push the result.")
+        else:
+            text += "Give the new network another subnet, and push the result."
+        found.append(text)
+if found:
+    print("\n\n".join(found))
+    sys.exit(1)
+for ident, what in unused.items():
+    try:
+        docker("network", "rm", ident)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"Docker did not remove the unused network {what}: {(getattr(e, 'stderr', '') or str(e)).strip()}")
+        sys.exit(1)
+    print(f"removed the unused network {what}")
+PY
+)" || rc=$?
+if [[ $rc -eq 1 && -n "$out" ]]; then
+  refuse "a subnet is in use" "a network of this release needs a subnet that another network on the server holds" "$out"
+elif [[ $rc -eq 0 ]]; then
+  [[ -z "$out" ]] || warnings+="vps-deploy-stack-gate: $out"$'\n'
+else
+  warnings+="vps-deploy-stack-gate: warning, not refusing: the subnets of the networks were not checked: $out"$'\n'
 fi
 exit 0

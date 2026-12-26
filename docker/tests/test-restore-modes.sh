@@ -176,7 +176,7 @@ git -C "$repo" switch -q main
 rc=0; out="$(restore "$repo" "$drill_scaffold" --drill 192.0.2.20)" || rc=$?
 [[ "$(git -C "$repo" rev-parse --abbrev-ref HEAD)" == "$branch" && "$out" == *"already placed"* ]] \
   && ok "a re-run carries on, on the same drill branch" || bad "a re-run carries on on the drill branch (rc $rc): $out"
-[[ $rc -ne 0 && "$out" == *"bootstrapped 192.0.2.20 earlier, but admin cannot sign in"*"fail2ban-client set sshd unbanip"* && "$out" != *"Bootstrap"*"would run bootstrap"* ]] \
+[[ $rc -ne 0 && "$out" == *"bootstrapped 192.0.2.20 earlier, but admin cannot sign in"*"fail2ban-client unban --all"* && "$out" != *"Bootstrap"*"would run bootstrap"* ]] \
   && ok "a re-run after bootstrap does not bootstrap again, and names the fail2ban wait-out when it cannot sign in" || bad "a re-run after bootstrap (rc $rc): $out"
 
 # --- the new server's host key is recorded once, and a changed one is refused ---

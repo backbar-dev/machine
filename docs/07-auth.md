@@ -204,6 +204,12 @@ handle with a network matcher has no place in a site guarded by roles.
 > never put unrelated apps on the same proxy network, and have apps read
 > identity from these headers alone.
 
+> **An app that also runs outside Backbar.** WSGI and CGI servers, such as
+> Python's `wsgiref`, turn `Remote_Roles` and `Remote-Roles` into one name and
+> can join their values. Backbar removes every header with an underscore in its
+> name before an app sees the request. On other hosting, the proxy must do the
+> same, or the app must drop such headers before its server joins them.
+
 The renderer writes `.generated/caddy/app-roles.tsv`, which the gateway reads
 as `APP_ROLES_FILE`. For the example above the file holds these lines, with
 one tab between fields:
@@ -534,8 +540,13 @@ bash scaffold/docker/check-routes.sh --gateway auth-quizbot \
 A gateway that holds a signing key sends each guarded request on with a
 signed `Remote-Assertion` beside the `Remote-*` headers, and an app built on
 Circuit v0.13 or later can check the assertion against the gateway's
-public key set. The platform gives the key set to each app that asks for it,
-so the app's compose file carries no mount of its own.
+public key set. The platform gives the key set to each app whose snippet asks
+for it, so the app's compose file carries no mount of its own.
+
+An app that is declared in `backbar.yaml` cannot ask for the key set in version
+1, so it does not check the assertion. Every such app that is built for Backbar
+takes identity only from the proxy's fixed address, `BACKBAR_PROXY_ADDRESS`
+([the specification](../spec/backbar-yaml/v1/README.md), A3).
 
 The gateway's public key set is `apps/<gateway>/signing-keys.pub` in the
 server repo, committed in the clear: `apps/auth/signing-keys.pub` for the

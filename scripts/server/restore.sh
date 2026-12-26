@@ -67,9 +67,10 @@
 #                      on the restored database, so the removals made since
 #                      the backup are made again
 #                      (docs/gateway-restores.md).
-#                      A real rebuild of a server whose gateway
-#                      has a restore guard stops before the data restore
-#                      without this or --no-gateway-ledger
+#                      A real rebuild of a server whose gateway has a
+#                      restore guard stops before bootstrap without this or
+#                      --no-gateway-ledger, and prints the command that
+#                      fetches the record
 #     --no-gateway-ledger  restore without the record: the gateway asks the
 #                      administrators to repeat every removal since the backup
 #     --stop-before-deploy  stop after the site play and the backup units,
@@ -191,7 +192,7 @@ read_restore_state() {
   data=uncertain
   phase="$(rebuild status)" || return 1
   case "$phase" in
-    pending|loaded|restored|activating|live|replacing) data="$phase" ;;
+    pending|loaded|restored|activating|open|live|replacing) data="$phase" ;;
     *) return 1 ;;
   esac
 }
@@ -205,7 +206,7 @@ on_exit() {
       # Keep the requested replacement through deployment and the
       # ledger checkpoint, until we call the data restore.
       ((FORCE_DATA)) || retry="re-run without --force-data" ;;
-    activating|live) retry="re-run without --force-data" ;;
+    activating|open|live) retry="re-run without --force-data" ;;
     uncertain) retry="check the restore state before trying again" ;;
   esac
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
@@ -213,7 +214,7 @@ on_exit() {
   if [[ $rc -eq 2 ]]; then
     printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then %s.\n' \
       "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" "$retry" >&2
-  elif [[ $rc -ne 0 ]]; then
+  elif [[ $rc -ne 0 && -z "${by_hand:-}" ]]; then
     printf '\n%sInterrupted at:%s %s. Fix the problem, then %s.\n' \
       "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" "$retry" >&2
   fi
@@ -297,6 +298,7 @@ if [[ -n "$GATEWAY_LEDGER" ]]; then
     *.tar.zst|*.tar)
       # Only regular-file members are taken (review L3): a link stored in the
       # archive would otherwise be followed here on the laptop.
+      tar -tf "$ledger_file" >/dev/null 2>&1 || die "--gateway-ledger: tar on this computer cannot read $ledger_file. If it is a log archive (.tar.zst), install the package zstd, or pass the plain tar that fetch-gateway-ledger.py writes, which needs no zstd here."
       members="$(tar -tvf "$ledger_file" 2>/dev/null \
         | awk '$1 ~ /^-/ { print $NF }' \
         | grep -E '^(\./)?files/var/lib/docker/volumes/[^/]+_guard/_data/ledger/revocations\.jsonl$' || true)"
@@ -443,6 +445,48 @@ export SSH_TARGET
 DEPLOY_URL="$(inv_value deploy_repo_url)"
 ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_IDENTITY}), deploying $DEPLOY_URL"
 
+# A real rebuild needs the gateway's record of removals, or the decision to go
+# on without it, before the data restore. It is asked for before the long
+# stages: here when this server has never been bootstrapped, so its data cannot
+# be restored yet, and after stage 4 when only the server can say that.
+gateway_record_missing() {
+  [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$NO_GATEWAY_LEDGER" == 0 && "$DRY_RUN" != 1 ]]
+}
+ask_for_gateway_record() {  # ask_for_gateway_record [server]: the new server has zstd
+  local host uri v cmd
+  printf '\n%sCHECKPOINT (a person):%s fetch the sign-in gateway'\''s record of removals.\n' "$_C_YELLOW" "$_C_RESET"
+  info "The gateway repeats the removals made since the backup only from the newest copy of its ledger in the log bucket."
+  # The archives are filed under the old server's host name, which bootstrap
+  # takes from vps_hostname, or else from the inventory name, in lower case.
+  host="$(inv_value vps_hostname)"
+  host="$(printf '%s' "${host:-$HOST_ALIAS}" | tr '[:upper:]' '[:lower:]')"
+  uri="$(inv_value log_export_s3_uri)"
+  if [[ "$uri" == s3://* && -n "$host" ]]; then
+    cmd=(python3 scaffold/scripts/server/fetch-gateway-ledger.py --s3-uri "$uri" --host "$host")
+    for v in ${GUARD_VOLS[@]+"${GUARD_VOLS[@]}"}; do cmd+=(--volume "$v"); done
+    if [[ "${1:-}" == server ]]; then
+      cmd+=(--unpack-on "$SSH_TARGET")
+      [[ -z "${SSH_IDENTITY:-}" ]] || cmd+=(--identity "$SSH_IDENTITY")
+    elif ! command -v zstd >/dev/null 2>&1; then
+      info "The command below needs the program zstd, which this computer does not have. Install the package zstd first (brew install zstd, or sudo apt-get install zstd)."
+    fi
+    python3 -c 'import boto3' >/dev/null 2>&1 \
+      || info "The command below needs the Python module boto3, which this computer's python3 does not have. Install it first with: python3 -m pip install boto3"
+    info "This command fetches the record, with AWS credentials that can read the log bucket (the box's own can only write):"
+    print_command "${cmd[@]}" --out ledger.tar
+    info "Then re-run the same command with the record:"
+    print_command scripts/restore.sh "${ORIG_ARGS[@]}" --gateway-ledger ledger.tar
+    info "To go on without the record:"
+  else
+    info "The inventory names no log bucket (log_export_s3_uri), so there is none to fetch the record from. If you have a copy, re-run the same command with --gateway-ledger and the file. To go on without the record:"
+  fi
+  print_command scripts/restore.sh "${ORIG_ARGS[@]}" --no-gateway-ledger
+  exit 2
+}
+if ((STOP_BEFORE_DEPLOY == 0)) && gateway_record_missing && ! grep -qxF "bootstrapped=$NEW_IP" "$MARKER" 2>/dev/null; then
+  ask_for_gateway_record
+fi
+
 # --- 3/11 bootstrap (the prompt) ---------------------------------------------
 # The box is not asked whether the deploy account exists until this rebuild
 # has bootstrapped it (the marker records that): before bootstrap the account
@@ -540,7 +584,8 @@ else
   rekey_secrets_to_box
   if ! secrets_on_main "$SERVER_AGE_PUB"; then
     printf '\n%sCHECKPOINT (a person):%s push the signed re-key commit to main.\n' "$_C_YELLOW" "$_C_RESET"
-    info "  git push origin HEAD:main        (or open a pull request if main is protected, and merge it)"
+    info "  git push origin HEAD:main"
+    info "If main is protected, open a pull request with the commit instead, and merge it."
     info "The old server is gone, so replacing its key on main is correct. Then re-run the same command."
     exit 2
   fi
@@ -557,6 +602,10 @@ if [[ "$DRY_RUN" != 1 ]]; then
   read_restore_state || die "could not verify the rebuild state and isolation"
   if [[ "$data" == replacing ]] && ! ((FORCE_DATA)); then
     die "the forced data restore was interrupted. Check the data before repeating --force-data"
+  fi
+  if ((STOP_BEFORE_DEPLOY == 0)) && [[ "$data" == pending || "$FORCE_DATA" == 1 ]] && gateway_record_missing; then
+    # The first site play installs zstd on the server, and may not have run.
+    if remote_test 'command -v zstd'; then ask_for_gateway_record server; else ask_for_gateway_record; fi
   fi
 fi
 
@@ -620,13 +669,10 @@ fi
 stage "9/11 Restore data from backups"
 if [[ "$data" != pending && "$FORCE_DATA" == 0 ]]; then
   skip "data already restored this rebuild"
-elif [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$NO_GATEWAY_LEDGER" == 0 && "$DRY_RUN" != "1" ]]; then
-  printf '\n%sCHECKPOINT (a person):%s fetch the sign-in gateway'\''s record of removals.\n' "$_C_YELLOW" "$_C_RESET"
-  info "The gateway repeats the removals made since the backup only from the newest copy of its ledger in the log bucket."
-  info "With credentials that can read the log bucket (the box's own can only write):"
-  info "  python3 scaffold/scripts/server/fetch-gateway-ledger.py --s3-uri $(inv_value log_export_s3_uri) --host $(inv_value vps_hostname || true)${HOST_ALIAS:+ (or $HOST_ALIAS)} --out ledger.tar.zst"
-  info "Then re-run the same command with --gateway-ledger ledger.tar.zst, or with --no-gateway-ledger to go on without it."
-  exit 2
+elif gateway_record_missing; then
+  # The checks before the long stages have asked already. This one keeps the
+  # restore from starting without an answer.
+  ask_for_gateway_record server
 elif [[ "$DRY_RUN" == "1" ]]; then
   if [[ -n "$GATEWAY_LEDGER" ]]; then
     info "[dry-run] would copy the gateway ledger ($GATEWAY_LEDGER) to /root/restore-ledger/ on the box"
@@ -677,16 +723,43 @@ fi
 smoke() {
   bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" "$@" ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"}
 }
+# report_open_sites HOSTS — say which sites answer with a public certificate.
+# Caddy asks for the certificates once it has started, so a site can need a few
+# minutes. One that does not answer never stops the rebuild: stage 11 checks.
+report_open_sites() {
+  local h waiting="$1" next until=$((SECONDS + ${OPEN_WAIT_SEC:-180}))
+  while :; do
+    next=""
+    for h in $waiting; do
+      curl -s -o /dev/null --connect-timeout 5 --max-time 15 --resolve "$h:443:$NEW_IP" "https://$h/" || next+="$h "
+    done
+    waiting="$next"
+    [[ -n "$waiting" && $SECONDS -lt $until ]] || break
+    sleep "${OPEN_RETRY_SEC:-10}"
+  done
+  if [[ -z "$waiting" ]]; then
+    ok "The sites are open: every hostname answers at $NEW_IP with a public certificate."
+  else
+    warn "The server is open, but these hostnames do not answer with a public certificate yet: $waiting. Caddy keeps trying by itself."
+  fi
+}
 if [[ "$MODE" == drill ]]; then
   stage "10/11 No DNS change (drill)"
-  info "Leave DNS on production. Check the drill box by its address, for example:"
-  info "  curl -sk --resolve <site host>:443:$NEW_IP https://<site host>/"
+  info "Leave DNS on production. Check the drill box by its address, not by the hostnames in DNS."
   if [[ "$DRY_RUN" != 1 ]]; then
     [[ "$(rebuild status)" == restored ]] || die "could not verify drill isolation"
+    domain="$(ssh_box "sudo -n sed -n 's/^DOMAIN=//p' /opt/deploy/.env" | tr -d '"')" || domain=""
+    site="$(site_hosts "$domain" deployed | head -1)" || site=""
+    if [[ -n "$domain" && -n "$site" ]]; then
+      info "This command asks it for $site:"
+      print_command curl -sk --resolve "$site:443:$NEW_IP" "https://$site/"
+    fi
   fi
   export RESTORE_DRILL_IP="$NEW_IP"
 elif [[ "$data" == live ]]; then
   skip "DNS cutover and deploy already complete"
+elif [[ "$data" == open ]]; then
+  skip "DNS cutover and deploy already complete; the sites are open"
 else
   stage "10/11 DNS cutover (manual)"
   if [[ "$DRY_RUN" != 1 ]]; then
@@ -704,12 +777,26 @@ else
     ((${#GATE_FAILS[@]} == 0)) || exit 2
     rebuild cutover || die "could not verify the restored server before cutover"
   fi
-  # Use the regular signed deploy to replace the temporary Caddy container.
-  # Only a real rebuild can resume scheduled work or obtain public certs.
-  ans scaffold/ansible/site-quick.yml
-  if [[ ! -f secrets/backup/config.env.sops ]]; then ans ansible/backup.yml; fi
+  # Only a real rebuild can obtain public certificates or resume scheduled
+  # work. The certificates need the containers' way out and nothing else of the
+  # site play, which can take most of an hour, so that play comes after the
+  # sites are open. The regular signed deploy replaces the temporary Caddy
+  # container.
+  ans scaffold/ansible/rebuild-open.yml
   if [[ "$DRY_RUN" != 1 ]]; then
-    rebuild finish || die "could not complete the cutover deploy"
+    rebuild finish || die "the deploy that opens the sites did not finish. The sites may be open already, but backups, automatic updates and alerts are still off. Run the same command again"
+    data=open
+    report_open_sites "$hosts"
+  fi
+fi
+
+if [[ "$MODE" == real && "$data" != live ]]; then
+  info "The rebuild continues with the site play, which can take most of an hour. It starts the backups, the automatic updates and the alerts again, which are still off."
+  { ans scaffold/ansible/site-quick.yml && { [[ -f secrets/backup/config.env.sops ]] || ans ansible/backup.yml; }; } \
+    || die "the site play did not finish. The sites are open, but backups, automatic updates and alerts can still be off. Correct the cause, then re-run"
+  if [[ "$DRY_RUN" != 1 ]]; then
+    rebuild settle || die "could not record that the rebuild is complete"
+    data=live
   fi
   if [[ "$DRY_RUN" != 1 ]] && inv_true notify_heartbeat_cloudwatch; then
     if aws configure export-credentials --format process 2>/dev/null | grep -q '"AccessKeyId": *"ASIA'; then
@@ -728,6 +815,7 @@ else
 fi
 
 stage "Done"
+by_hand=""
 if [[ "$DRY_RUN" != 1 ]]; then
   # Written by /opt/backup/restore.sh, perhaps in an earlier run of this script.
   if ! folders="$(ssh_box 'sudo -n sh -c "cat /var/lib/vps-backup/rebuild-folders 2>/dev/null || :"')"; then
@@ -736,6 +824,17 @@ if [[ "$DRY_RUN" != 1 ]]; then
     warn "The folders of these snapshots and the folders that are backed up now differ:"
     while IFS= read -r line; do warn "  $line"; done <<< "$folders"
   fi
+  by_hand="$(ssh_box 'sudo -n sh -c "cat /var/lib/vps-backup/rebuild-by-hand 2>/dev/null || :"')" \
+    || by_hand="The server did not say whether every database is in its place. Read /var/lib/vps-backup/rebuild-by-hand there."
+fi
+# A site that had no certificate just after the opening is named again here.
+[[ "$DRY_RUN" == 1 || -z "${hosts:-}" ]] || report_open_sites "$hosts"
+if [[ -n "$by_hand" ]]; then
+  warn "The rest of this run is done, but it is not complete. These databases are still open:"
+  while IFS= read -r line; do warn "  $line"; done <<< "$by_hand"
+  warn "Put each copy in its place before people use the app again (scaffold/docs/09-recovery.md, \"Several copies of one database\"). Then delete /var/lib/vps-backup/rebuild-by-hand on the server and re-run this command."
+  # The exit code of /opt/backup/restore.sh for the same case.
+  exit 94
 fi
 if [[ "$MODE" == drill ]]; then
   ok "Drill complete. Record the time-to-serving in scaffold/docs/09-recovery.md (RTO log)."
