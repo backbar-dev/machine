@@ -22,7 +22,7 @@ beside the database that the app opens. This finds that database.
       a line: "untouched", a tab, and the database.
   sqlite-live.py fold FILE
       Write what the -wal or -journal file beside a private copy of a database
-      holds into the database, and check it.
+      holds into the database, and check it. The copy's folder is private too.
   sqlite-live.py counts FILE
       The tables of a database and their numbers of rows, as JSON.
 
@@ -54,6 +54,7 @@ import sys
 import time
 
 HEADER = b"SQLite format 3\0"
+JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
 WORDS = re.compile(r"(?i)(^|[^a-z0-9])(snapshots?|backups?|dumps?|cop(y|ies)|exports?|bak)([^a-z0-9]|$)")
 DATABASE = re.compile(r"\.(db3?|sqlite3?)$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -308,7 +309,20 @@ def counts(path):
 
 
 def fold(path):
+    # At its end a -journal file can name another file, which SQLite deletes
+    # once the changes are taken back. The app wrote that name.
+    if os.path.lexists(path + "-journal"):
+        with open(os.open(path + "-journal", os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 8))
+            if f.read() == JOURNAL_MAGIC:
+                sys.exit("The -journal file names another file, as for a change to several databases at once.")
+    # SQLite can then reach nothing outside the folder of the copy.
+    if os.geteuid() == 0:
+        os.chroot(os.path.dirname(os.path.abspath(path)))
+        os.chdir("/")
+        path = "/" + os.path.basename(path)
     c = sqlite3.connect(path, isolation_level=None)
+    c.execute("PRAGMA temp_store = MEMORY")
     c.execute("PRAGMA trusted_schema = OFF")
     c.execute("SELECT count(*) FROM sqlite_master").fetchone()  # rolls a -journal back
     if c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:

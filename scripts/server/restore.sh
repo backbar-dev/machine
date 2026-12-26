@@ -827,6 +827,8 @@ if [[ "$DRY_RUN" != 1 ]]; then
   by_hand="$(ssh_box 'sudo -n sh -c "cat /var/lib/vps-backup/rebuild-by-hand 2>/dev/null || :"')" \
     || by_hand="The server did not say whether every database is in its place. Read /var/lib/vps-backup/rebuild-by-hand there."
 fi
+# A site that had no certificate just after the opening is named again here.
+[[ "$DRY_RUN" == 1 || -z "${hosts:-}" ]] || report_open_sites "$hosts"
 if [[ -n "$by_hand" ]]; then
   warn "The rest of this run is done, but it is not complete. These databases are still open:"
   while IFS= read -r line; do warn "  $line"; done <<< "$by_hand"

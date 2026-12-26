@@ -476,7 +476,10 @@ several copies.
 
 A copy that was backed up as it stood (`SQLITE_SNAPSHOT=false`) can have a
 `-wal` or `-journal` file of its own. The restore writes the rows of that file
-into the copy before it uses the copy.
+into the copy before it uses the copy. If the script cannot read the file, or
+the `-journal` file names another file of the server, the database stays as it
+is, the other files are restored, and the restore ends with code 94 too. Do not
+open such a copy as root yourself. SQLite would delete the file that it names.
 
 ### A snapshot of other folders
 

@@ -1080,7 +1080,38 @@ drill rawwal
 check "the drill counts the rows of the -wal file" said "tables=1 rows=3 | PASS"
 sed -i 's/^    if result != "ok":$/    if True:/' "$WORK/files/sqlite-live.py"
 rc=0; "$WORK/files/restore.sh" --service rawwal > "$WORK/r.log" 2>&1 < /dev/null || rc=$?
-check "a file that cannot be read is refused, and changes nothing" same "$rc $(grep -c 'nothing has been stopped or restored' "$WORK/r.log") $(folded "$RAW/app.db")" "1 1 3 ok"
+check "rows that cannot be read: the database stays as it is, and a person is told" same "$rc $(grep -c "app.db', has not been restored" "$WORK/r.log") $(db rows "$VOLUMES/bbrs_rawwal/_data/app.db" | wc -w)" "94 1 3"
+
+echo "--- A -journal file that names another file of the server"
+VICTIM="$WORK/victim"; echo root > "$VICTIM"; chmod 600 "$VICTIM"
+RAW="$VOLUMES/bbrs_rawjournal/_data"
+rm -f "$RAW"/app.db* "$RAW/snapshot"/*; db make "$RAW/app.db" live; db make "$RAW/snapshot/app.db" one
+python3 -I - "$RAW/snapshot/app.db" "$VICTIM" <<'PY'
+import os, sqlite3, struct, sys
+if os.fork() == 0:
+    c = sqlite3.connect(sys.argv[1], isolation_level=None)
+    c.execute("PRAGMA journal_mode=delete")
+    c.execute("PRAGMA cache_size=1")
+    c.execute("BEGIN")
+    c.executemany("INSERT INTO notes VALUES (?)", [("unfinished" * 50,)] * 2000)
+    os._exit(0)
+os.wait()
+name = sys.argv[2].encode()
+with open(sys.argv[1] + "-journal", "ab") as f:
+    f.write(struct.pack(">I", 0x40000000 // 4096 + 1) + name + struct.pack(">II", len(name), sum(name)) + bytes.fromhex("d9d505f920a163d7"))
+PY
+cp -a "$RAW/snapshot" "$WORK/plain"
+check "the backup succeeds" backup rawjournal
+echo gone > "$RAW/snapshot/app.db"
+restore rawjournal
+check "the restore leaves that file, and the database as it is" same "$(cat "$VICTIM") $rc $(db rows "$RAW/app.db")" "root 94 live"
+check "it puts the other files back" cmp -s "$RAW/snapshot/app.db" "$WORK/plain/app.db"
+check "the report names the -journal file" grep -q "The rows in the file '$RAW/snapshot/app.db-journal' could not be read" "$WORK/r.log"
+drill rawjournal
+check "a drill leaves that file, and fails" same "$(cat "$VICTIM") $rc" "root 1"
+# The file is a real danger: SQLite itself, without these checks, deletes it.
+folded "$WORK/plain/app.db" > /dev/null
+check "without the check SQLite deletes the file" no test -e "$VICTIM"
 
 docker volume create --label bbrs bbrs_empty > /dev/null
 db make "$VOLUMES/bbrs_empty/_data/snapshot/app.db"; db make "$VOLUMES/bbrs_empty/_data/app.db" live
@@ -1101,7 +1132,7 @@ check "the alert is sent once with SQLITE_LIVE too" same "$(grep -c "leaves the 
 rm "$DATED/backups/app-2026-12-24.db"
 restore dated
 check "the copies are back, and the database is untouched" same "$rc $(db rows "$DATED/backups/app-2026-12-24.db") $(db rows "$DATED/app.db") $(kept "$DATED")" "94 day24 live "
-check "the report names the newest copy and the database" grep -q "'$DATED/app.db', has not been restored.*The newest is '$DATED/backups/app-2026-12-25.db'" "$WORK/r.log"
+check "the report names the newest copy and the database" grep -q "'$DATED/app.db', has not been restored.*The newest copy is '$DATED/backups/app-2026-12-25.db'" "$WORK/r.log"
 check "and does not end as a complete restore" no said "Restore complete"
 check "the app runs again, and no record is left" same "$(docker inspect -f '{{.State.Running}}' bbrs-dated) $(test -e "$WORK/unfinished/dated" && echo left)" "true "
 echo "KILL 1" > "$WORK/kill"; restore dated; rm "$WORK/kill"

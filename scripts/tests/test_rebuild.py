@@ -176,7 +176,8 @@ class Rebuild(unittest.TestCase):
         stubs = """
             stage() { :; }; info() { echo "$*"; }; ok() { echo "$*"; }; warn() { echo "WARN $*"; }
             ssh_box() { case "$1" in *rebuild-by-hand*) cat notes ;; esac; }
-            DRY_RUN=0 MODE=real MARKER=x DRILL_BRANCH=x
+            report_open_sites() { echo "asked $1"; }
+            DRY_RUN=0 MODE=real MARKER=x DRILL_BRANCH=x hosts=example.test
         """
         for notes, code in ("", 0), ("myapp: the app started without its records\n", 94):
             (self.root / "notes").write_text(notes)
@@ -184,6 +185,7 @@ class Rebuild(unittest.TestCase):
             self.assertEqual(done.returncode, code, done.stderr)
             self.assertEqual("Rebuild complete" in done.stdout, not notes)
             self.assertIn(notes.strip(), done.stdout)
+            self.assertIn("asked example.test", done.stdout)
 
     def test_a_gap_in_the_gateways_record_does_not_hold_the_rebuild(self):
         self.step("prepare")

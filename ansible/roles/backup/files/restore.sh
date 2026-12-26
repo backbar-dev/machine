@@ -952,8 +952,9 @@ FILES_SNAP="" FILES_HELD="" FILES_PATHS="" FILES_LIVE="" FILES_GWS="" FILES_VOLU
 # each "path TAB name of the kept one TAB path of the copy" (sqlite-live.py).
 # Their paths are in FILES_PATHS too, once the snapshot has been read.
 FILES_DATABASES=()
-# The databases that the app opens and that stay as they are, because the
-# snapshot holds several copies of them, each "path TAB newest copy TAB time".
+# The databases that the app opens and that stay as they are, each "path TAB
+# newest copy TAB time". The snapshot holds several copies of them, or a fourth
+# field says why the copy cannot be used.
 FILES_UNTOUCHED=()
 # Whether this run has written the record, and the state it holds.
 FILES_BEGUN=false RECORD_STATE=""
@@ -1750,8 +1751,8 @@ find_databases() {
 # FILES_DATABASES, for the place where the app opens it. The rest of the
 # restore then treats that place like any other path.
 place_databases() {
-  local entry path kept copy held why at side size
-  local -a sides
+  local entry path kept copy held why at side size live
+  local -a sides placed=()
   [[ ${#FILES_DATABASES[@]} -gt 0 ]] || return 0
   for entry in "${FILES_DATABASES[@]}"; do
     IFS=$'\t' LC_ALL=C read -r path kept copy <<< "$entry"
@@ -1776,7 +1777,7 @@ place_databases() {
       while IFS= read -r entry; do warn "  $entry"; done <<< "$why"
       return 1
     fi
-    FILES_LIVE+=":$why"
+    live="$why"
     if ! mkdir -p "$(dirname "$at")" || ! rm -f -- "$at"{,-wal,-shm,-journal} || ! cp --sparse=always --reflink=auto -- "$held" "$at"; then
       warn "[$SERVICE_NAME] The database '$copy' could not be copied in $RESTORE_STAGING_DIR, so nothing has been stopped or restored."
       return 1
@@ -1784,12 +1785,18 @@ place_databases() {
     if [[ ${#sides[@]} -gt 0 ]]; then
       for side in "${sides[@]}"; do cp -- "$held$side" "$at$side" || return 1; done
       if ! why="$(python3 -I "$LIVE_HELPER" fold "$at" 2>&1)"; then
-        warn "[$SERVICE_NAME] The database '$copy' has rows in the file beside it (${sides[*]}) that could not be read, so nothing has been stopped or restored: ${why##*$'\n'}"
-        return 1
+        # The other files, and the other services of a rebuild, do not wait.
+        why="${why##*$'\n'}"
+        FILES_UNTOUCHED+=("$path"$'\t'"$copy"$'\t'"$(date -u -r "$held" '+%Y-%m-%d %H:%M:%S UTC')"$'\t'"The rows in the file '$copy${sides[0]}' could not be read (${why//$'\t'/ })")
+        warn "[$SERVICE_NAME] The restore leaves the database '$path' as it is, because the rows in the file '$copy${sides[0]}' could not be read: $why"
+        rm -f -- "$at"{,-wal,-shm,-journal}
+        continue
       fi
     fi
+    placed+=("$entry") FILES_LIVE+=":$live"
     FILES_PATHS+=":$path"
   done
+  FILES_DATABASES=(${placed[@]+"${placed[@]}"})
   sync
 }
 
@@ -2167,12 +2174,12 @@ restore_live_files() {
 # say_untouched: what a person does about FILES_UNTOUCHED. The names are kept
 # until the end, because the record goes once the restore has finished.
 say_untouched() {
-  local entry path copy at
+  local entry path copy at why
   for entry in ${FILES_UNTOUCHED[@]+"${FILES_UNTOUCHED[@]}"}; do
-    IFS=$'\t' LC_ALL=C read -r path copy at <<< "$entry"
+    IFS=$'\t' LC_ALL=C read -r path copy at why <<< "$entry"
     BY_HAND=true
     [[ "${RESTORE_START_DATABASES:-}" != true ]] || printf '%s\n' "$SERVICE_NAME: the app started without its records in '$path'. They are still in '$copy', which the app made at $at or earlier." >> "$RESTORE_BY_HAND_NOTES"
-    warn "[$SERVICE_NAME] The database that the app opens, '$path', has not been restored. The snapshot holds several copies of it, which are in their own places now. The newest is '$copy', which the app made at $at or earlier. To use a copy, stop the app, put the copy in the place of the database and start the app again (docs/09-recovery.md, \"Several copies of one database\")."
+    warn "[$SERVICE_NAME] The database that the app opens, '$path', has not been restored. ${why:-The snapshot holds several copies of it}. What the snapshot holds is in its own place now. The newest copy is '$copy', which the app made at $at or earlier. To use a copy, stop the app, put the copy in the place of the database and start the app again (docs/09-recovery.md, \"Several copies of one database\")."
   done
 }
 
