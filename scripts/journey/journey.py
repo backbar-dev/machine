@@ -830,38 +830,79 @@ def rebuild(mode):
     # docs/09: a fresh clone of the server's repository, with signing set up in it.
     op(f"gh repo clone {SLUG} rebuild -- --recurse-submodules", where=".")
     person("rebuild-signing", "bash scripts/setup.sh signing", ["passphrase=@signing-key"], where="rebuild")
-    command, watch, done = f"scripts/restore.sh --{mode} --root-key ~/.ssh/provider-root {SECOND}", HostKey(SECOND, 4), set()
-    for turn in range(1, 7):
+    command, host_key, opened, done = f"scripts/restore.sh --{mode} --root-key ~/.ssh/provider-root {SECOND}", HostKey(SECOND, 4), Opened(), set()
+
+    def watch(line):
+        host_key(line)
+        opened(line)
+    for turn in range(1, 8):
         out = person(f"restore-{mode}-{turn}", command, ["passphrase for .*admin=@admin-key", "continue connecting=yes"], where="rebuild", on_line=watch, ok=None)
         commands = printed(out)
         if out.code == 0:
-            return
-        if "The image has findings" in out and "image" not in done:
-            done.add("image")
+            break
+        # Each stop names what a person has to do. It is done once, as printed.
+        todo = next((t for t, text in (("image", "The image has findings"), ("push", "push the signed re-key commit"),
+                                       ("ledger", "record of removals.\n"), ("dns", "10/11 DNS cutover")) if text in out and t not in done), None)
+        if out.code != (1 if todo == "image" else 2) or not todo:
+            raise Failure(out)
+        done.add(todo)
+        if todo == "image":
             review_image("rebuild")
             command = command.replace(" --root-key", " --image-findings-reviewed --root-key")
-            continue
-        if out.code != 2:
-            raise Failure(out)
-        # Each checkpoint names what a person has to do. It is done once, as printed.
-        if "push the signed re-key commit" in out and "push" not in done:
-            done.add("push")
+        elif todo == "push":
             op(one(commands, "^git push origin HEAD:main"), where="rebuild")
-        elif "record of removals" in out and "ledger" not in done:
-            done.add("ledger")
-            fetch = one(commands, "fetch-gateway-ledger")
-            if fetch in BAD_COMMANDS:
-                # Go on with what the person would find out, so that the rest is tested too. The journey still fails at the end.
-                fetch = re.sub(r"--host .*? --out", f"--host {ALIAS} --out", fetch)
-            reader(fetch)
-            command = command.replace(" --root-key", " --gateway-ledger ledger.tar.zst --root-key")
-        elif "10/11" in out and "dns" not in done:
-            done.add("dns")
+        elif todo == "ledger":
+            if "Install the package zstd first" in out:
+                op("sudo apt-get install -y zstd", quiet=True)
+            if "Install it first with: python3 -m pip install boto3" in out:
+                raise Failure("ERROR: restore.sh asks for boto3 on a computer where setup-laptop installed it")
+            reader(one(commands, "fetch-gateway-ledger"))
+            command = one(commands, r"^scripts/restore\.sh .*--gateway-ledger")
+        else:
             with open(WORLD + "/records", encoding="utf-8") as f:
                 dns([ln.split()[1] for ln in f if ln.strip()], SECOND)
-        else:
-            raise Failure(out)
-    raise Failure("ERROR: restore.sh stopped at more checkpoints than docs/09 names")
+    else:
+        raise Failure("ERROR: restore.sh stopped more often than docs/09 says")
+    if mode == "real":
+        opened.check()
+    else:
+        page = op(one(commands, "^curl -sk --resolve"), where="rebuild", quiet=True)
+        if "<html" not in page.lower():
+            raise Failure("ERROR: the printed command shows no page of the drill server: " + page[:300])
+
+
+class Opened:
+    """The moment at which the sites open, which is before the long site play.
+    A person signs in and reads the records then, while the rebuild goes on."""
+    def __init__(self):
+        self.thread, self.error, self.begun = None, None, time.time()
+
+    def __call__(self, line):
+        if "The sites are open: every hostname answers" in line and not self.thread:
+            note(f"The sites were open {round((time.time() - self.begun) / 60)} minutes after restore.sh started")
+            self.thread = threading.Thread(target=self.use)
+            self.thread.start()
+
+    def use(self):
+        try:
+            browser(f"signin {OWNER}")
+            for app, want in wanted().items():
+                check_page(app, want)
+            print("a person signed in and read every record while the rebuild went on", flush=True)
+        except Failure as e:
+            self.error = e
+
+    def check(self):
+        if not self.thread:
+            raise Failure("ERROR: restore.sh never said that the sites are open")
+        self.thread.join()
+        if self.error:
+            raise Failure("ERROR: the sites were not usable when restore.sh said that they are open: " + first_error(self.error))
+
+
+def wanted():
+    with open(WORLD + "/want.json", encoding="utf-8") as f:
+        return json.load(f)
 
 
 def reader(command):
@@ -877,9 +918,7 @@ def sign_in_again():
 
 @step("Compare every record with the ones before the rebuild")
 def compare_records(page):
-    with open(WORLD + "/want.json", encoding="utf-8") as f:
-        want = json.load(f)
-    check_all(SECOND, want, page)
+    check_all(SECOND, wanted(), page)
 
 
 @step("Save a new record on the rebuilt server")

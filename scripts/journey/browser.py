@@ -46,7 +46,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 os.umask(0o077)
 os.makedirs(HOME, exist_ok=True)
-jar = http.cookiejar.LWPCookieJar(JAR)
+# A cookie without a domain goes back to its own host only, as in a browser.
+POLICY = http.cookiejar.DefaultCookiePolicy(strict_ns_domain=http.cookiejar.DefaultCookiePolicy.DomainStrictNonDomain)
+jar = http.cookiejar.LWPCookieJar(JAR, policy=POLICY)
 if os.path.exists(JAR):
     jar.load(ignore_discard=True)
 web = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), NoRedirect(),
@@ -175,7 +177,7 @@ def give(app, role, email):
 def visitor(url):
     global web
     web = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), NoRedirect(),
-                                      urllib.request.HTTPCookieProcessor())
+                                      urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(POLICY)))
     status, at, _ = follow(url)
     if status != 200 or not at.startswith(AUTH + "/login"):
         die(f"a visitor got status {status} at {at.split('?')[0]}, not the sign-in page")
