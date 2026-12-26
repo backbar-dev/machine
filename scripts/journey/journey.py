@@ -173,8 +173,8 @@ def person(name, command, rules=(), where="server", **kw):
 
 
 def box(ip, command, **kw):
-    """Run a command on the server as its administrator."""
-    return op(f"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "
+    """Run a command on the server as its administrator, without the server's sign-in banner."""
+    return op(f"ssh -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "
               f"-i ~/.ssh/{ALIAS}-admin -o IdentitiesOnly=yes admin@{ip} {quote(command)}", where=".", **kw)
 
 
