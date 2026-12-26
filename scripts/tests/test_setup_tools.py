@@ -32,7 +32,7 @@ OPTIONAL = {
 }
 
 # Called on the server, through SSH.
-ON_THE_SERVER = {"cloud-init", "setpriv", "ip6tables-save"}
+ON_THE_SERVER = {"cloud-init", "setpriv", "ip6tables-save", "vps-notify"}
 # check-tls-pq.sh, which a person runs apart from the setup.
 NOT_IN_THE_SETUP = {"go"}
 
