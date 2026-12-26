@@ -77,7 +77,6 @@ capabilities:
     tests:
       - ansible/roles/deploy-user/files/test_vps_deploy.sh
     decision: [design-docs/decisions/automatic-rollback.md]
-    delivered_by: [vps-base-template#454]
     parent: machine.deploy-from-signed-push
 
   - id: machine.deploy-checks
