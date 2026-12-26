@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests for sqlite-live.py: which database an app opens, when a backup holds
 only a copy of it. Run: python3 ansible/roles/backup/files/test_sqlite_live.py"""
+import importlib.util
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -62,6 +64,31 @@ class Case(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
         self.assertIn("Set SQLITE_LIVE", r.stderr)
         return r.stderr
+
+    def warn(self, *names, paths, live=""):
+        with open(f"{self.tmp}/list", "w") as f:
+            f.write("".join(n + "\0" for n in names))
+        r = subprocess.run([sys.executable, "-I", HELPER, "warn", self.volumes, ":".join(paths), live, f"{self.tmp}/list"],
+                           env=self.docker(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def things(self):
+        """{what it is: a path in the container} for what is no database."""
+        os.makedirs(f"{self.volumes}/app_guard/_data/ledger")
+        os.mkfifo(f"{self.data}/fifo")
+        with open(f"{self.data}/unreadable", "w") as f:
+            f.write("text")
+        os.chmod(f"{self.data}/unreadable", 0)
+        here = os.getcwd()
+        os.chdir(self.data)  # a socket's path is short
+        self.addCleanup(os.chdir, here)
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind("socket")
+        os.chdir(here)
+        return {"folder": "/guard", "folder inside": "/guard/ledger", "FIFO": "/data/fifo", "socket": "/data/socket", "device": "/dev/zero",
+                "file that cannot be read": "/data/unreadable", "nothing": "/data/none", "file as a folder": "/data/unreadable/x",
+                "name that is too long": "/data/" + "n" * 300, "path that is too long": "/data" + "/nn" * 3000}
 
 
 class Find(Case):
@@ -169,6 +196,39 @@ class Find(Case):
         self.container(KIT)
         self.assertEqual(self.find(copy, plain=True), {f"{self.data}/app.db": copy})
 
+    def test_a_setting_can_name_anything(self):
+        """The sign-in gateway's names a folder, and its database needs nothing."""
+        database, copy = f"{self.data}/app.db", f"{self.data}/snapshot/app.db"
+        for what, path in self.things().items():
+            with self.subTest(what=what):
+                self.boxes = []
+                self.container([f"THING={path}"], mounts=(("app_data", "/data"), ("app_guard", "/guard"), ("/dev", "/dev")))
+                self.assertEqual(self.find(database, paths=[self.data]), {})
+                self.assertEqual(self.warn(database, paths=[self.data]), "")
+                self.refused(copy)
+        self.make(database)
+        self.assertEqual(self.find(copy), {database: copy})
+
+    def test_whether_a_file_is_a_database(self):
+        spec = importlib.util.spec_from_file_location("sqlite_live", HELPER)
+        live = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(live)
+        self.make(f"{self.data}/app.db")
+        os.symlink("app.db", f"{self.data}/link")
+        next_descriptor = os.dup(0)
+        os.close(next_descriptor)
+        for what, path in {**self.things(), "link": "/data/link"}.items():
+            with self.subTest(what=what):
+                self.assertIs(live.is_database(path.replace("/data", self.data, 1).replace("/guard", f"{self.volumes}/app_guard/_data", 1)), False)
+        self.assertIs(live.is_database(f"{self.data}/app.db"), True)
+        left = os.dup(0)
+        os.close(left)
+        self.assertEqual(left, next_descriptor, "a descriptor was left open")
+
+    def test_a_database_with_a_name_that_cannot_exist(self):
+        self.container([f"DB=/data/{'n' * 300}/app.db"])
+        self.assertIn("cannot be read (File name too long)", self.refused(f"{self.data}/snapshot/app.db"))
+
     def test_no_secret_is_printed(self):
         self.container(["PASSWORD=/data/hunter2", "TOKEN=hunter2"])
         self.assertNotIn("hunter2", self.refused(f"{self.data}/snapshot/app.db"))
@@ -182,14 +242,6 @@ class Find(Case):
 
 
 class Others(Case):
-    def warn(self, *names, paths, live=""):
-        with open(f"{self.tmp}/list", "w") as f:
-            f.write("".join(n + "\0" for n in names))
-        r = subprocess.run([sys.executable, "-I", HELPER, "warn", self.volumes, ":".join(paths), live, f"{self.tmp}/list"],
-                           env=self.docker(), capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return r.stdout
-
     def test_warn(self):
         copy, database = f"{self.data}/snapshot/app.db", f"{self.data}/app.db"
         self.assertEqual(self.warn(copy, paths=[f"{self.data}/snapshot"]), f"{copy}\t\n")
@@ -208,6 +260,15 @@ class Others(Case):
         r = subprocess.run([sys.executable, "-I", HELPER, "counts", path], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), {'a "b': 2, "empty": 0}, r.stderr)
         self.assertEqual(os.listdir(self.data), before)
+
+    def test_a_journal_that_is_no_file(self):
+        path = f"{self.data}/app.db"
+        self.make(path)
+        for make in os.mkfifo, os.mkdir:
+            make(path + "-journal")
+            r = subprocess.run([sys.executable, "-I", HELPER, "fold", path], capture_output=True, text=True, timeout=30)
+            self.assertEqual((r.returncode, r.stderr), (1, "The -journal file is not a regular file.\n"))
+            (os.unlink if make is os.mkfifo else os.rmdir)(path + "-journal")
 
 
 if __name__ == "__main__":

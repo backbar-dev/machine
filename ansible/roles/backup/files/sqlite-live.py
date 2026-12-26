@@ -69,12 +69,18 @@ def clean(path):
 
 
 def is_database(path):
+    """Whether the path is a regular file that begins as an SQLite database. A
+    setting can name anything: a folder, a device, or nothing that is here."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return False
-    with open(fd, "rb") as f:
-        return stat.S_ISREG(os.fstat(fd).st_mode) and f.read(len(HEADER)) == HEADER
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, len(HEADER)) == HEADER
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def paths_in(environment, words):
@@ -148,6 +154,8 @@ class Service:
                 kind = os.lstat(path).st_mode
             except (FileNotFoundError, NotADirectoryError):
                 return None
+            except OSError as e:
+                return f"cannot be restored, because {path!r} cannot be read ({e.strerror})"
             if stat.S_ISLNK(kind):
                 return f"cannot be restored, because {path!r} is a link"
         return None if stat.S_ISREG(kind) else "is not a regular file"
@@ -312,6 +320,8 @@ def fold(path):
     # At its end a -journal file can name another file, which SQLite deletes
     # once the changes are taken back. The app wrote that name.
     if os.path.lexists(path + "-journal"):
+        if not stat.S_ISREG(os.lstat(path + "-journal").st_mode):
+            sys.exit("The -journal file is not a regular file.")
         with open(os.open(path + "-journal", os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - 8))
             if f.read() == JOURNAL_MAGIC:

@@ -31,6 +31,7 @@ python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$IMAGE"
 cleanup() {
   docker ps -aq --filter label=bbrs | xargs -r docker rm -f > /dev/null
   docker volume ls -q --filter label=bbrs | xargs -r docker volume rm > /dev/null
+  docker network ls -q --filter label=bbrs | xargs -r docker network rm > /dev/null
   rm -rf -- "${OUT:?}"
 }
 OUT="$(mktemp -d /var/lib/bbrs.XXXXXX)"  # folders that are in no volume
@@ -1143,6 +1144,106 @@ check "the drill says that a person has to put it in place" said "database-by-ha
 echo "SQLITE_LIVE=$DATED/backups/app-2026-12-26.db" >> "$WORK/etc/services/dated.env"
 restore dated
 check "SQLITE_LIVE can name one of the copies" same "$rc $(db rows "$DATED/app.db")" "0 live"
+
+echo "--- Each service of a new server, with its own Compose file, settings and backup file"
+# The files are Theatre's, from which a server repository is made, and those of
+# Gas and Monitor, as they are today. A setting or a mount that one of them
+# gains is therefore tested as well. The folders of an app are apps/NAME.
+SERVER="$WORK/server"
+fetch() {  # fetch NAME: the files of a public repository
+  mkdir -p "$WORK/from/$1"
+  curl -fsSL --proto '=https' --retry 3 "https://codeload.github.com/backbar-dev/$1/tar.gz/refs/heads/main" | tar -xz -C "$WORK/from/$1" --strip-components=1
+}
+rand() { python3 -I -c 'import secrets; print(secrets.token_hex(32))'; }
+stack() { (cd "$SERVER" && COMPOSE_PROJECT_NAME=deploy docker compose "$@"); }
+labelled() { stack -f docker-compose.yml -f bbrs.json "$@"; }
+new_server() {
+  local app file key pub
+  if [[ -n "$(docker ps -aq --filter label=com.docker.compose.project=deploy)$(docker volume ls -q --filter label=com.docker.compose.project=deploy)" ]]; then
+    echo "This computer has a server's containers or volumes, so the test does not touch them."; return 1
+  fi
+  fetch theatre && fetch gas && fetch monitor || return 1
+  mv "$WORK/from/theatre" "$SERVER" && cp -a "$WORK/from/gas/deploy/apps/." "$WORK/from/monitor/deploy/apps/." "$SERVER/apps/" || return 1
+  sed -i 's#ghcr.io/OWNER/REPO:#ghcr.io/backbar-dev/gas:#' "$SERVER/apps/starterapp/docker-compose.yml"
+  rm -rf "$SERVER/scaffold" && mkdir "$SERVER/scaffold" && cp -a "$REPO_ROOT/." "$SERVER/scaffold" || return 1
+  echo DOMAIN=server.example.org > "$SERVER/.env"
+  APPS=()
+  for file in "$SERVER"/apps/*/docker-compose.yml; do
+    app="$(basename "$(dirname "$file")")"; APPS+=("$app")
+    grep -q "apps/$app/" "$SERVER/docker-compose.yml" || echo "  - apps/$app/docker-compose.yml" >> "$SERVER/docker-compose.yml"
+    [[ ! -f "$SERVER/apps/$app/backup.env.example" ]] || mv "$SERVER/apps/$app/backup.env.example" "$SERVER/backup/services/$app.env.example"
+    sed 's/CHANGE_ME/server/g; /=$/d' "$SERVER/apps/$app/.env.example" > "$SERVER/apps/$app/.env"
+  done
+  # The gateway's settings are those that a new server has (apps/auth/deploy.sh).
+  image="$(sed -n 's/^ *image: *//p' "$SERVER/apps/auth/docker-compose.yml")"
+  python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$image" || return 1
+  { read -r key; read -r pub; } < <(docker run --rm --label bbrs "$image" -gen-signing-key)
+  echo "$pub" > "$SERVER/apps/auth/signing-keys.pub"
+  printf '%s\n' ADMIN_EMAILS=admin@example.org EMAIL_BACKEND=smtp "EMAIL_FROM=Sign-in <signin@example.org>" SMTP_HOST=mail.example.org \
+    COOKIE_DOMAIN=.server.example.org DEFAULT_REDIRECT=https://starterapp.server.example.org \
+    "SESSION_SECRET=$(rand)" "DATA_ENCRYPTION_KEY=$(rand)" "AUTH_SIGNING_KEY=$key" > "$SERVER/apps/auth/.env"
+  (cd "$SERVER" && bash scaffold/docker/render-caddy-routes.sh > /dev/null) || return 1
+  chmod -R go+rX "$SERVER"
+  stack config --format json | python3 -I -c '
+import json, sys
+c = json.load(sys.stdin)
+print(json.dumps({k: {n: {"labels": {"bbrs": ""}} for n in c.get(k) or {}} for k in ("services", "volumes", "networks")}))' > "$WORK/bbrs.json" || return 1
+  mv "$WORK/bbrs.json" "$SERVER/bbrs.json"
+  while read -r image; do python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$image" || return 1; done < <(stack config --images "${APPS[@]}")
+  labelled up -d --wait --wait-timeout 180 "${APPS[@]}"
+}
+# databases PATHS EXCLUDED: each SQLite database there with its tables, and
+# nothing about the rows, since a running app adds some.
+databases() {
+  python3 -I - "$1" "$2" <<'PY'
+import os, sqlite3, sys
+for top in sys.argv[1].split(":"):
+    for root, _, files in os.walk(top):
+        if any((root + "/").startswith(e + "/") for e in sys.argv[2].split(":") if e):
+            continue
+        for path in sorted(os.path.join(root, f) for f in files):
+            with open(path, "rb") as f:
+                if f.read(16) != b"SQLite format 3\0":
+                    continue
+            c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            print(path, *[r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")])
+            c.close()
+PY
+}
+healthy() {  # healthy APP: within two minutes, without a new start
+  local end=$((SECONDS + 120))
+  until [[ "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "deploy-$1-1" 2> /dev/null)" == "running healthy" ]]; do
+    [[ $SECONDS -lt $end ]] || return 1
+    sleep 2
+  done
+}
+export RESTORE_DEPLOY_DIR="$SERVER" RESTORE_COMPOSE="docker compose -f docker-compose.yml -f bbrs.json" RESTORE_VERIFY=true
+LIVE="$REPO_ROOT/ansible/roles/backup/files/sqlite-live.py"
+new_server > "$WORK/r.log" 2>&1; rc=$?
+check "the services start" same "$rc" 0
+check "the gateway, ntfy, the starter app and Monitor are among them" same "$(printf '%s\n' "${APPS[@]}" | grep -cxE 'auth|ntfy|starterapp|monitor')" 4
+[[ $rc -eq 0 ]] || { labelled logs --tail 10; APPS=(); }
+for app in "${APPS[@]}"; do
+  sed -e '/^RESTIC_/d' "$SERVER/backup/services/$app.env.example" > "$WORK/etc/services/$app.env"
+  printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=bbrs\n' "$REPO" >> "$WORK/etc/services/$app.env"
+  paths="$(sed -n 's/^BACKUP_PATHS=//p' "$WORK/etc/services/$app.env")" left_out="$(sed -n 's/^BACKUP_EXCLUDE=//p' "$WORK/etc/services/$app.env")"
+  rm -f "$WORK/sent"; before="$(databases "$paths" "$left_out")"
+  check "$app: the app has made its database" test -n "$before"
+  check "$app: the backup succeeds" backup "$app"
+  check "$app: and sends no alert" no test -e "$WORK/sent"
+  cut -d ' ' -f 1 <<< "$before" | tr '\n' '\0' > "$WORK/names"
+  check "$app: warn has nothing to say" same "$(python3 -I "$LIVE" warn "$VOLUMES" "$paths" "" "$WORK/names" 2>&1; echo $?)" 0
+  restic -r "$REPO" ls --json --recursive "$(latest "$app")" > "$WORK/listing"
+  check "$app: find leaves every file in its place" same "$(python3 -I "$LIVE" find "$VOLUMES" "$paths" "$SQLITE_STAGING_DIR/$app" "$app" "" < "$WORK/listing" 2>&1; echo $?)" 0
+  drill "$app"
+  check "$app: the drill passes" same "$rc $(grep -c "databases=$(wc -l <<< "$before") .*| PASS" "$WORK/r.log")" "0 1"
+  while read -r path _; do rm -f -- "$path"{,-wal,-shm}; done <<< "$before"
+  restore "$app"
+  check "$app: the restore succeeds" same "$rc" 0
+  check "$app: every database is back" same "$(databases "$paths" "$left_out")" "$before"
+  check "$app: no database was kept aside" no grep -rq . <(find "$VOLUMES"/deploy_* -name '*.before-restore-*')
+  check "$app: the app runs, and its health check passes" healthy "$app"
+done
 
 echo
 echo "$PASS passed, $FAIL failed"
