@@ -735,7 +735,7 @@ def update(image):
         accepted, sent = stop()
     check_accepted("notes", accepted, sent)
     for app in APPS:
-        got = box(FIRST, f"sudo -n docker ps --filter label=com.docker.compose.service={app} --format '{{{{.Image}}}}'", quiet=True)
+        got = box(FIRST, f"sudo -n sh -c \"docker inspect -f '{{{{.Config.Image}}}}' \\$(docker ps -q --filter label=com.docker.compose.service={app})\"", quiet=True)
         if image.split("@")[1] not in got:
             raise Failure(f"ERROR: {app} does not run the new image: {got}")
         now = rows(FIRST, app)
@@ -1030,8 +1030,8 @@ def unexpected():
     with open(HERE + "/allowed-hosts.txt", encoding="utf-8") as f:
         allowed = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
     known = allowed + [DOMAIN, "amazonaws.com", "ntfy.sh", "hc-ping.com", "acme.journey.internal", MAIL_HOST, "arpa",
-                       # Ubuntu's snap, Pro and firmware services ask for these by themselves, and get no answer here.
-                       "api.snapcraft.io", "contracts.canonical.com", "cdn.fwupd.org"]
+                       # Ubuntu's snap, Pro, firmware and time services ask for these by themselves, and get no answer here.
+                       "api.snapcraft.io", "contracts.canonical.com", "cdn.fwupd.org", "ubuntu.pool.ntp.org"]
 
     def lines(name):
         try:
