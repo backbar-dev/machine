@@ -716,10 +716,10 @@ def gateway_rows(ip):
     return json.loads(out[out.index("ROWS ") + 5:].splitlines()[0])
 
 
-def check_gateway(ip):
+def check_gateway(ip, mode):
     """The gateway's groups, roles, authenticators and administrators' actions."""
     with open(WORLD + "/gateway.json", encoding="utf-8") as f:
-        want = json.load(f)
+        want = json.load(f)[mode]
     have = gateway_rows(ip)
     for table, rows_ in want.items():
         if table == "suspensions":
@@ -883,8 +883,9 @@ def removals():
         raise Failure(f"ERROR: the gateway does not hold what the administrator did: {counts}")
     # The administrator's last actions are in no backup, so a rebuild cannot have them.
     now["admin_events"] = held["admin_events"]
+    # restore.sh gives a drill no record of removals and says so, so a drill has what the backup held.
     with open(WORLD + "/gateway.json", "w", encoding="utf-8") as f:
-        json.dump(now, f)
+        json.dump({"drill": held, "real": now}, f)
     start_unit("log-export")
 
 
@@ -1048,9 +1049,10 @@ def sign_in_again():
 
 
 @step("Compare every record with the ones before the rebuild")
-def compare_records(page):
-    check_all(SECOND, wanted(), page)
-    check_gateway(SECOND)
+def compare_records(mode):
+    # A drill's apps cannot send email, so nobody can sign in there, and the page is not read.
+    check_all(SECOND, wanted(), page=mode == "real")
+    check_gateway(SECOND, mode)
 
 
 @step("Save a new record on the rebuilt server")
@@ -1102,8 +1104,7 @@ def main():
         rebuild(mode)
         if mode == "real":
             sign_in_again()
-        # A drill's apps cannot send email, so nobody can sign in there, and the page is not read.
-        compare_records(page=mode == "real")
+        compare_records(mode)
         if mode == "real":
             save_after()
         diagnose()
