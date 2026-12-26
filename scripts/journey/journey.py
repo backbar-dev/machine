@@ -531,6 +531,9 @@ def new_server_run(name, command, on_line=None, ok=(0,)):
 @step("Restart the server and run the final check, as step 10 says")
 def final_check(ip=FIRST):
     restart(ip)
+    # The guide says to wait about two minutes, and gives this command to see that the server is back.
+    time.sleep(120)
+    op(f"ssh {ALIAS} true")
     op(f"bash scripts/post-provision-smoke-test.sh {ALIAS} --require-backup --strict")
 
 
@@ -985,7 +988,9 @@ def diagnose():
     """Keep the server's own account of a failure, when it still answers."""
     for ip in (FIRST, SECOND):
         out = box(ip, """sudo -n sh -c 'systemctl --failed --no-pager; docker ps -a; vps-deployd status --summary; free -m; df -h /;
-                  for f in $(ls -t /var/lib/vps-host-apply/logs/* | head -n 2); do echo "== $f"; tail -n 150 "$f"; done; echo "== journal"; journalctl --no-pager -o short-precise -n 6000'""",
+                  for f in $(ls -t /var/lib/vps-host-apply/logs/* | head -n 2); do echo "== $f"; tail -n 150 "$f"; done; echo "== how the journal filed the refusals of root";
+                  journalctl --no-pager -o json --output-fields=MESSAGE,_PID,_UID,_SYSTEMD_UNIT,_SYSTEMD_CGROUP -g "User root from .* not allowed" | tail -n 5;
+                  echo "== journal"; journalctl --no-pager -o short-precise -n 6000'""",
                   ok=None, quiet=True)
         if len(out) > 500:
             with open(f"{LOG}/server-{ip}.log", "w", encoding="utf-8") as f:
