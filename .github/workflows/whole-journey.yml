@@ -21,6 +21,11 @@ on:
       gas:
         description: The newest Gas commit to install. Empty for the newest.
         default: ""
+  # A report on each new release, which has been published by then.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
   # Only while the journey is being built.
   pull_request:
     paths:
@@ -39,33 +44,53 @@ env:
   GAS: ${{ inputs.gas }}
 
 jobs:
-  server:
-    name: Set up, use, update and back up a server
-    if: github.event_name != 'pull_request' || github.head_ref == 'claude/whole-journey-test'
+  product:
+    name: Name the Machine commit under test
+    if: >-
+      (github.event_name != 'pull_request' || github.head_ref == 'claude/whole-journey-test')
+      && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
-    timeout-minutes: 200
+    timeout-minutes: 5
     outputs:
-      product: ${{ steps.product.outputs.commit }}
+      commit: ${{ steps.product.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Name the Machine commit under test
-        id: product
+      # Most runs of the Release workflow release nothing. The journey follows
+      # only when the head of main is a release.
+      - id: product
         env:
           WANTED: ${{ inputs.machine }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           commit=$(git rev-parse --verify "${WANTED:-origin/main}^{commit}")
           git merge-base --is-ancestor "$commit" origin/main
+          if [[ "$EVENT" == workflow_run && -z "$(git tag --points-at "$commit" 'v*')" ]]; then
+            echo "The head of main is not a release, so there is nothing to report on." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "Machine $commit ($(git describe --tags --always "$commit"))" | tee -a "$GITHUB_STEP_SUMMARY"
 
+  server:
+    name: Set up, use, update and back up a server
+    needs: product
+    if: needs.product.outputs.commit != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Walk from a blank server to the second backup
         env:
-          PRODUCT: ${{ steps.product.outputs.commit }}
+          PRODUCT: ${{ needs.product.outputs.commit }}
         run: python3 -I scripts/journey/journey.py server
 
       # Everybody can read the artifacts of a public repository. This one holds
