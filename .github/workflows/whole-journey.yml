@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  THEATRE: ${{ inputs.theatre }}
+  THEATRE: 1de214366c6ee688419b33d1b0be85b880b397db
   GAS: ${{ inputs.gas }}
 
 jobs:
@@ -68,7 +68,7 @@ jobs:
       # and the journey follows only when the head of main is a release.
       - id: product
         env:
-          WANTED: ${{ inputs.machine }}
+          WANTED: v2026.12.25.5
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
