@@ -1,0 +1,13 @@
+# The outside hosts that the server and the operator's computer may reach
+# during the journey, each with every name below it. world.sh gives any other
+# name no address, and the summary lists it as a finding.
+ubuntu.com
+github.com
+githubusercontent.com
+ghcr.io
+docker.io
+docker.com
+r2.cloudflarestorage.com
+pypi.org
+pythonhosted.org
+awscli.amazonaws.com

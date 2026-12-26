@@ -1,0 +1,132 @@
+name: Whole journey
+
+# A person's whole way with a server, on virtual machines inside the runner:
+# set up a server from Theatre, install apps, save records, update, cut the
+# power, back up, lose the server, rebuild it and compare every record.
+# scripts/journey/journey.py says what each step does, what stands in for the
+# outside world and what that leaves unproven. It is a report: no check of a
+# pull request, a merge or a release waits for it.
+
+on:
+  schedule:
+    - cron: "17 14 * * *"
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: The Machine commit or tag to test, which must be on main. Empty for the newest.
+        default: ""
+      theatre:
+        description: The Theatre commit to start from. Empty for the newest.
+        default: ""
+      gas:
+        description: The newest Gas commit to install. Empty for the newest.
+        default: ""
+  # Only while the journey is being built.
+  pull_request:
+    paths:
+      - .github/workflows/whole-journey.yml
+      - scripts/journey/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: whole-journey-${{ github.event_name }}-${{ inputs.machine }}
+  cancel-in-progress: true
+
+env:
+  THEATRE: ${{ inputs.theatre }}
+  GAS: ${{ inputs.gas }}
+
+jobs:
+  server:
+    name: Set up, use, update and back up a server
+    if: github.event_name != 'pull_request' || github.head_ref == 'claude/whole-journey-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    outputs:
+      product: ${{ steps.product.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Name the Machine commit under test
+        id: product
+        env:
+          WANTED: ${{ inputs.machine }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse --verify "${WANTED:-origin/main}^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Machine $commit ($(git describe --tags --always "$commit"))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Walk from a blank server to the second backup
+        env:
+          PRODUCT: ${{ steps.product.outputs.commit }}
+        run: python3 -I scripts/journey/journey.py server
+
+      # Everybody can read the artifacts of a public repository. This one holds
+      # keys and passwords that the run made for itself and nothing else.
+      - name: Look for the runner's own credentials in what the rebuild gets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/journey/journey.py leaks /tmp/journey-kept.tar.gz
+
+      - name: Hand the backup to the rebuilds
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journey-kept
+          path: /tmp/journey-kept.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+      - name: Show the result
+        if: always()
+        run: python3 -I scripts/journey/journey.py summary
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journey-server-logs
+          path: /srv/journey/log
+          retention-days: 7
+
+  rebuild:
+    name: Rebuild it (${{ matrix.mode }})
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [drill, real]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: journey-kept
+          path: /tmp
+
+      - name: Rebuild on a new server and compare every record
+        env:
+          MODE: ${{ matrix.mode }}
+        run: python3 -I scripts/journey/journey.py rebuild "$MODE"
+
+      - name: Show the result
+        if: always()
+        run: python3 -I scripts/journey/journey.py summary
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journey-${{ matrix.mode }}-logs
+          path: /srv/journey/log
+          retention-days: 7
