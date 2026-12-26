@@ -18,9 +18,35 @@ or Gitea. The server owner or an assistant writes a short `handover.yaml`.
 CIS Docker §5 block filled in. The route renderer, the Compose audit and
 the deploy treat the app like any other.
 
-The first half of this guide describes `handover.yaml`. The second half is the
-recipe for making an image meet the rules, with the fixes that most images
-need.
+## Try the Uptime Kuma example on your computer
+
+Use Python 3 and PyYAML in the [Machine](https://github.com/backbar-dev/machine)
+repository. The preview writes five files in a new temporary folder.
+You can inspect them without Docker or a server.
+
+```bash
+example=scripts/tests/fixtures/handover-uptime-kuma.yaml
+preview=$(mktemp -d) &&
+  mkdir "$preview/apps" &&
+  python3 scripts/server/register-app.py --root "$preview" "$example"
+```
+
+Look for `wrote apps/uptime-kuma/`. Skip the deployment steps in the
+output for this preview. In the same terminal, check the volume name.
+
+```bash
+app="$preview/apps/uptime-kuma"
+grep -E 'source:|target:' "$app/docker-compose.yml"
+grep '^BACKUP_PATHS=' "$app/backup.env.example"
+```
+
+Look for `uptime-kuma_data` as the source and `/app/data` as the target.
+The same volume name should follow `deploy_` in `BACKUP_PATHS`. The
+prefix comes from the Compose project name. Check the mounted volume
+on the server before using that path.
+
+For another image, review its own startup command, writable folders and
+access rules. The public paths below belong to Uptime Kuma.
 
 ## The handover file
 
@@ -216,8 +242,12 @@ Docker before writing the handover, then confirm the result on the drill box.
 
 ### Find what the image does by default
 
+From the Machine folder, read the full image name and digest from the
+example. Docker needs a local copy of the image to inspect. For another
+image, set `IMG` to its own pinned reference.
+
 ```bash
-IMG='louislam/uptime-kuma:1.23.16@sha256:431fee3b…'
+IMG=$(sed -n 's/^image: //p' scripts/tests/fixtures/handover-uptime-kuma.yaml)
 docker image inspect "$IMG" --format '{{json .Config}}' | python3 -m json.tool
 ```
 
@@ -264,27 +294,38 @@ root.
 
 ### A read-only root, with each writable path declared
 
-Find the paths the app writes by running it as the chosen uid with a
-writable root, using it for a few minutes, and asking Docker what changed:
+Start with the folders in the app’s instructions. For Uptime Kuma,
+keep `/app/data` on a data volume. The [volume initialiser](#what-the-script-writes)
+gives the app permission to write there before it starts.
+
+To try the example on a disposable Linux machine, use the same Python
+tools with Docker and Compose. From the Machine folder, run the optional
+[startup test](../scripts/tests/test-register-app-image.sh).
 
 ```bash
-docker run -d --name probe --user 10050:10050 --cap-drop ALL \
-  --security-opt no-new-privileges:true --entrypoint /usr/bin/dumb-init \
-  "$IMG" -- node server/server.js
-# use the app in a browser through a port forward, or let it settle
-docker diff probe
-docker rm -f probe
+BYO_LIVE=1 bash scripts/tests/test-register-app-image.sh
 ```
 
-Each `A` (added) or `C` (changed) line under a directory is a path the app
-writes. Paths in the image's `Volumes` do not appear, because Docker gives
-them an anonymous volume, so list those as well. Decide what each one is:
+The test can download images. It checks that Uptime Kuma runs as user
+`10050` on a read-only root and reports healthy. Port 3001 stays internal.
+The last line should say `All register-app image checks passed.` The
+cleanup step removes the temporary project and its test volumes.
 
-- what the app keeps, such as its database or uploads, is `as: data`;
-- what the app can rebuild, such as a thumbnail or package cache, is
-  `as: cache`;
-- what the app needs only while it runs, such as `/tmp`, a PID file or a
-  socket, is `as: tmpfs`.
+For the browser check, ask the operator to open `status.<domain>` through
+the gateway after installation. After a restart or restore, the operator
+should sign in to the same Uptime Kuma account and reopen a record saved
+before the backup.
+
+For another image, exercise a disposable test copy with fictional data.
+After saving a record, run `docker diff CONTAINER` with the test
+container’s name. [Docker lists](https://docs.docker.com/reference/cli/docker/container/diff/)
+additions (`A`), changes (`C`) and deletions (`D`) in the container’s
+writable layer. Check the [mounted volumes](https://docs.docker.com/engine/storage/volumes/)
+separately. Classify each writable folder in the handover.
+
+- Use `as: data` for the database, uploads and other records to keep.
+- Use `as: cache` for files the app can rebuild, such as thumbnails.
+- Use `as: tmpfs` for temporary files, such as a PID file or a socket.
 
 Then run it again with `--read-only`, a `--tmpfs` for each tmpfs path and a
 volume for each of the others, and watch the log for "read-only file system"

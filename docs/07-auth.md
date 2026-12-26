@@ -672,6 +672,11 @@ EOF
 # own openssl rand -hex 32), and
 # ADMIN_EMAILS / AUTH_PUBLIC_URL / COOKIE_DOMAIN for your local domain.
 
+# The gateway needs a signing key too. This command prints a new one. Put its
+# first line in apps/auth/.env as AUTH_SIGNING_KEY, and add its second line to
+# apps/auth/signing-keys.pub. Do not commit that line.
+docker run --rm "$(sed -n 's/^ *image: *//p' apps/auth/docker-compose.yml)" -gen-signing-key
+
 # Uncomment the apps/auth include in docker-compose.yml, then:
 docker compose up -d --build
 docker compose exec caddy caddy trust --address unix//run/caddy-admin/admin.sock    # trust the local CA once

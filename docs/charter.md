@@ -67,11 +67,11 @@ Every change falls into one of three tiers. The tiers replace the earlier rule t
 
 **Third tier: the owner approves.** The owner approves a new runtime service, a new trust relationship or a changed trust boundary (including an authentication change that moves a trust boundary), a weakened security guarantee, a new external dependency, an irreversible data-format change or migration, a significant expansion of supported scope, and a substantial ongoing cost. The agent sets out the options, their trade-offs and a recommendation, labels the pull request `hold`, and waits for the owner's choice. That procedure carries forward the owner's earlier rule that an announcement of intent is not approval, and that an approval covers only the decision the owner was shown.
 
-The owner's standing authorisations of 7 December 2026 continue to apply within the tiers:
+The owner gave standing authorisations on 7 December 2026 and extended them to all wording on 25 December 2026.
 
 - An agent merges a pull request in a public platform repository once every check passes and the change's tier is satisfied. A second-tier change also needs the `reviewed` label, and a third-tier change needs the owner's recorded approval.
-- Production changes, anything that grants authority, spending above the agreed cap, new accounts, the deletion of real data, and wording that end users read remain the owner's decision every time, whatever the tier.
-- Documentation is first tier, but the owner approves the wording that end users read, and a voice-check agent approves maintainer documentation.
+- Production changes, anything that grants authority, spending above the agreed cap, new accounts and the deletion of real data remain the owner's decision every time, whatever the tier.
+- Documentation is first tier. The owner has given standing approval for all wording. A voice-check agent approves maintainer documentation.
 
 ## The standing instruction to agents
 
