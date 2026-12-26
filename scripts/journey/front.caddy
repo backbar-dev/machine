@@ -1,0 +1,86 @@
+{
+	auto_https off
+	admin off
+	default_bind 192.88.99.2
+	servers {
+		protocols h1 h2
+	}
+}
+
+(stand_in) {
+	tls /tls/stand-ins.pem /tls/stand-ins.key
+	log {
+		output file /log/front.json {
+			mode 0644
+		}
+	}
+}
+
+(refused) {
+	handle {
+		respond "The journey has no stand-in for this address." 404
+	}
+}
+
+https://*.s3.dualstack.ap-southeast-2.amazonaws.com, https://s3.dualstack.ap-southeast-2.amazonaws.com {
+	import stand_in
+	reverse_proxy 127.0.0.1:7071
+}
+https://*.s3.ap-southeast-2.amazonaws.com, https://s3.ap-southeast-2.amazonaws.com {
+	import stand_in
+	reverse_proxy 127.0.0.1:7072
+}
+https://*.s3.amazonaws.com, https://s3.amazonaws.com {
+	import stand_in
+	reverse_proxy 127.0.0.1:7073
+}
+
+https://ntfy.sh {
+	import stand_in
+	@topic path_regexp ^/journey-[a-z0-9]+(/json)?$
+	handle @topic {
+		reverse_proxy 127.0.0.1:7080
+	}
+	import refused
+}
+
+https://hc-ping.com {
+	import stand_in
+	@ping path_regexp ^/[0-9a-f-]{36}(/(start|fail|log|[0-9]+))?$
+	handle @ping {
+		respond "OK" 200
+	}
+	import refused
+}
+
+https://api.github.com {
+	import stand_in
+	reverse_proxy 127.0.0.1:7081
+}
+# Asked only when the Machine commit under test is not released yet.
+https://github.com {
+	import stand_in
+	@machine path /backbar-dev/machine/info/refs /backbar-dev/machine/git-upload-pack /backbar-dev/machine.git/info/refs /backbar-dev/machine.git/git-upload-pack
+	handle @machine {
+		reverse_proxy 127.0.0.1:7082
+	}
+	handle {
+		reverse_proxy https://github.com {
+			header_up Host github.com
+		}
+	}
+}
+https://acme.journey.internal {
+	import stand_in
+	reverse_proxy https://127.0.0.1:14000 {
+		header_up Host {host}
+		transport http {
+			tls_insecure_skip_verify
+		}
+	}
+}
+
+https:// {
+	import stand_in
+	import refused
+}
