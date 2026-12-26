@@ -1331,6 +1331,7 @@ jobs:
         run: |
           sudo python3 ansible/roles/backup/files/test_sqlite_snapshot.py
           sudo python3 ansible/roles/backup/files/test_restore_files.py
+          sudo python3 ansible/roles/backup/files/test_sqlite_live.py
           python3 ansible/roles/backup/files/test_with_limit.py
           sudo python3 ansible/roles/notify/files/test_vps_sqlite_watch.py
           bash backup/tests/integration/run_tests.sh

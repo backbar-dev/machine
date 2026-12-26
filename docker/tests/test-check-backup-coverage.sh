@@ -86,7 +86,7 @@ EOF
 cat > "$srv/backup/services/notes.env" <<'EOF'
 SERVICE_NAME=notes
 RESTIC_PASSWORD=not-a-real-password
-BACKUP_PATHS=/var/lib/docker/volumes/deploy_notes_data/_data/snapshot
+BACKUP_PATHS=/var/lib/docker/volumes/deploy_notes_data/_data/uploads
 EOF
 cat > "$srv/backup/services/board.env" <<'EOF'
 SERVICE_NAME=board
@@ -110,6 +110,23 @@ has "an exempt volume shows its reason" "demo transcripts the owner accepts losi
 lacks "a fully covered server prints no warning" "warning:" "$out"
 lacks "a read-only bind mount is not a volume" "www" "$out"
 lacks "the check never prints a service file's secret" "not-a-real-password" "$out"
+
+# A service that backs up only the folder in which the app puts copies.
+notes="$srv/backup/services/notes.env" data=/var/lib/docker/volumes/deploy_notes_data/_data
+copies="backs up $data/snapshot and nothing else of that volume"
+cp "$notes" "$srv/notes.saved"
+printf 'SERVICE_NAME=notes\nBACKUP_PATHS=%s/snapshot\n' "$data" > "$notes"
+rc=0; out="$(python3 "$CHECK" "$srv")" || rc=$?
+if [[ $rc -eq 0 ]]; then ok "a backup of an app's copies alone exits 0"; else bad "a backup of an app's copies alone exits 0 (got $rc)"; fi
+has "it is warned about" "$copies" "$out"
+has "the warning names the setting and the folder" "set BACKUP_PATHS to $data instead" "$out"
+printf 'SERVICE_NAME=notes\nBACKUP_PATHS=%s/snapshot\nSQLITE_LIVE=%s/app.db\n' "$data" "$data" > "$notes"
+lacks "it is not warned about with SQLITE_LIVE" "$copies" "$(python3 "$CHECK" "$srv")"
+printf 'SERVICE_NAME=notes\nBACKUP_PATHS=%s/snapshot:%s/app.db\n' "$data" "$data" > "$notes"
+lacks "nor when the database is backed up too" "$copies" "$(python3 "$CHECK" "$srv")"
+printf 'SERVICE_NAME=notes\nBACKUP_PATHS=%s\n' "$data" > "$notes"
+lacks "nor when the whole folder is backed up" "$copies" "$(python3 "$CHECK" "$srv")"
+cp "$srv/notes.saved" "$notes"
 
 # Drop the exemption: the volume is reported, by app and name.
 : > "$srv/backup/exempt-volumes.txt"

@@ -271,6 +271,14 @@
     group: root
     mode: "0750"
 
+- name: Install the helper that finds the database that an app opens
+  ansible.builtin.copy:
+    src: sqlite-live.py
+    dest: "{{ backup_scripts_dest }}/sqlite-live.py"
+    owner: root
+    group: root
+    mode: "0750"
+
 - name: Install restore.sh
   ansible.builtin.copy:
     src: restore.sh

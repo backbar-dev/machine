@@ -26,7 +26,23 @@ Auto-apply: yes
   Docker's network interfaces, and systemd then called the server "degraded". A
   network card that you add at the provider later needs a restart, or
   configuration by hand.
+- `restore.sh` handles a backup that holds only a copy that an app makes of its
+  own SQLite database, such as `/data/snapshot/app.db` for `/data/app.db`. Until
+  now the copy went back to its own place alone, the app started with an empty
+  or unchanged database, and the restore reported success. The copy now also
+  replaces the database that the app opens, and the database that was there is
+  kept beside it. When it is not certain which file the app opens, the restore
+  is refused before anything is stopped, and the text names the new setting
+  `SQLITE_LIVE`. Older snapshots are covered too.
+- The restore drill puts each SQLite database where a restore would put it, and
+  compares its tables and numbers of rows with the backup's. A drill can
+  therefore fail for a service whose restore would be refused.
+- The server sends one alert for each service that backs up only such a copy,
+  and the check of the server repository warns about it. Nothing fails.
 - The setup guide and the help of `scripts/new-server` say what the dry run
   checks for a server that you have already rented.
 
-**Operator actions.** None.
+**Operator actions.** None is needed for the update. If the alert names a
+service, set its `BACKUP_PATHS` to the whole data folder, or set `SQLITE_LIVE`
+if the database is left out on purpose (docs/09-recovery.md, "A backup of the
+app's own copy").

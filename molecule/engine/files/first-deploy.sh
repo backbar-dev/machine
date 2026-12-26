@@ -137,7 +137,7 @@ release="$(readlink -f /opt/deploy)"
 scaffold="$release/scaffold"
 python3 /srv/work/scaffold/scripts/host-tools.py install /usr/local/bin restic >/dev/null
 install -d -m 0700 /opt/backup /etc/restic /etc/restic/services /var/lib/vps-backup
-install -m 0700 "$scaffold"/ansible/roles/backup/files/{restore.sh,restore-files.py} /opt/backup/
+install -m 0700 "$scaffold"/ansible/roles/backup/files/{restore.sh,restore-files.py,sqlite-live.py} /opt/backup/
 data="$(docker volume inspect -f '{{.Mountpoint}}' deploy_files_app_data)"
 : >/etc/restic/config.env
 printf 'SERVICE_NAME=files\nRESTIC_REPOSITORY=/srv/restic\nRESTIC_PASSWORD=molecule\nBACKUP_PATHS=%s\n' "$data" >/etc/restic/services/files.env

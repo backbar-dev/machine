@@ -18,8 +18,9 @@ and then calls this script, which moves each file into its live folder.
       there either. The reasons for a refusal go to standard error.
   restore-files.py copies PRIVATE SQLITE PATHS
       Whether each SQLite copy in the private folder is a database.
-  restore-files.py place VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE
-      Move the files into place.
+  restore-files.py place VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE [KEEP]
+      Move the files into place. KEEP has a line for each live database that
+      is also kept under another name: its path, a tab and that name.
   restore-files.py undo ASIDE
       After a restore that was killed: put back the side files (-wal, -shm and
       -journal) of each database that it had not replaced yet.
@@ -171,7 +172,7 @@ class Restore:
         self.sqlite = os.path.normpath(sqlite)
         self.private, self.aside, self.listed = private, aside, set()
         self.paths = [p for p in clean_paths(paths) if p != self.sqlite]
-        self.plan = clean_paths(plan)
+        self.plan, self.keep = clean_paths(plan), plan
         self.devices, self.unmounted, folders = {}, {}, set()
         for line in filter(None, docker.splitlines()):
             line = json.loads(line)
@@ -437,8 +438,26 @@ class Restore:
                 raise
         self.sweep(here)
 
+    def keep_live(self, path, name):
+        """Give the live database PATH the second name NAME, with the side files
+        that hold its newest rows. A repeat does not keep what was restored."""
+        here, rest = self.walk(self.live(os.path.dirname(path)))
+        base = os.path.basename(path)
+        st = None if rest else here.lstat(base)
+        if st is None:
+            return
+        for side in ("", "-wal", "-journal"):
+            kept = here.lstat(name + side)
+            if kept is None and here.lstat(base + side):
+                os.link(base + side, name + side, src_dir_fd=here.fd, dst_dir_fd=here.fd, follow_symlinks=False)
+            elif not side and kept and (kept.st_dev, kept.st_ino) != (st.st_dev, st.st_ino):
+                return
+        os.fsync(here.fd)
+
     def place(self):
         self.undo()
+        for line in filter(None, self.keep.split("\n")) if not self.failed else ():
+            self.attempt(self.keep_live, line.split("\t")[0], *line.split("\t"))
         if self.failed:
             return
         for path in self.paths:

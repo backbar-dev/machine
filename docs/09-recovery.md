@@ -400,6 +400,45 @@ A restore has these limits:
   restic does not report them. The restored file has its holes again.
 - Folders more than 1000 deep are refused before anything stops.
 
+### A backup of the app's own copy
+
+Some apps write a copy of their SQLite database into a folder of its own, such
+as `/data/snapshot/app.db` beside `/data/app.db`, and a service can back up
+that folder alone. The app never opens the copy. `restore.sh` therefore puts
+the copy in the place of the database too, before it starts the app. It says
+which file that is and when the app made the copy, which can be earlier than
+the backup. The database that was there is kept beside it as
+`app.db.before-restore-` and the time, with its `-wal` or `-journal` file.
+Delete these files once you do not need them.
+
+The script finds the database in the settings and arguments of the containers
+that can write to the folder: a path with the same file name outside a folder
+for copies. If no setting names a database, a database of the same name in the
+folder above counts. When neither gives exactly one file, the restore is
+refused before anything is stopped. Then set `SQLITE_LIVE` in the service's
+[settings](13-secrets.md) to the path of the database on the server, and
+restore again:
+
+```bash
+printf '%s' /var/lib/docker/volumes/deploy_myapp_data/_data/app.db |
+  bash scripts/set-app-secret.sh --backup myapp SQLITE_LIVE
+```
+
+Commit and push the change, and wait until the server has deployed it. During
+a rebuild, push it and run the rebuild again.
+
+The file has to be in a volume or folder that the app's containers can write
+to, and no part of its path may be a link. If the app does open the file in
+that folder, set `SQLITE_LIVE` to that file.
+
+For new backups, set `BACKUP_PATHS` to the whole data folder, such as
+`/var/lib/docker/volumes/deploy_myapp_data/_data`. The backup makes its own
+consistent copy of each SQLite database there, so the app's copy is not needed.
+Older snapshots can still be restored. Add `--keep-missing-folders` then, since
+they do not hold the rest of the folder. The server sends one alert for a
+service that backs up only such a copy. If the database is left out on purpose,
+set `SQLITE_LIVE`, and the alert is not sent.
+
 ### A snapshot of other folders
 
 `restore.sh` refuses a snapshot that holds none of the folders that the

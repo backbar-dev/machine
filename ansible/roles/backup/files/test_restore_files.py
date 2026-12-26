@@ -265,6 +265,30 @@ class Files(Case):
         self.assertTrue(os.path.islink(f"{self.volumes}/app"))
 
 
+class Keep(Case):
+    def test_a_live_database_is_kept_with_its_newest_rows(self):
+        database = f"{self.data}/app.db"
+        for side in ("", "-wal", "-shm"):
+            self.write(database + side, (HEADER if not side else "") + "live")
+        keep = f"{database}\tapp.db.before\n{self.data}/none.db\tnone.db.before"
+        for _ in range(2):  # a repeat does not keep what was restored
+            self.copy(database)
+            r = self.call("place", [self.data], plan=[keep])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.read(database), HEADER + "saved")
+            self.assertEqual(self.read(f"{self.data}/app.db.before"), HEADER + "live")
+            self.assertEqual(sorted(os.listdir(self.data)), ["app.db", "app.db.before", "app.db.before-wal"])
+        self.assertEqual(self.read(f"{self.data}/app.db.before-wal"), "live")
+
+    def test_nothing_is_replaced_when_it_cannot_be_kept(self):
+        database = self.write(f"{self.data}/app.db", HEADER + "live")
+        self.copy(database)
+        r = self.call("place", [self.data], plan=[f"{database}\tapp.db.before"],
+                      patch="import os\ndef no(*a, **k): raise PermissionError(1, 'no links here')\nos.link = no")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual((self.read(database), os.listdir(self.data)), (HEADER + "live", ["app.db"]))
+
+
 class Databases(Case):
     def setUp(self):
         super().setUp()

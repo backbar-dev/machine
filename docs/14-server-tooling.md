@@ -99,6 +99,10 @@ laptop, sops decrypts the service files in memory and the check reads the
 paths themselves, so it also reports a volume that the app's own service
 leaves out. Set `BACKUP_COVERAGE_NO_DECRYPT=1` to skip the decryption.
 
+The check also warns about a service that backs up only a folder for an app's
+own copies, such as `.../_data/snapshot`
+([09-recovery.md](09-recovery.md#a-backup-of-the-apps-own-copy)).
+
 If a volume holds nothing that needs keeping, such as a cache or files
 rebuilt from git, list it in `backup/exempt-volumes.txt` with the reason:
 

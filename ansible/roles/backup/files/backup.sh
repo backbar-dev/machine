@@ -89,6 +89,12 @@
 #                     for one in its own file. A run has 55 minutes for all
 #                     services (TimeoutStartSec in backup.service), so a longer
 #                     limit has no effect.
+#   SQLITE_LIVE       The path on the server of the SQLite database that the app
+#                     opens, when BACKUP_PATHS names only a folder in which the
+#                     app puts copies of it. A restore puts the copy there too.
+#                     Several paths are separated by colons. It is needed only
+#                     when nothing else says which file that is, or to say that
+#                     the database is left out on purpose.
 #   SQLITE_REQUIRED   A declared copy's folders with backup: sqlite, from its
 #                     backup.plan: the run fails when one holds no SQLite
 #                     database to copy, though its files are still taken.
@@ -259,6 +265,34 @@ ${names}" \
       default warning || true
   fi
   return 0
+}
+
+# notify_app_copies LIST PATH...: send one alert for a service when its backup
+# holds only a copy that the app makes of its SQLite database (sqlite-live.py).
+# LIST holds the databases that were copied. BACKUP_ALERT_STATE_DIR/
+# <service>.app-copies records what the alert was sent for. A service that sets
+# SQLITE_LIVE has decided this.
+notify_app_copies() {
+  local list="$1" found copy database text="" state notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}" volumes="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}"
+  shift
+  state="${BACKUP_ALERT_STATE_DIR:-/var/lib/vps-backup/alerts}/$SERVICE_NAME.app-copies"
+  "$DRY_RUN" && return 0
+  if [[ -n "${SQLITE_LIVE:-}" ]]; then rm -f -- "$state"; return 0; fi
+  found="$(python3 -I "$(dirname "$0")/sqlite-live.py" warn "${volumes%/}" "$(IFS=:; echo "$*")" "" "$list" 2> /dev/null)" || return 0
+  if [[ -z "$found" ]]; then rm -f -- "$state"; return 0; fi
+  while IFS=$'\t' LC_ALL=C read -r copy database; do
+    if [[ -n "$database" ]]; then
+      text+="The $SERVICE_NAME backup holds $copy, a copy that the app makes, and not $database, the database that the app opens. A restore puts the copy in the place of the database, so whatever the app saved after it made the copy is lost. To back up the database itself, set BACKUP_PATHS to ${database%/*}. If the database is left out on purpose, set SQLITE_LIVE to $database, and leave BACKUP_PATHS as it is."
+    else
+      text+="The $SERVICE_NAME backup holds $copy, which seems to be a copy that the app makes of its database, and nothing says which file the app opens. A restore would be refused. Set BACKUP_PATHS to the folder that holds the database itself, or set SQLITE_LIVE to the file that the app opens."
+    fi
+    text+=$'\n'
+  done <<< "$found"
+  if [[ -f "$state" ]] && [[ "$(cat -- "$state" 2> /dev/null)" == "$found" ]]; then return 0; fi
+  warn "[$SERVICE_NAME] ${text%$'\n'}"
+  [[ -x "$notifier" ]] || return 0
+  "$notifier" "A backup holds only an app's own copy of its database" "${text}The settings are in the service file of $SERVICE_NAME (docs/09-recovery.md). This alert is sent once." default warning || return 0
+  { mkdir -p "${state%/*}" && chmod 700 "${state%/*}" && printf '%s\n' "$found" > "$state"; } 2> /dev/null || true
 }
 
 # in_list WORD ITEM...: whether WORD is one of the ITEMs, compared exactly.
@@ -1129,7 +1163,7 @@ backup_service() {
   # between services.
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS="" BACKUP_EXCLUDE=""
-  local OPTIONAL="false" BACKUP_INTERVAL_HOURS="" BACKUP_DUMPS="" SQLITE_REQUIRED=""
+  local OPTIONAL="false" BACKUP_INTERVAL_HOURS="" BACKUP_DUMPS="" SQLITE_REQUIRED="" SQLITE_LIVE=""
   local BACKUP_FILES_LIMIT="${BACKUP_FILES_LIMIT:-3180}"
   local RESOLVED_CONTAINER_NAME=""
 
@@ -1478,6 +1512,7 @@ backup_service() {
         # One that has gone is listed, to be left out, but has no copy.
         [[ -f "$_stage$_db" ]] && _copied+=("$_db")
       done < "$_list"
+      notify_app_copies "$_list" "${_paths[@]}"
       rm -f -- "$_list"
       if [[ ${#_dbs[@]} -gt 0 ]]; then
         local _pat

@@ -92,6 +92,14 @@
 #   For a plan with PostgreSQL dumps or required SQLite folders,
 #   --component @files --snapshot ID selects an older file snapshot.
 #
+# A COPY THAT THE APP MAKES
+#   When the snapshot holds only a copy that the app makes of its SQLite
+#   database, in a folder of its own, the copy is also put in the place of the
+#   database that the app opens (sqlite-live.py finds it). The database that
+#   was there is kept beside it. When nothing says for certain which file the
+#   app opens, the restore is refused before anything is stopped, and
+#   SQLITE_LIVE in the service file names the file.
+#
 # FILES-ONLY SERVICES
 #   When DB_NAME and BACKUP_DUMPS are empty, only BACKUP_PATHS are restored.
 #   The PostgreSQL rollback steps are skipped and --target is rejected.
@@ -906,6 +914,7 @@ database_ready() {
 # before then.
 
 FILES_HELPER="${RESTORE_FILES_HELPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/restore-files.py}"
+LIVE_HELPER="$(dirname "${BASH_SOURCE[0]}")/sqlite-live.py"
 RESTORE_COMMAND="sudo /opt/backup/restore.sh"
 RESTORE_STAGING_DIR="${RESTORE_STAGING_DIR:-/var/lib/vps-backup/restore-staging}"
 # One file for each service whose restore began and did not finish: a word and
@@ -923,6 +932,8 @@ RESTORE_STAGING_DIR="${RESTORE_STAGING_DIR:-/var/lib/vps-backup/restore-staging}
 #   ledger     --gateway-ledger-dir, or
 #   no-ledger  --no-gateway-ledger, for that gateway
 #   app        the ID and name of a container that the restore stopped
+#   database   a database that the app opens, the name that the one before the
+#              restore is kept under, and the copy that replaces it
 # .NAME.aside beside it is restore-files.py's own (ASIDE), and .NAME.new is a
 # record that is being written.
 RESTORE_UNFINISHED_DIR="${RESTORE_UNFINISHED_DIR:-/var/lib/vps-backup/restore-unfinished}"
@@ -931,6 +942,10 @@ RESTORE_UNFINISHED_DIR="${RESTORE_UNFINISHED_DIR:-/var/lib/vps-backup/restore-un
 # snapshot holds the SQLite copies.
 # FILES_HELD is what the snapshot holds, and FILES_PATHS what of it is restored.
 FILES_SNAP="" FILES_HELD="" FILES_PATHS="" FILES_LIVE="" FILES_GWS="" FILES_VOLUMES="" FILES_SQLITE=""
+# The databases that the app opens and that the snapshot holds only as a copy,
+# each "path TAB name of the kept one TAB path of the copy" (sqlite-live.py).
+# Their paths are in FILES_PATHS too, once the snapshot has been read.
+FILES_DATABASES=()
 # Whether this run has written the record, and the state it holds.
 FILES_BEGUN=false RECORD_STATE=""
 # What an earlier run's record holds.
@@ -972,7 +987,7 @@ aside_file() { printf '%s/.%s.aside\n' "$RESTORE_UNFINISHED_DIR" "$SERVICE_NAME"
 
 forget_record() {
   RECORD_FOUND=false RECORD_SNAP="" RECORD_STATE="" RECORD_COMPONENT="" RECORD_HOST="" RECORD_LEDGER="" RECORD_NO_LEDGER=false RECORD_PATHS=""
-  RECORD_GATEWAYS=() UPDATES=() APPS_STOPPED=() DUMP_SNAPS=() DBS_KEPT=()
+  RECORD_GATEWAYS=() UPDATES=() APPS_STOPPED=() DUMP_SNAPS=() DBS_KEPT=() FILES_DATABASES=()
 }
 
 read_record() {
@@ -994,16 +1009,21 @@ read_record() {
       ledger) RECORD_LEDGER="$value" ;;
       no-ledger) RECORD_NO_LEDGER=true ;;
       app) APPS_STOPPED+=("$value"$'\t'"$name") ;;
+      database) FILES_DATABASES+=("$value"$'\t'"$name") ;;
     esac
   done < "$(record_file)"
 }
 
 write_record() {  # write_record STATE
-  local file new svc gvol
+  local file new svc gvol folders=":$FILES_PATHS:" at
+  # The folders of the snapshot alone: a repeat adds the databases again.
+  for at in ${FILES_DATABASES[@]+"${FILES_DATABASES[@]%%$'\t'*}"}; do folders="${folders/":$at:"/:}"; done
+  folders="${folders#:}" folders="${folders%:}"
   file="$(record_file)" new="$RESTORE_UNFINISHED_DIR/.$SERVICE_NAME.new"
   if ! { install -d -m 0700 "$RESTORE_UNFINISHED_DIR" && {
            printf 'snapshot\t%s\nstate\t%s\n' "$FILES_SNAP" "$1"
-           [[ -z "$FILES_SNAP" ]] || printf 'folder\t%s\n' "${FILES_PATHS//:/$'\n'folder$'\t'}"
+           [[ -z "$FILES_SNAP" ]] || printf 'folder\t%s\n' "${folders//:/$'\n'folder$'\t'}"
+           [[ ${#FILES_DATABASES[@]} -eq 0 ]] || printf 'database\t%s\n' "${FILES_DATABASES[@]}"
            [[ -z "$COMPONENT" ]] || printf 'component\t%s\n' "$COMPONENT"
            [[ -z "$RESTORE_HOST" ]] || printf 'host\t%s\n' "$RESTORE_HOST"
            [[ ${#UPDATES[@]} -eq 0 ]] || printf 'update\t%s\n' "${UPDATES[@]}"
@@ -1049,17 +1069,17 @@ keep_staged() {
       return 1
     fi
   done
-  (umask 077; printf '%s\n' "$FILES_SNAP" "$FILES_PATHS" "$FILES_SQLITE" "$FILES_LIVE" > "$RESTORE_STAGING_DIR.new") \
+  (umask 077; printf '%s\n' "$FILES_SNAP" "$FILES_PATHS" "$FILES_SQLITE" "$FILES_LIVE" ${FILES_DATABASES[@]+"${FILES_DATABASES[@]}"} > "$RESTORE_STAGING_DIR.new") \
     && sync && mv -f "$RESTORE_STAGING_DIR.new" "$RESTORE_STAGING_DIR.read" && sync
 }
 load_staged() {
   local -a had=()
   mapfile -t had 2> /dev/null < "$RESTORE_STAGING_DIR.read" || true
-  if [[ ${#had[@]} -ne 4 || "${had[0]}" != "$1" || ! -d "$RESTORE_STAGING_DIR" ]]; then
+  if [[ ${#had[@]} -lt 4 || "${had[0]}" != "$1" || ! -d "$RESTORE_STAGING_DIR" ]]; then
     warn "[$SERVICE_NAME] The snapshot $1 has not been read into $RESTORE_STAGING_DIR, so nothing has been stopped or restored."
     return 1
   fi
-  FILES_SNAP="${had[0]}" FILES_PATHS="${had[1]}" FILES_SQLITE="${had[2]}" FILES_LIVE="${had[3]}"
+  FILES_SNAP="${had[0]}" FILES_PATHS="${had[1]}" FILES_SQLITE="${had[2]}" FILES_LIVE="${had[3]}" FILES_DATABASES=("${had[@]:4}")
   no_update_unfinished || return 1
   FILES_GWS="$(gateways_for_paths "$FILES_PATHS")" || return 1
   if [[ -n "$FILES_GWS" ]]; then
@@ -1264,6 +1284,10 @@ give_up() {
       info "[$SERVICE_NAME] The data of '${entry%%$'\t'*}' as it was before the restore is kept in $ENGINE_SNAPSHOTS/${entry#*$'\t'}/present for up to 7 days."
     done
   fi
+  for entry in ${FILES_DATABASES[@]+"${FILES_DATABASES[@]}"}; do
+    IFS=$'\t' LC_ALL=C read -r live seen _ <<< "$entry"
+    [[ ! -f "${live%/*}/$seen" ]] || info "[$SERVICE_NAME] The database '$live' as it was before the restore is kept as '${live%/*}/$seen'."
+  done
   remove_record
   others="$(report_unfinished)" why="[$SERVICE_NAME] The restore has been given up."
   if [[ -f "$SERVICES_DIR/$SERVICE_NAME.env" ]]; then
@@ -1663,6 +1687,69 @@ sqlite_staging() {
   python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/$SERVICE_NAME"
 }
 
+# find_databases: set FILES_DATABASES, or refuse when a copy that an app made
+# is in the snapshot and nothing says which file the app opens.
+find_databases() {
+  local listed found path copy at now kept
+  [[ ${#FILES_DATABASES[@]} -eq 0 ]] || return 0  # a repeat uses the same places
+  listed="$(restic ls --json --recursive "$FILES_SNAP" 2> /dev/null)" || { repository_unread; return 1; }
+  if ! found="$(python3 -I "$LIVE_HELPER" find "$VOLUMES_DIR" "$FILES_PATHS" "$FILES_SQLITE" "$SERVICE_NAME" "${SQLITE_LIVE:-}" 2>&1 <<< "$listed")"; then
+    warn "[$SERVICE_NAME] It is not certain that the app would open what this snapshot holds, so nothing has been stopped or restored:"
+    while IFS= read -r path; do warn "  $path"; done <<< "$found"
+    return 1
+  fi
+  now="$(date -u +%Y%m%dT%H%M%SZ)"
+  while IFS=$'\t' LC_ALL=C read -r path copy at; do
+    [[ -n "$path" ]] || continue
+    kept="${path##*/}.before-restore-$now"
+    FILES_DATABASES+=("$path"$'\t'"$kept"$'\t'"$copy")
+    info "[$SERVICE_NAME] The snapshot holds the database '$path' only as a copy that the app made, '$copy'. The app made that copy at $at or earlier, so the copy holds nothing that was saved later. The restore puts the copy in the place of the database too."
+    [[ ! -f "$path" ]] || info "[$SERVICE_NAME] The database that is there now is kept as '${path%/*}/$kept'."
+  done <<< "$found"
+  [[ ${#FILES_DATABASES[@]} -gt 0 ]] || return 0
+  path="$(printf '%s\n' "${FILES_DATABASES[@]%%$'\t'*}" | paste -sd: -)"
+  if ! found="$(gateways_for_paths "$path")"; then return 1; fi
+  while IFS= read -r path; do
+    if [[ -n "$path" && $'\n'"$FILES_GWS"$'\n' != *$'\n'"$path"$'\n'* ]]; then
+      warn "[$SERVICE_NAME] The database that the app opens is in a volume of the sign-in gateway '${path%%$'\t'*}', whose folders this service does not back up. Nothing$(more) has been restored."
+      return 1
+    fi
+  done <<< "$found"
+}
+
+# place_databases: in the private folder, a second copy of each of
+# FILES_DATABASES, for the place where the app opens it. The rest of the
+# restore then treats that place like any other path.
+place_databases() {
+  local entry path kept copy held why at
+  [[ ${#FILES_DATABASES[@]} -gt 0 ]] || return 0
+  for entry in "${FILES_DATABASES[@]}"; do
+    IFS=$'\t' LC_ALL=C read -r path kept copy <<< "$entry"
+    held="$RESTORE_STAGING_DIR$FILES_SQLITE$copy"
+    [[ -f "$held" ]] || held="$RESTORE_STAGING_DIR$copy"
+    if [[ "$(head -c 15 -- "$held" 2> /dev/null)" != "SQLite format 3" ]]; then
+      warn "[$SERVICE_NAME] The file '$copy' in the snapshot is not an SQLite database, so nothing has been stopped or restored."
+      return 1
+    fi
+    at="$RESTORE_STAGING_DIR$FILES_SQLITE$path"
+    # What stands in the way there is found, and the space is counted, as for
+    # the other files, before anything is stopped.
+    if ! why="$(python3 -I -c 'import json, os, sys; print(json.dumps({"path": sys.argv[1], "type": "file", "size": os.stat(sys.argv[2]).st_size}))' "$path" "$held" \
+                | FILES_PATHS="$path" files_helper check 2>&1)"; then
+      warn "[$SERVICE_NAME] The database that the app opens cannot be restored, so nothing has been stopped or restored:"
+      while IFS= read -r entry; do warn "  $entry"; done <<< "$why"
+      return 1
+    fi
+    FILES_LIVE+=":$why"
+    if ! mkdir -p "$(dirname "$at")" || ! cp --sparse=always --reflink=auto -- "$held" "$at"; then
+      warn "[$SERVICE_NAME] The database '$copy' could not be copied in $RESTORE_STAGING_DIR, so nothing has been stopped or restored."
+      return 1
+    fi
+    FILES_PATHS+=":$path"
+  done
+  sync
+}
+
 files_helper() {  # files_helper MODE [PLAN]: restore-files.py with this snapshot
   python3 -I "$FILES_HELPER" "$1" "$VOLUMES_DIR" "$FILES_PATHS" "$FILES_SQLITE" "$RESTORE_STAGING_DIR" "$FILES_VOLUMES" "$(aside_file)" "${@:2}"
 }
@@ -1894,7 +1981,8 @@ prepare_files() {
   local -a excludes=()
   if "$STAGED"; then
     load_staged "${2:-}" || return 1
-    return 0
+    place_databases
+    return
   fi
   choose_snapshot "${2:-}" || return 1
   FILES_SQLITE="$(sqlite_staging)" || return 1
@@ -1920,6 +2008,7 @@ prepare_files() {
     say_unlisted "$why"
     return 1
   fi
+  find_databases || return 1
   "$DRY_RUN" || clear_staging || return 1
   FILES_LIVE="$({ restic ls --json --recursive "$FILES_SNAP" || echo '{"unread": true}'; } | files_helper check "${RECORD_PATHS:-$BACKUP_PATHS}" 2>&1)" || rc=$?
   if [[ $rc -ne 0 ]]; then
@@ -1949,7 +2038,9 @@ prepare_files() {
   if "$STAGE"; then
     keep_staged || return 1
     STAGE_KEPT=true
+    return 0
   fi
+  place_databases
 }
 
 # stop_files_apps: write the record, then stop every container that uses the
@@ -2004,7 +2095,7 @@ restore_live_files() {
 
   info "[$SERVICE_NAME] The restore now moves the files into place."
   write_record changing || return 1
-  if ! why="$(files_helper place 2>&1)"; then
+  if ! why="$(files_helper place "$(printf '%s\n' ${FILES_DATABASES[@]+"${FILES_DATABASES[@]}"} | cut -f 1,2)" 2>&1)"; then
     warn "[$SERVICE_NAME] The file restore failed:"
     while IFS= read -r line; do warn "  $line"; done <<< "$why"
     return 1
@@ -2012,6 +2103,11 @@ restore_live_files() {
   [[ -z "$why" ]] || printf '%s\n' "$why"
   no_app_uses "$since" || return 1
   info "[$SERVICE_NAME] File paths restored."
+  for line in ${FILES_DATABASES[@]+"${FILES_DATABASES[@]}"}; do
+    IFS=$'\t' LC_ALL=C read -r svc gvol _ <<< "$line"
+    svc="${svc%/*}/$gvol"
+    [[ ! -f "$svc" ]] || warn "[$SERVICE_NAME] The database as it was before the restore is kept as '$svc'. Delete this file, and any '-wal' or '-journal' file of the same name, once you do not need them."
+  done
 
   while IFS=$'\t' read -r svc gvol _; do
     [[ -z "$svc" ]] || gateway_mark "$svc" "$gvol" < /dev/null || return 1
@@ -2628,7 +2724,7 @@ restore_service() {
   # EXIT trap does not run.
   trap 'trap "" INT TERM HUP; _rollback_on_exit >&3 2>&5; _files_on_exit >&3 2>&5' EXIT
   local env_file="$1"
-  local resolved_container_name="" SQLITE_REQUIRED=""
+  local resolved_container_name="" SQLITE_REQUIRED="" SQLITE_LIVE=""
 
   # Reset per-service state. Not declared local — _rollback_db must see these.
   ROLLBACK_DB="" ROLLBACK_ARMED=false RESTORE_TMP_DB=""

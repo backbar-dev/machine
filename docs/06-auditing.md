@@ -456,7 +456,10 @@ journalctl -u pending-security-updates --grep PATCH-SLA
 By default, `backup-verify.timer` checks repository integrity weekly and
 `restore-drill.timer` tests recovery monthly. The drill restores database
 dumps through `restore.sh` into temporary databases. It restores files
-into a scratch directory. Each component can have a different snapshot.
+into a scratch directory, and puts each SQLite database there in the place
+where a restore would put it for the app to open. It then compares the tables
+and numbers of rows with the backup's, and the report row gives their totals.
+It starts no app. Each component can have a different snapshot.
 Its report row gives the snapshot ID prefix, age at selection (RPO) and
 restore duration (RTO) when available. The default age limit is 26 hours.
 
