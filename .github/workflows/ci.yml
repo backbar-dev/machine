@@ -102,7 +102,7 @@ jobs:
           echo "$files"
           echo "$(wc -l <<<"$files") files"
           # Ubuntu 24.04 has an older version, which warns of other things.
-          image=koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+          image=koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
           python3 -I scripts/ci-pull-image.py "$image"
           # shellcheck disable=SC2086
           docker run --rm --network none -v "$PWD":/mnt:ro -w /mnt "$image" $files
