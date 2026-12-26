@@ -993,8 +993,9 @@ def rebuild(mode):
         raise Failure(f"ERROR: the rebuild ended, and the server's record of it says {phase}")
     if mode == "real":
         opened.check()
-    else:
-        page = op(one(commands, "^curl -sk --resolve"), where="rebuild", quiet=True)
+    elif (command := one(commands, "^curl -sk --resolve")) not in BAD_COMMANDS:
+        # A command that cannot be run fails in its own step, after the records have been compared.
+        page = op(command, where="rebuild", quiet=True)
         # The first site can be the gateway, which answers with the way to its sign-in page.
         if "<html" not in page.lower() and '<a href="/login">' not in page:
             raise Failure("ERROR: the printed command shows no page of the drill server: " + page[:300])
