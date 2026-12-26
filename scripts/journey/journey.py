@@ -471,7 +471,7 @@ def set_up_server():
         "Where the server comes from:=existing", f"public IPv4 address:={FIRST}", "The user that the provider=root",
         "How that user signs in=auto", "SSH private key for that user:=~/.ssh/provider-root", "host key fingerprint=",
         "The AWS CLI profile=", f"The SMTP server={MAIL_HOST}", "The sender address=", "DNS records are set:=manual",
-        f"The ping URL=https://hc-ping.com/{SETTINGS['PING']}"])
+        f"The ping URL=https://hc-ping.com/{SETTINGS['PING']}", "passphrase=@admin-key"])
     op("scripts/new-server run --dry-run")
     out = new_server_run("run", "scripts/new-server run", HostKey(FIRST, 2))
     rows = re.findall(r"^\s+Type:?\s+(\S+)\n\s+Name:?\s+(\S+)\n\s+Value:?\s+(\S+)", out, re.M)
@@ -925,7 +925,9 @@ def unexpected():
     found = set()
     with open(HERE + "/allowed-hosts.txt", encoding="utf-8") as f:
         allowed = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
-    known = allowed + [DOMAIN, "amazonaws.com", "ntfy.sh", "hc-ping.com", "acme.journey.internal", MAIL_HOST, "arpa"]
+    known = allowed + [DOMAIN, "amazonaws.com", "ntfy.sh", "hc-ping.com", "acme.journey.internal", MAIL_HOST, "arpa",
+                       # Ubuntu's snap service asks for its shop by itself, and gets no answer here.
+                       "api.snapcraft.io"]
 
     def lines(name):
         try:
