@@ -1034,6 +1034,11 @@ echo "KILL 1" > "$WORK/kill"; RESTORE_START_DATABASES=true restore stray; rm -f 
 check "a rebuild that is killed leaves the file in its record" same "$(record stray untouched | cut -f 1,2)" "-	$STRAY/uploads/backups/old.db"
 all
 check "the next run finishes, and names the file again" same "$rc $(grep -c "nothing says whether '$STRAY/uploads/backups/old.db'" "$WORK/rebuild-by-hand") $(cat "$STRAY/uploads/1.txt")" "94 1 photograph"
+touch "$WORK/kill-at-start"; RESTORE_START_DATABASES=true restore stray; rm "$WORK/kill-at-start"
+check "a rebuild that is killed while it starts the app has its files in place" same "$(record stray state)" placed
+all
+check "the next run only starts the app, and still names the file and ends with 94" same "$rc $(grep -c "nothing says whether '$STRAY/uploads/backups/old.db'" "$WORK/rebuild-by-hand")" "94 1"
+check "no record is left, and the app runs" eval "clean stray && all_running stray"
 # A fault in the program that looks for the database.
 cp -a "$REPO_ROOT/ansible/roles/backup/files" "$WORK/broken"
 sed -i 's/^def find(.*/&\n    raise IsADirectoryError("a fault")/' "$WORK/broken/sqlite-live.py"

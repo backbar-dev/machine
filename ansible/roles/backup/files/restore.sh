@@ -2259,6 +2259,7 @@ finish_placed() {
     while IFS= read -r kept; do names+=("$kept"); done <<< "$(kept_names "$live")"
     say_kept "$live" "${names[@]}"
   done
+  say_untouched
   start_all || return 1
   say_complete "$SERVICE_NAME"
 }

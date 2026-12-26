@@ -209,7 +209,7 @@ on_exit() {
     activating|open|live) retry="re-run without --force-data" ;;
     uncertain) retry="check the restore state before trying again" ;;
   esac
-  [[ $rc -ne 99 ]] || retry="re-run the same command"
+  [[ $rc -ne 99 || "${data:-}" =~ ^(activating|open|live)$ ]] || retry="re-run the same command"
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
   [[ -z "$LEDGER_STAGE" ]] || rm -rf "$LEDGER_STAGE"
   if [[ $rc -eq 2 ]]; then

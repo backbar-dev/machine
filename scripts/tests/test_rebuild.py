@@ -209,6 +209,14 @@ class Rebuild(unittest.TestCase):
             self.assertEqual("still holds" in done.stderr and "run the same command again" in done.stderr, code == 99, done.stderr)
             self.assertNotIn("DIE", done.stderr)
 
+    def test_the_advice_after_a_lock_that_stayed_held(self):
+        text = (SERVER / "restore.sh").read_text()
+        on_exit = text[text.index("on_exit() {"):text.index("trap on_exit EXIT")]
+        for phase, advice in ("pending", "re-run the same command"), ("uncertain", "re-run the same command"), ("open", "re-run without --force-data"):
+            done = subprocess.run(["bash", "-uc", on_exit + "\n(exit 99); on_exit"], capture_output=True, text=True,
+                                  env={**os.environ, "data": phase, "FORCE_DATA": "0", "PREVIEW_INVENTORY": "", "LEDGER_STAGE": "", "_C_YELLOW": "", "_C_RESET": ""})
+            self.assertIn(f"then {advice}.", done.stderr, phase)
+
     def test_a_gap_in_the_gateways_record_does_not_hold_the_rebuild(self):
         self.step("prepare")
         self.step("deploy")
