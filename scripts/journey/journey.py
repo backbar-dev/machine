@@ -923,6 +923,17 @@ def main():
         sys.exit(__doc__)
 
 
+def diagnose():
+    """Keep the server's own account of a failure, when it still answers."""
+    for ip in (FIRST, SECOND):
+        out = box(ip, """sudo -n sh -c 'systemctl --failed --no-pager; docker ps -a; vps-deployd status --summary; free -m; df -h /;
+                  for f in $(ls -t /var/lib/vps-host-apply/logs/* | head -n 2); do echo "== $f"; tail -n 150 "$f"; done; echo "== journal"; journalctl --no-pager -o short-precise -n 6000'""",
+                  ok=None, quiet=True)
+        if len(out) > 500:
+            with open(f"{LOG}/server-{ip}.log", "w", encoding="utf-8") as f:
+                f.write(out)
+
+
 def leaks(path):
     """Everybody can read an artifact of a public repository."""
     names = [k for k in os.environ if re.search(r"TOKEN|SECRET|PASSWORD|CREDENTIAL", k) and len(os.environ[k]) >= 16]
@@ -1025,4 +1036,6 @@ if __name__ == "__main__":
     try:
         main()
     except Failure as e:
+        if sys.argv[1] in ("server", "rebuild"):
+            diagnose()
         sys.exit("\njourney.py: the journey failed: " + first_error(e))
