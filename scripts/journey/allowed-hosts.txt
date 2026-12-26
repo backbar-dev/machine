@@ -13,9 +13,10 @@ pythonhosted.org
 awscli.amazonaws.com
 # Docker Hub keeps some layers here.
 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com
-# The names that download.docker.com, auth.docker.io, pypi.org and cli.github.com stand for. A
+# The names that hosts of docker.com, auth.docker.io, pypi.org and cli.github.com stand for. A
 # server's own resolver asks for them once it has learnt them.
 d2h67oheeuigaw.cloudfront.net
 auth.docker.io.cdn.cloudflare.net
 dualstack.python.map.fastly.net
 cli.github.io
+d3ipk8a4rcghwr.cloudfront.net

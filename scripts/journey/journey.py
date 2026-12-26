@@ -159,7 +159,10 @@ def world(*args):
 
 def op(command, *, where="server", **kw):
     """Run a command in the operator's shell, in the clone named by where."""
-    return sh(["docker", "exec", "-i", OPERATOR, "bash", "-c", f"[ ! -f ~/.journey ] || . ~/.journey; cd ~/{where} && {command}"], **kw)
+    out = sh(["docker", "exec", "-i", OPERATOR, "bash", "-c", f"[ ! -f ~/.journey ] || . ~/.journey; cd ~/{where} && {command}"], **kw)
+    if "scripts/" in command:
+        printed(out)
+    return out
 
 
 def person(name, command, rules=(), where="server", **kw):
@@ -193,15 +196,18 @@ def until(what, minutes, probe, every=10):
 
 
 # --- the commands that the scripts print for a person -----------------------------------
-COMMAND = re.compile(r"^\s{2,}((?:sudo|pipx|scripts/|bash |python3 |git |ssh |ssh-|sops |curl |gh |cat |rm |scp |printf )\S*.*)$")
+PROGRAM = r"(?:sudo |pipx |scripts/|bash |python3 |git |ssh |ssh-(?:add|keygen|keyscan|copy-id) |sops |curl |gh |cat |rm |scp |printf )"
+COMMAND = re.compile(rf"^\s{{2,}}({PROGRAM}\S*.*)$")
+# At the end of a sentence with a colon, up to the next sentence.
+INLINE = re.compile(rf": ({PROGRAM}\S.*?)(?= [A-Z][a-z]+ [a-z]+ |$)")
 
 
 def printed(text):
-    """Every command on a line of its own. Each must be one that a shell can
+    """Every command on a line of its own or after a colon. Each must be one that a shell can
     read, with no empty value and nothing left for the person to fill in."""
     found = []
     for line in text.splitlines():
-        m = COMMAND.match(line)
+        m = COMMAND.match(line) or INLINE.search(line)
         if not m or m[1] in found:
             continue
         c = m[1].strip()
@@ -215,7 +221,7 @@ def printed(text):
             wrong = "it holds a placeholder"
         elif re.search(r"@(\s|$)|https://(\s|/|$)|s3://(\s|/|$)", c):
             wrong = "a name in it is empty"
-        if wrong:
+        if wrong and c not in BAD_COMMANDS:
             note(f"A printed command does not work as it stands, because {wrong}: {c}")
             BAD_COMMANDS.append(c)
         found.append(c)
