@@ -46,10 +46,10 @@ class Case(unittest.TestCase):
         os.chmod(f"{self.tmp}/bin/docker", 0o755)
         return {**os.environ, "PATH": f"{self.tmp}/bin:{os.environ['PATH']}"}
 
-    def run_find(self, held, paths, live, plain):
+    def run_find(self, held, paths, live, plain, **env):
         listing = [{"path": ("" if plain else STAGE) + p, "type": "file", "mtime": "2026-01-02T03:04:05.123456789+11:00"} for p in held]
         return subprocess.run([sys.executable, "-I", HELPER, "find", self.volumes, ":".join(paths), STAGE, "app", live],
-                              input="\n".join(map(json.dumps, listing)), env=self.docker(), capture_output=True, text=True, timeout=30)
+                              input="\n".join(map(json.dumps, listing)), env={**self.docker(), **env}, capture_output=True, text=True, timeout=30)
 
     def find(self, *held, paths=None, live="", plain=False):
         """{database: copy}"""
@@ -227,7 +227,28 @@ class Find(Case):
 
     def test_a_database_with_a_name_that_cannot_exist(self):
         self.container([f"DB=/data/{'n' * 300}/app.db"])
-        self.assertIn("cannot be read (File name too long)", self.refused(f"{self.data}/snapshot/app.db"))
+        self.assertRegex(self.refused(f"{self.data}/snapshot/app.db"), r"cannot be read \(File ?name too long\)")
+
+    def test_a_rebuild_goes_on_without_the_file_that_nobody_can_place(self):
+        old, other = f"{self.data}/uploads/backups/old.db", f"{self.data}/snapshot/app.db"
+        def rebuild(*held, live="", start="true"):
+            r = self.run_find(held, [self.data], live, False, RESTORE_START_DATABASES=start)
+            return r.returncode, r.stdout
+        at = "2026-01-01 16:04:05 UTC\n"
+        self.assertEqual(rebuild(old), (0, f"unsure\t{old}\t{at}"))
+        self.assertEqual(rebuild(old, start=""), (1, ""))
+        self.assertEqual(rebuild(old, live=old), (0, ""))
+        self.container(KIT)
+        self.assertEqual(rebuild(old, other), (0, f"{self.data}/app.db\t{other}\t{at}"))
+        self.boxes = []
+        self.container(KIT[:1])
+        self.assertEqual(rebuild(other, f"{self.data}/snapshot/old/app.db"), (0, f"unsure\t{other}\t{at}"))
+        # A place that is not safe is still refused.
+        os.symlink("/etc", f"{self.data}/app.db")
+        self.assertEqual(rebuild(other), (1, ""))
+        self.assertEqual(rebuild(old, live="/etc/app.db"), (1, ""))
+        self.container(["DB=/data/jobs.db"])
+        self.assertEqual(rebuild(other, f"{self.data}/snapshot/jobs-copy.db"), (1, ""))
 
     def test_no_secret_is_printed(self):
         self.container(["PASSWORD=/data/hunter2", "TOKEN=hunter2"])

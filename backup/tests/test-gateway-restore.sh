@@ -751,6 +751,19 @@ for all in "" yes; do
     && ok "a gap alone exits 93, and the alert names -accept-record-gap${all:+ (every service)}" || bad "a gap alone${all:+, every service} (exit $rrc): $alert / $rout"
 done
 
+# A gap has the first call on the exit code of a rebuild, and the file that
+# nobody can place in another service is still in the notes for its end.
+restore_fixture
+stray="$VOL/deploy_stray/_data"; mkdir -p "$stray/backups"
+python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("CREATE TABLE t (x)"); c.commit()' "$stray/backups/old.db"
+service_env stray "$stray"; sed -i.bak 's/^SQLITE_SNAPSHOT=.*/SQLITE_SNAPSHOT=true/' "$W/config/services/stray.env"; rm "$W/config/services/stray.env.bak"
+SQLITE_STAGING_DIR="$W/stray-copies" run_backup stray
+STUB_CHECK_GAP=1 SQLITE_STAGING_DIR="$W/stray-copies" RESTORE_START_DATABASES=true RESTORE_FOLDER_NOTES="$W/rebuild/folders" \
+  do_restore --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -eq 93 ]] && grep -q "^stray: nothing says whether '$stray/backups/old.db'" "$W/rebuild/rebuild-by-hand" \
+  && ok "a gap does not hide the file that nobody can place" || bad "a gap and a file that nobody can place (exit $rrc, backup $brc): $(tail -n 20 <<<"$rout")"
+rm -rf "$W/config/services/stray.env" "$VOL/deploy_stray"
+
 # Another service that fails is not hidden by a gap, nor a gap by it, whichever
 # comes first.
 for name in aa zz; do

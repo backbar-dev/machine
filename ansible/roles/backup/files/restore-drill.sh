@@ -328,7 +328,7 @@ drill_databases() {
   listed="$(restic ls --json --recursive "$snapshot" 2> /dev/null)" || { echo "the snapshot could not be listed"; return 1; }
   if ! found="$(python3 -I "$SCRIPT_DIR/sqlite-live.py" find "${volumes%/}" "$BACKUP_PATHS" "$stage" "$svc" "${SQLITE_LIVE:-}" 2>&1 <<< "$listed")"; then
     while IFS= read -r path; do warn "[$svc] $path" >&2; done <<< "$found"
-    echo "a restore would be refused, because it is not certain which database the app opens"
+    echo "a restore on the running server would be refused, because it is not certain which database the app opens"
     return 1
   fi
   while IFS=$'\t' LC_ALL=C read -r path copy held _; do

@@ -166,6 +166,18 @@ ok "prepare exports the tip and its scaffold, root-owned, no writable bits"
 [[ "$(vps-release prepare)" == "$rel" ]] || fail "prepare is not idempotent"
 ok "a second prepare reuses the release"
 
+# A rebuild that has restored the data of one commit does not start another.
+old=0123456789012345678901234567890123456789
+touch /etc/vps-scaffold/restore-isolated
+echo "loaded x" >/var/lib/vps-deploy/restore-data-done
+ln -sfn "/opt/deploy-releases/$old" /var/lib/vps-deploy/restore-release
+if out="$(vps-release prepare 2>&1)"; then fail "prepare took a newer commit than the restored one ($out)"; fi
+[[ "$out" == *"restored for commit $old, but main is now at $tip. "*"--force-data"* ]] || fail "prepare does not name the commits: $out"
+ln -sfn "$rel" /var/lib/vps-deploy/restore-release
+[[ "$(vps-release prepare)" == "$rel" ]] || fail "prepare refused the restored commit"
+rm /etc/vps-scaffold/restore-isolated /var/lib/vps-deploy/restore-data-done /var/lib/vps-deploy/restore-release
+ok "after a restore, a newer commit is refused with both commits named"
+
 # The secrets render step's progress lines must not reach prepare's stdout.
 rm -rf "$rel"
 # Give this export a secrets/ directory: check_links runs on the partial tree

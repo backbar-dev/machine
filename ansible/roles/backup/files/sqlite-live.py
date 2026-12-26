@@ -104,6 +104,7 @@ class Service:
         self.paths = [clean(p) for p in paths.split(":") if p]
         self.live = [p for p in live.split(":") if p]
         self.containers = []
+        self.uncertain = set()  # the reasons for which only a person can tell
         for mounts, environment, entrypoint, arguments in containers:
             found = {}
             for m in mounts or []:
@@ -204,6 +205,7 @@ class Service:
                 continue
             if len(of) > 1:
                 why = f"Each of these files can be a copy of {target!r}: {', '.join(map(repr, of))}."
+                self.uncertain.add(why)
             if why:
                 refused.append((of[0], why))
             else:
@@ -220,8 +222,10 @@ class Service:
             if self.live:
                 unsure.append(copy)
                 continue
-            refused.append((copy, f"The backup holds {copy!r}, which seems to be a copy that the app makes of its database, and nothing says for certain which file the app opens."
-                            + (f" The settings of its containers name {', '.join(map(repr, sorted(named)))}." if named else "")))
+            why = (f"The backup holds {copy!r}, which seems to be a copy that the app makes of its database, and nothing says for certain which file the app opens."
+                   + (f" The settings of its containers name {', '.join(map(repr, sorted(named)))}." if named else ""))
+            self.uncertain.add(why)
+            refused.append((copy, why))
         untouched = {}
         for target in self.live if unsure else ():
             # A database that the backup holds needs no copy.
@@ -272,6 +276,12 @@ def find(volumes, paths, sqlite, name, live):
     for target in [*places, *untouched]:
         if ":" in target:
             refused.append((target, f"The path {target!r} holds a colon."))
+    # On a new server no database of the app can be lost, so a file that only a
+    # person can place does not keep the others from coming back.
+    if os.environ.get("RESTORE_START_DATABASES") == "true" and all(why in service.uncertain and not CONTROL.search(c) for c, why in refused):
+        for copy, _ in refused:
+            sys.stdout.buffer.write(os.fsencode(f"unsure\t{copy}\t{utc(times[copy]) or 'an unknown time'}\n"))
+        refused = []
     if refused:
         for _, why in refused:
             print(why.encode("utf-8", "backslashreplace").decode(), file=sys.stderr)

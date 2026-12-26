@@ -30,8 +30,8 @@ python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$IMAGE"
 
 cleanup() {
   docker ps -aq --filter label=bbrs | xargs -r docker rm -f > /dev/null
-  docker volume ls -q --filter label=bbrs | xargs -r docker volume rm > /dev/null
   docker network ls -q --filter label=bbrs | xargs -r docker network rm > /dev/null
+  docker volume ls -q --filter label=bbrs | xargs -r docker volume rm > /dev/null
   rm -rf -- "${OUT:?}"
 }
 OUT="$(mktemp -d /var/lib/bbrs.XXXXXX)"  # folders that are in no volume
@@ -990,7 +990,7 @@ db make "$MUTE/snapshot/copy.db" saved; db make "$MUTE/app.db" live
 run mute -v bbrs_mute:/data "${SLEEP[@]}"
 service mute "$MUTE/snapshot"
 check "the backup still succeeds" backup mute
-check "the alert says that a restore would be refused" grep -q "A restore would be refused" "$WORK/sent"
+check "the alert says that a restore would be refused" grep -q "A restore on this server would be refused" "$WORK/sent"
 since="$(started mute)"
 for args in "" --dry-run; do
   # shellcheck disable=SC2086  # no argument, or one
@@ -999,7 +999,7 @@ for args in "" --dry-run; do
   check "${args:-a restore}: the report names the copy and the setting" same "$(grep -c "$MUTE/snapshot/copy.db" "$WORK/r.log") $(grep -c 'Set SQLITE_LIVE' "$WORK/r.log")" "1 1"
 done
 drill mute
-check "the drill fails" same "$rc $(grep -c 'FAIL (a restore would be refused' "$WORK/r.log")" "1 1"
+check "the drill fails" same "$rc $(grep -c 'FAIL (a restore on the running server would be refused' "$WORK/r.log")" "1 1"
 mkdir "$OUT/away"; ln -s "$OUT/away" "$MUTE/link"
 for wrong in "$OUT/away/app.db" "$MUTE/../../bbrs_other/_data/app.db" "$MUTE/link/app.db" "$VOLUMES/bbrs_other/_data/app.db" app.db; do
   service mute "$MUTE/snapshot"; echo "SQLITE_LIVE=$wrong" >> "$WORK/etc/services/mute.env"
@@ -1011,6 +1011,40 @@ restore mute
 check "with SQLITE_LIVE the copy goes to that file" same "$rc $(db rows "$MUTE/app.db") $(db rows "$(kept "$MUTE")")" "0 saved live"
 drill mute
 check "and the drill passes" same "$rc" 0
+
+echo "--- A rebuild with a file that nobody can place, in an app without an SQLite database"
+STRAY="$VOLUMES/bbrs_stray/_data" GOOD="$VOLUMES/bbrs_good/_data"
+for name in stray good; do docker volume create --label bbrs "bbrs_$name" > /dev/null; run "$name" -v "bbrs_$name:/data" "${SLEEP[@]}"; done
+db make "$STRAY/uploads/backups/old.db" old; echo photograph > "$STRAY/uploads/1.txt"; echo saved > "$GOOD/note.txt"
+service stray "$STRAY"; service good "$GOOD"
+check "the backups succeed" eval "backup stray && backup good"
+mkdir -p "$WORK/two/services"; cp "$WORK/etc/config.env" "$WORK/two/"; cp "$WORK/etc/services/"{stray,good}.env "$WORK/two/services/"
+all() { rc=0; BACKUP_CONFIG_DIR="$WORK/two" RESTORE_START_DATABASES=true "$RESTORE" > "$WORK/r.log" 2>&1 || rc=$?; }
+rm -r "$STRAY/uploads" "$GOOD/note.txt"
+all
+check "the files of both apps are back, and the restore ends with 94" same "$rc $(cat "$STRAY/uploads/1.txt" "$GOOD/note.txt" | tr '\n' ' ')$(db rows "$STRAY/uploads/backups/old.db")" "94 photograph saved old"
+check "the report names the file and SQLITE_LIVE" said "set SQLITE_LIVE to '$STRAY/uploads/backups/old.db'"
+check "the notes for the end of the rebuild name it once" same "$(grep -c "^stray: .*'$STRAY/uploads/backups/old.db'" "$WORK/rebuild-by-hand") $(wc -l < "$WORK/rebuild-by-hand")" "1 1"
+check "it does not end as a complete restore of that app" no said "Restore complete — stray"
+check "both apps run, and no record is left" eval "all_running stray good && clean stray && clean good"
+echo later > "$STRAY/uploads/2.txt"
+restore stray
+check "on a running server the restore is still refused, and nothing changes" same "$rc $(cat "$STRAY/uploads/2.txt")" "1 later"
+echo "KILL 1" > "$WORK/kill"; RESTORE_START_DATABASES=true restore stray; rm -f "$WORK/kill"
+check "a rebuild that is killed leaves the file in its record" same "$(record stray untouched | cut -f 1,2)" "-	$STRAY/uploads/backups/old.db"
+all
+check "the next run finishes, and names the file again" same "$rc $(grep -c "nothing says whether '$STRAY/uploads/backups/old.db'" "$WORK/rebuild-by-hand") $(cat "$STRAY/uploads/1.txt")" "94 1 photograph"
+# A fault in the program that looks for the database.
+cp -a "$REPO_ROOT/ansible/roles/backup/files" "$WORK/broken"
+sed -i 's/^def find(.*/&\n    raise IsADirectoryError("a fault")/' "$WORK/broken/sqlite-live.py"
+rm "$STRAY/uploads/1.txt"
+rc=0; BACKUP_CONFIG_DIR="$WORK/two" RESTORE_START_DATABASES=true "$WORK/broken/restore.sh" > "$WORK/r.log" 2>&1 || rc=$?
+check "a fault in the search does not stop a rebuild" same "$rc $(cat "$STRAY/uploads/1.txt") $(grep -c "^\(stray\|good\): the search .* has failed (IsADirectoryError: a fault)" "$WORK/rebuild-by-hand")" "94 photograph 2"
+rc=0; "$WORK/broken/restore.sh" --service good > "$WORK/r.log" 2>&1 || rc=$?
+check "on a running server it still refuses the restore" same "$rc $(running good && echo runs)" "1 runs"
+echo "SQLITE_LIVE=$STRAY/uploads/backups/old.db" >> "$WORK/two/services/stray.env"
+all
+check "with SQLITE_LIVE the next run is complete" same "$rc $(wc -c < "$WORK/rebuild-by-hand")" "0 0"
 
 echo "--- A restore that is given up leaves no second name of the live database"
 wal() {  # wal DATABASE FIRST LAST: rows that stay in the -wal file

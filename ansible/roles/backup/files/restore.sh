@@ -954,7 +954,8 @@ FILES_SNAP="" FILES_HELD="" FILES_PATHS="" FILES_LIVE="" FILES_GWS="" FILES_VOLU
 FILES_DATABASES=()
 # The databases that the app opens and that stay as they are, each "path TAB
 # newest copy TAB time". The snapshot holds several copies of them, or a fourth
-# field says why the copy cannot be used.
+# field says why the copy cannot be used. In a rebuild the path is "-" when
+# nothing says which file the app opens, and the copy too when nothing was found.
 FILES_UNTOUCHED=()
 # Whether this run has written the record, and the state it holds.
 FILES_BEGUN=false RECORD_STATE=""
@@ -1719,6 +1720,13 @@ find_databases() {
   [[ $((${#FILES_DATABASES[@]} + ${#FILES_UNTOUCHED[@]})) -eq 0 ]] || return 0  # a repeat uses the same places
   listed="$(restic ls --json --recursive "$FILES_SNAP" 2> /dev/null)" || { repository_unread; return 1; }
   if ! found="$(python3 -I "$LIVE_HELPER" find "$VOLUMES_DIR" "$FILES_PATHS" "$FILES_SQLITE" "$SERVICE_NAME" "${SQLITE_LIVE:-}" 2>&1 <<< "$listed")"; then
+    if [[ "${RESTORE_START_DATABASES:-}" == true ]] && grep -qx 'Traceback (most recent call last):' <<< "$found"; then
+      # A fault in the search. There is no live database to protect yet.
+      found="${found##*$'\n'}"
+      FILES_UNTOUCHED+=("-"$'\t-\t-\t'"${found//$'\t'/ }")
+      warn "[$SERVICE_NAME] The search for the database that the app opens has failed (${found//$'\t'/ }). The restore puts every file in its own place."
+      return 0
+    fi
     warn "[$SERVICE_NAME] It is not certain that the app would open what this snapshot holds, so nothing has been stopped or restored:"
     while IFS= read -r path; do warn "  $path"; done <<< "$found"
     return 1
@@ -1729,6 +1737,11 @@ find_databases() {
     if [[ "$path" == untouched ]]; then
       FILES_UNTOUCHED+=("$copy"$'\t'"$at")
       warn "[$SERVICE_NAME] The snapshot holds several copies that the app made of its database '$copy', and nothing says which one to use. The restore puts these copies in their own places, and leaves '$copy' as it is."
+      continue
+    fi
+    if [[ "$path" == unsure ]]; then
+      FILES_UNTOUCHED+=("-"$'\t'"$copy"$'\t'"$at")
+      warn "[$SERVICE_NAME] The snapshot holds '$copy', which seems to be a copy that the app makes of its database, and nothing says for certain which file the app opens. The restore puts every file in its own place."
       continue
     fi
     kept="${path##*/}.before-restore-$now"
@@ -2178,6 +2191,16 @@ say_untouched() {
   for entry in ${FILES_UNTOUCHED[@]+"${FILES_UNTOUCHED[@]}"}; do
     IFS=$'\t' LC_ALL=C read -r path copy at why <<< "$entry"
     BY_HAND=true
+    if [[ "$path$copy" == -- ]]; then
+      why="the search for the database that the app opens has failed ($why), so the app may have started without its records. If the backup holds the database only as a copy that the app makes, put that copy in its place by hand"
+    elif [[ "$path" == - ]]; then
+      why="nothing says whether '$copy', from $at or earlier, is a copy of the database that the app opens, so the app may have started without its records. If the app opens another file, set SQLITE_LIVE in the settings of $SERVICE_NAME to that file and restore $SERVICE_NAME again. If '$copy' is only a file, set SQLITE_LIVE to '$copy', and nothing else is left to do"
+    fi
+    if [[ "$path" == - ]]; then
+      [[ "${RESTORE_START_DATABASES:-}" != true ]] || printf '%s\n' "$SERVICE_NAME: $why." >> "$RESTORE_BY_HAND_NOTES"
+      warn "[$SERVICE_NAME] The files are in their own places, but $why (docs/09-recovery.md, \"A backup of the app's own copy\")."
+      continue
+    fi
     [[ "${RESTORE_START_DATABASES:-}" != true ]] || printf '%s\n' "$SERVICE_NAME: the app started without its records in '$path'. They are still in '$copy', which the app made at $at or earlier." >> "$RESTORE_BY_HAND_NOTES"
     warn "[$SERVICE_NAME] The database that the app opens, '$path', has not been restored. ${why:-The snapshot holds several copies of it}. What the snapshot holds is in its own place now. The newest copy is '$copy', which the app made at $at or earlier. To use a copy, stop the app, put the copy in the place of the database and start the app again (docs/09-recovery.md, \"Several copies of one database\")."
   done
@@ -2186,7 +2209,7 @@ say_untouched() {
 # say_complete TEXT: the last line of a restore.
 say_complete() {
   if "$BY_HAND"; then
-    warn "The restore of $SERVICE_NAME is not complete: the database that the app opens is as it was before. The warning above says what is left to do."
+    warn "The restore of $SERVICE_NAME is not complete: a database that the app opens may not hold its records. The warning above says what is left to do."
   else
     info "Restore complete — $1."
   fi
@@ -3128,7 +3151,7 @@ main() {
       while IFS= LC_ALL=C read -r line; do warn "  $line"; done < "$RESTORE_FOLDER_NOTES"
     fi
     if [[ ${#by_hand[@]} -gt 0 ]]; then
-      warn "The database that the app opens has not been restored for: ${by_hand[*]}. The warnings above say what is left to do."
+      warn "It is not certain that the database that the app opens has been restored for: ${by_hand[*]}. The warnings above say what is left to do."
     fi
     if [[ ${#failed_services[@]} -gt 0 ]]; then
       warn "================================================================="
