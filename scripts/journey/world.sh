@@ -100,7 +100,7 @@ authority() {
   openssl req -newkey rsa:2048 -nodes -subj "/CN=Journey stand-ins" -keyout "$WORLD/tls/stand-ins.key" -out "$WORLD/tls/stand-ins.csr" 2>/dev/null
   local names="" n
   for n in "s3.amazonaws.com" "s3.$S3_REGION.amazonaws.com" "s3.dualstack.$S3_REGION.amazonaws.com"; do names+="DNS:$n,DNS:*.$n,"; done
-  printf 'subjectAltName=%sDNS:ntfy.sh,DNS:hc-ping.com,DNS:api.github.com,DNS:%s\nextendedKeyUsage=serverAuth\n' "$names" "$MAIL_HOST" >"$WORLD/tls/san"
+  printf 'subjectAltName=%sDNS:ntfy.sh,DNS:hc-ping.com,DNS:api.github.com,DNS:acme.journey.internal,DNS:%s\nextendedKeyUsage=serverAuth\n' "$names" "$MAIL_HOST" >"$WORLD/tls/san"
   openssl x509 -req -in "$WORLD/tls/stand-ins.csr" -CA "$WORLD/tls/ca.pem" -CAkey "$WORLD/tls/ca.key" -CAcreateserial -days 7 \
     -extfile "$WORLD/tls/san" -out "$WORLD/tls/stand-ins.pem" 2>/dev/null
   chmod 0644 "$WORLD"/tls/*  # throwaway keys, read by containers that run as other users

@@ -57,17 +57,10 @@ https://api.github.com {
 	import stand_in
 	reverse_proxy 127.0.0.1:7081
 }
-
-# Caddy accepts an ACME address without TLS only on an internal name.
-http://acme.journey.internal {
-	log {
-		output file /log/front.json {
-			mode 0644
-		}
-	}
+https://acme.journey.internal {
+	import stand_in
 	reverse_proxy https://127.0.0.1:14000 {
 		header_up Host {host}
-		header_up X-Forwarded-Proto http
 		transport http {
 			tls_insecure_skip_verify
 		}

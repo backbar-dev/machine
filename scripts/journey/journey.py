@@ -286,7 +286,14 @@ def server_repository(product):
         sh(["git", "add", "scaffold"], cwd=src)
         sh(["bash", "scaffold/scripts/server/check-server-files.sh", "--fix"], cwd=src, ok=None)
         sh(["bash", "scaffold/docker/render-caddy-routes.sh"], cwd=src)
-    edit(src + "/Caddyfile", r"\A\{\n", "{\n\t# The journey's certificate authority.\n\tacme_ca http://acme.journey.internal/dir\n")
+    with open(WORLD + "/tls/ca.pem", encoding="utf-8") as f:
+        authority = f.read()
+    # Caddy's container sees only the repository's Caddyfile, so the authority that vouches for the
+    # stand-in's own HTTPS is in that file too, as a text that no site uses.
+    edit(src + "/Caddyfile", r"\A\{\n", "{\n\t# The journey's certificate authority.\n\tacme_ca https://acme.journey.internal/dir\n"
+         "\tacme_ca_root /etc/caddy/Caddyfile\n")
+    with open(src + "/Caddyfile", "a", encoding="utf-8") as f:
+        f.write(f"\n(journey_authority) {{\n\trespond <<AUTHORITY\n{authority}AUTHORITY\n}}\n")
     edit(src + "/apps/auth/docker-compose.yml", r"    volumes:\n      - auth_data:/data\n", """    volumes:
       - auth_data:/data
       # The authority behind the journey's mail service.
@@ -297,8 +304,8 @@ def server_repository(product):
         bind:
           create_host_path: false
 """)
-    with open(WORLD + "/tls/ca.pem", encoding="utf-8") as f, open(src + "/apps/auth/test-authority.crt", "w", encoding="utf-8") as g:
-        g.write(f.read())
+    with open(src + "/apps/auth/test-authority.crt", "w", encoding="utf-8") as f:
+        f.write(authority)
     sh(["git", "add", "-A"], cwd=src)
     tree = sh(["git", "write-tree"], cwd=src).strip()
     first = sh(["git", "-c", "user.name=clinic-owner", "-c", f"user.email={OWNER}", "commit-tree", tree, "-m", "Initial commit"], cwd=src).strip()
@@ -979,8 +986,8 @@ def unexpected():
     with open(HERE + "/allowed-hosts.txt", encoding="utf-8") as f:
         allowed = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
     known = allowed + [DOMAIN, "amazonaws.com", "ntfy.sh", "hc-ping.com", "acme.journey.internal", MAIL_HOST, "arpa",
-                       # Ubuntu's snap and Pro services ask for these by themselves, and get no answer here.
-                       "api.snapcraft.io", "contracts.canonical.com"]
+                       # Ubuntu's snap, Pro and firmware services ask for these by themselves, and get no answer here.
+                       "api.snapcraft.io", "contracts.canonical.com", "cdn.fwupd.org"]
 
     def lines(name):
         try:
