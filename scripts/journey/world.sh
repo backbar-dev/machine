@@ -89,7 +89,7 @@ CONF
       printf 'server=/%s/%s\nnftset=/%s/4#inet#journey#allowed\n' "$host" "$up" "$host"
     done < <(grep -v '^#' "$HERE/allowed-hosts.txt")
   } >"$WORLD/dnsmasq.conf"
-  # Only for a Machine commit that is not on main yet. The front passes
+  # Only for a Machine commit that is not released yet. The front passes
   # everything else at github.com on to GitHub.
   if [[ -d $WORLD/machine.git ]]; then
     echo "$STAND_INS github.com" >"$WORLD/machine-record"

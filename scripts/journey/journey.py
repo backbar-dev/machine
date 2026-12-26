@@ -13,8 +13,8 @@ night and by hand. It blocks no merge and no release. The servers are virtual
 machines on the runner. The operator is a container that holds only what
 SETTING-UP.md tells a person to have, and everything that the person needs
 beyond that comes from the commands that the scripts print. PRODUCT is the
-Machine commit under test. It must be a release on main, because a server
-accepts nothing else; THEATRE and GAS name the commits of the other two repositories.
+Machine commit under test, which must be on main, and STAND_IN_TAG the release
+tag that it would get if it has none yet; THEATRE and GAS name the commits of the other two repositories.
 
 The three copies of Gas are:
   notes       from backbar.yaml, with the backup plan that Machine generates
@@ -51,7 +51,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -263,19 +262,30 @@ SETTINGS = {}
 def start_world(product):
     SETTINGS.update(DOMAIN=DOMAIN, MAIL_HOST=MAIL_HOST, MAIL_USER="journey-mailer", MAIL_PASSWORD=secrets.token_hex(16), S3_REGION=REGION,
                     S3_KEY_ID="JOURNEY" + secrets.token_hex(6).upper(), S3_SECRET=secrets.token_hex(20),
-                    TOPIC="journey-" + secrets.token_hex(8), PING=str(uuid.uuid4()))
+                    TOPIC="journey-" + secrets.token_hex(8), PING=str(uuid.uuid4()), PRODUCT=product, TAG=os.environ.get("STAND_IN_TAG", ""))
     with open(WORLD + "/settings.json", "w", encoding="utf-8") as f:
         json.dump(SETTINGS, f)
     os.makedirs(WORLD + "/github/repos", exist_ok=True)
     with open(WORLD + "/github/token", "w", encoding="utf-8") as f:
         f.write("gho_" + secrets.token_hex(18))
     sh(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "provider", "-f", WORLD + "/root-key"])
+    machine_repository()
     server_repository(product)
     world("up")
     for bucket in ("backups", "logs"):
         sh(["aws", "--endpoint-url", "http://127.0.0.1:7073", "s3api", "create-bucket", "--bucket", f"{ALIAS}-{bucket}",
             "--create-bucket-configuration", f"LocationConstraint={REGION}"],
            env={"AWS_ACCESS_KEY_ID": SETTINGS["S3_KEY_ID"], "AWS_SECRET_ACCESS_KEY": SETTINGS["S3_SECRET"], "AWS_DEFAULT_REGION": REGION})
+
+
+def machine_repository():
+    """A server accepts only a Machine commit that carries a release tag. For one that is not released yet, world.sh answers
+    for this one repository at github.com with a copy that has the tag, and passes everything else on to GitHub."""
+    if not SETTINGS["TAG"]:
+        return
+    sh(["git", "clone", "-q", "--bare", "https://github.com/backbar-dev/machine", WORLD + "/machine.git"])
+    sh(["git", "tag", SETTINGS["TAG"], SETTINGS["PRODUCT"]], cwd=WORLD + "/machine.git")
+    note(f"Machine {SETTINGS['PRODUCT']} is not released yet, so a copy of Machine's repository in which it is {SETTINGS['TAG']} stands in for the real one")
 
 
 def server_repository(product):
@@ -292,6 +302,8 @@ def server_repository(product):
     sh([sys.executable, "-c", "import runpy, sys; runpy.run_path(sys.argv[1])['install_compose'](sys.argv[2])",
         HERE + "/../host-tools.py", os.path.expanduser("~/.docker/cli-plugins")])
     pinned = sh(["git", "rev-parse", "HEAD"], cwd=src + "/scaffold").strip()
+    if SETTINGS["TAG"]:
+        sh(["git", "fetch", "-q", "--no-tags", WORLD + "/machine.git", f"refs/tags/{SETTINGS['TAG']}:refs/tags/{SETTINGS['TAG']}"], cwd=src + "/scaffold")
     if pinned != product:
         sh(["git", "checkout", "-q", product], cwd=src + "/scaffold")
         sh(["git", "add", "scaffold"], cwd=src)
@@ -866,35 +878,10 @@ def return_to_world():
     sh(["sudo", "chown", "-R", str(os.getuid()), WORLD])
     with open(WORLD + "/settings.json", encoding="utf-8") as f:
         SETTINGS.update(json.load(f))
-    if rebuild_with():
-        machine_repository(rebuild_with())
+    machine_repository()
     world("up")
     start_operator()
     sh(["bash", "-c", f"docker exec -i {OPERATOR} tar xpf - -C /home/person <{WORLD}/home.tar"])
-
-
-def rebuild_with():
-    """A Machine commit that the rebuild uses in place of the lost server's: named by hand, or in a file while it is being tried."""
-    try:
-        with open(HERE + "/rebuild-with", encoding="utf-8") as f:
-            return os.environ.get("REBUILD_WITH") or f.read().strip()
-    except FileNotFoundError:
-        return os.environ.get("REBUILD_WITH", "")
-
-
-def machine_repository(commit):
-    """A server accepts only a Machine commit that is on Machine's main. For one that is not merged yet,
-    world.sh answers for this one repository at github.com with a copy whose main is that commit."""
-    repo = WORLD + "/machine.git"
-    sh(["git", "clone", "-q", "--bare", "https://github.com/backbar-dev/machine", repo])
-    sh(["git", "fetch", "-q", "origin", commit], cwd=repo)
-    if sh(["git", "merge-base", "--is-ancestor", commit, "refs/heads/main"], cwd=repo, ok=(0, 1)).code == 0:
-        shutil.rmtree(repo)
-        return
-    sh(["git", "merge-base", "--is-ancestor", "refs/heads/main", commit], cwd=repo)
-    sh(["git", "update-ref", "refs/heads/main", commit], cwd=repo)
-    sh(["git", "config", "uploadpack.allowAnySHA1InWant", "true"], cwd=repo)
-    note(f"Machine {commit} is not on main, so a copy of Machine's repository whose main is that commit stands in for the real one")
 
 
 @step("Install the same tools on the operator's computer again")
@@ -910,11 +897,7 @@ def rebuild(mode):
     # docs/09: a fresh clone of the server's repository, with signing set up in it.
     op(f"gh repo clone {SLUG} rebuild -- --recurse-submodules", where=".")
     person("rebuild-signing", "bash scripts/setup.sh signing", ["passphrase=@signing-key"], where="rebuild")
-    if rebuild_with() and mode == "real":
-        newer_machine(rebuild_with())
     command, host_key, opened, done = f"scripts/restore.sh --{mode} --root-key ~/.ssh/provider-root {SECOND}", HostKey(SECOND, 4), Opened(), set()
-    if rebuild_with() and mode == "drill":
-        command = command.replace("--drill", f"--drill --scaffold {rebuild_with()}")
 
     def watch(line):
         host_key(line)
@@ -983,18 +966,6 @@ sed -i "s#^        {ALIAS}:\\$#&\\n          {name}: $value#" ansible/inventory.
 grep -q '^          {name}: .' ansible/inventory.yml
 sops unset --input-type dotenv --output-type dotenv $f '["{name}"]'
 git commit -q -m 'Move {name} to the inventory' ansible/inventory.yml $f
-git push -q origin HEAD:main""", where="rebuild")
-
-
-def newer_machine(commit):
-    """Point the server's repository at a newer Machine commit before the rebuild."""
-    note(f"The rebuild uses Machine {commit}, and not the version that the lost server ran")
-    op(f"""set -e
-git -C scaffold fetch -q origin {commit} && git -C scaffold checkout -q {commit}
-bash scaffold/scripts/server/check-server-files.sh --fix || true
-bash scaffold/docker/render-caddy-routes.sh
-git add -A
-git commit -q -m 'Update Machine before the rebuild'
 git push -q origin HEAD:main""", where="rebuild")
 
 

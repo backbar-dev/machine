@@ -57,7 +57,7 @@ https://api.github.com {
 	import stand_in
 	reverse_proxy 127.0.0.1:7081
 }
-# Asked only when a Machine commit that is not on main yet is tried.
+# Asked only when the Machine commit under test is not released yet.
 https://github.com {
 	import stand_in
 	@machine path /backbar-dev/machine/info/refs /backbar-dev/machine/git-upload-pack /backbar-dev/machine.git/info/refs /backbar-dev/machine.git/git-upload-pack

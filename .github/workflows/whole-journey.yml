@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       machine:
-        description: The Machine release to test, as a tag or commit on main. Empty for the newest.
+        description: The Machine commit or tag to test, which must be on main. Empty for the newest.
         default: ""
       theatre:
         description: The Theatre commit to start from. Empty for the newest.
@@ -54,16 +54,18 @@ jobs:
     timeout-minutes: 5
     outputs:
       commit: ${{ steps.product.outputs.commit }}
+      tag: ${{ steps.product.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      # A server accepts only a commit that carries a release tag, so the
-      # journey tests a release and not later work on main. Most runs of the
-      # Release workflow release nothing, and the journey follows only when the
-      # head of main is a release.
+      # A server accepts only a commit that carries a release tag. A commit
+      # without one is tested under the tag that the Release workflow would give
+      # it; if it would give none, nothing that ships has changed, and the last
+      # release is tested. Most runs of the Release workflow release nothing,
+      # and the journey follows only when the head of main is a release.
       - id: product
         env:
           WANTED: ${{ inputs.machine }}
@@ -75,12 +77,16 @@ jobs:
             echo "The head of main is not a release, so there is nothing to report on." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          WANTED=${WANTED:-$(git describe --tags --abbrev=0 --match 'v[0-9]*' origin/main)}
-          commit=$(git rev-parse --verify "$WANTED^{commit}")
+          commit=$(git rev-parse --verify "${WANTED:-origin/main}^{commit}")
           git merge-base --is-ancestor "$commit" origin/main || { echo "::error::Machine $commit is not on main."; exit 1; }
-          [[ -n "$(release "$commit")" ]] || { echo "::error::Machine $commit carries no release tag, and a server accepts only a release."; exit 1; }
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "Machine $commit ($(release "$commit" | tail -1))" | tee -a "$GITHUB_STEP_SUMMARY"
+          tag="" name=$(release "$commit" | tail -1)
+          if [[ -z "$name" ]]; then
+            tag=$(bash scripts/release-tag.sh "$commit" /dev/null)
+            [[ -n "$tag" ]] || commit=$(git rev-parse --verify "$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$commit")^{commit}")
+            name=${tag:+"to be released as $tag"}
+          fi
+          printf 'commit=%s\ntag=%s\n' "$commit" "$tag" >> "$GITHUB_OUTPUT"
+          echo "Machine $commit (${name:-$(release "$commit" | tail -1)})" | tee -a "$GITHUB_STEP_SUMMARY"
 
   server:
     name: Set up, use, update and back up a server
@@ -97,6 +103,7 @@ jobs:
       - name: Walk from a blank server to the second backup
         env:
           PRODUCT: ${{ needs.product.outputs.commit }}
+          STAND_IN_TAG: ${{ needs.product.outputs.tag }}
         run: python3 -I scripts/journey/journey.py server
 
       # Everybody can read the artifacts of a public repository. This one holds
