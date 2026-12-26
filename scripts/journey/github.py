@@ -99,7 +99,8 @@ class Api(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, {"data": {"viewer": {"login": "clinic-owner"}}})
             if re.search(r"query RepositoryInfo\b", query):
                 return self.reply(200, {"data": {"repository": {
-                    "id": "R_1", "name": "server", "owner": {"login": "clinic"}, "isPrivate": True, "hasWikiEnabled": False,
+                    "id": "R_1", "name": "server", "nameWithOwner": SLUG, "url": "https://github.com/" + SLUG,
+                    "sshUrl": f"git@github.com:{SLUG}.git", "owner": {"login": "clinic"}, "isPrivate": True, "hasWikiEnabled": False,
                     "hasIssuesEnabled": True, "description": "", "parent": None, "viewerPermission": "ADMIN",
                     "defaultBranchRef": {"name": "main"}, "mergeCommitAllowed": True, "rebaseMergeAllowed": True, "squashMergeAllowed": True}}})
             print("UNEXPECTED graphql", " ".join(query.split())[:300], flush=True)
