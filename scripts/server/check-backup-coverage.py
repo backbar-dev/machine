@@ -44,6 +44,10 @@ with the operator's key when sops can do so; only BACKUP_PATHS,
 SQLITE_LIVE, CONTAINER_NAME and DB_NAME are read, and nothing is printed or written.
 Set BACKUP_COVERAGE_NO_DECRYPT=1 to skip decryption and match by name.
 
+A volume behind the server's demonstration gateway (docs/07, "The reset") is
+never backed up: it needs no exemption, and a service that names it is an
+error, exit 1.
+
 The exemptions file holds one volume per line, the compose name first and
 the reason after it:
 
@@ -231,6 +235,14 @@ def service_files(root):
     return {p.name[: -len(".env")]: p for p in plain}
 
 
+def demonstration(root):
+    """The volumes behind the server's demonstration gateway, from the overlay
+    that render-demo-side.py writes."""
+    path = root / ".generated" / "caddy" / "demo-side.yml"
+    block = re.search(r"(?ms)^volumes:\n(.*?)(?=^\S|\Z)", path.read_text()) if path.is_file() else None
+    return set(re.findall(r"(?m)^  ([\w.-]+):$", block[1])) if block else set()
+
+
 def read_exemptions(root, warn):
     exempt = {}
     path = root / EXEMPT_FILE
@@ -376,6 +388,7 @@ def main(argv):
         if vol not in declared:
             warn(EXEMPT_FILE, f"{EXEMPT_FILE} exempts {vol}, which no app declares. Remove the line if the volume has gone.")
 
+    demo = demonstration(root)
     rows = []
     for vol in sorted(declared, key=lambda v: (declared[v][0], v)):
         app, rel, _n = declared[vol]
@@ -388,6 +401,13 @@ def main(argv):
                 warn(rel, f"apps/{app} declares the restore guard {vol}, and the backup {how} names it. "
                           "A restore guard is never backed up (backup.sh leaves it out); remove it from BACKUP_PATHS.")
             rows.append((app, vol, "never backed up", "a restore guard; its ledger/ leaves with the logs"))
+            continue
+        if vol in demo:
+            if vol in covered:
+                say = error if covered[vol].endswith("(path)") else warn
+                say(rel, f"apps/{app} is behind the demonstration gateway, and the backup {covered[vol]} covers its volume "
+                         f"{vol}. A demonstration's data is never backed up (backup.sh leaves it out); remove the backup.")
+            rows.append((app, vol, "never backed up", "a demonstration's, renewed by vps-demo-reset"))
             continue
         if vol in covered:
             rows.append((app, vol, "covered", covered[vol]))

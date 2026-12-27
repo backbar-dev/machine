@@ -1154,6 +1154,93 @@
     group: root
     mode: "0750"
 
+# The reset of the demonstration (docs/07). The stack gate calls it to finish
+# an interrupted one, and backup.sh to leave its volumes out.
+- name: Install the reset of the demonstration
+  when: provision_demo_gateway | default('', true) | length > 0
+  block:
+    - name: Check the times of the reset
+      ansible.builtin.assert:
+        that:
+          - deploy_demo_reset_times | length > 0
+          - deploy_demo_reset_times | reject('match', '^([01][0-9]|2[0-3]):[0-5][0-9]$') | list | length == 0
+        fail_msg: deploy_demo_reset_times must list times such as "00:00", in UTC and in quotes.
+
+    - name: Install the reset script
+      ansible.builtin.copy:
+        src: vps-demo-reset
+        dest: /usr/local/sbin/vps-demo-reset
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Write the times of the reset for its script
+      ansible.builtin.copy:
+        content: "{{ deploy_demo_reset_times | join('\n') }}\n"
+        dest: /etc/vps-scaffold/demo-reset-times
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install the service of the reset
+      ansible.builtin.copy:
+        src: vps-demo-reset.service
+        dest: /etc/systemd/system/vps-demo-reset.service
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install the timer of the reset
+      ansible.builtin.template:
+        src: vps-demo-reset.timer.j2
+        dest: /etc/systemd/system/vps-demo-reset.timer
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Enable the service of the reset, for the server's start
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-demo-reset.service
+        systemd_unit_enabled: true
+        systemd_unit_daemon_reload: true
+
+    - name: Enable the timer of the reset
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-demo-reset.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
+
+- name: Retire the reset on a server without a demonstration gateway
+  when: provision_demo_gateway | default('', true) | length == 0
+  block:
+    - name: Look for the timer of the reset
+      ansible.builtin.stat:
+        path: /etc/systemd/system/vps-demo-reset.timer
+      register: deploy_demo_reset_timer
+
+    - name: Stop the timer of the reset
+      ansible.builtin.systemd:
+        name: vps-demo-reset.timer
+        enabled: false
+        state: stopped
+      when: deploy_demo_reset_timer.stat.exists
+
+    - name: Remove the reset
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/sbin/vps-demo-reset
+        - /etc/systemd/system/vps-demo-reset.service
+        - /etc/systemd/system/docker.service.wants/vps-demo-reset.service
+        - /etc/vps-scaffold/demo-reset-times
+        - /etc/systemd/system/vps-demo-reset.timer
+
 # Installed after the release block, so a refused release-tree check leaves
 # the previous wrapper in place rather than one that expects vps-release.
 - name: Install root-owned deploy wrapper

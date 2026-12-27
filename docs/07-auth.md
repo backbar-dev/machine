@@ -598,6 +598,8 @@ The deploy refuses the whole release, and the live one stays as it is, when:
   build;
 - an app behind the demonstration gateway carries no marker, or an app has
   sites behind both gateways;
+- the server could not renew the data of an app behind the demonstration
+  gateway ("The reset", below);
 - a route passes requests to anything but the name and port of a service on
   its own site's side (a setting, a variable, an address and a dynamic
   upstream are all refused), or a site in the root `Caddyfile` passes
@@ -639,6 +641,94 @@ their `__Host-` prefix, and an app on the standard side should use the same
 prefix for its own cookies. A flawed demonstration app could still sign
 people out of the standard side, or lock a browser out of it until its
 cookies are cleared.
+
+#### The reset
+
+Visitors to a demonstration share one set of fictional data. The server puts
+the original data back at midnight and at midday, UTC, and ends every
+session. The inventory can set other times, in UTC:
+
+```yaml
+          deploy_demo_reset_times: ["02:00", "14:00"]
+```
+
+Each app writes the data itself. Its compose file names the argument that
+makes the image do so, as a label on the service:
+
+```yaml
+    labels:
+      vps-scaffold.demo.prepare: "-demo-data"
+```
+
+An app behind the demonstration gateway has one service, one writable volume
+and this label. The deploy refuses any other, because the server could not
+remove what visitors enter there. What the server asks of the image:
+
+- The server runs the service's pinned image with that argument, as the app's
+  own user, with the service's settings and limits, a read-only root and no
+  network. An empty folder is mounted where the service's volume belongs. The
+  user is the one that the server gives the app, which need not be the
+  image's own.
+- The app writes its complete database at `SQLITE_PATH`, and any files that
+  belong with it. It checks the result, closes the database so that no side
+  files remain, and exits with 0 within 60 seconds.
+- If the database already exists, or the address is not the app's
+  demonstration address, the app writes nothing and exits with an error.
+- An ordinary start at the demonstration address, where there is no database
+  yet, writes the same data first. The app builds the database under a
+  temporary name and, when it is complete, publishes it atomically without
+  replacing an existing database, so that a start which was interrupted does
+  not stop the next one.
+
+The new data is prepared while visitors are still there. The server then
+stops the gateway, stops the apps, exchanges the data, and has the gateway end
+every session. When every app is healthy, the server opens the gateway again.
+This takes a few seconds, during which visitors see the page for a site that
+is being updated.
+
+Visitors are promised that what they enter is gone after the next scheduled
+reset, so the server closes the demonstration rather than break that promise:
+
+- When the new data cannot be prepared, the server tries twice more within
+  about half an hour, while the demonstration still runs. If that fails too,
+  the server stops the gateway and its apps, sends one alert, and tries again
+  every hour.
+- Once a scheduled reset has begun to exchange the data, the old data is never
+  used again. If an app is not healthy with its new data, or the gateway cannot
+  end the old sessions, the demonstration is closed in the same way.
+- Only a successful reset opens the demonstration again. Docker does not start
+  these containers with the server, and a deploy leaves them as they are while
+  a reset is due. `/var/lib/vps-deploy/demo-reset.json` holds the time of the
+  last successful reset.
+
+The rest of the server does not wait for any of this. A deploy brings up
+everything else, and its probes leave out the sites of a closed demonstration.
+If one of these containers stops by itself, the server starts it again within
+five minutes.
+
+A deploy that changes the image of one of these apps leaves that app as it is.
+A reset follows the deploy at once: the new image writes the data, and the
+server replaces the container together with it. A new version therefore need
+not accept data that an older one prepared.
+
+A reset waits for a deploy, a backup or a restore to end. Before each step it
+checks that the app, the container and the volume belong to the
+demonstration, and it stops if it cannot be sure.
+
+To reset the demonstration at once, an administrator runs:
+
+```bash
+sudo vps-demo-reset
+```
+
+If an app is not healthy with its new data after such a reset, and the next
+scheduled reset is not yet due, the server puts the earlier data back and
+sends an alert.
+
+The hourly backup leaves out the volumes of the demonstration, its gateway's
+included, even when a file in `backup/services/` names one. A deploy can
+still copy an app's data before an update that changes the database, and the
+next reset deletes that copy.
 
 ## Signed identity
 

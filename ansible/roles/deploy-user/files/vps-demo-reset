@@ -1,0 +1,659 @@
+#!/usr/bin/python3 -IB
+"""vps-demo-reset: put the fictional data back in every app behind the
+server's demonstration gateway, and end every visit (docs/07, "The reset").
+
+Installed as /usr/local/sbin/vps-demo-reset (root, 0750) by the deploy-user
+role, on a server whose inventory names a demonstration gateway.
+
+    vps-demo-reset               an administrator resets now
+    vps-demo-reset --scheduled   every five minutes and at the server's start,
+                                 from vps-demo-reset.service: whatever is due
+    vps-demo-reset --hold [SERVICE]...   from vps-deploy-precheck: prints the
+                                 services that a deploy leaves as they are
+
+Visitors are promised that nothing they enter outlasts a scheduled reset. So
+the demonstration is open only while its last successful reset is later than
+the last scheduled time, with half an hour for a reset that fails to be tried
+again. After that it is closed until a reset succeeds:
+
+- Docker starts none of these containers by itself (restart: "no", from
+  render-demo-side.py). Only this script does, and it looks at RECORD first.
+- A deploy leaves them as they are while a reset is due, and while a release
+  brings one of these apps another image. The reset then follows the deploy,
+  has the live release's image write the data, and replaces the containers.
+
+Each app's own image writes the new data beside the old, while visitors are
+still there. Only when every app has done so does the gateway stop. The swap is
+two renames in the volume's own folder on the host, which no container can
+reach. A run that was interrupted after that begins again with new data, so
+the old is never needed:
+
+    _data        what the app has mounted
+    _demo-new    the prepared data
+    _demo-old    the data before the swap, until the apps are healthy
+    _demo-bad    data that an app was not healthy with, on its way out
+
+Only an administrator's reset before the next one is due puts _demo-old back
+when an app is not healthy with its new data.
+
+Nothing here is given the name of an app by a person or a file it writes. The
+apps, containers and volumes come from the live release each time, by the same
+rules that admitted it (demogateway.py), and are looked at again before each
+step. Any doubt ends the run. Closing needs only the containers' own labels.
+"""
+import fcntl
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # a cache file would fail the release's verification
+
+LIVE = Path("/opt/deploy")
+TIMES = Path("/etc/vps-scaffold/demo-reset-times")  # "HH:MM" in UTC, one per line
+# What is known of the demonstration, one file so that each change is whole:
+#   at         when the last successful reset closed the demonstration
+#   closed     a reset has begun to replace the data, or could not in time
+#   renew      a deploy brought new images or settings, which the reset applies
+#   refused    {service: image} that a deploy held back for another reason
+#   tried, tries, next   the last attempt, the failed ones, and when to try again
+#   told       what the one alert said, "open" or "closed"
+RECORD = Path("/var/lib/vps-deploy/demo-reset.json")
+JOURNAL = Path("/var/lib/vps-deploy/journal/current")
+RESTORES = Path("/var/lib/vps-backup/restore-unfinished")
+LOCKS = ("/run/vps-deploy.lock", "/run/vps-backup.lock")
+HEAVY = "/usr/local/sbin/vps-heavy-lock"
+NOTIFY = "/usr/local/bin/vps-notify"
+DOCKER = "/usr/bin/docker"
+COMPOSE = "/usr/local/lib/vps-scaffold/compose-bin/docker"  # as a deploy runs Compose
+PROJECT = "deploy"
+SIDE = ("vps-scaffold.side", "demonstration")  # what render-demo-side.py gives each of them
+PREPARE = "vps-demo-prepare"  # the project of the containers that write new data
+PREPARE_SECONDS, HEALTHY_SECONDS, LOCK_SECONDS = 60, 60, 900
+TRIES, AGAIN_SECONDS, GRACE_SECONDS, CLOSED_SECONDS = 3, 9 * 60, 30 * 60, 58 * 60
+
+
+class Stop(Exception):
+    """The run ends here, and the message says why."""
+
+
+def step(name):
+    """Named points between two changes. The tests end the run at each."""
+
+
+def say(text):
+    print(f"vps-demo-reset: {text}", flush=True)
+
+
+def run(*words, timeout=120, **more):
+    try:
+        return subprocess.run([str(w) for w in words], capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL, **more)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(words, 124, "", f"no answer in {timeout} seconds")
+
+
+def resolve(root):
+    """The stack of a release, as a deploy resolves it."""
+    r = run(COMPOSE, "compose", "config", "--format", "json", cwd=root, env=environment())
+    if r.returncode:
+        raise Stop(f"docker compose could not read the release: {last_line(r)}")
+    return json.loads(r.stdout)
+
+
+def docker(*words, timeout=120):
+    r = run(DOCKER, *words, timeout=timeout)
+    if r.returncode:
+        raise Stop(f"docker {words[0]} failed: {r.stderr.strip()[-300:]}")
+    return r.stdout
+
+
+def inspect(kind, name):
+    return json.loads(docker(kind, "inspect", name))[0]
+
+
+def last_line(r):
+    return ((r.stderr.strip() or r.stdout.strip() or "no message").splitlines()[-1])[-300:]
+
+
+# --- What belongs to the demonstration -----------------------------------------
+
+
+def placement(root):
+    """demogateway.py of the live release, and its reading of that release."""
+    import importlib.util
+    path = root / "scaffold/scripts/server/demogateway.py"
+    if not LIVE.is_symlink() or not path.is_file():
+        raise Stop("this server has no live release that knows of a demonstration gateway")
+    spec = importlib.util.spec_from_file_location("demogateway", path)
+    rules = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rules)
+    split = rules.Split(root)
+    if split.problem or not split.name:
+        raise Stop(split.problem or "the live release names no demonstration gateway")
+    return rules, split
+
+
+class Service:
+    """One container of the demonstration, with what may be done to it."""
+
+    def __init__(self, demo, name, volume=None, folder=None, argument=None):
+        self.demo, self.name, self.volume, self.argument = demo, name, volume, argument
+        self.spec = demo.config["services"][name]
+        ids = containers("-a", "--filter", f"label=com.docker.compose.service={name}",
+                         "--filter", "label=com.docker.compose.oneoff=False")
+        if len(ids) != 1:
+            raise Stop(f"{name} has {len(ids)} containers, where the reset expects one")
+        self.id, self.folder = ids[0], folder
+        self.check()
+        c = inspect("container", self.id)
+        image = inspect("image", self.spec["image"])
+        if c["Image"] != image["Id"] and demo.refused.get(name) == self.spec["image"]:
+            raise Stop(f"a deploy held back the live release's image of {name}")
+        test = (c["Config"].get("Healthcheck") or {}).get("Test") or []
+        self.probe = test[1:] if test[:1] == ["CMD"] else ["/bin/sh", "-c", *test[1:]] if test[:1] == ["CMD-SHELL"] else None
+        if not self.probe:
+            raise Stop(f"{name} has no health check")
+        self.running = c["State"]["Running"]
+        if volume:
+            self.base = Path(inspect("volume", volume)["Mountpoint"]).parent
+            env = dict(e.split("=", 1) for e in image["Config"].get("Env") or [] if "=" in e)
+            env.update({k: v for k, v in (self.spec.get("environment") or {}).items() if v is not None})
+            self.database = Path(os.path.relpath(env.get("SQLITE_PATH") or "/", folder))
+            user = re.fullmatch(r"([1-9]\d*):([1-9]\d*)", str(self.spec.get("user") or ""))
+            if not user or str(self.database).startswith("..") or str(self.database) == ".":
+                raise Stop(f"{name} needs a user in numbers, and a SQLITE_PATH in its volume's folder")
+            self.uid, self.gid = int(user[1]), int(user[2])
+
+    def check(self):
+        """Before each step: this is still that service's container, and its
+        volume is a plain one that no other container has."""
+        self.demo.still_live()
+        c = inspect("container", self.id)
+        labels = c["Config"]["Labels"] or {}
+        if (labels.get("com.docker.compose.project"), labels.get("com.docker.compose.service")) != (PROJECT, self.name) \
+                or self.name not in self.demo.ours or labels.get(SIDE[0]) != SIDE[1]:
+            raise Stop(f"the container {self.id[:12]} is not that of {self.name}, on the demonstration side")
+        if not self.volume:
+            return
+        mounted = [(m.get("Name"), m["Destination"]) for m in c["Mounts"] if m["Type"] == "volume"]
+        v = inspect("volume", self.volume)
+        at = Path(v["Mountpoint"])
+        base = os.lstat(at.parent)
+        if mounted != [(self.volume, self.folder)] or v["Driver"] != "local" or v.get("Options") \
+                or (v.get("Labels") or {}).get("com.docker.compose.project") != PROJECT \
+                or (v.get("Labels") or {}).get(SIDE[0]) != SIDE[1] \
+                or at.name != "_data" or at.parent.name != self.volume \
+                or not stat.S_ISDIR(base.st_mode) or base.st_uid != 0:
+            raise Stop(f"the volume {self.volume} of {self.name} is not a plain volume of its own")
+        for other in docker("ps", "-aq", "--no-trunc", "--filter", f"volume={self.volume}").split():
+            if other != self.id:
+                o = inspect("container", other)["Config"]["Labels"] or {}
+                if (o.get("com.docker.compose.project"), o.get("com.docker.compose.service")) \
+                        != (PROJECT, f"{self.name}-uid-init"):
+                    raise Stop(f"another container, {other[:12]}, has the volume {self.volume}")
+
+    # --- its container
+
+    def start(self):
+        self.check()
+        docker("start", self.id)
+
+    def healthy(self):
+        """The container's own health check, asked at once and often, because
+        Docker first asks after a whole interval."""
+        end = time.monotonic() + HEALTHY_SECONDS
+        while time.monotonic() < end:
+            if run(DOCKER, "exec", self.id, *self.probe, timeout=10).returncode == 0:
+                return True
+            time.sleep(0.2)
+        return False
+
+    # --- its data
+
+    def path(self, name):
+        return self.base / name
+
+    def has(self, name):
+        return os.path.lexists(self.path(name))
+
+    def move(self, source, target):
+        self.check()
+        if self.has(target):
+            raise Stop(f"{self.path(target)} is in the way")
+        os.rename(self.path(source), self.path(target))
+        fd = os.open(self.base, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def drop(self, name):
+        if self.has(name):
+            self.check()
+            shutil.rmtree(self.path(name))  # follows no link
+
+    def prepare(self):
+        """The app's image writes the new data into an empty folder."""
+        for left in ("_demo-new", "_demo-old", "_demo-bad"):
+            self.drop(left)
+        new = self.path("_demo-new")
+        new.mkdir(mode=0o700)
+        os.chown(new, self.uid, self.gid)
+        spec = {k: v for k, v in self.spec.items()
+                if k not in ("build", "container_name", "depends_on", "dns", "expose", "extra_hosts", "links", "networks",
+                             "ports", "profiles", "restart", "secrets", "configs")}
+        spec.update(network_mode="none", read_only=True, pull_policy="never", healthcheck={"disable": True}, labels={},
+                    volumes=[{"type": "bind", "source": str(new), "target": self.folder}])
+        with tempfile.TemporaryDirectory(dir="/run") as tmp:  # private: the settings can hold secrets
+            (Path(tmp) / "compose.json").write_text(json.dumps({"services": {self.name: spec}}))
+            name = f"{PREPARE}-{self.name}"
+            r = run(DOCKER, "compose", "-p", PREPARE, "-f", f"{tmp}/compose.json", "run", "--rm", "-T", "--name", name,
+                    self.name, self.argument, timeout=PREPARE_SECONDS, cwd=tmp)
+            if r.returncode == 124:
+                run(DOCKER, "rm", "-f", name)
+        if r.returncode:
+            raise Stop(f"{self.name} did not write its fictional data (exit {r.returncode}): {last_line(r)}")
+        at = new
+        for part in self.database.parts:
+            if at.is_symlink():
+                raise Stop(f"{self.name} wrote a link where its database belongs")
+            at = at / part
+        try:
+            db = os.lstat(at)
+        except OSError:
+            raise Stop(f"{self.name} wrote no database at SQLITE_PATH")
+        if not stat.S_ISREG(db.st_mode) or not db.st_size or db.st_uid != self.uid:
+            raise Stop(f"the database that {self.name} wrote is empty, or is not a file of the app's user")
+        if any(os.path.lexists(f"{at}{side}") for side in ("-wal", "-shm", "-journal")):
+            raise Stop(f"{self.name} did not close the database that it wrote")
+
+    def swap(self):
+        if self.has("_data"):
+            self.move("_data", "_demo-old")
+            step(f"moved {self.name}")
+        self.move("_demo-new", "_data")
+
+    def put_back(self):
+        self.check()
+        docker("stop", "-t", "10", self.id)
+        self.move("_data", "_demo-bad")
+        step(f"putting back {self.name}")
+        self.move("_demo-old", "_data")
+        self.drop("_demo-bad")
+        self.start()
+
+
+class Demo:
+    """The demonstration as the live release has it, judged beyond doubt."""
+
+    def __init__(self):
+        self.root = LIVE.resolve()
+        rules, split = placement(self.root)
+        self.config = resolve(self.root)
+        split.stack(self.config, rules.owners(self.root, self.config), values=True, routes=False)
+        faults = split.refusals + split.faults
+        if faults or self.config.get("name") != PROJECT:
+            raise Stop(f"the live release does not keep its demonstration apart: {(faults or [('', 'another project')])[0][1]}")
+        self.refused = load().get("refused") or {}
+        self.ours = {split.name} | {service for service, *_ in split.resets.values()}
+        for name in sorted(self.ours):
+            image = self.config["services"][name]["image"]
+            if run(DOCKER, "image", "inspect", image).returncode:  # a deploy removes what no container uses yet
+                self.compose("pull", "--quiet", name, timeout=600)
+            if not containers("-a", "--filter", f"label=com.docker.compose.service={name}") and name not in self.refused:
+                self.compose("up", "--no-start", "--no-deps", name)
+        self.gateway = Service(self, split.name)
+        self.apps = [Service(self, service, volume, folder, argument)
+                     for _, (service, argument, volume, folder) in sorted(split.resets.items())]
+
+    def compose(self, *words, timeout=120):
+        r = run(COMPOSE, "compose", *words, cwd=self.root, env=environment(), timeout=timeout)
+        if r.returncode:
+            raise Stop(f"docker compose {words[0]} failed: {last_line(r)}")
+
+    def still_live(self):
+        if LIVE.resolve() != self.root:
+            raise Stop("the live release changed during the reset")
+
+
+def environment():
+    return {**os.environ, "COMPOSE_PROJECT_NAME": PROJECT}
+
+
+def containers(*words):
+    return docker("ps", "-q", "--no-trunc", "--filter", f"label=com.docker.compose.project={PROJECT}", *words).split()
+
+
+def ours(*words):
+    """The containers that carry the demonstration's label, whatever release they are from."""
+    return containers("--filter", f"label={'='.join(SIDE)}", *words)
+
+
+# --- When a reset is due --------------------------------------------------------
+
+
+def load():
+    try:
+        record = json.loads(RECORD.read_text())
+        return record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        return {}  # as if there had never been a reset, so one is due
+
+
+def save(record, **changes):
+    record.update(changes)
+    RECORD.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = RECORD.with_suffix(".tmp")
+    with open(tmp, "w") as f:
+        json.dump(record, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, RECORD)
+    fd = os.open(RECORD.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def scheduled(now):
+    """The last scheduled time."""
+    try:
+        times = re.findall(r"(?m)^([01]\d|2[0-3]):([0-5]\d)$", TIMES.read_text())
+    except OSError:
+        times = []
+    day = int(now) // 86400 * 86400
+    all_of_them = [day + int(h) * 3600 + int(m) * 60 for h, m in times or [("00", "00"), ("12", "00")]]
+    return max(t for at in all_of_them for t in (at, at - 86400) if t <= now)
+
+
+def missed(record, now):
+    """No reset has succeeded since the last scheduled time."""
+    at = record.get("at") or 0
+    return at < scheduled(now) or at > now + 60
+
+
+def shut():
+    """Stops the demonstration. This asks nothing of the live release, because
+    it must also work when that is in doubt."""
+    ids = ours()
+    if ids:
+        docker("stop", "-t", "10", *ids)
+
+
+def hold(services, refused):
+    """Before a deploy: which services it leaves as they are."""
+    record, now = load(), time.time()
+    mine = {n: s for n, s in services.items() if (s.get("labels") or {}).get(SIDE[0]) == SIDE[1]}
+    here = {}
+    for cid in ours("-a", "--filter", "label=com.docker.compose.oneoff=False"):
+        c = inspect("container", cid)
+        here[c["Config"]["Labels"]["com.docker.compose.service"]] = c
+    if not record and not here:
+        return []  # the first deploy, for which each app writes its data as it starts
+    due = bool(record.get("closed")) or missed(record, now)
+    held = set()
+    for name, service in mine.items():
+        app = "vps-scaffold.demo.prepare" in service["labels"]
+        new = app and name in here and name not in refused \
+            and inspect("image", service["image"])["Id"] != here[name]["Image"]
+        if due or new:
+            held.add(name)
+            if app and f"{name}-uid-init" in services:
+                held.add(f"{name}-uid-init")
+    record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
+    if held:
+        record.update(renew=True, next=0)
+        if due and not all(c["State"]["Running"] for c in here.values()):
+            record["closed"] = True
+    save(record)
+    if held:  # it waits for the lock that this deploy holds
+        run("systemctl", "start", "--no-block", "vps-demo-reset.service")
+    return sorted(held)
+
+
+# --- The reset -------------------------------------------------------------------
+
+
+def renew(back):
+    """New data for every app, and then the exchange. With back, an app that is
+    not healthy with its new data has the old again."""
+    for name in docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PREPARE}").split():
+        docker("rm", "-f", name)
+    record = load()
+    if record.get("closed"):
+        shut()
+    demo = Demo()
+    try:
+        for app in demo.apps:
+            app.prepare()
+            step(f"prepared {app.name}")
+    except BaseException:
+        for app in demo.apps:
+            app.drop("_demo-new")
+        raise
+    os.sync()
+    began, clock = time.time(), time.monotonic()
+    save(record, closed=True, next=0)
+    step("closing")
+    demo.gateway.check()
+    docker("stop", "-t", "10", demo.gateway.id)
+    for left in ours("-a", "--filter", "label=com.docker.compose.oneoff=True"):
+        docker("rm", "-f", left)  # the marking below, of a run that was killed
+    step("gateway stopped")
+    # The gateway signs everyone out when it next starts. Its database is its
+    # own, so this need not wait for the apps, nor they for it.
+    mark = None if record.get("renew") else marking(demo)
+    for app in demo.apps:
+        app.check()
+    if demo.apps:
+        docker("stop", "-t", "10", *(a.id for a in demo.apps))
+    step("apps stopped")
+    for app in demo.apps:
+        app.swap()
+        step(f"swapped {app.name}")
+    if record.get("renew"):
+        demo.compose("up", "--no-start", "--no-deps", "--force-recreate", *sorted(demo.ours))
+        demo = Demo()
+        step("containers replaced")
+        mark = marking(demo)
+    for app in demo.apps:
+        app.start()
+    step("apps started")
+    sick = [app for app in demo.apps if not app.healthy()]
+    if sick and back and not missed(record, time.time()):
+        for app in demo.apps:  # all of them, so that they are of one time
+            app.put_back()
+        if all([app.healthy() for app in demo.apps]):
+            began = record["at"]
+        else:
+            back = False
+    else:
+        back = False
+        for app in demo.apps:
+            app.drop("_demo-old")
+    step("old data gone")
+    try:
+        out, _ = mark.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        mark.kill()
+        out, _ = mark.communicate()
+    names = ", ".join(app.name for app in sick)
+    if mark.returncode:
+        raise Stop(f"{demo.gateway.name} could not end the old sessions: {(out.strip().splitlines() or ['no message'])[-1][-200:]}")
+    if sick and not back:
+        raise Stop(f"not healthy with new data: {names}")
+    record = {"at": began, "refused": record.get("refused") or {}}
+    save(record)
+    step("open")
+    demo.gateway.start()
+    if not demo.gateway.healthy():
+        save(record, closed=True)
+        raise Stop("the demonstration gateway did not become healthy")
+    say(f"the demonstration was away for {time.monotonic() - clock:.1f} seconds")
+    forget_snapshots(demo)
+    if back:
+        raise Stop(f"not healthy with new data: {names}, so every app has its earlier data again")
+
+
+def marking(demo):
+    return subprocess.Popen([COMPOSE, "compose", "run", "--rm", "--no-deps", "-T", demo.gateway.name, "-after-restore"],
+                            cwd=demo.root, env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+
+
+def reopen():
+    """Starts what stopped by itself or with the server, between two resets."""
+    demo = Demo()
+    for app in demo.apps:
+        app.start()
+    if not all([app.healthy() for app in demo.apps]):
+        raise Stop("an app is not healthy")
+    demo.gateway.start()
+    say("the demonstration is running again")
+
+
+def forget_snapshots(demo):
+    """The deploy engine copies an app's data before an update that changes it.
+    For these apps such a copy holds visitors' entries, so it ends here too."""
+    if JOURNAL.exists():
+        return
+    folder = Path(docker("info", "--format", "{{.DockerRootDir}}").strip()) / "backbar-snapshots"
+    for app in demo.apps:
+        for copy in folder.glob("[0-9]*") if folder.is_dir() else ():
+            if re.fullmatch(rf"\d{{8}}T\d{{6}}Z(?:(?!--).)*--{re.escape(app.name)}", copy.name) and not copy.is_symlink():
+                shutil.rmtree(copy)
+
+
+HELD = {}
+
+
+def take(path, seconds):
+    if path in HELD:
+        return True
+    f = open(path, "a")
+    end = time.monotonic() + seconds
+    while path not in HELD:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            HELD[path] = f
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                f.close()
+                return False
+            time.sleep(1)
+    return True
+
+
+def begin():
+    for path in LOCKS:
+        if not take(path, LOCK_SECONDS):
+            raise Stop(f"another job held {path} for {LOCK_SECONDS // 60} minutes")
+    if JOURNAL.exists():
+        raise Stop("a deploy did not finish, and a reset waits until it has")
+    if RESTORES.is_dir() and any(RESTORES.iterdir()):
+        raise Stop("a restore did not finish, and a reset waits until it has")
+
+
+def reason(e):
+    return str(e) if isinstance(e, Stop) else f"{type(e).__name__}: {e}"
+
+
+def alert(why, closed):
+    run(NOTIFY, "The demonstration is closed" if closed else "The demonstration was not reset",
+        f"The reset of the demonstration did not succeed: {why}.\n\n"
+        + ("The demonstration is closed, and the server tries the reset again every hour. " if closed else
+           "The demonstration is open, with visitors' entries still in it. ")
+        + "The rest of the server is not affected.\n\nTo try again now, run: sudo vps-demo-reset", "high", "warning")
+
+
+def tell(why, closed, now=True):
+    """One alert, until a reset succeeds or an open demonstration closes."""
+    record, state = load(), "closed" if closed else "open"
+    if now and record.get("told") not in (state, "closed"):
+        alert(why, closed)
+        save(record, told=state)
+
+
+def due(record, now):
+    if not (record.get("closed") or record.get("renew") or missed(record, now)):
+        return False
+    return now >= (record.get("next") or 0) or scheduled(now) > (record.get("tried") or 0)
+
+
+def failed(why):
+    """After an attempt of the timer: when to try again, and whether the
+    demonstration may stay open until then."""
+    record, now = load(), time.time()
+    slot = scheduled(now)
+    tries = 1 if slot > (record.get("tried") or 0) else (record.get("tries") or 0) + 1
+    late = missed(record, now) and (tries >= TRIES or now >= slot + GRACE_SECONDS)
+    # Never while a deploy is waiting for these containers: the next run closes it then.
+    close = bool(record.get("closed")) or (late and take(LOCKS[0], 0))
+    gives_up = close or tries >= TRIES
+    save(record, closed=close, tried=now, tries=tries, next=now + (CLOSED_SECONDS if gives_up else AGAIN_SECONDS))
+    step("giving up" if close else "to be tried again")
+    if close:
+        shut()
+    say(f"{why}. The demonstration is {'closed' if close else 'open'}.")
+    tell(why, close, gives_up)
+
+
+def main(argv):
+    if argv[:1] == ["--hold"]:
+        print("\n".join(hold(json.load(sys.stdin), argv[1:])))
+        return 0
+    if argv == []:  # Deploys, backups and plays take this lock, and this passes it on.
+        os.execv(HEAVY, [HEAVY, "run", "--owner", "the demonstration's reset", "--wait", "1800", "--notify", "--",
+                         "/usr/local/sbin/vps-demo-reset", "--locked"])
+    if argv == ["--scheduled"]:
+        record = load()
+        up, all_of_them = (set(ours(*a, "--filter", "label=com.docker.compose.oneoff=False")) for a in ((), ("-a",)))
+        if not due(record, time.time()) and up == (set() if record.get("closed") else all_of_them):
+            return 0
+        code = subprocess.run([HEAVY, "run", "--owner", "the demonstration's reset", "--wait", str(LOCK_SECONDS), "--",
+                               "/usr/local/sbin/vps-demo-reset", "--locked", "--scheduled"]).returncode
+        if code == 75 and due(load(), time.time()):
+            failed("another job held the server's lock")
+        return code
+    if argv not in (["--locked"], ["--locked", "--scheduled"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    record, now = load(), time.time()  # again, now that no deploy can change it
+    try:
+        if argv == ["--locked"]:
+            begin()
+            renew(back=not record.get("closed") and not record.get("renew") and not missed(record, now))
+        elif due(record, now):
+            begin()
+            renew(back=False)
+        elif record.get("closed"):
+            shut()
+        else:
+            begin()
+            reopen()
+    except Exception as e:
+        why = reason(e)
+        if argv != ["--locked"] and due(record, now):
+            failed(why)
+        elif argv != ["--locked"]:
+            say(f"{why}. The demonstration was not started again.")
+        else:
+            closed = bool(load().get("closed"))
+            if closed:
+                shut()
+            say(f"{why}. The demonstration is {'closed' if closed else 'open'}.")
+            tell(why, closed)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

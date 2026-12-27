@@ -123,6 +123,13 @@ bad="$( { printf '%s\n' "$restarts" | awk 'NF { print $1 " keeps restarting" }';
           docker ps -a --filter status=exited --format '{{.Names}} {{.Status}}' \
             | awk '$2 == "Exited" && $3 != "(0)" { print $1 " exited" }'; } 2>/dev/null | sort -u)"
 
+# A demonstration that is closed until its reset succeeds has sent its own
+# alert (vps-demo-reset; docs/07, "The reset").
+if grep -qs '"closed": true' "${VPS_DEMO_RECORD:-/var/lib/vps-deploy/demo-reset.json}"; then
+  bad="$(awk 'FILENAME != "-" { skip[$1] = 1; next } NF && !($1 in skip)' \
+    <(docker ps -a --filter label=vps-scaffold.side=demonstration --format '{{.Names}}' 2>/dev/null) - <<< "$bad")"
+fi
+
 # Recovery pass: containers we alerted on that are no longer bad.
 for state_file in "$STATE_DIR"/containers/*.state; do
   [ -e "$state_file" ] || continue

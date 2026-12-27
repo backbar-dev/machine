@@ -5,6 +5,7 @@ services:
     image: ghcr.io/backbar-dev/requests:main@sha256:dda1ee2c671cb47020a996c0602b81f98a07a8b58f2dddb02e06eed4a3503837
     restart: unless-stopped
     labels:
+      vps-scaffold.demo.prepare: "-demo-data"
       # A promise that the previous release still works on the data this
       # release's migrations leave, so the server may roll a failed deploy
       # back to it. CI checks it with kitcompat. A release that cannot keep

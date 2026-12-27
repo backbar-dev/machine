@@ -70,6 +70,8 @@
 #                     restore guard, under BACKUP_DOCKER_VOLUMES_DIR, default
 #                     /var/lib/docker/volumes) is never backed up, whatever
 #                     BACKUP_PATHS names (docs/gateway-restores.md).
+#                     Nor are the volumes behind the server's demonstration
+#                     gateway (docs/07-auth.md, "The reset").
 #   SQLITE_SNAPSHOT   "true" (default): every SQLite database under BACKUP_PATHS is
 #                     copied with SQLite's online backup API into
 #                     SQLITE_STAGING_DIR/<service>/<original path> first, and the
@@ -1046,12 +1048,25 @@ guard_volumes_dirs() {  # the volumes directory as written, and its real path wh
 guard_volume_globs() {  # one restic --exclude pattern per volumes directory
   local d dirs
   dirs="$(guard_volumes_dirs)" || return 1
-  while IFS= LC_ALL=C read -r d; do printf '%s/*_guard\n' "$d"; done <<< "$dirs"
+  while IFS= LC_ALL=C read -r d; do
+    printf '%s/*_guard\n' "$d"
+    local v
+    for v in $(demo_volumes); do printf '%s/%s\n' "$d" "$v"; done
+  done <<< "$dirs"
+}
+# demo_volumes: the volumes behind the server's demonstration gateway, which
+# are never backed up (docs/07-auth.md, "The reset"). They say so themselves,
+# with the label that render-demo-side.py gives them. A server whose list
+# cannot be read still backs up its real data.
+demo_volumes() {
+  command -v docker >/dev/null || return 0
+  docker volume ls --quiet --filter label=vps-scaffold.side=demonstration || warn "The demonstration's volumes could not be listed, so a backup that names one includes it." >&2
 }
 # in_guard_volume PATH: is PATH a guard volume or inside one? It returns 0 or
 # 1, or 2 when a link in PATH cannot be resolved.
 in_guard_volume() {
-  local d rest cand dirs forms
+  local d rest cand dirs forms demo
+  demo=" $(demo_volumes | tr '\n' ' ')"
   dirs="$(guard_volumes_dirs)" || return 2
   forms="$(python3 -c '
 import os, sys
@@ -1062,7 +1077,7 @@ for p in (sys.argv[1], os.path.realpath(sys.argv[1])):
     while IFS= LC_ALL=C read -r d; do
       [[ "$cand" == "$d"/* ]] || continue
       rest="${cand#"$d"/}"
-      [[ "${rest%%/*}" == *_guard ]] && return 0
+      [[ "${rest%%/*}" == *_guard || "$demo" == *" ${rest%%/*} "* ]] && return 0
     done <<< "$dirs"
   done <<< "$forms"
   return 1
@@ -1413,16 +1428,16 @@ backup_service() {
           "could not resolve the links in $_gp"
         return 1
       elif [[ $_in -eq 0 ]]; then
-        warn "[$SERVICE_NAME] BACKUP_PATHS names $_gp, inside a gateway's restore guard, which is never backed up; leaving it out."
+        warn "[$SERVICE_NAME] BACKUP_PATHS names $_gp, inside a gateway's restore guard or a demonstration's volume, which is never backed up; leaving it out."
       else
         _kept+=("$_gp")
       fi
     done
     if [[ ${#_kept[@]} -eq 0 ]]; then
-      warn "[$SERVICE_NAME] Every BACKUP_PATHS entry is inside a restore guard, so there is nothing to back up."
+      warn "[$SERVICE_NAME] Every BACKUP_PATHS entry is inside a restore guard or a demonstration's volume, so there is nothing to back up."
       record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
         "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
-        "every backup path is inside a restore guard, which is never backed up"
+        "every backup path is inside a restore guard or a demonstration's volume, which is never backed up"
       return 1
     fi
     _paths=("${_kept[@]}")

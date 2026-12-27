@@ -126,6 +126,7 @@ class PrecheckTest(unittest.TestCase):
                    VPS_DEPLOY_PRECHECK_DOCKER=os.path.join(self.fake, "docker"),
                    VPS_DEPLOY_PRECHECK_NOTIFY=os.path.join(self.fake, "notify"),
                    VPS_DEPLOY_PRECHECK_RECORD=self.record,
+                   VPS_DEPLOY_PRECHECK_DEMO=os.path.join(self.fake, "demo-reset"),
                    VPS_DEPLOY_PRECHECK_TIMEOUT=timeout)
         r = subprocess.run(["python3", HELPER, "--commit", FAKE_COMMIT, *args],
                            cwd=self.stack, env=env, capture_output=True, text=True, timeout=60)
@@ -480,6 +481,30 @@ class PrecheckTest(unittest.TestCase):
             f.write("settings: [unclosed\n")
         self.assertEqual(self.run_helper("--all-due")[1], ["press", "press--worker"])
         self.assertIn("its backbar.yaml could not be read", self.stderr)
+
+    def test_a_demonstration_whose_reset_is_due_is_left_as_it_is(self):
+        side = {"vps-scaffold.side": "demonstration"}
+        check = {"vps-scaffold.deploy.precheck": "-check-config"}
+        self.config({"auth": service(labels=check), "auth-demo": service(labels={**side, **check}),
+                     "club": service(labels=side), "club-uid-init": service(), "staff": service()})
+
+        def demo(body):
+            self.write("demo-reset", "#!/bin/sh\n" + body)
+            os.chmod(os.path.join(self.fake, "demo-reset"), stat.S_IRWXU)
+        self.assertEqual(self.run_helper("--all-due"), (0, []))  # a server without the reset
+        demo('cat > "$FAKE/given"; echo "$@" > "$FAKE/args"; echo auth-demo; echo club; echo club-uid-init; echo unknown\n')
+        self.write("docker.log", "")
+        self.assertEqual(self.run_helper("--all-due", "--skip", "club"), (0, ["auth-demo", "club-uid-init"]))
+        self.assertEqual(slurp(os.path.join(self.fake, "args")).split(), ["--hold", "club"])
+        self.assertIn("club", json.loads(slurp(os.path.join(self.fake, "given"))))
+        self.assertIn("precheck-auth ", self.docker_log())  # the standard gateway is still checked
+        self.assertNotIn("precheck-auth-demo", self.docker_log())
+        self.assertEqual(self.notify_log(), "")
+        demo("cat > /dev/null; exit 0\n")  # nothing is due
+        self.assertEqual(self.run_helper("--all-due"), (0, []))
+        for broken in ("cat > /dev/null; echo staff; exit 1\n", "exec sleep 5\n"):  # no answer: all of the demonstration
+            demo(broken)
+            self.assertEqual(self.run_helper("--all-due", timeout="1"), (0, ["auth-demo", "club"]))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

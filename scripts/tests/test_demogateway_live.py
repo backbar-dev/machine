@@ -149,7 +149,21 @@ def fields(page):
     return {k: html.unescape(v) for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page)}
 
 
+def download(url, waits=(5, 20, 60)):
+    """The pinned file, asked for again while its host is busy. Its digest is checked."""
+    for wait in (*waits, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                return r.read()
+        except OSError as e:
+            if wait is None or getattr(e, "code", 503) < 500:
+                raise
+            time.sleep(wait)
+
+
 class Live(unittest.TestCase):
+    requests = True
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(os.path.realpath(tempfile.mkdtemp()))
@@ -157,13 +171,13 @@ class Live(unittest.TestCase):
         cls.root, cls.project = cls.tmp / "server", f"demogateway-{os.getpid()}"
         catalogue = cls.tmp / "auth.caddy"
         _, url, digest = next(l.split() for l in SOURCES.read_text().splitlines() if l.startswith("apps/auth/auth.caddy"))
-        with urllib.request.urlopen(url, timeout=60) as r:
-            text = r.read()
+        text = download(url)
         import hashlib
         if hashlib.sha256(text).hexdigest() != digest:
             raise AssertionError("the gateway's catalogue is not the pinned one")
         catalogue.write_text("# scaffold-lint: public -- the sign-in pages\n" + text.decode())
         repo.assemble(cls.root, catalogue)
+        cls.assembled()
         with (cls.root / "apps/auth/.env").open("a") as f:
             f.write(f"ADMIN_EMAILS=admin@example.invalid\nDEFAULT_REDIRECT=https://{STAFF}\nEMAIL_BACKEND=smtp\n"
                     "EMAIL_FROM=Sign-in <signin@example.invalid>\nSMTP_HOST=mailpit\nSMTP_PORT=1025\nTOTP_ENABLED=true\n"
@@ -180,9 +194,10 @@ class Live(unittest.TestCase):
         demo_env.write_text(re.sub(r"(?m)^AUTH_SIGNING_KEY=.*$", key if "=" in key else f"AUTH_SIGNING_KEY={key}",
                                    demo_env.read_text()))
         (cls.root / "apps/auth-demo/signing-keys.pub").write_text(public + "\n")
-        (cls.root / "apps/requests/.env").write_text(
-            f"PUBLIC_URL=https://{REQUESTS}\nAUTH_URL=https://{DEMO}\nGATEWAY_ASSERTION=enforce\nEMAIL_BACKEND=off\n"
-            "GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub\nTIME_ZONE=Australia/Melbourne\n")
+        if cls.requests:
+            (cls.root / "apps/requests/.env").write_text(
+                f"PUBLIC_URL=https://{REQUESTS}\nAUTH_URL=https://{DEMO}\nGATEWAY_ASSERTION=enforce\nEMAIL_BACKEND=off\n"
+                "GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub\nTIME_ZONE=Australia/Melbourne\n")
         r = repo.render(cls.root)
         if r.returncode:
             raise AssertionError(r.stderr)
@@ -202,11 +217,15 @@ class Live(unittest.TestCase):
         cls.compose("run", "--rm", "--no-deps", "-e", "SEED_ALLOW=lab", "-v", f"{cls.root}/seed.json:/seed.json:ro",
                     "auth", "-seed", "/seed.json")
         # The image of Requests runs on amd64 alone, as in CI. The check reads it anywhere.
-        cls.amd64 = subprocess.run(["docker", "info", "--format", "{{.Architecture}}"], capture_output=True,
-                                   text=True).stdout.strip() in ("x86_64", "amd64")
-        cls.compose("up", "-d", "--quiet-pull", *([] if cls.amd64 else ["--scale", "requests=0"]))
+        cls.requests = cls.requests and subprocess.run(["docker", "info", "--format", "{{.Architecture}}"], capture_output=True,
+                                                       text=True).stdout.strip() in ("x86_64", "amd64")
+        cls.compose("up", "-d", "--quiet-pull", *(["--scale", "requests=0"] if (cls.root / "apps/requests").exists() and not cls.requests else []))
         cls.port = int(cls.compose("port", "caddy", "443").rsplit(":", 1)[1])
         cls.wait()
+
+    @classmethod
+    def assembled(cls):
+        """For test_demo_reset_live.py, before the routes are rendered."""
 
     @classmethod
     def compose(cls, *args):
@@ -229,7 +248,7 @@ class Live(unittest.TestCase):
         for _ in range(90):
             try:
                 last = [b.ask("GET", f"https://{h}", cookies={})[0]
-                        for h in [f"{AUTH}/login", f"{DEMO}/login"] + [f"{REQUESTS}/healthz"] * cls.amd64]
+                        for h in [f"{AUTH}/login", f"{DEMO}/login"] + [f"{REQUESTS}/healthz"] * cls.requests]
                 if set(last) == {200}:
                     return
             except OSError as e:
@@ -271,7 +290,7 @@ class Live(unittest.TestCase):
         self.assertEqual((status, at), (200, f"https://{CLUB}/"), page[:300])
         self.assertRegex(page, r"(?m)^Remote-Roles: .*admin")
         self.assertNotIn("backbar-session", page)
-        if self.amd64:
+        if self.requests:
             status, at, page, _ = b.open(f"https://{REQUESTS}/admin")
             self.assertEqual((status, at), (200, f"https://{REQUESTS}/admin"), page[:300])
             self.assertEqual(b.ask("GET", f"https://{REQUESTS}/privacy", cookies={})[0], 200)
@@ -331,6 +350,21 @@ class Live(unittest.TestCase):
             return r.returncode, r.stdout + r.stderr
         code, out = check(self.root)
         self.assertEqual(code, 0, out)
+        # Somebody else's container, with a tab and a line break in its labels.
+        image = json.loads(self.compose("config", "--format", "json"))["services"]["club"]["image"]
+        other, network = f"{self.project}-by-hand", f"{self.project}_club_proxy"
+        for networks, expected in ((["none"], 0), ([network], 2)):
+            made = subprocess.run(["docker", "create", "--name", other, "--network", *networks,
+                                   "--label", f"{repo.SIDE}=a\tb\nc", "--label", f"{repo.BUILD}=\t", image],
+                                  capture_output=True, text=True)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            try:
+                code, out = check(self.root)
+            finally:
+                subprocess.run(["docker", "rm", "-f", other], capture_output=True)
+            self.assertEqual(code, expected, out)
+            self.assertNotIn("Docker did not list", out)
+            self.assertEqual(f"refused: {other}: A container of the standard side" in out, expected == 2, out)
         later = self.tmp / "later"
         shutil.copytree(self.root, later, symlinks=True)
         for f, old in (("ansible/inventory.yml", "      provision_demo_gateway: auth-demo\n"),

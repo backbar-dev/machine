@@ -268,21 +268,24 @@ class Tests(unittest.TestCase):
 
     # --- a release that changes sides ----------------------------------------------
 
-    def docker(self, containers=(), volumes=(), labelled=()):
+    def docker(self, containers=(), volumes=(), labelled=(), unreadable=()):
         """What is on the server, by a docker that lists it: each container as
         (service, side, build, networks[, project, name, image]) and each
         volume as (name, side). labelled holds the images and the networks
-        that carry the label. It passes on every other command, so Caddy
+        that carry the label, and unreadable those that Docker does not show.
+        It passes on every other command, so Caddy
         still runs."""
         containers = [(*r, *("deploy", "a-name", "an-image")[len(r) - 4:]) if len(r) >= 4 else r for r in containers]
         folder = self.root / "bin"
         folder.mkdir(exist_ok=True)
-        for name, rows in (("containers", containers), ("volumes", volumes), ("labelled", [(x,) for x in labelled])):
-            (folder / name).write_text("".join("\t".join(r) + "\n" for r in rows))
+        for name, rows in (("containers", containers), ("volumes", volumes), ):
+            (folder / name).write_text("".join("\t".join(map(json.dumps, r)) + "\n" for r in rows))
+        for name, names in (("labelled", labelled), ("unreadable", unreadable)):
+            (folder / name).write_text("".join(f"{x}\n" for x in names))
         (folder / "docker").write_text(
             f"#!/bin/sh\ncase \"$*\" in *{SIDE}*) ;; *) exec {shutil.which('docker')} \"$@\";; esac\nfor last; do :; done\ncase \"$1 $2\" in\n'ps -a') cat {folder}/containers; exit;;\n"
             f"'volume ls') cat {folder}/volumes; exit;;\n'image inspect'|'network inspect') case \"$*\" in *{SIDE}*)\n"
-            f"if grep -qxF \"$last\" {folder}/labelled; then echo demonstration; else echo; fi; exit;; esac;;\nesac\nexec {shutil.which('docker')} \"$@\"\n")
+            f"if grep -qxF \"$last\" {folder}/unreadable; then exit 1; fi\nif grep -qxF \"$last\" {folder}/labelled; then echo demonstration; else echo; fi; exit;; esac;;\nesac\nexec {shutil.which('docker')} \"$@\"\n")
         (folder / "docker").chmod(0o755)
         self.env["PATH"] = f"{folder}:{os.environ['PATH']}"
 
@@ -329,6 +332,13 @@ class Tests(unittest.TestCase):
             self.refused("refused: by-hand: A container of the standard side")
             self.docker([("club" if project else "", "", "", "bridge,deploy_staff_proxy", project, "by-hand")])
             self.assertEqual(self.run_check(), {}, self.out)
+            # Whatever its labels hold, only its networks matter, and it is named.
+            odd = ("a\tb\nc", "x\ty\n", "\t")
+            self.docker(self.STANDARD + self.DEMO + [(*odd, "bridge", project, "by-hand")], self.VOLUMES + [("another-one", "a\tb\n")])
+            self.assertEqual(self.run_check(), {}, self.out)
+            self.docker([(*odd, "bridge,deploy_club_proxy", project, "by-hand")])
+            self.refused("refused: by-hand: A container of the standard side")
+            self.assertNotIn("Docker did not list", self.out)
         self.docker([("staff", "demonstration", "", "deploy_x")])
         self.refused("refused: staff: A container of the demonstration side")
         self.docker(volumes=[("deploy_club_data", "")])
@@ -364,8 +374,12 @@ class Tests(unittest.TestCase):
             staff = ("staff", "demonstration", "", "deploy_staff_proxy")
             self.docker([staff], labelled=["an-image"])
             self.assertEqual(self.run_check(), {}, self.out)
-            self.docker([staff], labelled=["an-image", "deploy_staff_proxy"])
-            self.refused("refused: staff: A container of the demonstration side")
+            # What Docker does not show leaves the container's own label standing.
+            for shown in ({"labelled": ["an-image", "deploy_staff_proxy"]}, {"unreadable": ["an-image"]},
+                          {"labelled": ["an-image"], "unreadable": ["deploy_staff_proxy"]}):
+                with self.subTest(ordinary=ordinary, **shown):
+                    self.docker([staff], **shown)
+                    self.refused("refused: staff: A container of the demonstration side")
 
     def test_the_label_in_the_compose_file_of_an_ordinary_server_holds_the_app(self):
         self.ordinary()
@@ -375,7 +389,10 @@ class Tests(unittest.TestCase):
                 before = copy.deepcopy(self.config[kind][name])
                 self.config[kind][name].setdefault("labels", {})[SIDE] = "demonstration"
                 self.held({"staff"}, "which only the renderer writes")
+                self.config[kind][name].update(labels={SIDE: ""})
+                self.held({"staff"}, "which only the renderer writes")
                 self.config[kind][name] = before
+        self.assertEqual(self.run_check(), {}, self.out)
 
     def test_a_release_that_declares_nothing_finds_the_demonstrations_containers(self):
         """However many releases ago they came: nothing is read from the live one."""
@@ -418,6 +435,12 @@ class Tests(unittest.TestCase):
         self.refused("Docker did not list what is on the server")
         self.docker([("club",)])
         self.refused("Docker did not list what is on the server")
+        self.docker(self.STANDARD, self.VOLUMES)
+        (self.root / "bin/volumes").write_text("not JSON\tat all\n")
+        self.refused("Docker did not list what is on the server")
+        self.docker(self.STANDARD, self.VOLUMES)
+        self.assertEqual(self.run_check(), {}, self.out)
+        self.assertNotIn("warning: Docker", self.out)
         self.ordinary()
         self.docker([("club",)])
         self.assertEqual(self.run_check(), {}, self.out)
@@ -439,7 +462,7 @@ class Tests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertLessEqual(module.DOCKER_SECONDS, 60)
-        module.DOCKER_SECONDS = 1
+        module.DOCKER_SECONDS = 3
         self.docker()
         path = self.root / "bin/docker"
         path.write_text(path.read_text().replace("cat ", "exec sleep 20; cat "))
@@ -449,7 +472,7 @@ class Tests(unittest.TestCase):
         self.addCleanup(os.environ.__setitem__, "PATH", before)
         split.moved(self.root.with_name("gone"), self.config, {})
         self.assertLess(time.monotonic() - began, 5)
-        self.assertIn("Docker did not list", str(split.refusals))
+        self.assertEqual(str(split.refusals).count("Docker did not list"), 1)
 
     def test_files_beside_the_compose_file_are_not_read_as_compose(self):
         self.release()
@@ -642,6 +665,28 @@ class Tests(unittest.TestCase):
         self.labels = dict.fromkeys(self.labels)
         self.refused("refused: the live release: the demonstration gateway checks could not be loaded")
         self.live = None
+        self.assertEqual(self.run_check(), {}, self.out)
+
+    def test_every_demonstration_app_can_be_reset(self):
+        club, label = self.services["club"], "vps-scaffold.demo.prepare"
+        second = {"type": "volume", "source": "club_more", "target": "/more"}
+        self.config["volumes"]["club_more"] = {"name": "deploy_club_more"}
+        for name, change in {
+            "no label": lambda: club["labels"].pop(label),
+            "no argument": lambda: club["labels"].update({label: ""}),
+            "a command": lambda: club["labels"].update({label: "-demo-data; id"}),
+            "no volume": lambda: club["volumes"].clear(),
+            "two volumes": lambda: club["volumes"].append(second),
+            "a read-only volume": lambda: club["volumes"][0].update(read_only=True),
+        }.items():
+            with self.subTest(name):
+                before = copy.deepcopy(club)
+                change()
+                self.refused("refused: club: apps/club is on the demonstration side, where the server renews")
+                club.clear()
+                club.update(before)
+        # The standard side needs none.
+        self.services["staff"].pop("labels", None)
         self.assertEqual(self.run_check(), {}, self.out)
 
     # --- the domains -----------------------------------------------------------------

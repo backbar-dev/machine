@@ -67,6 +67,7 @@ outcome="${VPS_DEPLOY_PROBES_OUTCOME:-The deploy is live and has not been rolled
 failed_file="${VPS_DEPLOY_PROBES_FAILED_FILE:-}"
 attempts="${VPS_DEPLOY_PROBES_ATTEMPTS:-3}"
 retry_wait="${VPS_DEPLOY_PROBES_RETRY_WAIT:-10}"
+demo_record="${VPS_DEPLOY_PROBES_DEMO_RECORD:-/var/lib/vps-deploy/demo-reset.json}"
 forged_header='Remote-Email: forged@example.invalid'
 
 if [[ ! -f "$table" ]]; then
@@ -196,6 +197,20 @@ while IFS=$'\t' read -r addr gated _; do
   done
 done < <(sites)
 
+# The sites of a demonstration that is closed until its reset succeeds
+# (docs/07, "The reset") answer with the page for a site being updated.
+closed=" "
+if grep -qs '"closed": true' "$demo_record"; then
+  while IFS=$'\t' read -r _ gateway addr; do
+    grep -qsxF "  $gateway:" "$dir/.generated/caddy/demo-side.yml" || continue
+    IFS=',' read -r -a hosts <<< "$addr"
+    for raw in "${hosts[@]}"; do
+      raw="${raw## }"; raw="${raw%% }"
+      closed+="$(resolve_host "${raw#https://}") "
+    done
+  done < <(grep -v '^#' "$dir/.generated/caddy/site-gateways.tsv" 2>/dev/null)
+fi
+
 failed=()
 probed=0
 while IFS=$'\t' read -r addr gated open; do
@@ -216,6 +231,10 @@ while IFS=$'\t' read -r addr gated open; do
     reason="$(skip_reason "$host" "$raw")"
     if [[ -n "$reason" ]]; then
       echo "vps-deploy-probes: skip $host: $reason (deploy-probes.skip)"
+      continue
+    fi
+    if [[ "$closed" == *" $host "* ]]; then
+      echo "vps-deploy-probes: skip $host: the demonstration is closed until its reset succeeds"
       continue
     fi
     probed=$((probed + 1))
