@@ -313,9 +313,14 @@ class Split:
             return None if r.returncode else r.stdout
 
         def listed(fields, *words):
-            out = docker(*words)
-            lines = [[]] if out is None else [line.split("\t") for line in out.splitlines() if line]
-            if any(len(line) != fields for line in lines):
+            """A line for each thing and a JSON string for each field, so that a
+            tab or a line break in somebody's label stays within it."""
+            out = docker(*words, "--format", "\t".join("{{json (%s)}}" % f for f in fields))
+            try:
+                lines = [[]] if out is None else [[json.loads(x) for x in line.split("\t")] for line in out.splitlines() if line]
+            except ValueError:
+                lines = [[]]
+            if any(len(line) != len(fields) for line in lines):
                 why = ("Docker did not list what is on the server, so it is not known which side its containers and "
                        "volumes are on.")
                 # The live release says only whether there may be something of
@@ -324,7 +329,7 @@ class Split:
                     self.refuse(self.name or "the live release", why)
                 elif why not in self.warnings:
                     self.warnings.append(why)
-            return [line for line in lines if len(line) == fields]
+            return [line for line in lines if len(line) == len(fields)]
 
         def by_its_networks(image, networks):
             """Whether a container is the demonstration's when its image has the
@@ -342,10 +347,8 @@ class Split:
                               f"volumes with other names, or have an administrator remove the {kind} {what}")
 
         for service, label, build, networks, of, name, image in listed(
-                7, "ps", "-a", "--no-trunc", "--format",
-                "\t".join("{{%s}}" % f for f in ('.Label "com.docker.compose.service"', f'.Label "{SIDE}"',
-                                                 f'.Label "{BUILD}"', ".Networks", '.Label "com.docker.compose.project"',
-                                                 ".Names", ".Image"))):
+                ('.Label "com.docker.compose.service"', f'.Label "{SIDE}"', f'.Label "{BUILD}"', ".Networks",
+                 '.Label "com.docker.compose.project"', ".Names", ".Image"), "ps", "-a", "--no-trunc"):
             networks = networks.split(",")
             demo = build == "demo" or label == DEMONSTRATION and by_its_networks(image, networks)
             if of != project:  # only its networks can meet this release
@@ -357,7 +360,7 @@ class Split:
             if side.get(service, demo) is not demo or any(where["network"].get(n, demo) is not demo for n in networks):
                 refuse("container", service or name, demo, "first. Its data stays in its volumes." + (
                     "" if demo else " People cannot use the app from then until it runs again under another name."))
-        for name, label in listed(2, "volume", "ls", "--format", "{{.Name}}\t{{.Label \"%s\"}}" % SIDE):
+        for name, label in listed((".Name", f'.Label "{SIDE}"'), "volume", "ls"):
             demo = label == DEMONSTRATION
             if where["volume"].get(name, demo) is not demo:
                 refuse("volume", name, demo, "first. That deletes the data in it, and is harmless only when " + (

@@ -339,6 +339,21 @@ class Live(unittest.TestCase):
             return r.returncode, r.stdout + r.stderr
         code, out = check(self.root)
         self.assertEqual(code, 0, out)
+        # Somebody else's container, with a tab and a line break in its labels.
+        image = json.loads(self.compose("config", "--format", "json"))["services"]["club"]["image"]
+        other, network = f"{self.project}-by-hand", f"{self.project}_club_proxy"
+        for networks, expected in ((["none"], 0), ([network], 2)):
+            made = subprocess.run(["docker", "create", "--name", other, "--network", *networks,
+                                   "--label", f"{repo.SIDE}=a\tb\nc", "--label", f"{repo.BUILD}=\t", image],
+                                  capture_output=True, text=True)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            try:
+                code, out = check(self.root)
+            finally:
+                subprocess.run(["docker", "rm", "-f", other], capture_output=True)
+            self.assertEqual(code, expected, out)
+            self.assertNotIn("Docker did not list", out)
+            self.assertEqual(f"refused: {other}: A container of the standard side" in out, expected == 2, out)
         later = self.tmp / "later"
         shutil.copytree(self.root, later, symlinks=True)
         for f, old in (("ansible/inventory.yml", "      provision_demo_gateway: auth-demo\n"),
