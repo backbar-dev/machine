@@ -862,7 +862,6 @@ see:
   `ufw prepend`;
 - Docker's socket opened with `dockerd -H` and an address that does not begin
   with `tcp://`, or with a group in `docker_daemon_config`;
-- the setting `ssh_gss_api_authentication`;
 - a sudoers template whose new name does not begin with `sudoers`;
 - anything outside `ansible/`.
 

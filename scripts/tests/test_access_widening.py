@@ -149,6 +149,22 @@ class AccessWidening(unittest.TestCase):
                                ("sshd_custom_options", "[a, b]", "[a]"), ("ssh_allow_users", "[a]", "[]")):
             with self.subTest(name=name):
                 self.adds(f"{name} has a new value", {DEFAULTS: f"{name}: {old}\n"}, {DEFAULTS: f"{name}: {new}\n"})
+        # The names that devsec's ssh_hardening role reads, where Machine sets none.
+        for name, old, new in (("ssh_gssapi_support", "false", "true"), ("ssh_gssapi_delegation", "false", "true"),
+                               ("ssh_server_password_login", "false", "true"), ("ssh_challengeresponseauthentication", "false", "true"),
+                               ("ssh_pubkey_authentication", "true", "false"), ("sshd_authenticationmethods", "publickey", "any"),
+                               ("ssh_use_pam", "true", "false"), ("sshd_strict_modes", "true", "false"),
+                               ("ssh_server_match_user", "false", "[{user: eve, rules: ['PasswordAuthentication yes']}]"),
+                               ("ssh_server_match_group", "false", "[a]"), ("ssh_server_match_address", "false", "[a]"),
+                               ("ssh_server_match_local_port", "false", "[a]"), ("ssh_server_permit_environment_vars", "'no'", "'yes'"),
+                               ("ssh_server_revoked_keys", "[a]", "[]"), ("ssh_hardening_enabled", "true", "false"),
+                               ("ssh_server_hardening", "true", "false"), ("ssh_gateway_ports", "false", "true"),
+                               ("ssh_listen_to", "[10.0.0.1]", "[0.0.0.0]"), ("ssh_server_ports", "['22']", "['22', '2222']")):
+            with self.subTest(name=name):
+                self.adds(f"{name} is set", {DEFAULTS: "a: 1\n"}, {DEFAULTS: f"a: 1\n{name}: {new}\n"})
+                self.adds(f"{name} has a new value", {DEFAULTS: f"{name}: {old}\n"}, {DEFAULTS: f"{name}: {new}\n"})
+        for name, old, new in (("ssh_banner", "true", "false"), ("ssh_max_sessions", "2", "3"), ("ssh_client_password_login", "false", "true")):
+            self.silent({DEFAULTS: f"{name}: {old}\n"}, {DEFAULTS: f"{name}: {new}\n"})
         daemon = "docker_daemon_config:\n  icc: %s\n"
         self.silent({DEFAULTS: daemon % "false"}, {DEFAULTS: daemon % "true"})
         self.adds("docker_daemon_config.hosts is set", {DEFAULTS: daemon % "false"},
