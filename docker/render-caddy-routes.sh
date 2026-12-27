@@ -291,8 +291,7 @@ is_enabled() {
 # and route-access.tsv. Otherwise Caddy would ask for a certificate for
 # auth.{$DOMAIN} and answer it with a 502, and the deploy probes, which
 # check every site in route-access.tsv, would fail the first deploy of a
-# server that has no email service and so runs without a gateway (the trial
-# of 2026-12-14).
+# server that has no email service and so runs without a gateway.
 # gateway_off <app folder>: true for a gateway folder not enabled in
 # docker-compose.yml.
 gateway_off() {
@@ -437,7 +436,7 @@ if [[ -d "$repo_root/apps" ]]; then
         # a reverse_proxy, file_server or respond written at the top level of the
         # site, beside a guard that sits only inside a handle, answers every
         # path that handle does not match, so it needs a guard or a marker at
-        # the top level just as a handle would (2026-11-03 review, B-M4).
+        # the top level just as a handle would.
         # An import counts as serving too, because a snippet can wrap a
         # reverse_proxy: only the role guards, the strip snippets,
         # error_pages (a handle_errors block) and the header snippets of the static
@@ -572,7 +571,7 @@ if [[ -d "$repo_root/apps" ]]; then
           # directive per header: inside a single header block Caddy folds the
           # four ?-conditions into one handler that fires only when ALL four
           # are absent, so an app setting one of them (Authelia, fellows) lost
-          # the other three, HSTS included (2026-10-31 review).
+          # the other three, HSTS included.
           print "    header ?Strict-Transport-Security \"max-age=31536000; includeSubDomains\"" >> target
           print "    header ?X-Content-Type-Options nosniff" >> target
           print "    header ?Referrer-Policy strict-origin-when-cross-origin" >> target

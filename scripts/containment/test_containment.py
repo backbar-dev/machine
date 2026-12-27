@@ -2,7 +2,6 @@
 """Tests for containment.py: the image layout and the comparison with expected.tsv."""
 import json
 import os
-import subprocess
 import sys
 import tarfile
 import tempfile

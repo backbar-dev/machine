@@ -227,7 +227,7 @@ install -m 0600 "$(find "$x" -name revocations.jsonl)" "$W/ledgers/deploy_auth_g
 rm -rf "$x"
 # A link planted where the ledger goes, as a compromised gateway could plant
 # one: the copy must replace it from inside the container, and nothing on the
-# host may be written through it (review H2).
+# host may be written through it.
 install -d -m 0755 /root/drill/victim
 dc stop auth >/dev/null 2>&1
 rm -rf "$VOLS/deploy_auth_guard/_data/ledger"
@@ -258,7 +258,7 @@ step "8. a rebuild with a ledger copy that holds a line the gateway did not seal
 # The gateway refuses a line it did not seal, so the record has a gap and
 # -check-revocations fails after the start. restore.sh must not exit 0. It
 # must send one urgent alert that gives the finishing command, and leave the
-# gateway serving (the owner's decision, 7 December 2026). Once an
+# gateway serving. Once an
 # administrator accepts the gap, the check passes.
 dc down -v >/dev/null 2>&1
 dc up -d auth >/dev/null

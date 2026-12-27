@@ -2,9 +2,8 @@
 """check-backup-coverage.py -- warn when an app's named volume has no backup.
 
 A named volume is where an app keeps what it cannot rebuild: a SQLite file,
-uploads, a gateway's role assignments and second factors. The 2026-12-06
-rebuild drill found such a volume that no restic service covered, so a
-rebuild would have lost it without a word. This check lists every named
+uploads, a gateway's role assignments and second factors. When no restic
+service covers one, a rebuild loses it without a word. This check lists every named
 volume an app declares and warns about each one that no backup service
 covers and that backup/exempt-volumes.txt does not exempt with a reason.
 

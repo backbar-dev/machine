@@ -121,7 +121,6 @@ def within_copy_limit(fn, *args):
 # signs it in its publish job: its predicate type, and the signer, which is
 # that reusable workflow at Circuit's main branch or a release tag. The
 # predicate's label_sha256 must be the sha256 of the label's exact bytes.
-CIRCUIT_SIGNER_WORKFLOW = "backbar-dev/circuit/.github/workflows/app-ci.yml"
 CIRCUIT_SIGNER_IDENTITY = (r"^https://github\.com/backbar-dev/circuit/\.github/workflows/app-ci\.yml"
                            r"@refs/(heads/main|tags/v[0-9]+(\.[0-9]+){0,2})$")
 ATTESTATION_PREDICATE = "https://backbar.run/attestation/declaration/v1"
@@ -438,11 +437,6 @@ def read_capped(cmd):
     if len(r.stdout) > MAX_INSPECT:
         raise RuntimeError("docker printed more than 1 MiB of labels")
     return r.stdout.decode("utf-8", "strict")
-
-
-def labels_of(ref, mode, fixture):
-    """The image's declaration label, or None when it has none. Raises RuntimeError when the image cannot be read."""
-    return image_labels(ref, mode, fixture)[LABEL]
 
 
 _RAW_LABELS = {}
@@ -857,7 +851,7 @@ def check_backbar(root, copy, mode, fixture, owners, lib, render, validator):
                 notes.append(f"{copy}: whether the image is verified could not be asked (gh attestation verify).")
         elif mode == "local":
             # Verification happens in CI only; the deploy never asks, so a
-            # digest it runs is recorded as connected (A7, revision 13).
+            # digest it runs is recorded as connected (A7).
             notes.append(f"{copy}: connected; whether the image is verified is checked in the server "
                          "repository's CI, not at deploy.")
     return refuse, notes

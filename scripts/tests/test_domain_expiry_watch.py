@@ -11,7 +11,6 @@ import datetime as dt
 import importlib.util
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 

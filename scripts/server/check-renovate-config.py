@@ -214,8 +214,6 @@ def scaffold_url(scaffold):
     return f"https://github.com/{m.group(1)}" if m else None
 
 
-MACHINE = "backbar-dev/machine"
-
 def pin_problems(path, raw_config, scaffold_tag):
     """Scaffold presets in the config's own extends that are not pinned to the scaffold's release tag."""
     problems = []

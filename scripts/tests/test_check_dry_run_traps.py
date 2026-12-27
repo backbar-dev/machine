@@ -332,7 +332,7 @@ class DryRunTraps(unittest.TestCase):
         self.assertIn("remote_src", found[0])
 
     def test_the_web_flow_key_read_runs_in_a_dry_run_and_its_assert_waits_for_the_file(self):
-        """The 2026-12-08 example failure: the key check read nothing in --check."""
+        """Skipped in --check, the key check would read nothing."""
         import yaml
 
         path = os.path.join(HERE, "..", "..", "ansible/roles/deploy-user/tasks/main.yml")

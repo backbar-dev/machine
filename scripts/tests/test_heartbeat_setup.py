@@ -350,7 +350,7 @@ class Setup(unittest.TestCase):
 
     def test_a_key_id_without_its_secret_is_not_held(self):
         # A key whose secret never reached the repo cannot be recovered, so a
-        # resumed run must not report it as held (final review, 2026-12-07).
+        # resumed run must not report it as held.
         path = os.path.join(self.repo, "secrets", "host", "vars.env.sops")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:

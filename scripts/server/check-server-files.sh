@@ -13,8 +13,8 @@
 #   bash scripts/check-server-files.sh --fix    write the canonical copies
 #
 # server-files/MANIFEST lists each file and how closely it must match. Beyond
-# the manifest, the check holds three things --fix cannot write for a server
-# (2026-11-03 review, B-M7): the .gitignore must still ignore the secret paths
+# the manifest, the check holds three things --fix cannot write for a server:
+# the .gitignore must still ignore the secret paths
 # after any lines the server adds below the canonical block; a workflow the
 # manifest does not name is listed, and refused if it runs on
 # pull_request_target; and .scaffold-server.yml must carry only the known
@@ -606,7 +606,7 @@ elif [[ $own_status -ne 0 ]]; then
   note "warning: the handover files could not be checked here (see the line above)"
 fi
 
-# Backup alerts are ntfy only (2026-12-06): backup.sh ignores ALERT_EMAIL and
+# Backup alerts are ntfy only: backup.sh ignores ALERT_EMAIL and
 # SMTP_*, so a backup set that still carries them holds a mail password for
 # nothing. This is a warning, never drift. SOPS keeps a dotenv file's key
 # names in the clear (NAME=ENC[...]), so the names are read with grep and the

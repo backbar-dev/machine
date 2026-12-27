@@ -128,7 +128,7 @@ verify_image() {
   box_pin_new_host_keys /var/lib/vps-image-verify/new-host-keys.pub
 }
 # A Lima VM standing in for a drill box may skip it (box.json's
-# skip_image_verify): on 2026-12-07 the full reinstall left a Lima VM's
+# skip_image_verify): the full reinstall has left a Lima VM's
 # root file system answering every exec with an I/O error, under memory
 # pressure on the laptop. The box is then upgraded instead, as make
 # cis-scan does without --image-verify. A cloud box always runs it.

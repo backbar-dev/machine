@@ -194,7 +194,7 @@ in_container() {
     && ok_ "archive: a listed package the archive offers is left alone" || bad "archive: a package from the archive was purged"
 
   # 8. A diversion the purged package leaves behind hides a replaced
-  #    program from dpkg --verify (the 2026-12-15 review's case A): the
+  #    program from dpkg --verify: the
   #    diversion is a finding. So is a local diversion that no package holds.
   cleanup
   mkpkg hc-utils '' 'dpkg-divert --package hc-utils --rename --divert /usr/bin/cmp.distrib --add /usr/bin/cmp' \
@@ -215,7 +215,7 @@ in_container() {
     && ok_ "local diversion: flagged in verify mode too" || bad "local diversion: not flagged in verify mode"
 
   # 9. A process the package started from its own files keeps running after
-  #    the purge (the review's case B): a copied binary, whose program is
+  #    the purge: a copied binary, whose program is
   #    then deleted, and a shell script, whose program is /bin/sh. Both are
   #    findings.
   cleanup
@@ -230,7 +230,7 @@ setsid /bin/sh /usr/lib/hc-utils/agent >/dev/null 2>&1 </dev/null & echo $! >>/r
   cleanup
 
   # 10. A diversion attributed to an installed package that does not ship
-  #     the path (the re-check's E1a): bash is named as the holder, and a
+  #     the path: bash is named as the holder, and a
   #     file is planted at the path once the purge has run.
   cleanup
   mkpkg hc-utils '' 'dpkg-divert --package bash --rename --divert /usr/bin/cmp.distrib --add /usr/bin/cmp' \

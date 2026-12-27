@@ -7,7 +7,7 @@ import (
 )
 
 // Under a remap, a writable cgroup.procs is refused only while the limits
-// stay closed (the owner's decision of 2026-12-07); without a remap it is
+// stay closed; without a remap it is
 // allowed as before.
 func TestCgroupProcsUnderRemap(t *testing.T) {
 	old := cgroupDir

@@ -159,7 +159,7 @@ check_ntfy_admin
 seed_ntfy_token
 check_data_class
 validate_gates
-# Everything that has gone wrong late in a trial, found in seconds: the
+# Everything that would go wrong late, found in seconds: the
 # inventory's types, the tools, every play's syntax, a task delegated to this
 # laptop, signing, GitHub, the secrets and a read-only look at the server
 # (lib/preflight.sh). Each finding is a gate, listed with the rest below.

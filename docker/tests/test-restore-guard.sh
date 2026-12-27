@@ -706,7 +706,7 @@ volumes:
 EOF
 expect_guard pass "M1: a longer name that merely contains the variable's is not a guard"
 
-# --- The final review's three gaps ---------------------------------------------
+# --- Three gaps ---------------------------------------------
 # 1. The variable reaches the gateway from a file outside the app directory:
 #    Compose's resolved configuration is read, so it is still seen.
 fresh_root
@@ -864,7 +864,7 @@ volumes:
 EOF
 expect_guard refuse "gap 3: a guard mounted through volume.subpath is refused"
 
-# --- Review of #389, finding 2: a second writer in another app ---------------
+# --- A second writer in another app ---------------
 # other_app <compose>: apps/notes replaced by the given compose (stdin).
 other_app() { cat > "$root/apps/notes/docker-compose.yml"; }
 
@@ -880,7 +880,7 @@ volumes:
     external: true
     name: deploy_auth_guard
 EOF
-expect_guard refuse "finding 2: another app mounting the guard as an external volume, writable, is refused"
+expect_guard refuse "another app mounting the guard as an external volume, writable, is refused"
 
 fresh_root
 other_app <<EOF
@@ -894,7 +894,7 @@ volumes:
     external: true
     name: deploy_auth_guard
 EOF
-expect_guard pass "finding 2: another app mounting the guard read-only passes"
+expect_guard pass "another app mounting the guard read-only passes"
 
 fresh_root
 other_app <<EOF
@@ -904,7 +904,7 @@ services:
     volumes:
       - /var/lib/docker/volumes/deploy_auth_guard/_data:/somewhere
 EOF
-expect_guard refuse "finding 2: another app binding the guard's directory writable is refused"
+expect_guard refuse "another app binding the guard's directory writable is refused"
 
 fresh_root
 other_app <<EOF
@@ -914,7 +914,7 @@ services:
     volumes:
       - /var/lib/docker//volumes/./deploy_auth_guard/_data/ledger:/somewhere
 EOF
-expect_guard refuse "finding 2: a bind of the guard written with // and ./ is refused"
+expect_guard refuse "a bind of the guard written with // and ./ is refused"
 
 fresh_root
 other_app <<EOF
@@ -924,7 +924,7 @@ services:
     volumes:
       - /var/lib/docker:/somewhere
 EOF
-expect_guard refuse "finding 2: a writable bind of a directory above the volumes directory is refused"
+expect_guard refuse "a writable bind of a directory above the volumes directory is refused"
 
 fresh_root
 other_app <<EOF
@@ -934,9 +934,9 @@ services:
     volumes:
       - /var/lib/docker/volumes/deploy_notes_data/_data:/somewhere
 EOF
-expect_guard pass "finding 2: a bind of another, non-guard volume's directory passes"
+expect_guard pass "a bind of another, non-guard volume's directory passes"
 
-# --- Re-check of #389: volumes_from and driver_opts --------------------------
+# --- volumes_from and driver_opts --------------------------
 fresh_root
 other_app <<EOF
 services:
@@ -945,7 +945,7 @@ services:
     volumes_from:
       - container:deploy-auth-1
 EOF
-expect_guard refuse "re-check: another app's volumes_from the gateway's container is refused"
+expect_guard refuse "another app's volumes_from the gateway's container is refused"
 
 fresh_root
 other_app <<EOF
@@ -955,7 +955,7 @@ services:
     volumes_from:
       - container:deploy-auth-1:ro
 EOF
-expect_guard pass "re-check: another app's volumes_from the gateway's container, read-only, passes"
+expect_guard pass "another app's volumes_from the gateway's container, read-only, passes"
 
 fresh_root
 set_auth_compose <<EOF
@@ -980,7 +980,7 @@ volumes:
   auth_data:
   auth_guard:
 EOF
-expect_guard refuse "re-check: volumes_from the gateway's service, and a chain through it, is refused"
+expect_guard refuse "volumes_from the gateway's service, and a chain through it, is refused"
 
 fresh_root
 set_auth_compose <<EOF
@@ -1001,7 +1001,7 @@ volumes:
   auth_data:
   auth_guard:
 EOF
-expect_guard pass "re-check: volumes_from the gateway's service, read-only, passes"
+expect_guard pass "volumes_from the gateway's service, read-only, passes"
 
 fresh_root
 other_app <<EOF
@@ -1018,7 +1018,7 @@ volumes:
       o: bind
       device: /var/lib/docker//volumes/./deploy_auth_guard/_data
 EOF
-expect_guard refuse "re-check: a local volume whose driver_opts bind the guard, mounted writable, is refused"
+expect_guard refuse "a local volume whose driver_opts bind the guard, mounted writable, is refused"
 
 fresh_root
 other_app <<EOF
@@ -1035,9 +1035,9 @@ volumes:
       o: bind
       device: /var/lib/docker/volumes
 EOF
-expect_guard pass "re-check: a driver_opts bind of the volumes directory, mounted read-only, passes"
+expect_guard pass "a driver_opts bind of the volumes directory, mounted read-only, passes"
 
-# --- Second re-check of #389: variables, and any writable container ---------
+# --- Variables, and any writable container ---------
 # The files are read without interpolation, so a variable could name the
 # guard on the box; a writable mount must spell its source out.
 fresh_root
@@ -1048,7 +1048,7 @@ services:
     volumes:
       - ${NOTES_DIR}:/somewhere
 EOF
-expect_guard refuse "re-check 2: a writable bind whose source is a variable is refused"
+expect_guard refuse "a writable bind whose source is a variable is refused"
 
 fresh_root
 other_app <<'EOF'
@@ -1058,7 +1058,7 @@ services:
     volumes:
       - $NOTES_DIR/sub:/somewhere:ro
 EOF
-expect_guard pass "re-check 2: a read-only bind whose source is a variable passes"
+expect_guard pass "a read-only bind whose source is a variable passes"
 
 fresh_root
 other_app <<'EOF'
@@ -1075,7 +1075,7 @@ volumes:
       o: bind
       device: ${NOTES_DEVICE}
 EOF
-expect_guard refuse "re-check 2: a writable volume whose driver_opts device is a variable is refused"
+expect_guard refuse "a writable volume whose driver_opts device is a variable is refused"
 
 fresh_root
 other_app <<'EOF'
@@ -1089,7 +1089,7 @@ volumes:
     external: true
     name: ${NOTES_VOLUME}
 EOF
-expect_guard refuse "re-check 2: a writable external volume whose name is a variable is refused"
+expect_guard refuse "a writable external volume whose name is a variable is refused"
 
 fresh_root
 other_app <<EOF
@@ -1099,7 +1099,7 @@ services:
     volumes_from:
       - container:some-other-app-1
 EOF
-expect_guard refuse "re-check 2: any writable volumes_from a container is refused"
+expect_guard refuse "any writable volumes_from a container is refused"
 
 # =============================================================================
 # 2. The guard contract (dormant until the marker)
@@ -1291,7 +1291,7 @@ EOF
   [[ $rc -eq 0 && "$out" != *"unknown option"* && "$out" == *"11/11 Verify"* ]] \
     && ok "the orchestrator accepts --no-gateway-ledger on a real dry run" || bad "the orchestrator accepts --no-gateway-ledger (rc $rc): $(tail -n5 <<<"$out")"
 
-  # --- review L3 and M3: the ledger copies on the laptop ----------------------
+  # --- the ledger copies on the laptop ----------------------
   # A server with two guards, as quizbot would have.
   two_guards() {  # two_guards <repo>
     mkdir -p "$1/apps/auth" "$1/apps/auth-quizbot"

@@ -435,7 +435,6 @@ def stage_again(k, repeats):
 def run_again():
     for k in ("s3", "s4", "s5", "s5b", "s6", "s7", "s8", "s9", "s10a", "s10", "s11"):
         stage_again(k, k in ("s6", "s7", "s8", "s10", "s11"))
-    d = STAGES["s12"]
     stage_again("s12", True)
 
 
