@@ -15,5 +15,10 @@ the gateway from `993cf0a1`, change these two values in one commit:
 - in `.scaffold-server.yml`, `gateway_ref` to
   `acd19f1c4980ea2650f8328094eaeec40bcf920c`.
 
-A check on `993cf0a1` failed after that image was published, so the image
-provenance check can refuse the earlier image.
+A server on a gateway older than `993cf0a1` must also take that gateway's
+catalogue. Copy `deploy/auth.caddy` from Interlock `acd19f1c` to
+`apps/auth/auth.caddy`, run `bash scaffold/docker/render-caddy-routes.sh`, and
+commit the result with the two values.
+
+A check on `993cf0a1` failed after that image was published. Before this
+release, the image provenance check refused the earlier image.
