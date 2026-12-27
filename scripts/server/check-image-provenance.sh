@@ -24,21 +24,22 @@
 # digests automerge without a minimum release age: a digest reaches the
 # server only when its code is on main and its CI passed.
 #
-# Its CI is the workflow runs that its push to main started:
-#   - Every run of that push must have finished and passed, and a publishing job
-#     must have passed in one of them. That is a job whose name has the word
-#     "publish" or "push", or is "image". One that was skipped is a refusal.
-#   - A failure in a later run, started by schedule or by hand, is a warning,
-#     because it says nothing new about how the image was built, and it would
-#     stop every server's updates.
-#   - A later run that built the image is held to the same rule as the push. The
-#     image's build record names its run. If the image names none, a failure
-#     in any later run that could have published it is a refusal.
-#   - A rerun of a run of that push replaces its result, whichever way it goes,
-#     because a rerun can publish an image again.
+# How its CI is judged. "Passed" means that a run finished with success:
+#   - Every run that the push to main started must have passed, and there must
+#     be at least one. The last attempt of a run counts, so a rerun that fails
+#     refuses the image.
+#   - The build record in an image can name the run that built it. That run must
+#     be one of this commit, and must have passed, whatever started it.
+#   - A failure in any other run started by schedule or by hand is a warning,
+#     but only if the image names its run. If it does not, the later run may be
+#     the one that built it, so a failed or unfinished run is a refusal.
+#   - A pull_request run is ignored unless the image names it, because anybody
+#     can start one on a commit of main.
 #   - Any other failure is a refusal. That includes a check from another GitHub
-#     app, for which GitHub does not say what started it. Such a check never
-#     counts as the pass.
+#     app, for which GitHub does not say what started it.
+# The build record is not signed: this finds a mistake, not a forged image.
+# GitHub reports a push of a tag called main as it reports a push to the
+# branch, so a repo that has such a tag is refused. A deleted tag is not seen.
 #
 # An image with no revision label, or whose source repo the token cannot read,
 # cannot be checked. These stay warnings so that adopting this check does not
@@ -108,58 +109,60 @@ label() { # ref, label-key -> first non-empty value across platforms
     | grep -v '^$' | sort -u | head -1
 }
 
-# judge: reads the workflow runs of a commit and then its check runs, one a
-# line. "built" has the ids of the runs that the image names as its build, with
-# a space around each. Prints PASS, or a FAIL line for each reason to refuse the image, and a
-# WARN line for each failure that is no reason to.
+# judge: reads GitHub's workflow runs of a commit and its check runs, one a
+# line, with the total that GitHub gives for each. "built" has the ids of the
+# runs that the image names, with a space around each. Prints PASS, or a FAIL
+# line for each reason to refuse the image, and a WARN line for each failure
+# that is no reason to.
 judge() {
   awk -F'\t' -v built="$1" '
     function failed(c) { return c != "success" && c != "skipped" && c != "neutral" }
-    function publishes(job) {
-      sub(/^.* \/ /, "", job); job = tolower(job)
-      return job == "image" || job ~ /(^|[^a-z])(publish|push)([^a-z]|$)/
+    function say(level, why) {
+      if (!(why in said)) print level " " why
+      said[why] = 1
+      if (level == "FAIL") refused = 1
     }
-    function refuse(why) { if (!(why in said)) print "FAIL " why; said[why] = refused = 1 }
-    function started(suite) { return suite in kind ? kind[suite] : "unknown" }
-    function tell(what, suite, conclusion) {
-      if (started(suite) == "push") refuse(what " did not pass in the push to main (" conclusion ").")
-      else if (started(suite) == "built") refuse(what " did not pass in the run that built the image, started " how[suite] " (" conclusion ").")
-      else if (started(suite) == "later" && !named && suite in could)
-        refuse(what " did not pass in a run started " how[suite] " (" conclusion "). That run could have published the image, and the image does not name the run that built it.")
-      else if (started(suite) == "later") {
-        why = what " did not pass later, in a run started " how[suite] " (" conclusion "). The image is not refused for this, but look at the failure."
-        if (!(why in said)) print "WARN " why
-        said[why] = 1
-      } else if (started(suite) == "other") refuse(what " did not pass (" conclusion ") in a run that was started by the event " how[suite] ".")
-      else refuse(what " did not pass (" conclusion "). GitHub does not say what started this check, so it counts against the image.")
+    function tell(what, suite,   by) {
+      by = suite in how ? how[suite] : ""
+      if (kind[suite] == "pull request") return
+      if (kind[suite] == "push") say("FAIL", what " in the push to main.")
+      else if (kind[suite] == "built") say("FAIL", what " in the run that built the image, started " by ".")
+      else if (kind[suite] == "later" && named) say("WARN", what " in a later run, started " by ". The image is not refused for this, but look at the failure.")
+      else if (kind[suite] == "later") say("FAIL", what " in a later run, started " by ". The image does not name the run that built it, so it may be this one.")
+      else if (by) say("FAIL", what " in a run started " by ".")
+      else say("FAIL", what ". GitHub does not say what started this check, so it counts against the image.")
     }
+    $1 == "total" { if ($2 in total && total[$2] != $3) moved = 1; total[$2] = $3; next }
+    NF && !(($1, $2) in seen) { seen[$1, $2] = 1; count[$1]++ }
     $1 == "run" {
-      kind[$2] = "other"; how[$2] = $3
-      if ($3 == "push" && $4 == "main") { kind[$2] = "push"; pushes++ }
-      else if ($3 == "schedule") { kind[$2] = "later"; how[$2] = "by schedule" }
-      else if ($3 == "workflow_dispatch") { kind[$2] = "later"; how[$2] = "by hand" }
-      if (index(built, " " $8 " ")) { named = 1; if (kind[$2] == "later") kind[$2] = "built" }
-      if ($5 != "completed") {
-        if (kind[$2] == "push") refuse("The workflow \"" $7 "\" of the push to main has not finished. Run this check again when it has.")
-        if (kind[$2] == "built") refuse("The workflow \"" $7 "\", which built the image, has not finished. Run this check again when it has.")
-      } else if (failed($6)) result[$2] = $6
-      title[$2] = $7
+      suite = $3; title[suite] = $8; listed[$2] = 1
+      status[suite] = $6; conclusion[suite] = $7
+      how[suite] = $4 == "schedule" ? "by schedule" : $4 == "workflow_dispatch" ? "by hand" : "by the event " $4
+      if ($4 == "push" && $5 == "main") { kind[suite] = "push"; pushes++ }
+      else if (index(built, " " $2 " ")) kind[suite] = "built"
+      else if ($4 == "schedule" || $4 == "workflow_dispatch") kind[suite] = "later"
+      else kind[suite] = $4 == "pull_request" ? "pull request" : "other"
     }
-    $1 == "check" {
-      suite = $3 == "github-actions" ? $2 : "app " $3
-      if ($5 == "completed" && failed($6)) { bad[++n] = $7; in_suite[n] = suite; ended[n] = $6; told[suite] = 1 }
-      if (publishes($7) && $6 != "skipped") could[suite] = 1
-      if (started(suite) == "push" && publishes($7)) {
-        if ($6 == "success") published++
-        if ($6 == "skipped") refuse("The publishing job \"" $7 "\" was skipped in the push to main.")
-      }
+    $1 == "check" && $6 == "completed" && failed($7) {
+      suite = $4 == "github-actions" ? $3 : "app " $4
+      bad[++n] = "The check \"" $8 "\" did not pass (" $7 ")"; from[n] = suite; told[suite] = 1
     }
     END {
-      for (i = 1; i <= n; i++) tell("The check \"" bad[i] "\"", in_suite[i], ended[i])
-      # A run can fail with no failed check, for example when it never started.
-      for (suite in result) if (!(suite in told)) tell("The workflow \"" title[suite] "\"", suite, result[suite])
-      if (!pushes) refuse("GitHub has no workflow run for its push to main.")
-      else if (!published && !refused) refuse("No publishing job ran in its push to main. Its name must have the word \"publish\" or \"push\", or be \"image\".")
+      if (moved || total["run"] != count["run"] + 0 || total["check"] != count["check"] + 0)
+        say("FAIL", "GitHub did not list every run and check of the commit. Run this check again.")
+      if (!pushes) say("FAIL", "GitHub has no workflow run for its push to main.")
+      named = split(built, ids, " ")
+      for (i = 1; i <= named; i++) if (!(ids[i] in listed))
+        say("FAIL", "The image names run " ids[i] " as the one that built it, and GitHub does not list that run for the commit.")
+      for (i = 1; i <= n; i++) tell(bad[i], from[i])
+      for (suite in kind) {
+        what = "The workflow \"" title[suite] "\""
+        must = kind[suite] == "push" || kind[suite] == "built"
+        if (status[suite] != "completed") {
+          if (must || !named) tell(what " has not finished", suite)
+        } else if (must ? conclusion[suite] != "success" : failed(conclusion[suite]))
+          if (!(suite in told)) tell(what " did not pass (" conclusion[suite] ")", suite)
+      }
       if (!refused) print "PASS"
     }'
 }
@@ -181,6 +184,14 @@ for ref in "${refs[@]}"; do
     echo "| \`$name\` | — | (no revision label) | — | ⚠️ unverifiable |" >> "$summary"
     echo "WARN: $name carries no revision label — build it with docker/metadata-action so provenance is traceable." >&2
     [[ "$strict" == 1 ]] && fail=1
+    continue
+  fi
+
+  # A branch or tag name here would be judged as whatever it points to today.
+  if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "| \`$name\` | — | — | — | ❌ revision is not a commit |" >> "$summary"
+    echo "FAIL: the revision label of $name is not a full commit SHA (40 hexadecimal characters)." >&2
+    fail=1
     continue
   fi
 
@@ -240,19 +251,29 @@ for ref in "${refs[@]}"; do
   # Its CI must have passed. A check run does not say what started it, but the
   # workflow run of the same check suite does. Paged, because a busy commit has
   # more than one page of either.
-  if ! runs="$(gh api --paginate "repos/$slug/actions/runs?head_sha=$rev&per_page=100" --jq '.workflow_runs[]
-                 | ["run", .check_suite_id, .event, .head_branch, .status, .conclusion, .name, .id] | map(. // "-") | @tsv' 2>/dev/null)" \
-       || ! checks="$(gh api --paginate "repos/$slug/commits/$rev/check-runs?per_page=100" --jq '.check_runs[]
-                 | ["check", .check_suite.id, .app.slug, "-", .status, .conclusion, .name] | map(. // "-") | @tsv' 2>/dev/null)"; then
+  if ! tag="$(gh api "repos/$slug/git/matching-refs/tags/main" --jq '.[] | select(.ref == "refs/tags/main") | .ref' 2>/dev/null)" \
+       || ! runs="$(gh api --paginate "repos/$slug/actions/runs?head_sha=$rev&per_page=100" --jq '["total", "run", .total_count], (.workflow_runs[]
+                 | ["run", .id, .check_suite_id, .event, .head_branch, .status, .conclusion, .name] | map(. // "-")) | @tsv' 2>/dev/null)" \
+       || ! checks="$(gh api --paginate "repos/$slug/commits/$rev/check-runs?per_page=100" --jq '["total", "check", .total_count], (.check_runs[]
+                 | ["check", .id, .check_suite.id, .app.slug, "-", .status, .conclusion, .name] | map(. // "-")) | @tsv' 2>/dev/null)"; then
     echo "| \`$name\` | \`$short\` | — | ${vsmain} | ❌ checks unreadable |" >> "$summary"
-    echo "FAIL: cannot read the workflow runs and check runs on $short in $slug." >&2
+    echo "FAIL: cannot read the tags, workflow runs and check runs on $short in $slug." >&2
     fail=1
     continue
   fi
-  # The build record that BuildKit keeps beside the image names the workflow run.
-  built=" $(docker buildx imagetools inspect "$ref" --format '{{json .Provenance}}' 2>/dev/null \
-    | grep -oE 'https://github\.com/[^/"]+/[^/"]+/actions/runs/[0-9]+' | sed 's#.*/##' | sort -u | tr '\n' ' ')"
-  verdict="$(judge "$built" <<<"$runs"$'\n'"$checks")"
+  # The build record that BuildKit keeps in the image names the workflow run,
+  # once for each platform. If any platform names something else, none counts.
+  built=" "
+  while IFS= read -r id; do
+    [[ "$id" =~ ^https://github\.com/[^/]+/[^/]+/actions/runs/([0-9]+)(/attempts/[0-9]+)?$ ]] || { built=" "; break; }
+    built+="${BASH_REMATCH[1]} "
+  done < <(docker buildx imagetools inspect "$ref" --format '{{json .Provenance}}' 2>/dev/null \
+    | tr -d ' \n' | grep -oE '"builder":\{"id":"[^"]*"' | cut -d'"' -f6 | sort -u)
+  if [[ -n "$tag" ]]; then
+    verdict="FAIL The repository has a tag called main, and GitHub reports a push of that tag as a push to main. Delete the tag."
+  else
+    verdict="$(judge "$built" <<<"$runs"$'\n'"$checks")"
+  fi
   later="$(sed -n 's/^WARN //p' <<<"$verdict")"
   if [[ -n "$later" ]]; then
     while IFS= read -r why; do

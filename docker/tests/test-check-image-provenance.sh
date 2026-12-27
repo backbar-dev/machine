@@ -65,9 +65,10 @@ rm -f "$TMP/srv/apps/two/docker-compose.yml"
 cat > "$TMP/bin/docker" <<'EOF'
 #!/bin/sh
 case "$*" in
-  *org.opencontainers.image.revision*) printf '%040d\n' 1 ;;
+  *org.opencontainers.image.revision*) echo "${REV:-0000000000000000000000000000000000000001}" ;;
   *org.opencontainers.image.source*) echo "https://github.com/${SOURCE_OWNER:-backbar-dev}/interlock" ;;
-  *.Provenance*) [ "$BUILT" = none ] || echo "{\"SLSA\":{\"builder\":{\"id\":\"https://github.com/backbar-dev/interlock/actions/runs/${BUILT:-51478907692}/attempts/1\"}}}" ;;
+  *.Provenance*) [ "$BUILT" = unreadable ] && exit 1
+    [ "$BUILT" = none ] && echo '{}' || echo "{\"SLSA\":{\"builder\":{\"id\":\"https://github.com/backbar-dev/interlock/actions/runs/${BUILT:-51478907692}/attempts/1\"}}}" ;;
 esac
 EOF
 cat > "$TMP/bin/gh" <<'EOF'
@@ -81,6 +82,7 @@ done
 case "$path" in
   repos/backbar-dev/interlock) echo backbar-dev/interlock ;;
   repos/backbar-dev/interlock/compare/*) echo 'identical 0' ;;
+  repos/backbar-dev/interlock/git/matching-refs/tags/main) echo "[{\"ref\":\"refs/tags/${TAG:-main-1}\"}]" | jq -r "$jq" ;;
   repos/backbar-dev/interlock/actions/runs*) [ -z "$RUNS_FAIL" ] && jq -r ".runs | $jq" "$ANSWERS" ;;
   repos/backbar-dev/interlock/commits/*/check-runs*) jq -r ".checks | $jq" "$ANSWERS" ;;
   repos/backbar-dev/interlock/commits/*) echo 'fixture build' ;;
@@ -91,9 +93,10 @@ chmod +x "$TMP/bin/docker" "$TMP/bin/gh"
 recorded="$REPO/docker/tests/fixtures/image-provenance"
 export ANSWERS="$TMP/passed.json"
 # What GitHub said of the commit before anybody started a run by hand.
+totals='.runs.total_count = (.runs.workflow_runs | length) | .checks.total_count = (.checks.check_runs | length)'
 push_only='.checks.check_runs |= map(select(.check_suite.id | IN(139100843918, 139100843894)))
   | .runs.workflow_runs |= map(select(.event == "push"))'
-jq "$push_only" "$recorded/failed-by-hand.json" > "$ANSWERS"
+jq "$push_only | $totals" "$recorded/failed-by-hand.json" > "$ANSWERS"
 for image in ghcr.io/uppertoe/vps-scaffold-auth ghcr.io/backbar-dev/interlock; do
   printf 'services:\n  one:\n    image: %s:latest@sha256:%064d\n' "$image" 1 > "$TMP/srv/apps/one/docker-compose.yml"
   printf 'first_party_owners: uppertoe backbar-dev\n' > "$TMP/srv/.scaffold-server.yml"
@@ -126,7 +129,7 @@ printf 'services:\n  one:\n    image: ghcr.io/backbar-dev/interlock:latest@sha25
 # with a leading "!" text that must not be there.
 judged() {
   local want="$1" label="$2" text="$3" got=pass
-  jq "${5:-.}" "$recorded/$4.json" > "$TMP/case.json"
+  jq "${5:-.} | $totals | ${TOTAL:-.}" "$recorded/$4.json" > "$TMP/case.json"
   : > "$TMP/summary"
   out="$(cd "$TMP/srv" && env GITHUB_STEP_SUMMARY="$TMP/summary" PATH="$TMP/bin:$PATH" ANSWERS="$TMP/case.json" \
     bash "$REPO/scripts/server/check-image-provenance.sh" 2>&1)" || got=refuse
@@ -135,62 +138,85 @@ judged() {
   else bad "$label (wanted $want with: $text; got $got)"; echo "$out"; fi
 }
 ci='.runs.workflow_runs |= map(if .path == ".github/workflows/ordinary.yml" then'
-job='.checks.check_runs |= map(if .name == "Publish verified standard image" then'
 test='.checks.check_runs |= map(if .name == "Compile and run selected unit tests" then'
-hand='.runs.workflow_runs |= map(if .event == "workflow_dispatch" then'
+hand='.runs.workflow_runs |= map(if .id == 52065082214 then'  # the run that failed on 27 December
+hand_passed="$hand .conclusion = \"success\" else . end) | .checks.check_runs |= map(if .check_suite.id == 140761980313 then .conclusion = \"success\" else . end)"
+hand_running="$hand .status = \"in_progress\" | .conclusion = null else . end) | .checks.check_runs |= map(select(.check_suite.id != 140761980313))"
+later='in a later run, started'
 
-judged pass "a push run that passed" "!WARN" failed-by-hand "$push_only"
-judged pass "27 December 2026: a check that failed in a run started by hand is a warning, by name" \
-  'WARN: ghcr.io/backbar-dev/interlock:latest was built from 000000000 in backbar-dev/interlock. The check "test" did not pass later, in a run started by hand (failure).' failed-by-hand
-if grep -q 'a later check failed' "$TMP/summary"; then ok "the summary shows the warning too"; else bad "the summary does not show the warning"; fi
-judged pass "a check that failed in a scheduled run is a warning" 'The check "test" did not pass later, in a run started by schedule (failure).' failed-by-hand "$hand .event = \"schedule\" else . end)"
-judged pass "a run started by hand that is still going changes nothing" "!WARN" failed-by-hand \
-  "$hand .status = \"in_progress\" | .conclusion = null else . end) | .checks.check_runs |= map(if .check_suite.id == 140761980313 then .status = \"in_progress\" | .conclusion = null else . end)"
-
-judged refuse "a push run that failed, as recorded" 'The check "Publish verified standard image" did not pass in the push to main (failure).' failed-push
-judged refuse "its publishing job that was skipped is named" 'The publishing job "Publish verified demonstration image" was skipped' failed-push
+# The push to main.
+judged pass "a push that passed" "!WARN" failed-by-hand "$push_only"
+judged refuse "a push that failed, as recorded" 'The check "Publish verified standard image" did not pass (failure) in the push to main.' failed-push
 for conclusion in failure cancelled timed_out action_required stale; do
-  judged refuse "a check of the push run that ended as $conclusion" "\"Compile and run selected unit tests\" did not pass in the push to main ($conclusion)." failed-by-hand "$test .conclusion = \"$conclusion\" else . end)"
+  judged refuse "a check of the push that ended as $conclusion" "\"Compile and run selected unit tests\" did not pass ($conclusion) in the push to main." failed-by-hand "$test .conclusion = \"$conclusion\" else . end)"
 done
-judged refuse "a push run that never started, so it has no check" 'The workflow "Ordinary CI" did not pass in the push to main (startup_failure).' failed-by-hand \
-  "$ci .conclusion = \"startup_failure\" else . end) | .checks.check_runs |= map(select(.check_suite.id != 139100843918))"
-judged refuse "no push run, although a run by hand passed" "no workflow run for its push to main" failed-by-hand \
-  '.runs.workflow_runs |= map(select(.event != "push") | .conclusion = "success") | .checks.check_runs |= map(select(.check_suite.id == 140762649848))'
+for conclusion in startup_failure action_required cancelled skipped neutral; do
+  judged refuse "a push run that ended as $conclusion, with no check" "The workflow \"Ordinary CI\" did not pass ($conclusion) in the push to main." failed-by-hand \
+    "$push_only | $ci .conclusion = \"$conclusion\" else . end) | .checks.check_runs |= map(select(.check_suite.id != 139100843918))"
+done
+for status in in_progress queued waiting; do
+  judged refuse "a push run that is $status" 'The workflow "Ordinary CI" has not finished in the push to main.' failed-by-hand "$push_only | $ci .status = \"$status\" | .conclusion = null else . end)"
+done
+judged refuse "no push run, although a run by hand passed" "no workflow run for its push to main" failed-by-hand '.runs.workflow_runs |= map(select(.event != "push")) | .checks.check_runs = []'
 judged refuse "a push to another branch is not the push to main" "no workflow run for its push to main" failed-by-hand "$push_only | .runs.workflow_runs[].head_branch = \"development/x\""
-judged refuse "a publishing job that was skipped, in a run that passed" 'The publishing job "Publish verified standard image" was skipped' failed-by-hand "$push_only | $job .conclusion = \"skipped\" else . end)"
-judged refuse "no publishing job, in a run that passed" "No publishing job ran in its push to main" failed-by-hand "$push_only | .checks.check_runs |= map(select(.name | startswith(\"Publish\") | not))"
-judged refuse "a publishing job that passed only in a run by hand" "No publishing job ran in its push to main" failed-by-hand \
-  "$job .check_suite.id = 140762649848 else . end) | .checks.check_runs |= map(select(.name != \"Publish verified demonstration image\"))"
-for name in "ci / publish" "ci / publish (amd64)" image build-and-push build-test-publish; do
-  judged pass "a job called $name publishes" "OK:" failed-by-hand "$push_only | .checks.check_runs |= map(select(.name | startswith(\"Publish verified demo\") | not)) | $job .name = \"$name\" else . end)"
-done
-judged refuse "a job that only checks the image does not publish" "No publishing job ran" failed-by-hand "$push_only | .checks.check_runs |= map(select(.name | startswith(\"Publish verified demo\") | not)) | $job .name = \"ci / verify-image\" else . end)"
-
-# A project can rebuild an image from the same commit later, for example weekly.
-rebuilt=".checks.check_runs += [.checks.check_runs[] | select(.name == \"Publish verified standard image\") | .check_suite.id = 140761980313]"
-BUILT=52065082214 judged refuse "the later run that built the image failed" 'The check "test" did not pass in the run that built the image, started by hand (failure).' failed-by-hand "$rebuilt"
-BUILT=52065082214 judged refuse "the later run that built the image has not finished" 'The workflow "Extended CI", which built the image, has not finished.' failed-by-hand \
-  "$rebuilt | $hand .name = \"Extended CI\" | .status = \"in_progress\" | .conclusion = null else . end)"
-BUILT=52065082214 judged pass "the later run that built the image passed" "!WARN" failed-by-hand \
-  "$rebuilt | .checks.check_runs[].conclusion = \"success\" | .runs.workflow_runs[].conclusion = \"success\""
-judged pass "a later rebuild that failed did not build this image" "WARN: " failed-by-hand "$rebuilt"
-BUILT=none judged refuse "a later run that could have published an image that names no run" "the image does not name the run that built it" failed-by-hand "$rebuilt"
-BUILT=none judged pass "a later run that skipped publishing cannot have built it" "WARN: " failed-by-hand "$rebuilt | .checks.check_runs[-1].conclusion = \"skipped\""
-BUILT=none judged pass "a later run without a publishing job cannot have built it" "WARN: " failed-by-hand
-
+TAG=main judged refuse "a repository with a tag called main" "The repository has a tag called main" failed-by-hand "$push_only"
 # A rerun keeps the run and its event, and GitHub answers with the last attempt.
-judged pass "a rerun that passed replaces the failure" "OK:" failed-push \
-  '(.runs.workflow_runs[] | select(.conclusion == "failure")) |= (.run_attempt = 2 | .conclusion = "success") | .checks.check_runs[].conclusion = "success"'
-judged refuse "a rerun that failed replaces the pass" "in the push to main (failure)" failed-by-hand "$push_only | $ci .run_attempt = 2 | .conclusion = \"failure\" else . end) | $test .conclusion = \"failure\" else . end)"
-judged refuse "a push run or its rerun that has not finished" 'The workflow "Ordinary CI" of the push to main has not finished.' failed-by-hand "$push_only | $ci .status = \"in_progress\" | .conclusion = null else . end)"
+BUILT=50624012547 judged pass "a rerun that passed replaces the failure" "OK:" failed-push '.runs.workflow_runs[].conclusion = "success" | .checks.check_runs[].conclusion = "success"'
+judged refuse "a rerun that failed replaces the pass" "(failure) in the push to main" failed-by-hand "$push_only | $ci .run_attempt = 2 | .conclusion = \"failure\" else . end) | $test .conclusion = \"failure\" else . end)"
+# Only the results count, not what the jobs are called.
+for name in ship "ci / publish" "release / build (amd64)"; do
+  judged pass "the publishing job is called $name, as in a reusable workflow" "OK:" failed-by-hand "$push_only | .checks.check_runs |= map(if .name | startswith(\"Publish\") then .name = \"$name\" else . end)"
+done
+judged refuse "a job of a reusable workflow failed" 'The check "ci / checks" did not pass (failure) in the push to main.' failed-by-hand "$push_only | $test .name = \"ci / checks\" | .conclusion = \"failure\" else . end)"
 
-app='.checks.check_runs += [.checks.check_runs[0] | .app.slug = "other-app" | .name = "Other"'
+# A later run, when the image names the push as its build.
+judged pass "27 December 2026: a check that failed in a run started by hand is a warning, by name" \
+  "WARN: ghcr.io/backbar-dev/interlock:latest was built from 000000000 in backbar-dev/interlock. The check \"test\" did not pass (failure) $later by hand." failed-by-hand
+if grep -q 'a later check failed' "$TMP/summary"; then ok "the summary shows the warning too"; else bad "the summary does not show the warning"; fi
+judged pass "a check that failed in a scheduled run is a warning" "The check \"test\" did not pass (failure) $later by schedule." failed-by-hand "$hand .event = \"schedule\" else . end)"
+judged pass "a later run that is still going changes nothing" "!WARN" failed-by-hand "$hand_running"
+rebuild='.checks.check_runs |= map(if .name == "test" then .name = "rebuild" else . end)'
+judged pass "a later job called rebuild failed, and did not build this image" "The check \"rebuild\" did not pass (failure) $later by hand." failed-by-hand "$rebuild"
+
+# The image names no run, or its record cannot be read.
+for record in none unreadable; do
+  BUILT=$record judged pass "record $record: a push that passed" "!WARN" failed-by-hand "$push_only"
+  BUILT=$record judged pass "record $record: a later run that passed" "!WARN" failed-by-hand "$hand_passed"
+  BUILT=$record judged refuse "record $record: a later job called rebuild failed" "The check \"rebuild\" did not pass (failure) $later by hand. The image does not name the run that built it" failed-by-hand "$rebuild"
+  BUILT=$record judged refuse "record $record: a later run has not finished" "has not finished $later by hand. The image does not name" failed-by-hand "$hand_running"
+done
+
+# The image names a later run as its build.
+export BUILT=52065082214
+judged pass "the later run that built the image passed" "!WARN" failed-by-hand "$hand_passed"
+judged refuse "the later run that built the image failed" 'The check "test" did not pass (failure) in the run that built the image, started by hand.' failed-by-hand
+judged refuse "the later run that built the image is still running" "has not finished in the run that built the image, started by hand." failed-by-hand "$hand_running"
+judged refuse "the later run that built the image was skipped" "did not pass (skipped) in the run that built the image" failed-by-hand "$hand_passed | $hand .conclusion = \"skipped\" else . end)"
+judged refuse "the run that built the image is not listed for the commit" "names run 52065082214 as the one that built it, and GitHub does not list that run" failed-by-hand "$push_only"
+judged refuse "the later run passed, and the push failed" "in the push to main" failed-by-hand "$hand_passed | $test .conclusion = \"failure\" else . end)"
+judged refuse "a pull_request run that built the image failed" "in the run that built the image, started by the event pull_request" failed-by-hand "$hand .event = \"pull_request\" else . end)"
+unset BUILT
+
+# Anybody can start a pull_request run on a commit of main.
+outsider="$hand .event = \"pull_request\" | .conclusion = \"action_required\" else . end)"
+for record in 51478907692 none; do
+  BUILT=$record judged pass "an outsider's pull_request run that waits for approval (record $record)" "!WARN" failed-by-hand "$outsider | .checks.check_runs |= map(select(.check_suite.id != 140761980313))"
+  BUILT=$record judged pass "an outsider's pull_request run that failed (record $record)" "!WARN" failed-by-hand "$outsider"
+done
+judged refuse "a failure in a run started by any other event" 'in a run started by the event workflow_run.' failed-by-hand "$hand .event = \"workflow_run\" else . end)"
+
+app='.checks.check_runs += [.checks.check_runs[0] | .id = 1 | .app.slug = "other-app" | .name = "Other"'
 judged refuse "a failure from another GitHub app" 'The check "Other" did not pass (failure). GitHub does not say what started this check' failed-by-hand "$push_only | $app | .conclusion = \"failure\"]"
-judged pass "another app that passed, or has not finished, changes nothing" "!WARN" failed-by-hand "$push_only | $app | .status = \"queued\" | .conclusion = null]"
-judged refuse "another app's pass is not the publishing job" "No publishing job ran" failed-by-hand "$push_only | .checks.check_runs[].app.slug = \"other-app\""
+judged pass "another app that has not finished changes nothing" "!WARN" failed-by-hand "$push_only | $app | .status = \"queued\" | .conclusion = null]"
 judged refuse "a failure whose run GitHub does not list" 'The check "test" did not pass (failure). GitHub does not say what started this check' failed-by-hand "$hand empty else . end)"
-judged refuse "a failure in a run started by any other event" 'in a run that was started by the event pull_request.' failed-by-hand "$hand .event = \"pull_request\" else . end)"
-RUNS_FAIL=1 judged refuse "the workflow runs cannot be read" "cannot read the workflow runs and check runs" failed-by-hand
+
+# An answer that is not whole.
+RUNS_FAIL=1 judged refuse "the workflow runs cannot be read" "cannot read the tags, workflow runs and check runs" failed-by-hand
+TOTAL='.runs.total_count += 1' judged refuse "GitHub lists fewer runs than it counts" "GitHub did not list every run and check" failed-by-hand "$push_only"
+TOTAL='.checks.total_count += 1' judged refuse "GitHub lists fewer checks than it counts" "GitHub did not list every run and check" failed-by-hand "$push_only"
+for rev in main 0000001 000000000000000000000000000000000000000G; do
+  REV=$rev judged refuse "the revision label is $rev" "is not a full commit SHA" failed-by-hand "$push_only"
+done
 sed "s/'identical 0'/'diverged 3'/" "$TMP/bin/gh" > "$TMP/gh" && cat "$TMP/gh" > "$TMP/bin/gh"
 judged refuse "a commit that is not on main" "which is not on backbar-dev/interlock's main branch" failed-by-hand "$push_only"
 
