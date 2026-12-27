@@ -5,7 +5,7 @@
 # vps-host-apply runs site-quick.yml with --check before every real run, and a
 # failed dry run stops the apply. A task that reads, writes into or runs
 # something an earlier task creates fails there, because --check creates
-# nothing (2026-12-08: a systemd unit the same role installs, then the
+# nothing (such as a systemd unit the same role installs, or the
 # directory the age download writes into). This scenario runs the real
 # site-quick.yml with --check against a fresh container and requires it to
 # complete. It never runs a real pass: that is the default scenario's job.

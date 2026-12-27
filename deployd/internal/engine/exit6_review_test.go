@@ -30,7 +30,7 @@ func TestReviewLocalFailureNoRollbackExitCode(t *testing.T) {
 	}
 }
 
-// The reviewer's second reproduction on #387: the local probes fail, and the
+// The local probes fail, and the
 // journal cannot be written from the verify step on. The failed probes
 // still need their alert. The caller must also see that the journal could
 // not be closed, so it cannot treat this as a handled failure.

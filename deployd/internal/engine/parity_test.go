@@ -254,8 +254,8 @@ func TestParityHealthWaitFailureNotRolledBack(t *testing.T) {
 // Parity 3: a rollback brings the restored release up through the shell's
 // whole bring_up (SH:1149, SH:948-1018): the pre-deploy check runs with the
 // restored commit before any compose up, the services on a network whose
-// definition differs from the live one are recreated (the 2026-11-04
-// alias-loss fault, SH:877-910), and the services whose mounted files differ
+// definition differs from the live one are recreated (the alias-loss
+// fault, SH:877-910), and the services whose mounted files differ
 // are recreated, while a held service is left alone.
 func TestParityRollbackBringUp(t *testing.T) {
 	r := newRig(t)
