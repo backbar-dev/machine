@@ -1058,6 +1058,8 @@ def wanted():
 
 def reader(command):
     """Fetch the ledger with credentials that can read the log bucket."""
+    if command in BAD_COMMANDS:
+        raise Failure(f"ERROR: this printed command cannot be run as it stands: {command}")
     op(f"export AWS_ACCESS_KEY_ID={SETTINGS['S3_KEY_ID']} AWS_SECRET_ACCESS_KEY={SETTINGS['S3_SECRET']} AWS_DEFAULT_REGION={REGION} "
        f"AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt; {command}", where="rebuild")
 
