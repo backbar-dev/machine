@@ -3,11 +3,8 @@
 **Profile:** a scaffold-provisioned VPS hosting clinical/health-adjacent web apps used in a
 Victorian public health service context.
 **Drafted:** 2026-07-02, against sources current at that date (currency flags noted inline).
-**Relationship to other docs:** this plan *binds* the generic
-[compliance-roadmap.md](compliance-roadmap.md) items to the specific Victorian standards an
-auditor will cite, adds the governance/evidence work the roadmap doesn't cover, and extends
-the layered benchmark model in [08-security-model.md](08-security-model.md) with a
-"regulatory" layer on top.
+**Relationship to other docs:** this plan extends the layered benchmark model in
+[08-security-model.md](08-security-model.md) with a "regulatory" layer on top.
 
 ---
 
@@ -170,7 +167,7 @@ CIS with something else. What the Victorian stack adds is:
 | Container/daemon hardening (CIS Docker) | §1–4 docker-bench, §5 audit-compose + KICS; digest-pinned caddy | ✅ (benchmark version refresh pending) |
 | Key-only SSH, no root, protected keys (ISM-0484/0485/1449) | Enforced; root locked; single `deploy` user | ✅ |
 | MFA for privileged users (ISM-1173; E8 ML2) | SSH key-only for host admin; app admins email-OTP **plus TOTP**, on by default (docs/07); regular users email-OTP by design | ✅ (WS-B4 shipped) |
-| Admin privilege lifecycle (E8 ML2: 12-month revalidation, 45-day dormancy) | Deploy and admin split built behind `deploy_restricted_mode` and in force on both production servers (docs/05); quarterly access review cadence in docs/05 | ✅ (WS-B10 and WS-A6 shipped) |
+| Admin privilege lifecycle (E8 ML2: 12-month revalidation, 45-day dormancy) | Deploy and admin split in force by default (`deploy_restricted_mode`, docs/05); quarterly access review cadence in docs/05 | ✅ (WS-B10 and WS-A6 shipped) |
 | Patch SLAs 48h/2wk + daily scanning (ISM; E8 ML1) | unattended-upgrades + patch-window reboots + daily vuln-scan timer + PATCH-SLA journal | ✅ (WS-B2 shipped) |
 | Logs searchable 12 months, off-host, tamper-protected (ISM-1988/1815) | log-export → write-only Object-Locked S3 ≥12 months; weekly digest = automated review | ✅ (WS-B3 shipped) |
 | Encryption at rest (HPP 4 "reasonable steps"; VPDSS E11.140) | swap encrypted (random key/boot); root + data volumes still plain | ⚠️ WS-B1.2–3 (next provision) |
@@ -181,8 +178,8 @@ CIS with something else. What the Victorian stack adds is:
 | Data retention 7-year/age-25 + deletion logs (HPP 4.2–4.4) | Not addressed (app-level, but platform must not undermine it) | ⚠️ WS-A4 |
 | Hosting jurisdiction + HPP 9 ground | Undocumented; provider-dependent | ❌ decision — WS-C1 |
 | Incident response to DH 1-hour clock | docs/11 generic runbook + server runbook with DH contacts | ⚠️ per-instance contacts + annual test |
-| Asset register + BIL (VPDSS Std 2; VAGO server inventory) | Worked example: Theatre `docs/compliance-pack/` | ⚠️ re-fill per real instance |
-| System Security Plan (VPDSS E11.010) | Worked example: Theatre `docs/compliance-pack/` | ⚠️ re-fill per real instance |
+| Asset register + BIL (VPDSS Std 2; VAGO server inventory) | Written for each server and kept in its `compliance/` directory | ⚠️ per instance |
+| System Security Plan (VPDSS E11.010) | Written for each server and kept in its `compliance/` directory | ⚠️ per instance |
 | Third-party/supplier posture (DH §24; VPDSS Std 8) | CI evidence exists; no questionnaire-ready pack | ⚠️ WS-A7 |
 | EDR coverage (DH/HSV sector expectation) | auditd + AIDE + audit→ntfy (not an EDR product) | ⚠️ decision — WS-C2 |
 | Availability/host-down alerting (VPDSS Std 7) | External dead-man's switch, required by provisioning | ✅ (WS-B7 shipped) |
@@ -236,7 +233,7 @@ Keep each server's completed documents in its own `compliance/` directory.
 
 ### WS-B · Technical controls (scaffold changes; each lands with its evidence artifact)
 
-- **B1 · Encryption at rest** *(roadmap P0-1; HPP 4, VPDSS E11.140)* —
+- **B1 · Encryption at rest** *(HPP 4, VPDSS E11.140)* —
   1. **Now (shipped):** encrypted swap by default (`/etc/crypttab` random-key
      `aes-xts-plain64`, behind a zram device) in the `common` role; closes the PII-in-swap hole on
      existing boxes. 2. **Opt-in:** LUKS-on-loopback/gocryptfs data-volume mount for
@@ -250,7 +247,7 @@ Keep each server's completed documents in its own `compliance/` directory.
   scanning is the floor that makes the SLA meetable); add a weekly pending-OS-updates
   check (`apt-get -s upgrade` delta) alerting when security updates sit unapplied
   > 48h. Evidence: dated scan reports + an SLA log (detection → patched timestamps).
-- **B3 · Off-host, tamper-evident, 12-month logs** *(ISM-1988/1815; roadmap P0-2)* —
+- **B3 · Off-host, tamper-evident, 12-month logs** *(ISM-1988/1815)* —
   two tiers, both scaffold-supported:
   - **Tier 1 (no SIEM dependency, do now):** nightly export of auditd/auth/caddy JSON
     logs, compressed + SHA-256 hash-chained, shipped to the existing S3 destination
@@ -267,8 +264,7 @@ Keep each server's completed documents in its own `compliance/` directory.
   users = email-OTP single factor with a stated rationale + upgrade path. Add a
   phishing-resistant-MFA (WebAuthn) item to the auth service backlog for ML2 aspiration.
   Evidence: auth config capture + docs.
-- **B5 · Backup restore drill + delete-resistant repo** *(ISM-1810–1814; roadmap
-  P1-4)* — finish `restore-drill.sh` (the `--no-files` groundwork is already in
+- **B5 · Backup restore drill + delete-resistant repo** *(ISM-1810–1814)* — finish `restore-drill.sh` (the `--no-files` groundwork is already in
   `restore.sh`): restore latest snapshot to a throwaway target, integrity-assert, record
   **RPO/RTO achieved** to `reports/`, optional monthly timer. Move the S3 backup bucket
   to object-lock/versioning or an append-only restic REST credential so on-box
@@ -278,23 +274,23 @@ Keep each server's completed documents in its own `compliance/` directory.
   network, publishes no ports, and is reachable only from its own app service; flag any
   unrelated app containers sharing a proxy network unnecessarily. Turns an ISM control into a CI
   gate. Evidence: audit-compose report.
-- **B7 · External dead-man's switch** *(VPDSS Std 7; roadmap P1-5)* — `notify`-role
+- **B7 · External dead-man's switch** *(VPDSS Std 7)* — `notify`-role
   timer that sends a heartbeat to a CloudWatch alarm, which pages through ntfy.sh (`notify_heartbeat_cloudwatch`; docs/03, Step 10), or to a self-hosted Gatus or Uptime Kuma (`notify_deadman_url`). One of the two is required by the play unless `notify_deadman_accept_none` is set. Evidence:
   `commissioning/evidence/heartbeat.json` (the test alarm reached the topic), or the monitor's history.
-- **B8 · One-command evidence bundle** *(roadmap P2-2, upgraded)* — `audit-all.yml`:
+- **B8 · One-command evidence bundle** — `audit-all.yml`:
   OpenSCAP (L2 profile for this deployment profile), docker-bench, audit-compose,
   audit-vuln, Lynis + **captures**: crypttab/lsblk, ufw status, auth config, backup +
   restore-drill reports, off-host log listing → single dated `reports/<host>-<date>/`
   with an `INDEX.md` where **every artifact is tagged with the control IDs it
   evidences** (HPP 4 / ISM-xxxx / E8 strategy / VPDSS E11.xxx / DH-baseline row). That
   index *is* the audit response.
-- **B9 · Supply-chain gate + benchmark refresh** *(roadmap P1-1 + drift)* — CI lint
+- **B9 · Supply-chain gate + benchmark refresh** — CI lint
   failing on unpinned `:latest` for security-critical images; pin scaffold-owned
   auth/ntfy images by digest; watch items recorded in the exceptions register: SSG
   profiles still track CIS Ubuntu 24.04 **v1.0.0** (catalogue now v2.0.0, June 2026)
   and docker-bench trails CIS Docker **v1.8.0** — adopt as upstream content lands.
 - **B10 · Deploy/admin privilege split** *(E8 restrict-admin; docs/05)* —
-  **shipped and in force on both production servers:** `deploy` loses
+  shipped: `deploy` loses
   passwordless-ALL sudo and the docker group in `deploy_restricted_mode`, which
   requires the release tree and signed deploys (docs/15); `admin` is the
   break-glass account with a dedicated key. The `sudo_require_authentication`
@@ -350,43 +346,17 @@ Keep each server's completed documents in its own `compliance/` directory.
    bundle + drill/access-review logs = the pack that answers a VMIA self-assessment,
    a health service security review, or a VPDSS pass-through with the same artifacts.
 
-## 5. Sequencing
+## 5. What is outstanding
 
-| Phase | Items | Effort | Rationale |
-|---|---|---|---|
-| **1 · Ship what's started** (days) | Commit audit-vuln + daily timer (B2), restore drill (B5), digest-pin CI gate (B9), dead-man's switch (B7) | Low | Roadmap "now" items, already half-built on this branch |
-| **2 · Evidence layer** (1–2 weeks) | Control matrix + SSP (A1), asset register/BIL (A2), jurisdiction record (A3/C1), IR runbook (A5), retention note (A4), scope determination (C3) | Low–Med, mostly writing | Highest audit leverage per hour; unblocks any review happening *now* |
-| **3 · Control gaps** (2–4 weeks) | Encrypted swap (B1.1), off-host logs Tier 1 (B3), TOTP default + access-model docs (B4, A6), tier-separation gate (B6), audit-all bundle (B8) | Med | The four named-control gaps auditors will actually cite |
-| **4 · Structural** (next provision / org dependency) | Volume/FDE encryption (B1.2–3), SIEM forwarding Tier 2 (B3), EDR decision (C2), supplier pack (A7); the privilege split (B10) has since shipped | Med–High | Need a rebuild, an external destination, or a counterparty |
+These items need a rebuild, an external destination or another party:
 
-> Status note (2026-07-05): Phases 1 and 3 shipped (feat/security-audit-remediation);
-> a filled worked example of the WS-A pack lives in Theatre
-> `docs/compliance-pack/`. Outstanding: B1.2–3, C1/C2 decisions, A7. B4 (TOTP
-> on by default) and B10 (the privilege split) have since shipped.
->
-> Keep this plan, the [roadmap](compliance-roadmap.md), and the docs/08 exceptions
-> register in lock-step as items land. Re-verify the fast-moving facts at each audit:
-> ISM release (quarterly), E8MM version, CIS/SSG versions, the DH Policy & Funding
-> Guidelines §24 (annual), and the unpublished 2025–2029 Health Sector Cybersecurity
-> Strategy / "Cyber Safe Victoria 2026+" when they appear.
+- encryption of the volumes or the whole disk (B1, items 2 and 3)
+- log forwarding to an organisation's SIEM (B3, Tier 2)
+- the decision on EDR (C2) and the hosting jurisdiction (C1), for each server
+- the supplier pack (A7).
 
-## 6. Primary references
-
-- Health Records Act 2001 (Vic), authorised No. 050 (1 May 2026), Sch 1 HPPs —
-  legislation.vic.gov.au/in-force/acts/health-records-act-2001
-- DH Policy and Funding Guidelines 2025-26, Policy Guide §24 —
-  health.vic.gov.au/policy-and-funding-guidelines-for-health-services
-- VMIA Health Sector Cyber Security Assessments —
-  vmia.vic.gov.au/health-sector-cyber-security-assessments
-- VPDSS 2.0 + Implementation Guidance V2.4 (Jan 2026); VPDSF v2.1; 2026 PDSP How-To —
-  ovic.vic.gov.au/information-security/standards/
-- PDP Act 2014 (Vic) s 84(2), s 88(2) (health-service exclusion; CSP flow-down)
-- OVIC, Outsourcing in the Victorian public sector (Mar 2025); IPP 9 guidelines —
-  ovic.vic.gov.au
-- ACSC ISM (June 2026); Hardening Linux workstations and servers (Nov 2023); E8
-  Maturity Model (Nov 2023) + FAQ; Best Practices for Event Logging (Aug 2024) —
-  cyber.gov.au
-- CIS Ubuntu 24.04 v2.0.0 (Jun 2026); CIS Docker v1.8.0 (2025) — cisecurity.org
-- VAGO — Cybersecurity: IT Servers (Oct 2025), the 2019 audit on the security of
-  patient data and Cybersecurity: Cloud Computing Products (2023) — audit.vic.gov.au
-- My Health Records Act 2012 (Cth) s 77; SOCI CIRMP rules; Cyber Security Act 2024
+Keep this plan and the docs/08 exceptions register in step as items land.
+Re-verify the fast-moving facts at each audit: the ISM release (quarterly), the
+E8MM version, the CIS and SSG versions, the DH Policy & Funding Guidelines §24
+(annual), and the unpublished 2025–2029 Health Sector Cybersecurity Strategy and
+"Cyber Safe Victoria 2026+" when they appear.
