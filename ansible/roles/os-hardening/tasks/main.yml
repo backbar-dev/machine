@@ -67,8 +67,8 @@
     # non-routing hosts; re-applying it on a live Docker box silently drops all
     # inbound container traffic — every site down while containers stay
     # "healthy" (dockerd sets the flag at startup, so first provisions and
-    # reboots mask the landmine; a site re-run springs it: 2026-07-06 prod
-    # outage). This is the exact override the devsec README prescribes for
+    # reboots mask the landmine; a site re-run springs it). This is the exact
+    # override the devsec README prescribes for
     # Docker hosts. IPv6 forwarding stays 0 — container networking is v4-only.
     sysctl_overwrite:
       net.ipv4.ip_forward: 1
@@ -85,7 +85,7 @@
 # here: fstab entry + immediate mount (safe — this module's payload lives in
 # /tmp, which this mount does not touch).
 # The minimum password age (CIS v1.0.0 accounts_minimum_age_login_defs, v2.0.0
-# 5.4.1.2), set to 1 by the owner on 2026-12-06. devsec 11.0.0's login.defs
+# 5.4.1.2), set to 1. devsec 11.0.0's login.defs
 # template no longer writes PASS_MIN_DAYS, so the line is added after it; the
 # template drops it again on each run and this task puts it back, which shows
 # as two changes per play and leaves the file the same. Every account here
@@ -144,8 +144,7 @@
 # veth* and docker's br-* come and go with container lifecycle, and a stale
 # entry makes `sysctl --system` fail, which fails the reload, which aborts the
 # play - before it ever reaches the firewall role that strips them. A host that
-# accumulated them could therefore never be repaired by running the play, which
-# is exactly what happened to one production server on 2026-09-23.
+# accumulated them could therefore never be repaired by running the play.
 - name: Remove persisted sysctls for ephemeral interfaces (before any reload)
   ansible.builtin.replace:
     path: /etc/sysctl.d/99-vps-scaffold.conf
@@ -198,8 +197,7 @@
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 # Turning the switch off removes the setting again: the persisted line goes,
-# and the running kernel returns to its default heuristic (0). Until 2026-11-04
-# the line stayed in place once written.
+# and the running kernel returns to its default heuristic (0).
 - name: Remove the kernel memory overcommit setting when it is switched off
   ansible.posix.sysctl:
     name: vm.overcommit_memory

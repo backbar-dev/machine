@@ -4,9 +4,8 @@
 # Exists because the fstab route silently fails: udev never marks the plain
 # dm-crypt-over-loop-file mapping as ready, so the fstab-generated .swap
 # unit's device dependency times out (30s) and the host boots with ZERO swap
-# — every boot, with nothing in `systemctl --failed`. A production server ran a
-# month swapless this way and thrashed into an unreachable OOM wedge
-# (2026-08-05). swapon against the mapper works fine; only systemd's device
+# — every boot, with nothing in `systemctl --failed`. swapon against the mapper
+# works fine; only systemd's device
 # unit is stuck, so order after the cryptsetup service that creates and
 # mkswaps the mapping and call swapon directly.
 

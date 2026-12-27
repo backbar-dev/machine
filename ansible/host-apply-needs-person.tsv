@@ -4,10 +4,10 @@
 # the deployed commit (root's scaffold mirror); a match makes the apply wait
 # for a person, with the reason below in the alert.
 #
-# The list is empty by the owner's decision of 2026-12-08: keys, host plays,
+# The list is empty by the owner's decision: keys, host plays,
 # rotation, deploys and recovery in a Backbar installation need no person.
-# The changes that used to be listed here (SSH, PAM, sudoers, the deploy and
-# admin accounts, Docker, the firewall) are applied under the access guard
+# Changes to SSH, PAM, sudoers, the deploy and admin accounts, Docker and the
+# firewall are applied under the access guard
 # (vps-access-guard, docs/12 "The access guard"): it snapshots them, arms a
 # revert timer, proves access afterwards and restores the snapshot when it
 # cannot. Add a path here only for a change whose failure the guard cannot

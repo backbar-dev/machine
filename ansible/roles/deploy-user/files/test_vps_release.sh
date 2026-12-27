@@ -276,7 +276,7 @@ chmod 0644 "$rel/$f"
 vps-release verify >/dev/null || fail "verify failed after the tree was restored"
 ok "the manifest is root-only, and verify finds changed, added and re-moded files, and every special entry, and leaves an empty folder alone"
 # recheck, which every rollback runs before it brings a kept release up,
-# compares the manifest as well as the commit (review of #32, H2).
+# compares the manifest as well as the commit.
 vps-release recheck "$rel" >/dev/null 2>&1 || fail "recheck failed on an untouched release"
 echo tampered >>"$rel/$f"
 out="$(vps-release recheck "$rel" 2>&1)" && fail "recheck passed a release changed since it was prepared"

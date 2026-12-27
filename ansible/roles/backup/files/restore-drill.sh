@@ -10,9 +10,9 @@
 #                     PostgreSQL container (the real restore path, including
 #                     its checks), which is then dropped. The name is never
 #                     made from the live database's, which PostgreSQL would
-#                     cut to 63 characters and so could name the live one
-#                     (#34 review, H1); the drill also fails if the live
-#                     database is gone afterwards.
+#                     cut to 63 characters and so could name the live one;
+#                     the drill also fails if the live database is gone
+#                     afterwards.
 #   - A declared copy's service (backup.plan): each PostgreSQL dump is
 #                     restored the same way, by restore.sh --component <name>
 #                     --snapshot <the drilled one>, and BACKUP_PATHS as
@@ -53,8 +53,7 @@ SERVICES_DIR="$CONFIG_DIR/services"
 RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/restic}"
 DRILL_STATE_DIR="${DRILL_STATE_DIR:-/var/lib/backup-drill}"
 # Files-only restores land on disk, not in /var/tmp: the hardened /var/tmp is
-# a 256 MB tmpfs, so a larger restore failed there (a production server, 2026-12-03, two
-# 187 MB copies of sample-app.db) and every byte it held was RAM.
+# a 256 MB tmpfs, so a larger restore failed there and every byte it held was RAM.
 DRILL_SCRATCH_DIR="${DRILL_SCRATCH_DIR:-$DRILL_STATE_DIR/scratch}"
 # Space the host keeps free while a drill restore sits on disk.
 DRILL_MIN_FREE_MB="${DRILL_MIN_FREE_MB:-1024}"

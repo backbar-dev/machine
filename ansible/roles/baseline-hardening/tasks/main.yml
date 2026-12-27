@@ -328,7 +328,7 @@
 # The chmod runs as the account that owns the home directory, never as root:
 # the files sit in a directory that account can write, so between the listing
 # and the chmod it could swap one for a symlink to a root-owned file, and a
-# root chmod would follow the link (2026-11-03 review). Running as the owner,
+# root chmod would follow the link. Running as the owner,
 # chmod can only change files that account already owns. Only files owned by
 # the account are listed, and a path that has become a symlink is skipped.
 - name: Restrict interactive user initialization file permissions
@@ -665,8 +665,7 @@
     # every setuid/setgid binary execution.
     # Changing them after the immutable flag loads needs a reboot to reload.
     # Deployed only when the host opts in with baseline_cis_l2_audit_rules, as
-    # group_vars and docs/08 describe; until 2026-11-04 the task ran ungated, so
-    # Level 1 hosts carried the immutable flag and the setuid audit as well.
+    # group_vars and docs/08 describe.
     # The rules files are written for x86. On another architecture some of
     # their syscalls do not exist (aarch64 has no open, creat, chmod and
     # others), auditctl refuses the line, and augenrules stops loading
@@ -1134,8 +1133,7 @@
     # Under the release tree, each deploy writes a new root-owned release from
     # a signature-checked commit, and vps-release verify checks the live one
     # against its manifest daily. AIDE leaves those paths alone, so a deploy
-    # no longer forces a whole-host re-baseline (about twelve a day on one production server,
-    # 2026-11-04 review). The checkout mode keeps watching /opt/deploy.
+    # forces no whole-host re-baseline. The checkout mode keeps watching /opt/deploy.
     block: |
       {% for p in baseline_aide_exclude_paths + (['/opt/deploy-releases', '/opt/deploy'] if deploy_release_tree | default(false) | bool else []) %}
       !{{ p }}
@@ -1440,7 +1438,7 @@
 
 # The drop-in above is the one source of the audit arguments. Some images (and
 # older versions of this role) also wrote them into /etc/default/grub, which
-# put them on the kernel command line three times (2026-11-04 review).
+# put them on the kernel command line three times.
 - name: Remove duplicate audit arguments from /etc/default/grub
   ansible.builtin.replace:
     path: /etc/default/grub
@@ -1453,7 +1451,7 @@
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 # The runtime queue the kernel holds before auditd reads it. Waits had grown
-# fivefold on a production server at 8192 (2026-11-04 review). The audit rules are immutable
+# fivefold on a production server at 8192. The audit rules are immutable
 # once loaded (-e 2), so this applies at the next boot, as the kernel's does.
 - name: Size the audit backlog
   tags:
@@ -1473,7 +1471,7 @@
     (baseline_pkgconf_8.msg | default('')) is search('does not exist|is absent'))
 
 # A panic or hard wedge writes to the console, not to disk, so without this the
-# box stops with no record of why (as on 2026-09-22). Adding the serial port as
+# box stops with no record of why. Adding the serial port as
 # a console puts that output where the provider's console viewer can show it.
 # Harmless where no serial port exists: the kernel keeps using tty1.
 - name: Configure serial console for crash capture via grub drop-in
@@ -1603,7 +1601,7 @@
 # Include, so neither is read and `sshd -T` shows the policy; but a file that
 # would open root and password logins, should an Include ever return, is a
 # trap, and ComplianceAsCode's sshd rules read the directory and fail on it
-# (found on a fresh server from one provider, 2026-12-06). Such files are removed.
+# (one provider's fresh image does this). Such files are removed.
 - name: Find SSH drop-ins that would allow root or password logins
   ansible.builtin.shell: |
     set -o pipefail

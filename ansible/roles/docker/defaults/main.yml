@@ -37,7 +37,7 @@ deploy_restricted_mode: true
 #
 # Those figures are for a 2 GB host. On a smaller host they would sit above the
 # memory the machine has, so no container would reach its own ceiling before the
-# host thrashed (the 512 MB benchmark, 2026-12-09: at 300 requests a second the
+# host thrashed (the 512 MB benchmark: at 300 requests a second the
 # kernel killed fail2ban, unattended-upgrades and apps that held under 16 MiB
 # each). Below docker_memory_scale_below_mb every ceiling is therefore scaled by
 # MemTotal over docker_memory_scale_reference_mb, with a floor of
@@ -115,11 +115,11 @@ docker_daemon_config:
   # rotated, so a flood from one app can rotate out only its own lines. With
   # the journald driver every container shared docker.service's rate limit
   # in journald, and one app's flood dropped the others' lines before they
-  # reached the journal or the export (scripts/containment, finding F6).
+  # reached the journal or the export (scripts/containment).
   # The log export ships each container's lines as files of their own
   # (log-export role, vps-container-logs), which keeps docker-bench 2.13 and
   # ISM centralised logging met. `docker logs` and `docker compose logs`
-  # still work; `journalctl` no longer shows container output.
+  # still work; `journalctl` does not show container output.
   log-driver: local
   log-opts:
     max-size: "{{ docker_log_max_size }}"

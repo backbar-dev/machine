@@ -71,7 +71,7 @@ aide --config="$CONF" --init
 # — but dailyaidecheck runs as _aide, whose CAP_DAC_READ_SEARCH lets it READ
 # root files while fs.protected_hardlinks still blocks it HARDLINKING the
 # root-owned aide.log during rotation. Left root-owned, the daily check dies
-# at rotation before comparing anything (seen live 2026-07-08/09).
+# at rotation before comparing anything.
 chown _aide:_aide /var/lib/aide/aide.db /var/lib/aide/aide.db.gz 2>/dev/null || true
 chown _aide:adm /var/log/aide/aide.log* 2>/dev/null || true
 

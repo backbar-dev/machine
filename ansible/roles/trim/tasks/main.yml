@@ -129,7 +129,7 @@
 
     # snapd's purge script removes /etc/apparmor.d/disable, which the
     # apparmor package owns, so dpkg --verify reports it missing afterwards
-    # (seen on one provider's image, 2026-12-07). The directory is put back.
+    # (seen on one provider's image). The directory is put back.
     - name: Keep AppArmor's disable directory after snapd is purged
       ansible.builtin.file:
         path: /etc/apparmor.d/disable

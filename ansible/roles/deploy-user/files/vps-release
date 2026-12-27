@@ -420,7 +420,7 @@ scaffold_commit_ok() {
 
 # The scaffold floor. A scaffold older than the stack gate this script
 # expects would put an older gate and checker on the server at its next host
-# apply, so a downgrade could undo them (review of #32, N1). Each scaffold
+# apply, so a downgrade could undo them. Each scaffold
 # commit records its gate level in SCAFFOLD_LEVEL_FILE; a commit without
 # the file is level 0. The rule is the same under either authority, and the
 # old one's ceiling (below) leaves it no commit that carries the level. Raise SCAFFOLD_FLOOR

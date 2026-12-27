@@ -10,7 +10,7 @@
 # The template is rendered here with python3-jinja2 for a checkout-mode,
 # unsigned server; docker, the renderer, the notifier and the heal helper are
 # stubs that record what they were asked to do. Each scenario sets up a
-# condition the 2026-11-03 review showed could steer root, then checks that
+# condition that could steer root, then checks that
 # the wrapper refuses it, and that a clean deploy still reaches compose.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -1723,7 +1723,7 @@ rm -f /tmp/ad-busy
 autodeploy || fail "the tick after a busy lock failed: $(cat /tmp/ad-out.log)"
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "the tick after a busy lock did not deploy"
 [[ ! -e /var/lib/vps-deploy/auto-skip ]] || fail "a tick that got past the reads left the skip record"
-# PR #20 review C1: skips are bounded. Skips under six hours send nothing; the
+# Skips are bounded. Skips under six hours send nothing; the
 # first skip at six hours or more sends one alert, a later skip none, and a
 # tick that gets past the reads clears the record.
 skip_alerts() { grep -c '^notify: Deploys are waiting for the release lock$' /tmp/notify.log || true; }
@@ -1766,7 +1766,7 @@ if autodeploy; then fail "a bring-up that failed without contact did not fail au
 rm -f /tmp/ad-offline
 if autodeploy; then fail "a deploy that failed for another reason did not fail auto-deploy"; fi
 rm -f /tmp/ad-rc; echo $A1 >/tmp/ad-remote
-# PR #20 review F3: a held read that fails (not the lock) fails the unit,
+# A held read that fails (not the lock) fails the unit,
 # and nothing is deployed.
 touch /tmp/ad-held-fail
 if autodeploy; then fail "a failing held read did not fail auto-deploy"; fi

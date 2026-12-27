@@ -5,8 +5,8 @@
 #
 # The case that matters: in the boot the guard is installed in, its service
 # has not run, so its ExecStop cannot record the orderly reboot that ends the
-# boot. Before 2026-12-14 the next boot counted that reboot as a crash, and
-# the guard disarmed itself and sent a high alert. "adopt", which the play
+# boot. Without "adopt" the next boot counts that reboot as a crash,
+# and the guard disarms itself and sends a high alert. "adopt", which the play
 # runs, starts the service in that boot without judging the boot before.
 set -euo pipefail
 

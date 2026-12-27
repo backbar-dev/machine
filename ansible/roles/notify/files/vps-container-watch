@@ -19,8 +19,8 @@
 # that stays up (a database backend, a worker the app restarts) leaves no
 # unhealthy or restarting state behind, so the kernel's oom_kill count in
 # each container's memory.events is compared with the last run, and any rise
-# is sent at once (2026-09-15: a pg_dump killed inside a 256 MiB DB container
-# went unseen until a backup was missing).
+# is sent at once (a pg_dump killed inside a small DB container
+# otherwise goes unseen until a backup is missing).
 #
 # Tunables from /etc/vps-scaffold/notify.env:
 #   CONTAINER_WATCH_GRACE_SECS    (default 600)
@@ -111,8 +111,7 @@ restarts="$(printf '%s\n' "${list:-}" | while read -r id count name; do
 done)"
 
 # Bad = unhealthy (healthcheck failing), restarting (crash-loop backoff),
-# created (never started -- e.g. the engine refused it mid-upgrade; this is the
-# state Authelia sat in for 2.5 h on a production server 2026-09-05 without an alert),
+# created (never started -- e.g. the engine refused it mid-upgrade),
 # dead, or exited with a non-zero code. Exited (0) is left alone: one-shot init
 # containers finish that way by design. The GRACE window below keeps a deploy's
 # momentary Created state from paging.

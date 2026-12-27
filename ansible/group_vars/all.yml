@@ -68,7 +68,7 @@ host_monitoring_packages:
 # Kill large processes before the kernel reaches full OOM thrash. The two
 # percentages are of MemTotal and SwapTotal; SwapTotal includes the zram
 # device, and the memory tiers (docker role) bound what the containers may
-# swap, so these are left as they were when zram was added (2026-11-02).
+# swap.
 host_earlyoom_enabled: true
 host_earlyoom_min_free_mem_percent: 5
 host_earlyoom_min_free_swap_percent: 10
@@ -199,8 +199,7 @@ baseline_faillock_root_unlock_time: 60
 # audit ruleset (files in roles/baseline-hardening/files/cis-l2-audit.d/) and
 # the audit=1/audit_backlog_limit grub args. Default off so L1-targeting hosts
 # are unaffected; enable per host in the inventory. See
-# docs/08-security-model.md. (`DisableForwarding yes` no longer depends on it:
-# every server gets it, roles/ssh-hardening/tasks/main.yml.)
+# docs/08-security-model.md.
 baseline_cis_l2_audit_rules: false
 baseline_disabled_kernel_modules:
   - cramfs
@@ -239,7 +238,7 @@ baseline_host_sysctls:
   # benchmark asks for them to be set in a file as well. 1.3.1.4: an
   # unconfined process may not create an unprivileged user namespace. Docker
   # runs as root and confines its containers with docker-default, so neither
-  # is affected (checked on the make cis-scan VM, 2026-12-06).
+  # is affected.
   kernel.dmesg_restrict: "1"
   net.ipv6.conf.default.forwarding: "0"
   kernel.apparmor_restrict_unprivileged_unconfined: "1"
@@ -251,7 +250,7 @@ baseline_host_sysctls:
   # At 10 the kernel reclaims page cache — of which there is plenty, and which
   # costs a cheap re-read — before it pages out anonymous memory. It does not
   # disable swap: a genuine shortfall still swaps rather than OOM-killing.
-  # Kept at 10 with zram in front of the file (2026-11-02): swappiness decides
+  # Kept at 10 with zram in front of the file: swappiness decides
   # how readily anonymous pages are evicted at all, not which device takes
   # them, and evicting an idle app's working set still costs the next visitor
   # a fault-in even from zram. The no-swap slice protects the user-facing tier

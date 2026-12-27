@@ -3,8 +3,7 @@
 #
 # A malformed SQLite file gives no outward sign until an app reads the bad
 # page: the container stays healthy and only the requests that reach that
-# page fail (a production server 2026-10-26, a sample-app cache went malformed after
-# the host's unclean stops). This sweeps every Docker volume for SQLite files
+# page fail. This sweeps every Docker volume for SQLite files
 # and runs a read-only PRAGMA quick_check on each, pushing through vps-notify
 # on STATE TRANSITIONS only: ok→corrupt (high priority) and an all-clear when
 # the file passes again or is replaced — so a bad file alerts once, not every

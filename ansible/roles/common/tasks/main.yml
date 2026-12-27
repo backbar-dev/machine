@@ -40,8 +40,8 @@
 # fail2ban's SSH jail goes in BEFORE the package: apt starts fail2ban as it
 # installs it, and the stock jail then reads the last ten minutes of the
 # journal, in which the failed sign-ins from before the server had its keys
-# come from the operator's own address. On 2026-12-06 and 2026-12-07 that
-# banned the operator in the middle of the bootstrap of a fresh server. The
+# come from the operator's own address. That bans
+# the operator in the middle of the bootstrap of a fresh server. The
 # jail ignores the address this play connects from (empty when the play runs
 # on the box itself) and common_fail2ban_ignoreip.
 - name: Read the address this play connects from
@@ -127,7 +127,7 @@
 
 # unattended-upgrades refuses any package whose conffile would prompt, logging
 # "has conffile prompt and needs to be upgraded manually", and never retries.
-# Found 2026-10-31 holding back apparmor, snapd and ubuntu-pro-client for
+# It can hold back apparmor, snapd and ubuntu-pro-client for
 # months. With --force-confold in Dpkg::Options it skips that check (see
 # dpkg_conffile_prompt() in unattended-upgrade) and keeps the local conffile,
 # which is what we want: the roles own every conffile they touch, and a
@@ -428,7 +428,7 @@
 
 # Under memory pressure the kernel kills by oom_score, and a host service that
 # is only a few MiB is still a candidate once the apps are paged out. The
-# 512 MB benchmark (2026-12-09) saw it kill fail2ban and unattended-upgrades
+# 512 MB benchmark saw it kill fail2ban and unattended-upgrades
 # while Caddy and the apps were all still running. -900 sits below Caddy's
 # -800, so the kernel and earlyoom reach every app container first. sshd is left
 # out: OpenSSH already sets its listener to -1000, and a drop-in would make
@@ -460,8 +460,8 @@
 # atop starts a new log each day (/var/log/atop/atop_YYYYMMDD) under systemd's
 # default umask, so the file is 0644, after the /var/log normalisation in
 # baseline-hardening has run. A new server's CIS scan failed
-# permissions_local_var_log and v2 6.1.3.1 on that file alone (Lima VM,
-# 2026-12-07). The drop-in makes atop write its logs at 0640.
+# permissions_local_var_log and v2 6.1.3.1 on that file alone. The drop-in makes
+# atop write its logs at 0640.
 - name: Create atop's drop-in directory
   ansible.builtin.file:
     path: /etc/systemd/system/atop.service.d
@@ -486,7 +486,7 @@
 
 # sysstat's daily summary (/var/log/sysstat/sarDD, written by sa2) has the
 # same fault: sa1 and sa2 apply UMASK from /etc/sysstat/sysstat, which ships
-# as 0022, so the summary was 0644 (the second Lima scan, 2026-12-07).
+# as 0022, so the summary was 0644.
 - name: Make sysstat write its logs at 0640
   ansible.builtin.lineinfile:
     path: /etc/sysstat/sysstat
@@ -543,8 +543,8 @@
     group: root
     mode: "0644"
     # -r: earlyoom's memory report defaults to once a second, which was half
-    # of a production server's journal and cut its retention to about 31 hours (2026-11-04
-    # review). Kills are still logged when they happen.
+    # of a production server's journal and cut its retention to about 31 hours.
+    # Kills are still logged when they happen.
     content: |
       EARLYOOM_ARGS="-m {{ host_earlyoom_min_free_mem_percent }} -s {{ host_earlyoom_min_free_swap_percent }} -r {{ host_earlyoom_report_interval | default(3600) }}"
   notify: Restart earlyoom
@@ -553,7 +553,7 @@
 # The CIS remediation mounts /proc with hidepid=2, which hides every other
 # process from earlyoom's DynamicUser — under real memory pressure it logs
 # "Could not find a process to kill" and the box thrashes into a wedge
-# instead of shedding load (seen live on a production server, 2026-08-05).
+# instead of shedding load.
 # CAP_SYS_PTRACE exempts a process from hidepid (proc(5)); granting it
 # alongside the caps the stock unit already carries is far narrower than
 # running earlyoom as root, and harmless on hosts without hidepid.
@@ -682,9 +682,7 @@
 # contents are garbage after every power cycle), so it can never be required
 # to boot — but without nofail, systemd treats the crypttab entry as
 # boot-critical and a transient setup race holds the whole machine at "a
-# start job is running ... (no limit)". Seen live 2026-07-10: an unclean
-# reboot from an IO-saturated, deep-in-swap state hung boot indefinitely on
-# dev-mapper-cryptswap. Worst case with nofail is "booted without swap".
+# start job is running ... (no limit)". Worst case with nofail is "booted without swap".
 # dm-crypt over the managed swapfile with a fresh /dev/urandom key each boot
 # (systemd loop-mounts file sources listed in crypttab and re-runs mkswap via
 # the 'swap' option). Anything paged out of RAM — session secrets, PII — is
@@ -723,9 +721,8 @@
     # fstab-generated .swap unit waits for dev-mapper-<name>.device to reach
     # 'plugged', but udev never marks a random-key plain dm-crypt mapping
     # over a loop-mounted file ready — the device job times out and the box
-    # boots with zero swap, silently, every boot (a production server ran a month
-    # swapless this way and thrashed into an unreachable OOM wedge,
-    # 2026-08-05). swapon against the mapper works fine; only systemd's
+    # boots with zero swap, silently, every boot. swapon against the mapper
+    # works fine; only systemd's
     # device unit is stuck. The fstab entry is actively removed so existing
     # installs also lose the 30s boot stall its device timeout caused.
     - name: Remove legacy fstab entry for encrypted swap
@@ -737,7 +734,7 @@
     # A provider image often ships a plain swap PARTITION (e.g. /dev/vda3) with
     # its own fstab line. Left alone it stays active next to the encrypted
     # mapping -- and at a higher priority, so the kernel prefers the
-    # UNencrypted device (seen on a second server after the 2026-09-05 reboot).
+    # UNencrypted device.
     # Comment the line out rather than delete it, so the operator can see what
     # was there, and swapoff anything still active that is not the mapping.
     - name: Disable plain swap partition entries in fstab
@@ -748,7 +745,7 @@
 
     # `swapon --show=NAME` reports the encrypted mapping by its resolved node
     # (/dev/dm-0), NOT /dev/mapper/<name> -- a name-prefix exclusion silently
-    # swapped off the encrypted swap on a production server (2026-09-06). Compare
+    # swaps off the encrypted swap. Compare
     # resolved paths, and only ever swapoff a real partition (lsblk TYPE=part).
     - name: Deactivate plain swap partitions still active
       ansible.builtin.shell: |
@@ -830,10 +827,7 @@
 # A compressed-RAM swap device at a higher priority than the swapfile. The
 # kernel fills the higher-priority device first, so under pressure pages move
 # into zram (microseconds, no I/O, nothing leaves RAM) and the encrypted file
-# is reached only once zram is full. The 2026-11-01 stop on a production server
-# followed thirty seconds of writing about 200 MiB to the file swap through
-# loop0 -> dm-crypt -> ext4 -> vda while the kernel was reclaiming hard; that
-# path now carries overflow rather than the first page out.
+# is reached only once zram is full.
 #
 # systemd-zram-generator (noble, universe) is preferred over zram-tools: one
 # declarative config file becomes real systemd units (dev-zram0.swap with the
@@ -858,7 +852,7 @@
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   block:
     # zram is in linux-modules-extra, which Ubuntu's minimal cloud images
-    # (Hetzner's, 2026-12-07) leave out: the swap unit then fails on a
+    # (Hetzner's) leave out: the swap unit then fails on a
     # dependency and stops the bootstrap. linux-image-extra-virtual brings the
     # extra modules for the current kernel and keeps them for later kernels.
     - name: Check whether the kernel can load zram

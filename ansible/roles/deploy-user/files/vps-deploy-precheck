@@ -3,8 +3,8 @@
 # (managed by Ansible, deploy-user role; docs/04 "A pre-deploy check").
 #
 # A setting an app refuses at start crash-loops the new container, and the
-# old one has already gone: on 2026-10-31 a rate window written "6/h" stopped
-# the sign-in gateway, and every gated site with it, for about eight minutes.
+# old one has already gone: a rate window written "6/h" stops
+# the sign-in gateway, and every gated site with it.
 # An app whose image can check its own settings without serving asks for that
 # check with a label on its service in the server repo:
 #

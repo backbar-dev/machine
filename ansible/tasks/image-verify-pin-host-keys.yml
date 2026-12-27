@@ -17,20 +17,18 @@
 # trust adds the new keys and keeps the image's, so known_hosts accepts the
 # server whichever set it presents; retire then drops the image's keys. If any
 # step on this laptop fails, it fails before the server switches keys or
-# after known_hosts already trusts the new ones, and a re-run connects. Until
-# 2026-12-14 the keys were pinned only after the switch, and a pin that failed
-# on the laptop left known_hosts holding keys the server no longer had.
+# after known_hosts already trusts the new ones, and a re-run connects.
 # files/image-verify/known-hosts-pin does the editing.
 #
 # The condition is read from the host's own variables. With delegate_to:
 # localhost, a bare ansible_connection is the delegated host's, which is
-# "local" whenever the inventory does not set it, and the pin was silently
-# skipped (backbar.run, 2026-12-07).
+# "local" whenever the inventory does not set it, and the pin would be
+# silently skipped.
 #
 # Every task here runs on this laptop with an absolute temporary directory.
 # Left as ~/.ansible/tmp, the local connection expands ~ for whatever user
 # Ansible resolves for the delegated task, and the play connects as root: on
-# a Mac the 14 December trial got /var/root/.ansible/tmp and the pin failed.
+# a Mac that gives /var/root/.ansible/tmp and the pin fails.
 # scripts/tests/test-image-verify-pin.sh tests this file.
 - name: Find the known_hosts file SSH reads for this server
   ansible.builtin.include_tasks: image-verify-known-hosts-file.yml

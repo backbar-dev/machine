@@ -11,9 +11,7 @@
 # repo:tag@sha256:digest reference was used"). A deployment that pins every
 # image as repo:latest@sha256:... therefore protects the image that was pulled
 # as repo:latest before pinning began, for as long as any pinned container
-# runs, and the `until` filter never comes into it. Seen on a live host on
-# 2026-11-02: four latest-tagged images from June and July, 1.79 GB, had
-# survived every hourly `image prune -af` and weekly `until=168h` pass.
+# runs, and the `until` filter never comes into it.
 #
 # This pass decides by image ID instead of by reference: an image is unused
 # when no container, running or stopped, has it as its image. Unused tagged

@@ -639,8 +639,8 @@ class ResticInstallTests(Base):
                 good + "BACKUP_STOPPED=deploy-audits--db-1:/var/lib/docker/volumes/deploy_audits_db_data/_data\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,postgres:deploy-audits--db-1:postgres:b\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,\n",
-                # #34 review: a database name over 34 characters (H1), a
-                # service with -- (M1), and the service files (M2).
+                # A database name over 34 characters, a service with --,
+                # and the service files.
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 35 + "\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 63 + "\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--x--db-1:postgres:audits\n",
@@ -658,8 +658,7 @@ class ResticInstallTests(Base):
                 self.assertIsNone(self.installed())
 
     def test_a_plan_of_a_copy_named_deploy_something_is_refused(self):
-        # deploy-<copy>--<service>-1 would read as another copy's container
-        # (#34 review, H2).
+        # deploy-<copy>--<service>-1 would read as another copy's container.
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
         self.plan("deploy-audits", "SERVICE_NAME=deploy-audits\nBACKUP_EXCLUDE=\nOPTIONAL=false\n"
                   "BACKUP_DUMPS=postgres:deploy-deploy-audits--db-1:postgres:audits\n")

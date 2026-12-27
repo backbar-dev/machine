@@ -81,8 +81,7 @@
 
 # Docker CE comes from Docker's own apt origin ("Docker"), which Ubuntu's
 # stock 50unattended-upgrades does not list, so engine/containerd security
-# fixes never auto-applied (a production server sat on 29.5.3 with 29.8.0
-# available, 2026-09-05). apt.conf.d fragments append to the list, so this
+# fixes would never apply by themselves. apt.conf.d fragments append to the list, so this
 # leaves the distro's own allow-list untouched. daemon.json sets
 # live-restore, so a dockerd restart during the upgrade keeps containers up.
 - name: Let unattended-upgrades apply Docker CE updates

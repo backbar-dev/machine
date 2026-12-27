@@ -5,8 +5,7 @@
 # The check races the acknowledgment flow: a deploy or apt run changes
 # monitored paths, then the debounced aide-rebaseline timer records and
 # acknowledges the change minutes later. A check landing inside that window
-# pages for legitimate churn (seen live 2026-07-10 02:31 UTC: check failed on
-# deploy churn the 03:11 re-baseline then acknowledged). Hourly deploy windows
+# pages for legitimate churn. Hourly deploy windows
 # are jittered across the whole hour, so no fixed schedule avoids this.
 #
 # Waiting is safe: only root arms these timers (vps-deploy, the dpkg

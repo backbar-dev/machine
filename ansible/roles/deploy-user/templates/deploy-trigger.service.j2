@@ -11,7 +11,7 @@ ConditionPathExists=!/etc/vps-scaffold/drill-box
 # Persistent crash-looping (bad token, ntfy gone) should page, not spin
 # silently: cap the restarts, then fail into the notify hook. These three
 # are [Unit] directives; in [Service] systemd logs "Unknown key name" and
-# ignores them, which is how this unit ran unpaged until 2026-10-11.
+# ignores them.
 StartLimitIntervalSec=600
 StartLimitBurst=10
 OnFailure=notify@%n.service
