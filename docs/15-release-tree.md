@@ -535,7 +535,8 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
 - `provision.sh` and `restore.sh` build every server straight onto the
   release tree, and refuse an inventory that turns
   the release tree off, or has no SSH `deploy_repo_url`. The checkout layout
-  stays only until its removal, which is a separate change. Bootstrap runs as root and may
+  stays until a drill has passed on this path, and its removal is a separate
+  change. Bootstrap runs as root and may
   run with the release tree on: the deploy account does not exist before
   it, so bootstrap alone goes on without the deploy key. The re-key commit
   is signed and on the deployed branch before the first deploy, because the

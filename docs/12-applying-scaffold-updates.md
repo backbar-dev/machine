@@ -860,6 +860,7 @@ see:
   `ufw prepend`;
 - Docker's socket opened with `dockerd -H` and an address that does not begin
   with `tcp://`, or with a group in `docker_daemon_config`;
+- the setting `ssh_gssapi_support`;
 - a sudoers template whose new name does not begin with `sudoers`;
 - anything outside `ansible/`.
 
@@ -919,7 +920,8 @@ afterwards and restores what it needs if it cannot. A change whose failure
 the guard cannot see (PAM password logins, ufw's `before.rules`, the Docker
 chains; see "What the guard does not see") is a reason for `no`, with the
 action a person takes. Do not write "run the site play with a second session
-open" for a change the guard does see.
+open" for a change the guard does see. `ansible/host-apply-needs-person.tsv`
+is empty.
 
 The box decides this with the rules of the scaffold it **last applied**, read
 from root's mirror, never with the tools and list in the scaffold it is about

@@ -308,12 +308,16 @@ sign-in gateway included.
   copy and is not edited directly.
 - **Tracked files only:** the wrapper refuses an untracked file under
   `secrets/`.
-- **Smoke test:** `post-provision-smoke-test.sh` reports the
+- **Pre-commit (not built):** the same check as an optional hook for the
+  owner's laptop.
+- **Smoke test (built in part):** `post-provision-smoke-test.sh` reports the
   recovery set as held in SOPS when `secrets/recovery.sops` exists, and
   checks with `vps-secrets-render --restic-compare` that `/etc/restic`
   matches what the deploy installs: `secrets/backup/`, each declared copy's
   plan, and for a recorded held copy exactly what the install did. The check
-  prints file names only.
+  prints file names only. Still to build: that
+  the server key exists with mode `0400`, that `vps-secrets-render --check`
+  passes, and that no stray `.env.bak` or `*-env.bak-*` files remain.
 
 ## Hybrid post-quantum keys
 

@@ -89,6 +89,9 @@ scripts/drillbox/drill-rebuild.sh --soak-days 7 --stages provision,soak
 scripts/drillbox/drill-rebuild.sh --box reports/drill-rebuild-<time>/box.json --stages soak
 ```
 
+The programme has no stage yet that destroys the whole install and restores it
+from backup, because that needs a throwaway backup target.
+
 `scripts/drillbox/rollback-drill.sh` drills the automatic rollback of a deploy, and `drillbox test` runs it.
 
 The containment suite and the security lab can each run on a drill box by

@@ -174,7 +174,7 @@ CIS with something else. What the Victorian stack adds is:
 | Encryption in transit | Caddy auto-HTTPS/ACME; TLS everywhere externally | ✅ |
 | Web/DB separation (ISM-1269/1270/1271) | Generated per-app proxy networks; compose-audit exclusivity + DB gates | ✅ (WS-B6 shipped) |
 | Backups secure, restore-tested (ISM-1810–1814; E8) | restic + weekly check + restore-drill timer (RPO/RTO recorded) | ✅ (WS-B5 shipped) |
-| Backup credentials can't delete history (ISM-1814) | Prefix-scoped IAM and a versioned bucket. The server's key can delete a backup, and the owner's account can recover the deleted versions for 90 days (docs/11 §3) | ⚠️ accepted, because restic's pruning needs delete rights |
+| Backup credentials can't delete history (ISM-1814) | Prefix-scoped IAM and a versioned bucket. The server's key can delete a backup, and the owner's account can recover the deleted versions for 90 days (docs/11 §3) | ⚠️ open: Object Lock in governance mode for 90 days is decided and not built ([decision](../design-docs/decisions/second-round-hardening.md), [docs/20](20-essential-eight.md)) |
 | Data retention 7-year/age-25 + deletion logs (HPP 4.2–4.4) | Not addressed (app-level, but platform must not undermine it) | ⚠️ WS-A4 |
 | Hosting jurisdiction + HPP 9 ground | Undocumented; provider-dependent | ❌ decision — WS-C1 |
 | Incident response to DH 1-hour clock | docs/11 generic runbook + server runbook with DH contacts | ⚠️ per-instance contacts + annual test |
@@ -348,10 +348,14 @@ Keep each server's completed documents in its own `compliance/` directory.
 
 ## 5. What is outstanding
 
-These items need a rebuild, an external destination or another party:
+These items are not done. Most need a rebuild, an external destination or another party:
 
 - encryption of the volumes or the whole disk (B1, items 2 and 3)
 - log forwarding to an organisation's SIEM (B3, Tier 2)
+- Object Lock on the backup bucket, in governance mode for 90 days (B5). The owner decided on it on
+  6 December 2026, to follow a passed drill of a restore from old versions
+  ([decision](../design-docs/decisions/second-round-hardening.md)). It is not built, and
+  [docs/20](20-essential-eight.md) records the gap
 - the decision on EDR (C2) and the hosting jurisdiction (C1), for each server
 - the supplier pack (A7).
 

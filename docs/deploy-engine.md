@@ -1088,5 +1088,10 @@ stays where it is.
   column, so every readiness check and probe still runs.
 - The private check has no network. An app that needs another service before it
   answers `/readyz` fails the check, and is not updated by itself.
-- A failed candidate holds its commit, as a rollback does, until a new commit
-  arrives or a person runs `sudo vps-release unhold`.
+
+## 13. Open decisions
+
+- When each existing server moves to the engine, and in which order.
+- Whether a failed candidate should hold its commit (it does now, as after
+  a rollback), or let the next push try again without `vps-release
+  unhold`.

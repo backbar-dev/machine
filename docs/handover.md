@@ -18,7 +18,7 @@ The successor then removes the predecessor's access:
 3. Replace every secret that the server makes for itself, following the
    rule in [docs/13-secrets.md](13-secrets.md) that a retired or exposed key
    means rotating every secret it could decrypt. The successor does this by
-   hand.
+   hand for now. A script to do it, `scripts/rotate.sh`, is planned and not built.
 4. Replace the signing key and the admin SSH key, and put the new ones in
    the vault.
 

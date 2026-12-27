@@ -135,4 +135,6 @@ will deploy. `check-server-files.sh --fix`, which Renovate runs after a scaffold
 bump, renders the app copies and the Caddy files with the new release's renderers
 (docs/12, "The rendered files"). It does nothing for two app pull requests,
 because Renovate acts only on dependency updates. For those, rebase and render
-again.
+again. Rendering on the server at deploy, so that the repository no longer
+commits these files, is an open proposal, to be decided when the deploy engine is
+next changed.
