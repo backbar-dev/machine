@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The final check's backup section, against a stub ssh that answers as a
-# server would: sign-in data that no backup service names is a failure.
+# The final check's backup and secrets sections, against a stub ssh that
+# answers as a server would: sign-in data that no backup service names is a
+# failure, and so is a secret that the server cannot read.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
@@ -22,6 +23,11 @@ case "$cmd" in
   *vps-backup/success*)
     sudo() { "$@"; }; export -f sudo
     bash -c "$(sed "s|/etc/restic/services|$TREE/services|g; s|/var/lib/vps-backup|$TREE|g" <<<"$cmd")" ;;
+  *"'*.sops'"*|*"age/key.txt"*|*"secrets-render"*--check*|*"env.bak"*)
+    [[ -n "${SECRETS:-}" ]] || exit 1
+    sudo() { "$@"; }; export -f sudo
+    bash -c "$(sed "s|/opt/deploy|$SECRETS/deploy|g; s|/etc/vps-scaffold|$SECRETS|g; s|/usr/local/sbin|$SECRETS|g
+      s|-user root|-user $(id -un)|; s|in /root /home /opt /etc/restic|in $SECRETS/root $SECRETS/none|" <<<"${cmd#bash-lc}")" ;;
   *"start backup.service"*) echo start >> "$TREE/starts"
     [[ -z "${STORAGE_OK:-}" ]] || for s in ntfy auth; do date -u +%s > "$TREE/success/$s"; done
     [[ -n "${STORAGE_OK:-}" ]] ;;
@@ -91,6 +97,36 @@ check "the final check says that it waits for DNS" "[WAIT] waiting for DNS" "the
 grep -qF "[WAIT] the public endpoint is not tested" "$work/out" || { echo "FAIL: the public endpoint is tested while names wait"; fails=$((fails + 1)); }
 check "the final check says that it waits for certificates" "[WAIT] waiting for certificates" "" "PATHS=$v/" NAMES=certificates
 check "a finished server waits for nothing" "Summary" "[WAIT]" "PATHS=$v/"
+
+# Secrets: the server's key, a check that they decrypt, and no plaintext copy.
+s="$work/secrets"
+mkdir -p "$s/age" "$s/root" "$s/deploy/secrets/apps/x"; touch "$s/deploy/secrets/apps/x/.env.sops"
+echo AGE-SECRET-never-shown > "$s/age/key.txt"; chmod 0400 "$s/age/key.txt"
+# shellcheck disable=SC2016  # the stub reads its own arguments and settings
+printf '#!/bin/sh\n[ "$1 $3" = "--repo --check" ] && [ -z "$BROKEN" ] || { echo "could not decrypt secrets/apps/x/.env.sops" >&2; exit 1; }\n' > "$s/vps-secrets-render"
+chmod +x "$s/vps-secrets-render"
+key="The server's age key exists, and only root can read it"
+opens="Every secret decrypts and is valid"
+stray="No plaintext copy of a settings file is left on the server"
+check "a repo with no secrets has no check of them" "Summary" "$key" "PATHS=$v/"
+check "the server's key passes" "[PASS] $key" "[FAIL] $key" "SECRETS=$s"
+check "secrets that decrypt pass" "[PASS] $opens" "[FAIL] $opens" "SECRETS=$s"
+check "no plaintext copy passes" "[PASS] $stray" "[WARN] $stray" "SECRETS=$s"
+check "a secret that does not decrypt fails" "[FAIL] $opens" "[PASS] $opens" "SECRETS=$s" BROKEN=1
+check "the file is named" "  could not decrypt secrets/apps/x/.env.sops" "" "SECRETS=$s" BROKEN=1
+chmod 0440 "$s/age/key.txt"
+check "a key that others can read fails" "[FAIL] $key" "[PASS] $key" "SECRETS=$s"
+rm -f "$s/age/key.txt"
+check "a missing key fails" "[FAIL] $key" "[PASS] $key" "SECRETS=$s"
+for f in .env.bak planka.env.bak planka-env.bak-20260101; do
+  echo PASSWORD=never-shown > "$s/root/$f"
+  check "a copy called $f is a warning" "[WARN] $stray" "[PASS] $stray" "SECRETS=$s"
+  env PATH="$work:$PATH" SECRETS="$s" bash "$here/scripts/server/post-provision-smoke-test.sh" clinic --strict > "$work/strict" 2>&1 || true
+  if grep -qF "[FAIL] $stray" "$work/strict" && grep -qF "/root/$f" "$work/strict" && ! grep -q never-shown "$work/strict"; then
+    echo "ok: --strict fails and names $f, without its contents"
+  else echo "FAIL: --strict on $f"; fails=$((fails + 1)); fi
+  rm "$s/root/$f"
+done
 
 # A computer that cannot offer the hybrid key exchange says nothing about the server.
 printf '#!/bin/sh\necho "OpenSSL 3.0.13 30 Jan 2024"\n' > "$work/old-openssl"; chmod +x "$work/old-openssl"

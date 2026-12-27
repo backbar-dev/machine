@@ -627,6 +627,16 @@ else
   soft_note "No recovery set in the repo (neither ansible/inventory.yml nor secrets/recovery.sops): restore.sh cannot rebuild this box. Move the inventory and secrets into the repo (docs/13-secrets.md, UPGRADING.md 2026-12-05)"
 fi
 
+# Each check prints file names and reasons at most, never a value.
+if remote "[[ -n \$(sudo find /opt/deploy/secrets -name '*.sops' -print -quit) ]]" >/dev/null 2>&1; then
+  check_remote "The server's age key exists, and only root can read it (mode 0400)" \
+    "[[ -n \$(sudo find /etc/vps-scaffold/age/key.txt -maxdepth 0 -type f -user root -perm 0400 -size +0) ]]"
+  check_remote "Every secret decrypts and is valid (vps-secrets-render --check)" \
+    "sudo /usr/local/sbin/vps-secrets-render --repo /opt/deploy --check"
+  check_soft "No plaintext copy of a settings file is left on the server (delete each file listed)" \
+    "sudo true || exit 1; left=''; for d in /root /home /opt /etc/restic; do sudo test -d \$d || continue; f=\$(sudo find \$d -xdev -type f \\( -name '*.env.bak*' -o -name '*-env.bak-*' \\)) || exit 1; left+=\"\$f\"; done; [[ -z \$left ]] || { echo \"\$left\"; exit 1; }"
+fi
+
 header "Live state"
 # What is in force on the server, not only in its files: loaded audit rules,
 # runtime sysctls, sshd -T, the PAM stack and AppArmor (scripts/cis/live-state.sh).
