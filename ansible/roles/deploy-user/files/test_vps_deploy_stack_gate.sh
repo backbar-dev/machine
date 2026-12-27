@@ -678,4 +678,15 @@ ok "a rollback that a person runs is warned about its settings, and its privileg
 stack '{"privileged":true}'; gate; [[ $rc -eq 1 ]] || fail "enforce mode did not refuse (exit $rc)"
 ok "enforce mode refuses"
 
+# An interrupted reset of the demonstration is finished first, and neither its
+# failure nor what it says changes the answer.
+echo observe >/etc/vps-scaffold/stack-gate-mode
+printf '#!/bin/sh\necho "$@" >>/tmp/demo-reset.args\necho "a line of its own"\nexit 1\n' >/usr/local/sbin/vps-demo-reset
+chmod +x /usr/local/sbin/vps-demo-reset
+stack '{}'; rm -f /tmp/demo-reset.args; gate
+[[ $rc -eq 0 && ! -e /tmp/demo-reset.args ]] || fail "a deploy ran the reset with nothing to finish (exit $rc): $out"
+mkdir -p /var/lib/vps-deploy; echo '{}' >/var/lib/vps-deploy/demo-reset.json; gate
+[[ $rc -eq 0 && "$(cat /tmp/demo-reset.args)" == "--in-deploy" && "$out" != *"a line of its own"* ]] || fail "a deploy did not finish the reset first (exit $rc): $out"
+ok "a deploy finishes an interrupted reset of the demonstration, and goes on when that fails"
+
 echo "all stack gate tests passed"

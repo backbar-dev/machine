@@ -116,6 +116,10 @@ Each line names one volume as the app's compose file names it, followed by
 the reason. The check warns about a line without a reason, and about a line
 for a volume that no app declares.
 
+The volumes behind a demonstration gateway are never backed up (docs/07, "The
+reset"). They need no line in that file, and the check fails when a file in
+`backup/services/` names the path of one.
+
 To list every volume with its status, run:
 
 ```bash

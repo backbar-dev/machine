@@ -1,0 +1,17 @@
+# vps-demo-reset.timer: at deploy_demo_reset_times, in UTC. Installed by the
+# deploy-user role. A run missed while the server was off is caught up, because
+# the demonstration then still holds visitors' entries.
+
+[Unit]
+Description=Reset the demonstration at fixed times
+
+[Timer]
+{% for time in deploy_demo_reset_times %}
+OnCalendar=*-*-* {{ time }}:00 UTC
+{% endfor %}
+AccuracySec=1s
+Persistent=true
+Unit=vps-demo-reset.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,18 @@
+# vps-demo-reset.service: renews the data of the apps behind the demonstration
+# gateway (docs/07, "The reset"). Installed by the deploy-user role. The script
+# sends its own alert, so the unit has no OnFailure. A run that was killed
+# starts again at once, and finishes what it had begun.
+
+[Unit]
+Description=Reset the demonstration
+After=docker.service
+Requires=docker.service
+StartLimitIntervalSec=30min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-demo-reset
+Restart=on-abnormal
+RestartSec=2
+TimeoutStartSec=90min

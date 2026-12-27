@@ -188,6 +188,7 @@ notify_job_result_units:
   - docker-prune.service
   - vps-disk-watch.service
   - vps-data-snapshot-expiry.service
+  - vps-demo-reset.service
   - vps-disk-reclaim.service
   - vps-sqlite-watch.service
   - vps-image-age.service

@@ -172,6 +172,9 @@ def objects(node):
         yield from objects(v)
 
 
+RESET_LABEL = "vps-scaffold.demo.prepare"  # docs/07, "The reset"
+
+
 class Split:
     """The declared gateway and the apps behind it. name is None when the
     server declares none, or when the declaration does not count (problem)."""
@@ -181,6 +184,8 @@ class Split:
         # Each a list of (app, why): what refuses the deploy, and what holds the app.
         self.refusals, self.faults = [], []
         self.warnings = []  # what a server without a declaration goes on in spite of
+        # {app: (service, argument, volume, folder)}: how vps-demo-reset renews each app.
+        self.resets = {}
         path = self.root / "docker-compose.yml"
         self.enabled = set(ENABLED.findall(path.read_text(errors="replace"))) if path.is_file() else set()
         try:
@@ -361,7 +366,26 @@ class Split:
 
     # --- the resolved stack ----------------------------------------------------
 
-    def stack(self, config, owner, values, adapted=None):
+    def reset(self, app, config, app_of):
+        """Refuses an app that vps-demo-reset could not renew, since it would
+        keep every visitor's entries: it has one service, with one volume and
+        the argument that makes its image write the fictional data."""
+        own = {s: config["services"][s] or {} for s, a in app_of.items()
+               if a == app and s in config["services"] and not s.startswith("egress-")}
+        main = [s for s in own if s.removesuffix("-uid-init") not in own or s.removesuffix("-uid-init") == s]
+        mounts = [m for m in (own[main[0]].get("volumes") or [])
+                  if m.get("type") == "volume"] if len(main) == 1 else []
+        argument = str((own[main[0]].get("labels") or {}).get(RESET_LABEL, "")) if len(main) == 1 else ""
+        if len(mounts) != 1 or not mounts[0].get("source") or mounts[0].get("read_only") \
+                or not re.fullmatch(r"--?[a-z][a-z0-9-]*", argument):
+            self.refuse(app, f"apps/{app} is on the demonstration side, where the server renews each app's data on a "
+                             f"schedule. It needs one service, with one volume for its data and the label {RESET_LABEL}, "
+                             "the argument with which its image writes the fictional data.")
+            return
+        volume = ((config.get("volumes") or {}).get(mounts[0]["source"]) or {}).get("name") or mounts[0]["source"]
+        self.resets[app] = (main[0], argument, volume, mounts[0]["target"])
+
+    def stack(self, config, owner, values, adapted=None, routes=True):
         """Adds the faults of the resolved stack. owner is {service: app};
         values says whether the settings are the server's own."""
         if not self.name:
@@ -426,7 +450,9 @@ class Split:
                 for s in sorted(by):
                     self.fault(app_of[s], f"The services {', '.join(sorted(by))} share the {what} {which} across the two "
                                           f"sides of the demonstration gateway apps/{name}.")
-        caddy = json.loads(Path(adapted).read_text()) if adapted else self.caddy(services, values)
+        for app in sorted(self.apps):
+            self.reset(app, config, app_of)
+        caddy = routes and (json.loads(Path(adapted).read_text()) if adapted else self.caddy(services, values))
         if caddy:
             self.routes(caddy, side)
         if values:
@@ -530,6 +556,16 @@ class Split:
                     self.fault(name, f"{k} of {g} is under a domain of the demonstration gateway.")
 
 
+def owners(root, config):
+    """{service: app folder} for the services of a resolved stack."""
+    owner = {}
+    for f in sorted((root / "apps").glob("*/*.y*ml"), key=lambda f: f.name != "docker-compose.yml"):
+        for s in config.get("services") or {}:
+            if s not in NEUTRAL and re.search(rf"(?m)^  [\"']?{re.escape(s)}[\"']?:", f.read_text(errors="replace")):
+                owner.setdefault(s, f.parent.name)
+    return owner
+
+
 def main(argv):
     if len(argv) != 3 or argv[1] != "--verify":
         raise SystemExit("usage: demogateway.py --verify ROOT < config.json")
@@ -537,12 +573,7 @@ def main(argv):
     split = Split(root)
     if split.name:
         config = json.load(sys.stdin)
-        owner = {}
-        for f in sorted((root / "apps").glob("*/*.y*ml"), key=lambda f: f.name != "docker-compose.yml"):
-            for s in config.get("services") or {}:
-                if s not in NEUTRAL and re.search(rf"(?m)^  [\"']?{re.escape(s)}[\"']?:", f.read_text(errors="replace")):
-                    owner.setdefault(s, f.parent.name)
-        split.stack(config, owner, values=False)
+        split.stack(config, owners(root, config), values=False)
     faults = [f"{app}: {why}" for app, why in split.refusals + split.faults] + ([split.problem] if split.problem else [])
     for f in faults:
         print(f"demogateway: {f}", file=sys.stderr)

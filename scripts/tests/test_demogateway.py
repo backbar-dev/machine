@@ -644,6 +644,28 @@ class Tests(unittest.TestCase):
         self.live = None
         self.assertEqual(self.run_check(), {}, self.out)
 
+    def test_every_demonstration_app_can_be_reset(self):
+        club, label = self.services["club"], "vps-scaffold.demo.prepare"
+        second = {"type": "volume", "source": "club_more", "target": "/more"}
+        self.config["volumes"]["club_more"] = {"name": "deploy_club_more"}
+        for name, change in {
+            "no label": lambda: club["labels"].pop(label),
+            "no argument": lambda: club["labels"].update({label: ""}),
+            "a command": lambda: club["labels"].update({label: "-demo-data; id"}),
+            "no volume": lambda: club["volumes"].clear(),
+            "two volumes": lambda: club["volumes"].append(second),
+            "a read-only volume": lambda: club["volumes"][0].update(read_only=True),
+        }.items():
+            with self.subTest(name):
+                before = copy.deepcopy(club)
+                change()
+                self.refused("refused: club: apps/club is on the demonstration side, where the server renews")
+                club.clear()
+                club.update(before)
+        # The standard side needs none.
+        self.services["staff"].pop("labels", None)
+        self.assertEqual(self.run_check(), {}, self.out)
+
     # --- the domains -----------------------------------------------------------------
 
     def test_a_standard_gateway_stays_out_of_the_demonstrations_domains(self):

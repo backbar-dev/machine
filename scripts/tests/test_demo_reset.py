@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""The parts of vps-demo-reset (docs/07, "The reset") that need no container:
+where an interrupted swap goes on, the locks, the deploy engine's copies, and
+the backup that leaves the demonstration's volumes out. The rest runs in
+test_demo_reset_live.py.
+
+    python3 -I scripts/tests/test_demo_reset.py
+"""
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+FIXTURE = REPO / "scripts/tests/fixtures/demo-gateway"
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("vps_demo_reset", str(REPO / "ansible/roles/deploy-user/files/vps-demo-reset"))
+reset = importlib.util.module_from_spec(importlib.util.spec_from_loader("vps_demo_reset", loader))
+loader.exec_module(reset)
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+
+    def test_a_swap_goes_on_from_wherever_it_stopped(self):
+        """Each state that an interruption can leave, and the data that is live after it."""
+        cases = {("_data", "_demo-new"): "_demo-new",  # nothing moved yet
+                 ("_demo-old", "_demo-new"): "_demo-new",  # between the two renames
+                 ("_data", "_demo-old"): "_data",  # swapped
+                 ("_demo-bad", "_demo-old"): "_demo-old",  # putting back, between the two renames
+                 ("_data", "_demo-bad"): "_data",  # put back
+                 ("_demo-old",): "_demo-old",
+                 ("_data",): "_data"}
+        for n, (present, live) in enumerate(cases.items()):
+            with self.subTest(present):
+                app = reset.Service.__new__(reset.Service)
+                app.name, app.base, app.check = "club", self.tmp / str(n), lambda: None
+                app.base.mkdir()
+                for name in present:
+                    app.path(name).mkdir()
+                    (app.path(name) / "app.db").write_text(name)
+                app.swap()
+                self.assertEqual((app.path("_data") / "app.db").read_text(), live)
+                self.assertLessEqual({p.name for p in app.base.iterdir()}, {"_data", "_demo-old"})
+                app.swap()  # and again changes nothing
+                self.assertEqual((app.path("_data") / "app.db").read_text(), live)
+
+    def test_a_lock_that_another_job_holds_ends_the_wait(self):
+        path = self.tmp / "lock"
+        held = reset.locked([path])
+        self.addCleanup(setattr, reset, "LOCK_SECONDS", reset.LOCK_SECONDS)
+        reset.LOCK_SECONDS = 0
+        with self.assertRaisesRegex(reset.Stop, "another job held"):
+            reset.locked([path])
+        held[0].close()
+        reset.locked([path])[0].close()
+
+    def test_only_the_engines_copies_of_these_apps_go(self):
+        folder = self.tmp / "backbar-snapshots"
+        ours = ["20261228T000000Z-abc--club"]
+        kept = ["20261228T000000Z-abc--staff", "20261228T000000Z-abc--other-club", "20261228T000000Z-abc--club--db", "club"]
+        for name in ours + kept:
+            (folder / name).mkdir(parents=True)
+        self.addCleanup(setattr, reset, "docker", reset.docker)
+        self.addCleanup(setattr, reset, "JOURNAL", reset.JOURNAL)
+        reset.docker, reset.JOURNAL = lambda *_: f"{self.tmp}\n", self.tmp / "current"
+        demo = types.SimpleNamespace(apps=[types.SimpleNamespace(name="club")])
+        reset.JOURNAL.write_text("")  # an unfinished deploy may still need one
+        reset.forget_snapshots(demo)
+        self.assertEqual({p.name for p in folder.iterdir()}, set(ours + kept))
+        reset.JOURNAL.unlink()
+        reset.forget_snapshots(demo)
+        self.assertEqual({p.name for p in folder.iterdir()}, set(kept))
+
+    def test_the_backup_leaves_the_volumes_out(self):
+        text = (REPO / "ansible/roles/backup/files/backup.sh").read_text()
+        functions = text[text.index("guard_volumes_dirs() {"):text.index("# plan_component COPY")]
+        listed = self.tmp / "vps-demo-reset"
+
+        def ask(answer):
+            listed.write_text(f"#!/bin/sh\n{answer}\n")
+            listed.chmod(0o755)
+            r = subprocess.run(["bash", "-c", "set -euo pipefail\nwarn() { echo \"WARN $*\"; }\n" + functions + """
+guard_volume_globs
+for v in deploy_club_data deploy_club_data/_data/app.db deploy_staff_data deploy_club_data2 auth_guard; do
+  rc=0; in_guard_volume "$BACKUP_DOCKER_VOLUMES_DIR/$v" || rc=$?; echo "$v $rc"
+done"""], capture_output=True, text=True, env={**os.environ, "BACKUP_DEMO_RESET": str(listed),
+                                             "BACKUP_DOCKER_VOLUMES_DIR": str(self.tmp / "volumes")})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.replace(str(self.tmp / "volumes") + "/", "").splitlines(), r.stderr
+        out, err = ask("echo deploy_auth_demo_data; echo deploy_club_data")
+        self.assertEqual(out, ["*_guard", "deploy_auth_demo_data", "deploy_club_data", "deploy_club_data 0",
+                               "deploy_club_data/_data/app.db 0", "deploy_staff_data 1", "deploy_club_data2 1", "auth_guard 0"])
+        # Without the list, the real data is still backed up.
+        out, err = ask("exit 1")
+        self.assertEqual(out[1:], ["deploy_club_data 1", "deploy_club_data/_data/app.db 1", "deploy_staff_data 1",
+                                   "deploy_club_data2 1", "auth_guard 0"])
+        self.assertIn("could not be listed", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

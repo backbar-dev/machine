@@ -172,6 +172,12 @@ deploy_secrets_age_pq: true
 # it into /opt/deploy-releases/<commit> and switches /opt/deploy (a symlink) to
 # it. On by default; the checkout layout needs the checkout-layout exception.
 deploy_release_tree: true
+
+# When the server renews the data of the apps behind its demonstration gateway
+# (provision_demo_gateway; docs/07, "The reset"): "HH:MM", in UTC.
+deploy_demo_reset_times:
+  - "00:00"
+  - "12:00"
 # Releases kept for `vps-deploy --rollback` (the current one included).
 deploy_release_keep: 3
 # A deploy whose acceptance probes fail (docs/05) is rolled back to the
