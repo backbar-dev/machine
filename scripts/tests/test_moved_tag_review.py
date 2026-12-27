@@ -5,7 +5,6 @@
 """
 import importlib.util
 import pathlib
-import sys
 import time
 import unittest
 

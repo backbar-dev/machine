@@ -5,7 +5,6 @@ exempt there, and the table parses. Run: python3 scripts/tests/test_host_expecta
 import importlib.util
 import os
 import re
-import sys
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

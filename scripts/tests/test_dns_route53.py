@@ -14,7 +14,6 @@ import json
 import os
 import runpy
 import pty
-import select
 import socket
 import struct
 import subprocess

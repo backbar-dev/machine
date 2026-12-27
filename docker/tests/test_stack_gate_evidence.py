@@ -8,7 +8,6 @@ if the compose audit's definition and the gate's differ.
     python3 docker/tests/test_stack_gate_evidence.py
 """
 import importlib.util
-import json
 import os
 import shutil
 import subprocess

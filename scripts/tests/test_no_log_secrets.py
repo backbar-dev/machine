@@ -16,7 +16,6 @@ Run: python3 scripts/tests/test_no_log_secrets.py
 
 import os
 import re
-import sys
 import unittest
 
 import yaml

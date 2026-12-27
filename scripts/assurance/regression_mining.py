@@ -25,7 +25,6 @@ STATUSES = {"candidate", "investigating", "not-applicable", "inconclusive", "no-
             "defect-confirmed", "fix-proposed", "fix-verified"}
 DEFECT = {"defect-confirmed", "fix-proposed", "fix-verified"}
 SEVERITIES = {"critical", "high", "medium", "low"}
-LEVELS = ["none", "documented_in_source", "test_present", "test_executed"]
 COMPONENTS = {"Machine", "Interlock", "Circuit", "Gas", "Theatre", "Caddy"}
 APPLICABILITY = {"applies", "partly", "not-applicable", "unknown"}
 RESULTS = {"pass", "fail", "inconclusive"}

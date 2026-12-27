@@ -135,7 +135,6 @@ def main():
     print("### Deltas between stages (maximum throughput, and CPU per request flat out)\n")
     print("| From | To | Max req/s | Change | CPU per request (µs) | Change |")
     print("|---|---|---:|---:|---:|---:|")
-    order = [k for k in ["s1", "s2", "s3", "s4", "s5", "s5b", "s6", "s7", "s8", "s9", "s10a", "s10", "s11", "s12"] if k in keys]
     chain = [("s1", "s2"), ("s2", "s3"), ("s3", "s4"), ("s4", "s5"), ("s5", "s5b"), ("s5b", "s6"), ("s6", "s7"), ("s7", "s8"), ("s8", "s9"), ("s8", "s10a"), ("s10a", "s10"), ("s10", "s11"), ("s11", "s12")]
     for a, b in chain:
         if a in keys and b in keys:

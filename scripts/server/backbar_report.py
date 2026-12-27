@@ -110,10 +110,6 @@ class Row:
         out["source"] = self.sources()
         return out
 
-    def as_text(self):
-        mark = self.mark + (", partial" if self.partial else "")
-        return f"[{mark}] {self.line}"
-
 
 def unknown(row, subject, mark, partial=False, **kw):
     return Row(row, subject, f"{subject}: {NOT_KNOWN}", mark, partial, known=False, **kw)

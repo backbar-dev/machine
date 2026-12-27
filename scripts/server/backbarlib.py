@@ -66,8 +66,6 @@ TEXT = re.compile(r"^[^\x00-\x08\x0b-\x1f\x7f]*\Z")
 # A tab or line break is allowed only in these free-text fields, never in a
 # name, path, host, command or any other value a later step writes into a
 # configuration line.
-FREE_TEXT = frozenset({"title", "purpose", "why", "label", "card_page", "description"})
-LINE_BREAK = re.compile(r"[\t\n\r\x85\u2028\u2029]")
 # A2.6's text form, held by every string in either file, keys included: no
 # control character, no U+2028 or U+2029, no bidirectional control and no
 # lone surrogate, so no text can add a line or a field to a manifest Machine
@@ -92,7 +90,6 @@ PG_DATABASE = re.compile(r"^[a-z_][a-z0-9_]{0,33}\Z")
 PG_RESERVED = frozenset({"postgres", "template0", "template1"})
 MIN_MEMORY = 16 << 20
 RANK = {"none": 0, "public": 0, "personal": 1, "health": 2}
-UNSAFE_METHODS = ("PUT", "PATCH", "DELETE")
 ALL_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 
 
@@ -485,10 +482,6 @@ def is_database_engine(image: str) -> bool:
 
 # --- route patterns (A3) ------------------------------------------------------------
 
-def is_role_route(route) -> bool:
-    return route["who"] not in ("public", "webhook")
-
-
 FRAMABLE_PRODUCT = ("A third-party product cannot ask browser.framable in version 1. "
                     "Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5).")
 
@@ -720,12 +713,6 @@ def _contains_written(big: str, small: str) -> bool:
             continue
         return False
     return len(t) == len(b)
-
-
-def _class_methods(methods) -> frozenset:
-    if "any" in methods:
-        return CLASS_METHODS
-    return frozenset(methods) | ({"HEAD"} if "GET" in methods else frozenset())
 
 
 def _admits_all(a, b) -> bool:

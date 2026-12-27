@@ -23,7 +23,6 @@ with 500. With {"wrong_reader": "card"} it answers every /verify 2xx with that
 Remote-Reader and a body that must never reach the browser.
 """
 import json
-import socket
 import sys
 import threading
 import time

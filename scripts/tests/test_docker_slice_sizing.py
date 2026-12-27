@@ -4,7 +4,6 @@ host (1967 MiB) or larger renders exactly the figures that were
 fixed before. Run: python3 scripts/tests/test_docker_slice_sizing.py"""
 
 import os
-import re
 import unittest
 
 import jinja2

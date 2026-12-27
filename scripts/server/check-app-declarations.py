@@ -121,7 +121,6 @@ def within_copy_limit(fn, *args):
 # signs it in its publish job: its predicate type, and the signer, which is
 # that reusable workflow at Circuit's main branch or a release tag. The
 # predicate's label_sha256 must be the sha256 of the label's exact bytes.
-CIRCUIT_SIGNER_WORKFLOW = "backbar-dev/circuit/.github/workflows/app-ci.yml"
 CIRCUIT_SIGNER_IDENTITY = (r"^https://github\.com/backbar-dev/circuit/\.github/workflows/app-ci\.yml"
                            r"@refs/(heads/main|tags/v[0-9]+(\.[0-9]+){0,2})$")
 ATTESTATION_PREDICATE = "https://backbar.run/attestation/declaration/v1"
@@ -438,11 +437,6 @@ def read_capped(cmd):
     if len(r.stdout) > MAX_INSPECT:
         raise RuntimeError("docker printed more than 1 MiB of labels")
     return r.stdout.decode("utf-8", "strict")
-
-
-def labels_of(ref, mode, fixture):
-    """The image's declaration label, or None when it has none. Raises RuntimeError when the image cannot be read."""
-    return image_labels(ref, mode, fixture)[LABEL]
 
 
 _RAW_LABELS = {}
