@@ -219,6 +219,8 @@ class Reset(live.Live):
                 self.fresh(dataset)
                 self.open()
                 self.assertEqual(self.standard(), before)
+                self.assertEqual(sh("docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={self.project}",
+                                    "--filter", "label=com.docker.compose.oneoff=True").stdout, "")
         self.assertEqual(self.alerts(), [])
 
     def test_an_image_that_does_not_keep_the_contract(self):

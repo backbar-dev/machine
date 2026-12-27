@@ -335,6 +335,10 @@ def finish(demo, state):
     began = time.monotonic()
     demo.gateway.check()
     docker("stop", "-t", "10", demo.gateway.id)
+    for left in docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                       "--filter", f"label=com.docker.compose.service={demo.gateway.name}", "--filter", f"label={'='.join(SIDE)}",
+                       "--filter", "label=com.docker.compose.oneoff=True").split():
+        docker("rm", "-f", left)  # the marking below, of a run that was killed
     step("gateway stopped")
     # The gateway signs everyone out when it next starts. Its database is its
     # own, so this need not wait for the apps, nor they for it.
