@@ -146,7 +146,7 @@ mechanisms:
     algorithm: Ed25519
     key_size: Ed25519
     library: OpenSSH
-    lifetime: Until rotated by hand; rotate.sh covers machine-made secrets only (vps-base-template PR 269, open).
+    lifetime: Until a person replaces them by hand; no script replaces them.
     pq_status: vulnerable
     asd_target: below
     replacement: ssh-mldsa44-ed25519 keys for deploy and admin once the servers run OpenSSH 10.6 or later; for the GitHub deploy key, when GitHub accepts the type.

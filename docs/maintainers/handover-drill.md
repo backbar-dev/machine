@@ -90,9 +90,18 @@ The task passes when:
 - the predecessor no longer has the vault shared with them, is no longer an
   owner of the GitHub organisation, and is no longer an allowed signer;
 - each login in the vault has a new password and second factor, and
-  each secret that the server makes has been replaced by hand with
-  `scripts/set-app-secret.sh` (`rotate.sh` is planned and not built), or each
-  step that could not be done is recorded as a finding with its reason;
+  each secret that the server makes has been replaced by hand (`rotate.sh` is
+  planned and not built), or each step that could not be done is recorded as a
+  finding with its reason;
+- the volunteer used `scripts/set-app-secret.sh` and a deploy alone only where a
+  new value is enough, as it is for the gateway's `SESSION_SECRET`. The
+  following need more, and a new value alone can lock the backups, stop the app
+  or make stored data unreadable: `RESTIC_PASSWORD`, `DATA_ENCRYPTION_KEY`,
+  `AUTH_SIGNING_KEY`, database passwords, tokens that two parties hold, ntfy's
+  admin password, and any app secret that encrypts stored data. The steps are in
+  [docs/post-quantum-plan.md](../post-quantum-plan.md#the-steps-for-one-server)
+  and
+  [docs/13-secrets.md](../13-secrets.md#an-exposed-recovery-key);
 - `check-ownership.py --strict` passes, or each remaining finding is recorded.
 
 ### 2. Understand which apps exist
