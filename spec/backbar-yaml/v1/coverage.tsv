@@ -561,3 +561,4 @@ CV-513	interlock	header	X-Vouch-*	deploy/auth.caddy	built-in	covered	A9	done	cod
 CV-514	interlock	header	X-WEBAUTH-*	deploy/auth.caddy	built-in	covered	A9	done	code		strip_public
 CV-515	interlock	snippet	backbar_paths	deploy/auth.caddy	built-in	covered	A9,A10.3	done	code		Routes the reserved /_backbar paths to the sign-in service.
 CV-516	interlock	snippet	public_route	deploy/auth.caddy	built-in	covered	A9	done	code		Handles the upgrade and forwarding headers on public routes. Machine renders the v1 site rules.
+CV-517	machine	generated-file	.generated/caddy/site-gateways.tsv	docker/render-caddy-routes.sh	no	missing		out	code		the gateway of each site, on a server that names one demonstration gateway. Out of v1: not live. A copy declared in backbar.yaml cannot stand behind that gateway.

@@ -1,0 +1,2 @@
+egress_enforced: true
+app_uids: true

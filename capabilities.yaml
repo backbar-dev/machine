@@ -483,9 +483,12 @@ capabilities:
     aka: [declaration, image policy, app can ask deploy to check settings]
     code:
       - scripts/server/check-app-declarations.py
+      - scripts/server/demogateway.py
       - scripts/server/declaration-requirements.json
     tests:
       - docker/tests/test_check_app_declarations.py
+      - scripts/tests/test_demogateway.py
+      - scripts/tests/test_demogateway_live.py
     decision: [design-docs/decisions/server-owned-image-policy-check.md]
 
   - id: machine.image-supply-chain

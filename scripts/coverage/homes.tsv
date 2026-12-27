@@ -147,6 +147,7 @@ generated-reference	scripts/server/check-image-pins.sh
 generated-reference	scripts/server/check-server-files.sh	
 generated-reference	scripts/server/check-template-consistency.sh	
 generated-reference	scripts/server/ci-compose-smoke-test.sh	
+generated-reference	scripts/server/demogateway.py	Reads the routes and the gateway of each site, as Caddy loads them
 generated-reference	scripts/server/dns-route53.py	
 generated-reference	scripts/server/lib/orchestrate.sh	
 generated-reference	scripts/server/new-server	

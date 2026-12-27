@@ -142,8 +142,12 @@ resolve_host() {
   printf '%s\n' "$addr"
 }
 gated_host=""
+# A second gateway's sites do not know this gateway's session. Its own table
+# lists them (render-caddy-routes.sh).
+elsewhere="$(cat "$dir"/.generated/caddy/auth-*/route-access.tsv 2>/dev/null | awk -F'\t' '!/^#/ && NF { print $1 }' || true)"
 if [[ -f "$table" ]]; then
   while IFS= read -r addr; do
+    grep -qxF -- "$addr" <<<"$elsewhere" && continue
     IFS=',' read -r -a hosts <<<"$addr"
     for raw in "${hosts[@]}"; do
       raw="${raw## }"; raw="${raw%% }"; raw="${raw#https://}"

@@ -1,0 +1,10 @@
+# scaffold-data-fictional: personal -- invented members of an invented club
+# scaffold-roles: admin "Administrator"
+club.show.demo.test {
+	handle /admin* {
+		import role "club" "admin" club:8080
+	}
+	handle {
+		import role "club" "user" club:8080
+	}
+}
