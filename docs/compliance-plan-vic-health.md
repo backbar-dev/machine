@@ -174,7 +174,7 @@ CIS with something else. What the Victorian stack adds is:
 | Encryption in transit | Caddy auto-HTTPS/ACME; TLS everywhere externally | ✅ |
 | Web/DB separation (ISM-1269/1270/1271) | Generated per-app proxy networks; compose-audit exclusivity + DB gates | ✅ (WS-B6 shipped) |
 | Backups secure, restore-tested (ISM-1810–1814; E8) | restic + weekly check + restore-drill timer (RPO/RTO recorded) | ✅ (WS-B5 shipped) |
-| Backup credentials can't delete history (ISM-1814) | S3 Object Lock + prefix-scoped IAM | ✅ |
+| Backup credentials can't delete history (ISM-1814) | Prefix-scoped IAM and a versioned bucket. The server's key can delete a backup, and the owner's account can recover the deleted versions for 90 days (docs/11 §3) | ⚠️ accepted, because restic's pruning needs delete rights |
 | Data retention 7-year/age-25 + deletion logs (HPP 4.2–4.4) | Not addressed (app-level, but platform must not undermine it) | ⚠️ WS-A4 |
 | Hosting jurisdiction + HPP 9 ground | Undocumented; provider-dependent | ❌ decision — WS-C1 |
 | Incident response to DH 1-hour clock | docs/11 generic runbook + server runbook with DH contacts | ⚠️ per-instance contacts + annual test |
@@ -360,3 +360,24 @@ Re-verify the fast-moving facts at each audit: the ISM release (quarterly), the
 E8MM version, the CIS and SSG versions, the DH Policy & Funding Guidelines §24
 (annual), and the unpublished 2025–2029 Health Sector Cybersecurity Strategy and
 "Cyber Safe Victoria 2026+" when they appear.
+
+## 6. Primary references
+
+- Health Records Act 2001 (Vic), authorised No. 050 (1 May 2026), Sch 1 HPPs —
+  legislation.vic.gov.au/in-force/acts/health-records-act-2001
+- DH Policy and Funding Guidelines 2025-26, Policy Guide §24 —
+  health.vic.gov.au/policy-and-funding-guidelines-for-health-services
+- VMIA Health Sector Cyber Security Assessments —
+  vmia.vic.gov.au/health-sector-cyber-security-assessments
+- VPDSS 2.0 + Implementation Guidance V2.4 (Jan 2026); VPDSF v2.1; 2026 PDSP How-To —
+  ovic.vic.gov.au/information-security/standards/
+- PDP Act 2014 (Vic) s 84(2), s 88(2) (health-service exclusion; CSP flow-down)
+- OVIC, Outsourcing in the Victorian public sector (Mar 2025); IPP 9 guidelines —
+  ovic.vic.gov.au
+- ACSC ISM (June 2026); Hardening Linux workstations and servers (Nov 2023); E8
+  Maturity Model (Nov 2023) + FAQ; Best Practices for Event Logging (Aug 2024) —
+  cyber.gov.au
+- CIS Ubuntu 24.04 v2.0.0 (Jun 2026); CIS Docker v1.8.0 (2025) — cisecurity.org
+- VAGO — Cybersecurity: IT Servers (Oct 2025), the 2019 audit on the security of
+  patient data and Cybersecurity: Cloud Computing Products (2023) — audit.vic.gov.au
+- My Health Records Act 2012 (Cth) s 77; SOCI CIRMP rules; Cyber Security Act 2024
