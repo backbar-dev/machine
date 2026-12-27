@@ -85,9 +85,6 @@ class Browser:
 
     def __init__(self, port):
         self.port, self.jar = port, {}
-        self.tls = ssl.create_default_context()
-        self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.tls.check_hostname, self.tls.verify_mode = False, ssl.CERT_NONE  # Caddy's local CA
 
     def cookies(self, host):
         return {name: value for (name, at, wide), value in self.jar.items()
@@ -97,7 +94,10 @@ class Browser:
         u = urllib.parse.urlsplit(url)
         raw = socket.create_connection(("127.0.0.1", self.port), timeout=20)
         c = http.client.HTTPSConnection(u.hostname, timeout=20)
-        c.sock = self.tls.wrap_socket(raw, server_hostname=u.hostname)
+        tls = ssl.create_default_context()
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.check_hostname, tls.verify_mode = False, ssl.CERT_NONE  # Caddy's local CA
+        c.sock = tls.wrap_socket(raw, server_hostname=u.hostname)
         send = self.cookies(u.hostname) if cookies is None else cookies
         headers = {"Accept": "text/html"}
         if send:
