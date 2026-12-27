@@ -339,8 +339,9 @@ class Reset(live.Live):
         self.assertEqual(look(), ["app.db"])
 
     def test_the_volumes_for_the_backup(self):
-        r = self.host("--volumes")
-        self.assertEqual(r.stdout.split(), [f"{self.project}_auth_demo_data", f"{self.project}_club_data"], r.stderr)
+        """backup.sh asks for them by their label."""
+        out = sh("docker", "volume", "ls", "-q", "--filter", "label=vps-scaffold.side=demonstration").stdout.split()
+        self.assertEqual([v for v in out if v.startswith(self.project)], [f"{self.project}_auth_demo_data", f"{self.project}_club_data"])
 
 
 if __name__ == "__main__":

@@ -8,7 +8,6 @@ vps-demo-reset.timer runs it, and an administrator may:
 
     vps-demo-reset             reset now
     vps-demo-reset --repair    only finish a reset that was interrupted
-    vps-demo-reset --volumes   the demonstration's volumes, which backup.sh leaves out
 
 Each app's own image first writes the new data beside the old, while visitors
 are still there. Only when every app has done so does the gateway stop. The
@@ -53,6 +52,7 @@ NOTIFY = "/usr/local/bin/vps-notify"
 DOCKER = "/usr/bin/docker"
 COMPOSE = "/usr/local/lib/vps-scaffold/compose-bin/docker"  # as a deploy runs Compose
 PROJECT = "deploy"
+SIDE = ("vps-scaffold.side", "demonstration")  # what render-demo-side.py gives each of them
 PREPARE = "vps-demo-prepare"  # the project of the containers that write new data
 PREPARE_SECONDS, HEALTHY_SECONDS, LOCK_SECONDS = 60, 60, 900
 
@@ -149,7 +149,7 @@ class Service:
         c = inspect("container", self.id)
         labels = c["Config"]["Labels"] or {}
         if (labels.get("com.docker.compose.project"), labels.get("com.docker.compose.service")) != (PROJECT, self.name) \
-                or self.name not in self.demo.ours:
+                or self.name not in self.demo.ours or labels.get(SIDE[0]) != SIDE[1]:
             raise Stop(f"the container {self.id[:12]} is not that of {self.name}, on the demonstration side")
         if not self.volume:
             return
@@ -159,6 +159,7 @@ class Service:
         base = os.lstat(at.parent)
         if mounted != [(self.volume, self.folder)] or v["Driver"] != "local" or v.get("Options") \
                 or (v.get("Labels") or {}).get("com.docker.compose.project") != PROJECT \
+                or (v.get("Labels") or {}).get(SIDE[0]) != SIDE[1] \
                 or at.name != "_data" or at.parent.name != self.volume \
                 or not stat.S_ISDIR(base.st_mode) or base.st_uid != 0:
             raise Stop(f"the volume {self.volume} of {self.name} is not a plain volume of its own")
@@ -443,14 +444,6 @@ def locked(paths):
 
 
 def main(argv):
-    if argv == ["--volumes"]:
-        try:
-            _, split = placement(LIVE.resolve())
-        except Stop as e:
-            print(f"vps-demo-reset: {e}", file=sys.stderr)
-            return 1
-        print("\n".join(sorted(f"{PROJECT}_{v}" for v in split.volumes())))
-        return 0
     if argv in ([], ["--repair"]):  # Deploys, backups and plays take this lock, and these pass it on.
         os.execv(HEAVY, [HEAVY, "run", "--owner", "the demonstration's reset", "--wait", "1800", "--notify", "--",
                          "/usr/local/sbin/vps-demo-reset", "--locked", *argv])

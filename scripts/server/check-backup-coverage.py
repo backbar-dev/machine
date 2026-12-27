@@ -59,15 +59,12 @@ The parser reads the compose subset the server repos use (block style, short
 or long volume syntax). It needs no PyYAML, because the shared CI runs it
 with the runner's plain Python.
 """
-import importlib.util
 import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-
-sys.dont_write_bytecode = True  # a cache file would fail the release's verification
 
 EXEMPT_FILE = "backup/exempt-volumes.txt"
 WANTED_KEYS = ("BACKUP_PATHS", "CONTAINER_NAME", "DB_NAME", "BACKUP_DUMPS", "SQLITE_LIVE")
@@ -240,15 +237,11 @@ def service_files(root):
 
 
 def demonstration(root):
-    """The volumes behind the server's demonstration gateway (demogateway.py),
-    whose release the declaration check has judged."""
-    path = Path(__file__).resolve().parent / "demogateway.py"
-    if not path.is_file():
-        return set()
-    spec = importlib.util.spec_from_file_location("demogateway", path)
-    rules = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rules)
-    return rules.Split(root, parse=False).volumes()
+    """The volumes behind the server's demonstration gateway, from the overlay
+    that render-demo-side.py writes."""
+    path = root / ".generated" / "caddy" / "demo-side.yml"
+    block = re.search(r"(?ms)^volumes:\n(.*?)(?=^\S|\Z)", path.read_text()) if path.is_file() else None
+    return set(re.findall(r"(?m)^  ([\w.-]+):$", block[1])) if block else set()
 
 
 def read_exemptions(root, warn):

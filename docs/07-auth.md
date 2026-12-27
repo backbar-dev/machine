@@ -672,12 +672,13 @@ remove what visitors enter there. What the server asks of the image:
 - The app writes its complete database at `SQLITE_PATH`, and any files that
   belong with it. It checks the result, closes the database so that no side
   files remain, and exits with 0 within 60 seconds.
-- When the folder already holds something, or the address is not the app's
+- If the database already exists, or the address is not the app's
   demonstration address, the app writes nothing and exits with an error.
 - An ordinary start at the demonstration address, where there is no database
   yet, writes the same data first. The app builds the database under a
-  temporary name and renames it when it is complete, so that a start which
-  was interrupted does not stop the next one.
+  temporary name and, when it is complete, publishes it atomically without
+  replacing an existing database, so that a start which was interrupted does
+  not stop the next one.
 
 The new data is prepared while visitors are still there, and a failure at
 that stage leaves the demonstration as it is. The server then stops the

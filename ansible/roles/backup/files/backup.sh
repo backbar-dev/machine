@@ -1056,12 +1056,12 @@ guard_volume_globs() {  # one restic --exclude pattern per volumes directory
   done <<< "$dirs"
 }
 # demo_volumes: the volumes behind the server's demonstration gateway, which
-# are never backed up (docs/07-auth.md, "The reset"). A server whose list cannot
-# be read still backs up its real data.
-DEMO_RESET="${BACKUP_DEMO_RESET:-/usr/local/sbin/vps-demo-reset}"
+# are never backed up (docs/07-auth.md, "The reset"). They say so themselves,
+# with the label that render-demo-side.py gives them. A server whose list
+# cannot be read still backs up its real data.
 demo_volumes() {
-  [[ -x "$DEMO_RESET" ]] || return 0
-  "$DEMO_RESET" --volumes || warn "The demonstration's volumes could not be listed, so a backup that names one includes it." >&2
+  command -v docker >/dev/null || return 0
+  docker volume ls --quiet --filter label=vps-scaffold.side=demonstration || warn "The demonstration's volumes could not be listed, so a backup that names one includes it." >&2
 }
 # in_guard_volume PATH: is PATH a guard volume or inside one? It returns 0 or
 # 1, or 2 when a link in PATH cannot be resolved.
