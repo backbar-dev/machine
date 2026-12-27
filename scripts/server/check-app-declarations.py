@@ -719,9 +719,13 @@ def demo_split(root, parse):
     except Exception as e:
         from types import SimpleNamespace
         why = f"the demonstration gateway checks could not be loaded ({clean(str(e))[:120]})"
-        path = root / "ansible" / "inventory.yml"
-        named = path.is_file() and "provision_demo_gateway" in path.read_text(errors="replace")
-        return SimpleNamespace(name=None, problem=why if named else None, apps=set(), faults=[], refusals=[],
+
+        def named(release):
+            path = release / "ansible" / "inventory.yml"
+            return path.is_file() and "provision_demo_gateway" in path.read_text(errors="replace")
+        refusals = []
+        return SimpleNamespace(name=None, problem=why if named(root) else None, apps=set(), faults=[], refusals=refusals,
+                               moved=lambda live, config: named(live) and refusals.append(("the live release", why)),
                                marked=lambda app: f"The scaffold-data-fictional marker in apps/{app} does not count: {why}.")
 
 

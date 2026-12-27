@@ -462,6 +462,14 @@ class Tests(unittest.TestCase):
     def test_without_the_module_a_declaring_server_is_refused(self):
         (self.root / "scaffold/scripts/server/demogateway.py").unlink()
         self.refused("the demonstration gateway checks could not be loaded")
+        self.release()  # the live one alone declares it
+        self.inventory("")
+        for app in ("club", "requests"):
+            self.edit(f"apps/{app}/{app}.caddy", "# scaffold-data-fictional", "# no longer")
+        self.labels = dict.fromkeys(self.labels)
+        self.refused("refused: the live release: the demonstration gateway checks could not be loaded")
+        self.live = None
+        self.assertEqual(self.run_check(), {}, self.out)
 
     # --- the domains -----------------------------------------------------------------
 
