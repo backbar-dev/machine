@@ -174,11 +174,11 @@ class Journey(unittest.TestCase):
 
     def test_leaks(self):
         """A folder of logs and a Python file are looked at like everything else."""
-        secret = "value-of-the-runner-0123456789"
-        os.environ["JOURNEY_TEST_TOKEN"] = secret
+        invented = "value-of-the-runner-0123456789"
+        os.environ["JOURNEY_TEST_TOKEN"] = invented
         self.addCleanup(os.environ.pop, "JOURNEY_TEST_TOKEN")
         shape = "gh" + "s_" + "A1b2" * 9
-        for name, text, found in (("a.log", secret, True), ("a.py", secret, True), ("a.py", shape, True), ("a.log", "nothing", False)):
+        for name, text, found in (("a.log", invented, True), ("a.py", invented, True), ("a.py", shape, True), ("a.log", "nothing", False)):
             with self.subTest(name=name, text=text), tempfile.TemporaryDirectory() as d:
                 os.mkdir(d + "/logs")
                 with open(f"{d}/logs/{name}", "w", encoding="utf-8") as f:
