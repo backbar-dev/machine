@@ -9,7 +9,9 @@ networks.yml includes. It gives each service, volume and proxy network of that
 gateway, and of the enabled apps behind it, the label vps-scaffold.side with
 the value demonstration. Docker keeps the label with the container, the volume
 and the network, so that a later deploy can tell what is there from it
-(scripts/server/demogateway.py). Everything without the label is standard,
+(scripts/server/demogateway.py). Docker starts none of these services by
+itself, not even with the server: vps-demo-reset does, once it knows that no
+reset is overdue (docs/07, "The reset"). Everything without the label is standard,
 except an app's one-shot <app>-uid-init, whose labels the deploy's privilege
 check holds to the scaffold's two.
 """
@@ -52,6 +54,7 @@ def main(argv):
         text.append(f"{kind}:" if names else f"{kind}: {{}}")
         for n in sorted(names):
             text += [f"  {n}:", "    labels:", "      vps-scaffold.side: demonstration"]
+            text += ['    restart: "no"'] if kind == "services" else []
     with open(out + ".tmp", "w", encoding="utf-8") as f:
         f.write("\n".join(text) + "\n")
     os.replace(out + ".tmp", out)

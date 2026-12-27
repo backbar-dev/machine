@@ -83,13 +83,6 @@ RESTORE_GATE=/usr/local/sbin/vps-restore-gate
 if [[ "${VPS_DEPLOY_ACTION:-}" != prepare-restore && -x "$RESTORE_GATE" ]] && ! unfinished="$("$RESTORE_GATE" 2>&1)"; then
   refuse "a restore did not finish" "a restore on this server did not finish, and the release is not at fault" "$unfinished"
 fi
-# A reset of the demonstration (docs/07) that was interrupted is finished
-# first, on the release that it began with. It sends its own alert, and what it
-# cannot finish does not hold up the server's deploys.
-DEMO_RESET=/usr/local/sbin/vps-demo-reset
-if [[ -e /var/lib/vps-deploy/demo-reset.json && -x "$DEMO_RESET" ]]; then
-  "$DEMO_RESET" --in-deploy 2>&1 | logger -t vps-demo-reset || true
-fi
 PRIVILEGE_CHECK=/usr/local/lib/vps-scaffold/check-compose-hardening.py
 STACK_EXCEPTIONS=/etc/vps-scaffold/stack-exceptions.json
 STACK_GATE_MODE=/etc/vps-scaffold/stack-gate-mode
@@ -405,7 +398,4 @@ elif [[ $rc -eq 0 ]]; then
 else
   warnings+="vps-deploy-stack-gate: warning, not refusing: the subnets of the networks were not checked: $out"$'\n'
 fi
-# The release has passed. When it changes the image of an app behind the
-# demonstration gateway, that image writes the app's fictional data first.
-[[ ! -x "$DEMO_RESET" ]] || "$DEMO_RESET" --in-deploy "$dir" 2>&1 | logger -t vps-demo-reset || true
 exit 0

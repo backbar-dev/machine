@@ -27,6 +27,9 @@ FILES = REPO / "scripts/tests/fixtures/demo-reset"
 SCRIPT = REPO / "ansible/roles/deploy-user/files/vps-demo-reset"
 CLUB, STAFF, DEMO, AUTH = live.CLUB, live.STAFF, live.DEMO, live.AUTH
 VOLUMES = "/var/lib/docker/volumes"
+NOW, TIMER = ("--locked",), ("--locked", "--scheduled")  # an administrator's reset, and the timer's
+KILLED = (137, 247)  # itself, or the run inside it
+EVERYTHING = ["auth-demo", "club", "club-uid-init"]
 
 
 def sh(*words, check=True, **more):
@@ -75,7 +78,9 @@ class Reset(live.Live):
         self.state = self.tmp / "state"
         shutil.rmtree(self.state, ignore_errors=True)
         self.state.mkdir()
+        self.sent = 0
         self.argument("-demo-data")
+        self.reset_was(0)
 
     # --- the server
 
@@ -83,20 +88,50 @@ class Reset(live.Live):
         path = self.root / "apps/club/docker-compose.yml"
         path.write_text(re.sub(r'(demo\.prepare: )".*"', rf'\1"{value}"', path.read_text()))
 
-    def host(self, *args, kill="", seconds="20", inside=None):
+    def host(self, *args, kill="", seconds="20", inside=None, given=None, **settings):
         """vps-demo-reset, as root of the machine that Docker runs on."""
-        words = ["docker", "run", "--rm", "--init", "--user", "0:0", "--network", "none", "--entrypoint", inside[0] if inside else "/host.py"]
+        words = ["docker", "run", "--rm", "-i", "--init", "--user", "0:0", "--network", "none",
+                 "--entrypoint", inside[0] if inside else "/host.py"]
         for a, b in (("/var/run/docker.sock", "/var/run/docker.sock"), (VOLUMES, VOLUMES), (self.tmp, self.tmp),
                      (FILES / "host.py", "/host.py:ro"), (SCRIPT, "/vps-demo-reset:ro")):
             words += ["-v", f"{a}:{b}"]
         for k, v in dict(COMPOSE_PROJECT_NAME=self.project, COMPOSE_FILE="docker-compose.yml:test.yml", RELEASE=self.root,
-                         SCRIPT="/vps-demo-reset", HOST_STATE=self.state, KILL=kill, SECONDS_EACH=seconds).items():
+                         SCRIPT="/vps-demo-reset", HOST_STATE=self.state, KILL=kill, SECONDS_EACH=seconds, **settings).items():
             words += ["-e", f"{k}={v}"]
-        return sh(*words, self.image, *(inside[1:] if inside else args or ("--locked",)), check=False)
+        return sh(*words, self.image, *(inside[1:] if inside else args or NOW), check=False, input=given or "")
+
+    def reset_was(self, seconds_ago, scheduled=3600):
+        """The last successful reset, and the last scheduled time."""
+        now = time.time()
+        (self.state / "times").write_text(time.strftime("%H:%M\n", time.gmtime(now - scheduled)))
+        self.record(new={"at": now - seconds_ago})
+
+    def record(self, new=None, **changes):
+        path = self.state / "demo-reset.json"
+        record = new or json.loads(path.read_text())
+        if new or changes:
+            record.update(changes)
+            # Replaced, not written to: on Linux the reset's file is root's.
+            path.with_suffix(".test").write_text(json.dumps(record))
+            path.with_suffix(".test").replace(path)
+        return record
+
+    def hold(self, *refused):
+        """What a deploy of the live release would leave as it is."""
+        services = json.loads(self.compose("config", "--format", "json"))["services"]
+        r = self.host("--hold", *refused, given=json.dumps(services))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.split()
+
+    def deploy(self, held):
+        """What a deploy starts: every service that is not held."""
+        services = [s for s in self.compose("config", "--services").split() if s not in held]
+        self.compose("up", "-d", "--no-deps", *services)
 
     def alerts(self):
+        """Those since the test last set self.sent."""
         path = self.state / "alerts"
-        return path.read_text().splitlines() if path.exists() else []
+        return (path.read_text().splitlines() if path.exists() else [])[self.sent:]
 
     def club(self, *args):
         """What the club's app says of itself: its dataset, all its entries and the fictional ones."""
@@ -130,10 +165,24 @@ class Reset(live.Live):
         self.assertEqual((entries, fictional), ("2", "2"))
         self.assertEqual(self.files(), ["./_data/app.db"])
 
+    def running(self):
+        out = sh("docker", "ps", "--filter", f"label=com.docker.compose.project={self.project}", "--filter",
+                 "label=com.docker.compose.oneoff=False", "--format", '{{.Label "com.docker.compose.service"}}').stdout.split()
+        return sorted({"auth-demo", "club"} & set(out))
+
     def open(self):
-        self.assertFalse((self.state / "demo-reset.json").exists())
+        self.assertFalse(self.record().get("closed"))
         b = live.Browser(self.port)
         self.assertEqual(b.ask("GET", f"https://{DEMO}/login", cookies={})[0], 200)
+
+    def closed(self):
+        """Closed for visitors, and nothing but a successful reset opens it."""
+        self.assertTrue(self.record()["closed"])
+        self.assertEqual(self.running(), [])
+        self.assertGreaterEqual(live.Browser(self.port).ask("GET", f"https://{DEMO}/login", cookies={})[0], 500)
+        for name in ("auth-demo", "club"):  # not with the server either
+            self.assertEqual(sh("docker", "inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}",
+                                self.compose("ps", "-aq", name)).stdout.strip(), "no")
 
     # --- the tests
 
@@ -177,14 +226,15 @@ class Reset(live.Live):
         for t in threads:
             t.start()
         try:
-            r = self.host()
+            self.reset_was(9999)
+            r = self.host(*TIMER)
             time.sleep(1)
         finally:
             done.set()
             for t in threads:
                 t.join()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        print(f"\n{r.stdout.strip().splitlines()[-1]}; the sign-in page was away for {sum(gaps):.1f} seconds", file=sys.stderr)
+        print(f"\n{re.search("the demonstration was away.*", r.stdout)[0]}; the sign-in page was away for {sum(gaps):.1f} seconds", file=sys.stderr)
         self.assertLess(sum(gaps), 20)
         self.assertIn(200, wrote)
         self.assertEqual(set(staff), {200}, "the standard side was away")
@@ -198,23 +248,28 @@ class Reset(live.Live):
 
     def test_killed_at_every_step(self):
         before = self.standard()
-        r = self.host()
+        self.reset_was(9999)
+        r = self.host(*TIMER)
         steps = re.findall(r"(?m)^step: (.*)$", r.stdout)
-        self.assertEqual((r.returncode, len(steps)), (0, 10), r.stdout + r.stderr)
-        # The next run, a deploy and the server's start each finish it.
-        ways = [("--locked",), ("--in-deploy",), ("--locked", "--repair")]
-        for n, name in enumerate(steps):
+        self.assertEqual((r.returncode, len(steps)), (0, 9), r.stdout + r.stderr)
+        for name in steps:
             with self.subTest(name):
                 self.club("post")
                 dataset = self.club()[0]
-                r = self.host(kill=name)
+                self.reset_was(9999)
+                r = self.host(*TIMER, kill=name)
                 self.assertEqual(r.returncode, 137, r.stdout + r.stderr)
-                begun = (self.state / "demo-reset.json").exists()
-                self.assertEqual(begun, not name.startswith("prepared"))
-                if not begun:  # nothing has changed for anyone
+                if name.startswith("prepared"):  # nothing has changed for anyone
                     self.assertEqual(self.club()[::2], [dataset, "2"])
                     self.open()
-                r = self.host(*(ways[n % 3] if begun else ways[0]))
+                elif name != "closing":  # a deploy now, before the next run
+                    self.assertNotIn("auth-demo", self.running())
+                    if name != "open":
+                        held = self.hold()
+                        self.assertEqual(held, EVERYTHING)
+                        self.deploy(held)
+                        self.assertNotIn("auth-demo", self.running())
+                r = self.host(*TIMER)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.fresh(dataset)
                 self.open()
@@ -234,6 +289,7 @@ class Reset(live.Live):
                 "-demo-slow": "no answer in"}.items(), 1):
             with self.subTest(argument):
                 self.argument(argument)
+                self.reset_was(0)
                 r = self.host(seconds="4" if argument == "-demo-slow" else "20")
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn(why, r.stdout)
@@ -246,32 +302,153 @@ class Reset(live.Live):
         self.open()
         self.assertEqual(self.standard(), before)
 
-    def test_new_data_that_the_app_is_not_healthy_with(self):
+    def test_a_scheduled_reset_that_cannot_be_prepared(self):
+        """Tried three times while visitors are there, then closed, then tried every hour."""
         before, dataset = self.standard(), self.club()[0]
-        self.argument("-demo-sick")
-        for kill in ("", "putting back club"):
-            with self.subTest(kill):
-                r = self.host(kill=kill, seconds="10")
-                if kill:
-                    self.assertEqual(r.returncode, 137, r.stdout + r.stderr)
-                    r = self.host("--locked", "--repair", seconds="10")
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertEqual(self.club()[0], dataset)
-                self.assertNotIn("./_demo-bad", " ".join(self.files()))
-                self.open()
-                self.assertEqual(len(self.alerts()), 2 if kill else 1)
-        # Healthy with neither: closed, until a run succeeds.
-        self.compose("exec", "-T", "club", "/app", "-break")
-        r = self.host(seconds="10")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertTrue(self.alerts()[-1].startswith("The demonstration is closed|"), self.alerts())
-        self.assertNotEqual(live.Browser(self.port).ask("GET", f"https://{DEMO}/login", cookies={})[0], 200)
+        self.argument("-demo-fails")
+        self.reset_was(9999, scheduled=60)
+        for attempt in (1, 2):
+            r = self.host("--scheduled")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertEqual((self.record()["tries"], self.alerts()), (attempt, []))
+            self.assertLess(self.record()["next"] - time.time(), 600)
+            self.open()
+            self.assertEqual(self.host("--scheduled").stdout, "")  # not yet
+            self.assertEqual(self.hold(), EVERYTHING)
+            self.assertEqual(self.running(), ["auth-demo", "club"])
+            self.record(next=0)
+        # Killed between the decision to close and the stop: the next run stops them.
+        r = self.host("--scheduled", kill="giving up")
+        self.assertIn(r.returncode, KILLED, r.stdout + r.stderr)
+        self.assertEqual(self.running(), ["auth-demo", "club"])
+        self.host("--scheduled")
+        self.closed()
+        self.record(next=0)
+        for _ in range(2):  # hourly, with one alert
+            r = self.host("--scheduled")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.closed()
+            self.assertEqual(len(self.alerts()), 1)
+            self.assertTrue(self.alerts()[0].startswith("The demonstration is closed|"))
+            self.assertGreater(self.record()["next"] - time.time(), 3000)
+            self.assertEqual(self.host("--scheduled").stdout, "")
+            self.record(next=0)
+        # A deploy goes on without them, and does not open them.
+        held = self.hold()
+        self.assertEqual(held, EVERYTHING)
+        self.deploy(held)
+        self.closed()
         self.assertEqual(self.standard(), before)
         self.argument("-demo-data")
-        r = self.host()
+        r = self.host("--scheduled")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.fresh(dataset)
         self.open()
+        self.assertEqual(self.hold(), [])
+        self.assertEqual(self.standard(), before)
+
+    def test_the_server_was_off_at_the_scheduled_time(self):
+        before, dataset = self.standard(), self.club()[0]
+        for overdue in (False, True):
+            with self.subTest(overdue=overdue):
+                self.compose("stop", "-t", "3", "auth-demo", "club")  # Docker starts neither again
+                self.reset_was(9999 if overdue else 0)
+                if overdue:
+                    held = self.hold()  # a deploy that comes first
+                    self.assertEqual(held, EVERYTHING)
+                    self.deploy(held)
+                    self.closed()
+                    self.argument("-demo-fails")
+                    self.host("--scheduled")
+                    self.closed()
+                    self.argument("-demo-data")
+                    self.record(next=0)
+                r = self.host("--scheduled")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.wait_for_the_gateway()
+                self.open()
+                if not overdue:
+                    self.assertEqual(self.club()[0], dataset)
+        self.fresh(dataset)
+        self.assertEqual(self.standard(), before)
+
+    def wait_for_the_gateway(self):
+        for _ in range(60):
+            if live.Browser(self.port).ask("GET", f"https://{DEMO}/login", cookies={})[0] == 200:
+                return
+            time.sleep(0.5)
+
+    def test_another_job_holds_the_lock(self):
+        before, dataset = self.standard(), self.club()[0]
+        self.reset_was(9999, scheduled=60)
+        self.host("--scheduled", BUSY="backup")
+        self.assertEqual(self.record()["tries"], 1)
+        self.open()
+        # Past the half hour: a deploy that may be starting them is not disturbed, a backup does not matter.
+        self.reset_was(9999, scheduled=2400)
+        self.host("--scheduled", BUSY="deploy")
+        self.assertEqual(self.running(), ["auth-demo", "club"])
+        self.record(next=0)
+        self.host("--scheduled", BUSY="backup")
+        self.closed()
+        self.record(next=0)
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.fresh(dataset)
+        self.open()
+        self.assertEqual(self.standard(), before)
+
+    def test_new_data_that_the_app_is_not_healthy_with(self):
+        before, dataset, files = self.standard(), self.club()[0], self.files()
+        self.argument("-demo-sick")
+        # An administrator's early reset goes back.
+        r = self.host(seconds="8")
+        self.assertEqual((r.returncode, len(self.alerts())), (1, 1), r.stdout + r.stderr)
+        self.assertEqual((self.club()[0], self.files()), (dataset, files))
+        self.open()
+        # Killed on the way back: closed, and then new data.
+        self.reset_was(0)
+        self.assertEqual(self.host(kill="putting back club", seconds="8").returncode, 137)
+        self.assertNotIn("auth-demo", self.running())
+        self.argument("-demo-data")
+        self.assertEqual(self.host(*TIMER).returncode, 0)
+        self.fresh(dataset)
+        dataset = self.club()[0]
+        # A scheduled one never does, nor an administrator's that is overdue.
+        self.argument("-demo-sick")
+        for n, way in enumerate((TIMER, NOW)):
+            with self.subTest(way):
+                self.sent += len(self.alerts())
+                self.reset_was(9999, scheduled=60)
+                for _ in range(2):
+                    r = self.host(*way, seconds="8")
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.closed()
+                    self.assertEqual(self.files(), ["./_data/app.db"])  # the old data is gone
+                    self.assertEqual(len(self.alerts()), 1)
+                    self.record(next=0)
+        self.argument("-demo-data")
+        self.assertEqual(self.host(*TIMER).returncode, 0)
+        self.fresh(dataset)
+        self.open()
+        self.assertEqual(self.standard(), before)
+
+    def test_sessions_that_may_not_have_ended(self):
+        before, dataset = self.standard(), self.club()[0]
+        for way, last in ((NOW, 0), (TIMER, 9999)):
+            with self.subTest(way):
+                self.sent += len(self.alerts())
+                self.reset_was(last)
+                r = self.host(*way, MARKING_FAILS="1")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("could not end the old sessions: the sessions are still there", r.stdout)
+                self.closed()
+                self.assertEqual(self.hold(), EVERYTHING)
+                self.assertEqual(len(self.alerts()), 1)
+                self.record(next=0)
+                self.assertEqual(self.host(*TIMER).returncode, 0)
+                self.fresh(dataset)
+                self.open()
+        self.assertEqual(self.standard(), before)
 
     def test_nothing_happens_in_doubt(self):
         before, dataset = self.standard(), self.club()[0]
@@ -285,6 +462,7 @@ class Reset(live.Live):
             path.write_text(texts[path].replace(old, new))
         extra = f"{self.project}-extra"
         other = lambda *mount: sh("docker", "run", "-d", "--name", extra, *mount, "--entrypoint", "/bin/sleep", self.image, "600")
+        other_image = next(l.split()[1] for l in (self.root / "apps/auth/docker-compose.yml").read_text().splitlines() if " image:" in l)
         cases = {
             "no declaration": lambda: change(inventory, "provision_demo_gateway: auth-demo", "x: y"),
             "the standard gateway declared": lambda: change(inventory, "provision_demo_gateway: auth-demo", "provision_demo_gateway: auth"),
@@ -297,12 +475,12 @@ class Reset(live.Live):
             "a second container of the service": lambda: other(
                 "--label", f"com.docker.compose.project={self.project}", "--label", "com.docker.compose.service=club",
                 "--label", "com.docker.compose.oneoff=False"),
-            "an image that a deploy held back": lambda: change(club, self.image, next(
-                l.split()[1] for l in (self.root / "apps/auth/docker-compose.yml").read_text().splitlines() if " image:" in l)),
+            "an image that a deploy held back": lambda: (change(club, self.image, other_image), self.hold("club")),
             "a deploy that did not finish": lambda: (self.state / "journal").write_text("x"),
         }
         for n, (name, make) in enumerate(cases.items(), 1):
             with self.subTest(name):
+                self.reset_was(0)
                 make()
                 r = self.host()
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -315,54 +493,64 @@ class Reset(live.Live):
                 (self.state / "journal").unlink(missing_ok=True)
                 self.assertEqual(self.club()[0], dataset)
                 self.open()
+        # When a reset is overdue, doubt closes the demonstration, and only that.
+        cases["no declaration"]()
+        self.reset_was(9999)
+        self.assertEqual(self.host(*TIMER).returncode, 1)
+        self.closed()
+        inventory.write_text(texts[inventory])
+        self.assertEqual(self.standard(), before)
+        self.record(next=0)
+        self.assertEqual(self.host(*TIMER).returncode, 0)
+        self.fresh(dataset)
+        self.open()
         self.assertEqual(self.standard(), before)
 
     def test_a_deploy_that_changes_an_apps_image(self):
-        """The new image refuses the data of the old one, and writes its own
-        before the deploy reaches the container."""
+        """The new image refuses the data of the old one. The deploy leaves the
+        app to the reset, which follows it."""
         new = f"{self.project}-app:next"
         sh("docker", "build", "-q", "-t", new, "-", input=f"FROM {self.image}\nENV APP_VERSION=2\n")
         self.addCleanup(sh, "docker", "image", "rm", "-f", new, check=False)
-        coming = self.tmp / "coming"
+        path = {app: self.root / f"apps/{app}/docker-compose.yml" for app in ("club", "staff")}
+        text = {app: p.read_text() for app, p in path.items()}
 
-        def release(club=self.image, staff=self.image, argument="-demo-data"):
-            shutil.rmtree(coming, ignore_errors=True)
-            shutil.copytree(self.root, coming, symlinks=True)
+        def release(club=self.image, staff=self.image):
             for app, image in (("club", club), ("staff", staff)):
-                path = coming / f"apps/{app}/docker-compose.yml"
-                path.write_text(path.read_text().replace(self.image, image).replace('"-demo-data"', f'"{argument}"'))
-        self.assertEqual(self.host().returncode, 0)
-        before, dataset, files = self.standard(), self.club()[0], self.files()
+                path[app].write_text(text[app].replace(self.image, image))
 
-        # Nothing to do: the same images, and an image that only the standard side changes.
-        for images in ({}, {"staff": new}):
-            release(**images)
-            r = self.host("--in-deploy", str(coming))
-            self.assertEqual((r.returncode, "step:" in r.stdout), (0, False), r.stdout + r.stderr)
-            self.assertEqual(self.club()[0], dataset)
-
-        # New data that the running version is not healthy with: it keeps its own.
-        release(club=new, argument="-demo-sick")
-        r = self.host("--in-deploy", str(coming), seconds="10")
-        self.assertEqual((r.returncode, len(self.alerts())), (1, 1), r.stdout + r.stderr)
-        self.assertEqual((self.club()[0], self.files()), (dataset, files))
-        self.open()
-
-        release(club=new)
-        r = self.host("--in-deploy", str(coming))
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.fresh(dataset)  # with the version that still runs
-        self.open()
-        dataset = self.club()[0]
-        r = self.host("--in-deploy", str(coming))  # the deploy, tried again
-        self.assertNotIn("step:", r.stdout)
-        up = lambda folder: sh("docker", "compose", "-p", self.project, "-f", "docker-compose.yml", "-f", "test.yml", "up", "-d",
-                               "--no-deps", "club", cwd=folder)
-        up(coming)
-        self.addCleanup(self.wait)
-        self.addCleanup(up, self.root)
-        self.wait()
-        self.assertEqual(self.club()[0], dataset)
+        def runs():
+            return sh("docker", "inspect", "-f", "{{.Config.Image}}", self.compose("ps", "-aq", "club")).stdout.strip()
+        before, dataset = self.standard(), self.club()[0]
+        self.assertEqual(self.hold(), [])
+        release(staff=new)  # the standard side's update is nothing to the reset
+        self.assertEqual(self.hold(), [])
+        self.assertFalse((self.state / "systemctl").exists())
+        for kill in ("", "containers replaced"):
+            with self.subTest(kill):
+                release(club=new)
+                held = self.hold()
+                self.assertEqual(held, ["club", "club-uid-init"])
+                self.assertIn("start --no-block vps-demo-reset.service", (self.state / "systemctl").read_text())
+                self.deploy(held)
+                self.open()  # with the earlier version, until the reset
+                self.assertEqual((runs(), self.club()[0]), (self.image, dataset))
+                r = self.host("--scheduled", kill=kill)
+                if kill:
+                    self.assertIn(r.returncode, KILLED, r.stdout + r.stderr)
+                    self.assertNotIn("auth-demo", self.running())
+                    r = self.host("--scheduled")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(runs(), new)
+                self.fresh(dataset)
+                self.open()
+                self.assertEqual(self.hold(), [])
+                release()  # and back, as a rollback does
+                self.deploy(self.hold())
+                self.assertEqual(self.host("--scheduled").returncode, 0)
+                self.assertEqual(runs(), self.image)
+                self.open()
+                dataset = self.club()[0]
         self.assertEqual(self.standard(), before)
 
     def test_a_first_start_that_was_killed_halfway(self):

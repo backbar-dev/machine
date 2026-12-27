@@ -31,28 +31,37 @@ class Tests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
 
-    def test_a_swap_goes_on_from_wherever_it_stopped(self):
-        """Each state that an interruption can leave, and the data that is live after it."""
-        cases = {("_data", "_demo-new"): "_demo-new",  # nothing moved yet
-                 ("_demo-old", "_demo-new"): "_demo-new",  # between the two renames
-                 ("_data", "_demo-old"): "_data",  # swapped
-                 ("_demo-bad", "_demo-old"): "_demo-old",  # putting back, between the two renames
-                 ("_data", "_demo-bad"): "_data",  # put back
-                 ("_demo-old",): "_demo-old",
-                 ("_data",): "_data"}
-        for n, (present, live) in enumerate(cases.items()):
-            with self.subTest(present):
-                app = reset.Service.__new__(reset.Service)
-                app.name, app.base, app.check = "club", self.tmp / str(n), lambda: None
-                app.base.mkdir()
-                for name in present:
-                    app.path(name).mkdir()
-                    (app.path(name) / "app.db").write_text(name)
-                app.swap()
-                self.assertEqual((app.path("_data") / "app.db").read_text(), live)
-                self.assertLessEqual({p.name for p in app.base.iterdir()}, {"_data", "_demo-old"})
-                app.swap()  # and again changes nothing
-                self.assertEqual((app.path("_data") / "app.db").read_text(), live)
+    def test_when_a_reset_is_due(self):
+        self.addCleanup(setattr, reset, "TIMES", reset.TIMES)
+        reset.TIMES = self.tmp / "times"
+        day = 1_800_000_000 // 86400 * 86400
+        at = lambda hours: day + hours * 3600
+        self.assertEqual(reset.scheduled(at(11.9)), at(0))  # without a file, midnight and midday
+        self.assertEqual(reset.scheduled(at(12)), at(12))
+        reset.TIMES.write_text("14:00\n02:30\n")
+        self.assertEqual([reset.scheduled(at(h)) for h in (1, 2.5, 13, 23)], [at(-10), at(2.5), at(2.5), at(14)])
+        for record, missed in (({}, True), ({"at": at(2)}, True), ({"at": at(3)}, False), ({"at": at(20)}, True)):
+            with self.subTest(record):  # never, before the last time, after it, and from a clock that was wrong
+                self.assertEqual(reset.missed(record, at(4)), missed)
+        good, now = {"at": at(3)}, at(4)
+        self.assertFalse(reset.due(good, now))
+        for more, answer in (({"closed": True}, True), ({"renew": True}, True), ({"closed": True, "next": now + 1, "tried": now}, False),
+                             ({"closed": True, "next": now + 1, "tried": at(2)}, True)):  # a scheduled time passed since
+            with self.subTest(more):
+                self.assertEqual(reset.due({**good, **more}, now), answer)
+
+    def test_a_record_that_cannot_be_read_means_that_a_reset_is_due(self):
+        self.addCleanup(setattr, reset, "RECORD", reset.RECORD)
+        reset.RECORD = self.tmp / "record/demo-reset.json"
+        for text in (None, "", "{", "[]"):
+            with self.subTest(text):
+                if text is not None:
+                    reset.RECORD.parent.mkdir(exist_ok=True)
+                    reset.RECORD.write_text(text)
+                self.assertTrue(reset.due(reset.load(), 1_800_000_000))
+        reset.save({"at": 5}, closed=True)
+        self.assertEqual(reset.load(), {"at": 5, "closed": True})
+        self.assertIn('"closed": true', reset.RECORD.read_text())  # as vps-deploy-probes and vps-container-watch look for it
 
     def test_one_wrong_fact_about_a_container_or_its_volume_ends_the_run(self):
         base = self.tmp / "deploy_club_data"
@@ -131,13 +140,13 @@ class Tests(unittest.TestCase):
 
     def test_a_lock_that_another_job_holds_ends_the_wait(self):
         path = self.tmp / "lock"
-        held = reset.locked([path])
-        self.addCleanup(setattr, reset, "LOCK_SECONDS", reset.LOCK_SECONDS)
-        reset.LOCK_SECONDS = 0
-        with self.assertRaisesRegex(reset.Stop, "another job held"):
-            reset.locked([path])
-        held[0].close()
-        reset.locked([path])[0].close()
+        self.addCleanup(reset.HELD.clear)
+        self.assertTrue(reset.take(path, 0))
+        self.assertTrue(reset.take(path, 0))  # it is ours already
+        other = reset.HELD.pop(path)
+        self.assertFalse(reset.take(path, 0))
+        other.close()
+        self.assertTrue(reset.take(path, 0))
 
     def test_only_the_engines_copies_of_these_apps_go(self):
         folder = self.tmp / "backbar-snapshots"

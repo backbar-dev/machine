@@ -1174,16 +1174,21 @@
         group: root
         mode: "0750"
 
-    - name: Install the units of the reset
+    - name: Write the times of the reset for its script
       ansible.builtin.copy:
-        src: "{{ item }}"
-        dest: "/etc/systemd/system/{{ item }}"
+        content: "{{ deploy_demo_reset_times | join('\n') }}\n"
+        dest: /etc/vps-scaffold/demo-reset-times
         owner: root
         group: root
         mode: "0644"
-      loop:
-        - vps-demo-reset.service
-        - vps-demo-reset-repair.service
+
+    - name: Install the service of the reset
+      ansible.builtin.copy:
+        src: vps-demo-reset.service
+        dest: /etc/systemd/system/vps-demo-reset.service
+        owner: root
+        group: root
+        mode: "0644"
 
     - name: Install the timer of the reset
       ansible.builtin.template:
@@ -1193,11 +1198,11 @@
         group: root
         mode: "0644"
 
-    - name: Enable the finish of an interrupted reset at the server's start
+    - name: Enable the service of the reset, for the server's start
       ansible.builtin.include_role:
         name: systemd-unit
       vars:
-        systemd_unit_name: vps-demo-reset-repair.service
+        systemd_unit_name: vps-demo-reset.service
         systemd_unit_enabled: true
         systemd_unit_daemon_reload: true
 
@@ -1232,8 +1237,8 @@
       loop:
         - /usr/local/sbin/vps-demo-reset
         - /etc/systemd/system/vps-demo-reset.service
-        - /etc/systemd/system/vps-demo-reset-repair.service
-        - /etc/systemd/system/multi-user.target.wants/vps-demo-reset-repair.service
+        - /etc/systemd/system/docker.service.wants/vps-demo-reset.service
+        - /etc/vps-scaffold/demo-reset-times
         - /etc/systemd/system/vps-demo-reset.timer
 
 # Installed after the release block, so a refused release-tree check leaves

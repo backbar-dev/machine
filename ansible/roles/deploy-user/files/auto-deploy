@@ -174,7 +174,7 @@ To see which run holds the lock, run sudo lslocks | grep vps-release.lock on the
   # has sent that alert, and the changes it did apply are announced below.
   held_note=""
   [[ $rc -eq 4 ]] && held_note="
-A pre-deploy check held at least one app back, as the earlier alert says." && rc=0
+The deploy held at least one app back, as an earlier alert or the deploy log says." && rc=0
   # 6 (the deploy engine): the deploy is live, but a check after it failed and
   # it was not rolled back. vps-deployd has sent that alert, so the unit does
   # not fail into a second one; the changes are announced below.
@@ -242,7 +242,7 @@ rc=0; /usr/local/sbin/vps-deploy || rc=$?
 # 4: live, but a pre-deploy check held an app back, and vps-deploy has alerted.
 held_note=""
 [[ $rc -eq 4 ]] && held_note="
-A pre-deploy check held at least one app back, as the earlier alert says." && rc=0
+The deploy held at least one app back, as an earlier alert or the deploy log says." && rc=0
 [[ $rc -eq 0 ]] || exit "$rc"
 
 # Tell the operator WHAT changed, not just that something did: commit

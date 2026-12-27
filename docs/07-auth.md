@@ -680,32 +680,50 @@ remove what visitors enter there. What the server asks of the image:
   replacing an existing database, so that a start which was interrupted does
   not stop the next one.
 
-The new data is prepared while visitors are still there, and a failure at
-that stage leaves the demonstration as it is. The server then stops the
-gateway, which ends every session, stops the apps, exchanges the data, and
-opens the gateway again when every app is healthy. This takes a few seconds,
-during which visitors see the page for a site that is being updated.
+The new data is prepared while visitors are still there. The server then
+stops the gateway, stops the apps, exchanges the data, and has the gateway end
+every session. When every app is healthy, the server opens the gateway again.
+This takes a few seconds, during which visitors see the page for a site that
+is being updated.
 
-If an app is not healthy with its new data, the server puts its earlier data
-back and sends an alert. If the app is not healthy with that either, the
-demonstration stays closed and the alert says so. The next run, a deploy or
-a restart of the server finishes a reset that was interrupted. A reset
-waits for a deploy, a backup or a restore to end. Before each step it checks
-that the app, the container and the volume belong to the demonstration, and
-it stops if it cannot be sure.
+Visitors are promised that what they enter is gone after the next scheduled
+reset, so the server closes the demonstration rather than break that promise:
 
-A deploy that changes the image of one of these apps resets the demonstration
-first, and the new image writes that app's data. A new version therefore need
-not accept data that an older one prepared. The older version runs on the new
-data until the deploy replaces its container, so an app must accept data that
-its next version wrote. If it does not, it keeps its earlier data, the server
-sends an alert, and the deploy goes on.
+- When the new data cannot be prepared, the server tries twice more within
+  about half an hour, while the demonstration still runs. If that fails too,
+  the server stops the gateway and its apps, sends one alert, and tries again
+  every hour.
+- Once a scheduled reset has begun to exchange the data, the old data is never
+  used again. If an app is not healthy with its new data, or the gateway cannot
+  end the old sessions, the demonstration is closed in the same way.
+- Only a successful reset opens the demonstration again. Docker does not start
+  these containers with the server, and a deploy leaves them as they are while
+  a reset is due. `/var/lib/vps-deploy/demo-reset.json` holds the time of the
+  last successful reset.
+
+The rest of the server does not wait for any of this. A deploy brings up
+everything else, and its probes leave out the sites of a closed demonstration.
+If one of these containers stops by itself, the server starts it again within
+five minutes.
+
+A deploy that changes the image of one of these apps leaves that app as it is.
+A reset follows the deploy at once: the new image writes the data, and the
+server replaces the container together with it. A new version therefore need
+not accept data that an older one prepared.
+
+A reset waits for a deploy, a backup or a restore to end. Before each step it
+checks that the app, the container and the volume belong to the
+demonstration, and it stops if it cannot be sure.
 
 To reset the demonstration at once, an administrator runs:
 
 ```bash
 sudo vps-demo-reset
 ```
+
+If an app is not healthy with its new data after such a reset, and the next
+scheduled reset is not yet due, the server puts the earlier data back and
+sends an alert.
 
 The hourly backup leaves out the volumes of the demonstration, its gateway's
 included, even when a file in `backup/services/` names one. A deploy can
