@@ -125,9 +125,10 @@ again. A sign-in code that a person has not yet used stops working, and the
 gateway may send people a notice about a new browser when they next sign in. A
 backup from before the gateway had its own `DATA_ENCRYPTION_KEY` is sealed with
 a key derived from the old `SESSION_SECRET`, so keep the old `SESSION_SECRET`
-for as long as such backups are kept. After restoring such a backup, set
-the old `SESSION_SECRET` before the gateway starts on it for the first time,
-because the gateway seals those secrets again only at that first start.
+for as long as such backups are kept. Before you restore such a backup, set the
+old `SESSION_SECRET` and deploy it, because the restore starts the gateway
+itself, and the gateway seals those secrets again only at that first start. Once
+the gateway has started, the `SESSION_SECRET` can be replaced again.
 
 ### Order and proof
 
