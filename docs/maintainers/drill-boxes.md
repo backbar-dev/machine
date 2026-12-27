@@ -15,7 +15,7 @@ The tool is `scripts/drillbox/drillbox`, with its Go source in `scripts/drillbox
 
 ## The one-off setup
 
-The owner does these steps once. They were done on 2026-12-07.
+The owner does these steps once.
 
 1. Open a Hetzner Cloud account at console.hetzner.com.
 2. Create a project named `backbar-drills`. Hetzner issues API tokens per
