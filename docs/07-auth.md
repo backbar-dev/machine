@@ -582,8 +582,9 @@ demonstration the label `vps-scaffold.side: demonstration`, in
 `.generated/caddy/demo-side.yml`, and whatever has no such label counts as
 standard. A first deploy that failed can therefore be tried again as it is.
 When the deploy asks for a container to be removed, its data stays in its
-volumes. Removing a volume deletes the data in it. A server that is wholly a demonstration cannot take this form
-in place, because its `apps/auth` would change sides.
+volumes, and people cannot use that app until it runs again. Removing a
+volume deletes the data in it. A server that is wholly a demonstration cannot
+take this form in place, because its `apps/auth` would change sides.
 
 `provision_demo_server: true` is for a server that is wholly a
 demonstration. A server sets one of the two, never both.
@@ -605,7 +606,9 @@ The deploy refuses the whole release, and the live one stays as it is, when:
 - a container or a volume of the other side is on the server under a name that
   this release uses, or on the network of one of its apps, however many
   releases ago it came;
-- the server deploys from a checkout, or Docker does not list what is on it;
+- the server deploys from a checkout;
+- Docker does not list what is on the server, and this release or the live one
+  has a demonstration gateway;
 - another gateway's domain lies under the demonstration's domain; or
 - the two gateways list the same signing key.
 
@@ -615,6 +618,8 @@ The deploy holds back an app, which keeps the container it has, when:
   say which build it is, or the named gateway does not run the demonstration
   build;
 - an app that is not behind the demonstration gateway carries the marker;
+- an app's image carries the label `vps-scaffold.side`, on any server, or its
+  compose file sets the label;
 - services on the two sides share a volume, a network, a mounted file or a
   namespace, or the demonstration gateway mounts anything from outside its own
   folder and `.generated/caddy/auth-demo/`;

@@ -96,6 +96,7 @@ LABEL = "org.vps-app-kit.declaration"
 # marks a demonstration server (docs/04 "What an app may declare").
 BUILD_LABEL = "org.backbar.gateway.build"
 BUILDS = ("demo", "standard")
+SIDE_LABEL = "vps-scaffold.side"  # demogateway.py's, which an image may not carry
 # The label in which an app built for Backbar carries its backbar.yaml (A1).
 BACKBAR_LABEL = "run.backbar.declaration"
 # The wall-clock seconds one backbar.yaml copy's check may take. A copy that
@@ -485,12 +486,12 @@ def raw_labels(ref, mode, fixture):
 
 
 def image_labels(ref, mode, fixture):
-    """{LABEL: value or None, BUILD_LABEL: value or None} for the image; the
+    """{LABEL, BUILD_LABEL and SIDE_LABEL: value or None} for the image; the
     platforms of a multi-platform image must agree on each. Raises
     RuntimeError when the image cannot be read and Unreadable when a label
     is not text."""
     found = raw_labels(ref, mode, fixture)
-    return {key: agreed(found, key) for key in (LABEL, BUILD_LABEL)}
+    return {key: agreed(found, key) for key in (LABEL, BUILD_LABEL, SIDE_LABEL)}
 
 
 def agreed(found, key):
@@ -725,6 +726,7 @@ def demo_split(root, parse):
             return path.is_file() and "provision_demo_gateway" in path.read_text(errors="replace")
         refusals = []
         return SimpleNamespace(name=None, problem=why if named(root) else None, apps=set(), faults=[], refusals=refusals,
+                               warnings=[], stack=lambda *_, **__: None,
                                moved=lambda live, *_: named(live) and refusals.append(("the live release", why)),
                                marked=lambda app: f"The scaffold-data-fictional marker in apps/{app} does not count: {why}.")
 
@@ -990,6 +992,11 @@ def main():
                 split.refusals.append((app, f"{why} Or name {app} in provision_demo_gateway."))
             if why:
                 refuse.append(why)
+            if found[SIDE_LABEL] is not None:
+                # Docker would copy it to the container, which would then say it
+                # is the demonstration's.
+                refuse.append(f"The image carries the label {SIDE_LABEL}, which only this server's own release may give. "
+                              "Build the image without it.")
             text = found[LABEL]
             d = parse_declaration(text) if text is not None else None
             if text is None and app in backbar_copies(root) and any(
@@ -1018,7 +1025,7 @@ def main():
         except Unreadable as e:
             refuse.append(f"The image's declaration could not be read: {e}.")
         except BuildUnreadable as e:
-            refuse.append(f"The image's {BUILD_LABEL} label could not be read: {e}.")
+            refuse.append(f"The image's {BUILD_LABEL} or {SIDE_LABEL} label could not be read: {e}.")
         except Exception as e:  # any other failure holds this image back, never the rest
             detail = clean(str(e))[:120]
             if args.labels == "registry":
@@ -1033,11 +1040,13 @@ def main():
             holds.append((app, svcs, " ".join(refuse)))
     # What the build label and the declaration of one image cannot show: where
     # each marked app stands, and what the two sides share.
-    if split.name and config is not None:
+    if config is not None:
         split.stack(config, owner_of, values=args.labels != "registry", adapted=args.caddy_config)
     live = live_release(args)
     if live and not split.problem:
         split.moved(Path(live), config or {}, owner_of)
+    for why in split.warnings:
+        print(f"check-app-declarations: warning: {clean(why)}")
     held = {app for app, _, _ in holds}
     faults = split.faults + [(a, split.marked(a)) for a in apps if markers[a]["fictional"] and not demo
                              and a not in held and split.marked(a)]

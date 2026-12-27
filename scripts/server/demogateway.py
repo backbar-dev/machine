@@ -39,6 +39,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # a release stays as its manifest lists it
@@ -60,6 +61,7 @@ NEUTRAL = ("caddy", "caddy-init")
 # and the one with which an image of the gateway says which build it is.
 SIDE, DEMONSTRATION = "vps-scaffold.side", "demonstration"
 BUILD = "org.backbar.gateway.build"
+DOCKER_SECONDS = 40  # for everything that one check asks Docker of what is on the server
 
 
 class Undeclared(Exception):
@@ -178,6 +180,7 @@ class Split:
         self.root, self.name, self.problem, self.apps = Path(root), None, None, set()
         # Each a list of (app, why): what refuses the deploy, and what holds the app.
         self.refusals, self.faults = [], []
+        self.warnings = []  # what a server without a declaration goes on in spite of
         path = self.root / "docker-compose.yml"
         self.enabled = set(ENABLED.findall(path.read_text(errors="replace"))) if path.is_file() else set()
         try:
@@ -266,6 +269,10 @@ class Split:
         return app_of, {s: None if s in NEUTRAL or (s not in owner and s.startswith("egress-") and s[len("egress-"):] in folders)
                         else app_of[s] in demo for s in services}
 
+    def wholly(self):
+        """Whether the server is a demonstration as a whole, and so has one side."""
+        return bool(re.search(rf"(?m)^\s*{SERVER_KEY}:\s*[\"']?true\b", inventory(self.root)))
+
     def moved(self, live, config, owner):
         """Refuses a release that gives a name to one side while a container or
         a volume of the other side has it on the server. A held service, or
@@ -277,8 +284,8 @@ class Split:
                                    f"runs, so {GATEWAY_KEY} does not count here. It needs the release tree "
                                    "(deploy_release_tree: true).")
             return
-        if not self.name and re.search(rf"(?m)^\s*{SERVER_KEY}:\s*[\"']?true\b", inventory(self.root)):
-            return  # wholly a demonstration: it has one side
+        if not self.name and self.wholly():
+            return
         project, (_, side) = config.get("name") or "deploy", self.sides(config, owner)
         where = {"volume": {}, "network": {}}  # {name on the server: side of the services that use it}
         for s, v in (config.get("services") or {}).items():
@@ -290,34 +297,61 @@ class Split:
                     actual = ((config.get(kind + "s") or {}).get(n) or {}).get("name") or f"{project}_{n}"
                     where[kind][actual] = side[s]
 
-        def listed(fields, *words):
+        until = time.monotonic() + DOCKER_SECONDS
+
+        def docker(*words):
             try:
-                r = subprocess.run(["docker", *words], capture_output=True, text=True, timeout=60)
+                r = subprocess.run(["docker", *words], capture_output=True, text=True,
+                                   timeout=max(until - time.monotonic(), 0.1))
             except (OSError, subprocess.TimeoutExpired):
-                r = None
-            lines = [line.split("\t") for line in r.stdout.splitlines() if line] if r and not r.returncode else [[]]
+                return None
+            return None if r.returncode else r.stdout
+
+        def listed(fields, *words):
+            out = docker(*words)
+            lines = [[]] if out is None else [line.split("\t") for line in out.splitlines() if line]
             if any(len(line) != fields for line in lines):
-                # An ordinary server goes on with the lines that can be read.
-                if self.name:
-                    self.refuse(self.name, "Docker did not list what is on the server, so it is not known which side its "
-                                           "containers and volumes are on.")
+                why = ("Docker did not list what is on the server, so it is not known which side its containers and "
+                       "volumes are on.")
+                # The live release says only whether there may be something of
+                # a demonstration. Without one, an ordinary server goes on.
+                if self.name or os.path.lexists(live / ".generated/caddy/demo-side.yml"):
+                    self.refuse(self.name or "the live release", why)
+                elif why not in self.warnings:
+                    self.warnings.append(why)
             return [line for line in lines if len(line) == fields]
+
+        def by_its_networks(image, networks):
+            """Whether a container is the demonstration's when its image has the
+            label too, which Docker copies to the container. A network has its
+            label from the renderer alone."""
+            says = docker("image", "inspect", "--format", '{{index .Config.Labels "%s"}}' % SIDE, "--", image) if image else None
+            if not (says or "").strip():
+                return True
+            return any((docker("network", "inspect", "--format", '{{index .Labels "%s"}}' % SIDE, "--", n) or DEMONSTRATION).strip()
+                       == DEMONSTRATION for n in networks if n not in ("", "none", "host", "bridge"))
 
         def refuse(kind, name, demo, what):
             self.refuse(name, f"A {kind} of the {'demonstration' if demo else 'standard'} side is still on the server, and "
                               f"this release uses its name on the other side. Give the app here a folder, services and "
                               f"volumes with other names, or have an administrator remove the {kind} {what}")
 
-        for service, label, build, networks in listed(
-                4, "ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format",
+        for service, label, build, networks, of, name, image in listed(
+                7, "ps", "-a", "--no-trunc", "--format",
                 "\t".join("{{%s}}" % f for f in ('.Label "com.docker.compose.service"', f'.Label "{SIDE}"',
-                                                 f'.Label "{BUILD}"', ".Networks"))):
-            demo = label == DEMONSTRATION or build == "demo"
+                                                 f'.Label "{BUILD}"', ".Networks", '.Label "com.docker.compose.project"',
+                                                 ".Names", ".Image"))):
+            networks = networks.split(",")
+            demo = build == "demo" or label == DEMONSTRATION and by_its_networks(image, networks)
+            if of != project:  # only its networks can meet this release
+                service = None
             # An app's one-shot init carries no side, and its app's container does.
-            if service in NEUTRAL or service.endswith("-uid-init") or service.startswith("egress-") and side.get(service) is None:
+            if service and (service in NEUTRAL or service.endswith("-uid-init")
+                            or service.startswith("egress-") and side.get(service) is None):
                 continue
-            if side.get(service, demo) is not demo or any(where["network"].get(n, demo) is not demo for n in networks.split(",")):
-                refuse("container", service, demo, "first. Its data stays in its volumes.")
+            if side.get(service, demo) is not demo or any(where["network"].get(n, demo) is not demo for n in networks):
+                refuse("container", service or name, demo, "first. Its data stays in its volumes." + (
+                    "" if demo else " People cannot use the app from then until it runs again under another name."))
         for name, label in listed(2, "volume", "ls", "--format", "{{.Name}}\t{{.Label \"%s\"}}" % SIDE):
             demo = label == DEMONSTRATION
             if where["volume"].get(name, demo) is not demo:
@@ -331,6 +365,15 @@ class Split:
         """Adds the faults of the resolved stack. owner is {service: app};
         values says whether the settings are the server's own."""
         if not self.name:
+            if self.wholly():
+                return
+            app_of, _ = self.sides(config, owner)
+            for s, v in (config.get("services") or {}).items():
+                mounts = {m.get("source") for m in (v or {}).get("volumes") or [] if m.get("type") == "volume"}
+                nodes = [v] + [(config.get("volumes") or {}).get(n) for n in mounts]
+                if any(SIDE in ((node or {}).get("labels") or {}) for node in nodes):
+                    self.fault(app_of[s], f"apps/{app_of[s]} sets the label {SIDE}, which only the renderer writes, on a server "
+                                          "that declares a demonstration gateway. Remove it.")
             return
         name, services = self.name, {s: v or {} for s, v in (config.get("services") or {}).items()}
         volumes, networks = config.get("volumes") or {}, config.get("networks") or {}

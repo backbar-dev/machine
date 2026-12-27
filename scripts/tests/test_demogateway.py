@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -25,6 +26,7 @@ AUTH = REPO / "scripts/containment/fixture/apps/auth"
 CATALOGUE = REPO / "docker/tests/fixtures/server-shapes/server4/apps/auth/auth.caddy"
 CHECK = "scaffold/scripts/server/check-app-declarations.py"
 BUILD = "org.backbar.gateway.build"
+SIDE = "vps-scaffold.side"
 DECL = "org.vps-app-kit.declaration"  # retired-term-ok: the label that images carry
 
 
@@ -114,7 +116,9 @@ class Tests(unittest.TestCase):
         shutil.rmtree(self.live, ignore_errors=True)
         shutil.copytree(self.root, self.live, symlinks=True)
 
-    def run_check(self, *args):
+    def run_check(self, *args, refused=False):
+        """{app: why} of the apps that are held. A refusal of everything is a
+        failure, unless refused says that it is what the test expects."""
         for name, data in (("labels.json", self.labels), ("config.json", self.config)):
             (self.root / name).write_text(json.dumps(data))
         holds = self.root / "holds.tsv"
@@ -126,9 +130,13 @@ class Tests(unittest.TestCase):
         self.out = r.stdout + r.stderr
         self.code = r.returncode
         self.assertIn(self.code, (0, 1, 2), self.out)
-        if self.code == 2:
+        held = {l.split("\t")[0]: l.split("\t")[2] for l in holds.read_text().splitlines()} if holds.exists() else {}
+        if refused:
+            self.assertEqual(self.code, 2, self.out)
             self.assertIn("nothing of this release may deploy", self.out)
-        return {l.split("\t")[0]: l.split("\t")[2] for l in holds.read_text().splitlines()} if holds.exists() else {}
+        else:
+            self.assertEqual(self.code, 1 if held else 0, self.out)
+        return held
 
     def held(self, apps, reason):
         held = self.run_check()
@@ -138,8 +146,7 @@ class Tests(unittest.TestCase):
 
     def refused(self, *reasons):
         """The deploy is refused whole, so the live release keeps its routes."""
-        self.run_check()
-        self.assertEqual(self.code, 2, self.out)
+        self.run_check(refused=True)
         for reason in reasons:
             self.assertIn(reason, self.out)
 
@@ -163,7 +170,18 @@ class Tests(unittest.TestCase):
         self.assertTrue((self.root / ".generated/caddy/site-gateways.tsv").is_file())
         self.inventory("")
         self.rendered()
-        self.assertFalse((self.root / ".generated/caddy/site-gateways.tsv").exists())
+        for f in ("site-gateways.tsv", "demo-side.yml"):  # nor keeps an old one
+            self.assertFalse((self.root / ".generated/caddy" / f).exists(), f)
+        self.assertNotIn("demo-side", (self.root / ".generated/caddy/networks.yml").read_text())
+
+    def test_only_an_enabled_app_is_labelled(self):
+        side = lambda: (self.root / ".generated/caddy/demo-side.yml").read_text()
+        self.assertIn("  club:\n", side())
+        self.edit("docker-compose.yml", "  - apps/club/docker-compose.yml\n", "")
+        self.rendered()
+        self.assertNotIn("club", side())
+        self.assertIn("  requests:\n", side())
+        resolve(self.root)  # which has no service club to label
 
     def test_a_declaration_in_any_doubt_declares_nothing(self):
         for line in ("",
@@ -194,6 +212,9 @@ class Tests(unittest.TestCase):
 
     def test_the_named_folder_must_be_an_enabled_second_gateway(self):
         self.edit("docker-compose.yml", "  - apps/auth-demo/docker-compose.yml\n", "")
+        self.refused("is not an enabled second gateway")
+        shutil.copy(self.base / "docker-compose.yml", self.root / "docker-compose.yml")
+        self.edit("apps/auth-demo/auth-demo.caddy", "scaffold-gateway-domains:", "no-domains:")
         self.refused("is not an enabled second gateway")
 
     def test_the_server_must_be_public(self):
@@ -247,17 +268,21 @@ class Tests(unittest.TestCase):
 
     # --- a release that changes sides ----------------------------------------------
 
-    def docker(self, containers=(), volumes=()):
+    def docker(self, containers=(), volumes=(), labelled=()):
         """What is on the server, by a docker that lists it: each container as
-        (service, side, build, networks) and each volume as (name, side). It
-        passes on every other command, so Caddy still runs."""
+        (service, side, build, networks[, project, name, image]) and each
+        volume as (name, side). labelled holds the images and the networks
+        that carry the label. It passes on every other command, so Caddy
+        still runs."""
+        containers = [(*r, *("deploy", "a-name", "an-image")[len(r) - 4:]) if len(r) >= 4 else r for r in containers]
         folder = self.root / "bin"
         folder.mkdir(exist_ok=True)
-        for name, rows in (("containers", containers), ("volumes", volumes)):
+        for name, rows in (("containers", containers), ("volumes", volumes), ("labelled", [(x,) for x in labelled])):
             (folder / name).write_text("".join("\t".join(r) + "\n" for r in rows))
         (folder / "docker").write_text(
-            f"#!/bin/sh\ncase \"$1 $2\" in\n'ps -a') case \"$*\" in *compose.project=deploy*) cat {folder}/containers; exit;; esac;;\n"
-            f"'volume ls') cat {folder}/volumes; exit;;\nesac\nexec {shutil.which('docker')} \"$@\"\n")
+            f"#!/bin/sh\ncase \"$*\" in *{SIDE}*) ;; *) exec {shutil.which('docker')} \"$@\";; esac\nfor last; do :; done\ncase \"$1 $2\" in\n'ps -a') cat {folder}/containers; exit;;\n"
+            f"'volume ls') cat {folder}/volumes; exit;;\n'image inspect'|'network inspect') case \"$*\" in *{SIDE}*)\n"
+            f"if grep -qxF \"$last\" {folder}/labelled; then echo demonstration; else echo; fi; exit;; esac;;\nesac\nexec {shutil.which('docker')} \"$@\"\n")
         (folder / "docker").chmod(0o755)
         self.env["PATH"] = f"{folder}:{os.environ['PATH']}"
 
@@ -265,7 +290,7 @@ class Tests(unittest.TestCase):
     DEMO = [("auth-demo", "demonstration", "demo", "deploy_auth-demo_proxy"), ("auth-demo-uid-init", "", "", "none"),
             ("club", "demonstration", "", "deploy_club_proxy"), ("requests", "demonstration", "", "deploy_requests_proxy")]
     STANDARD = [("auth", "", "standard", "deploy_auth_proxy"), ("staff", "", "", "deploy_staff_proxy"),
-                ("caddy", "", "", "deploy_auth_proxy,deploy_club_proxy,deploy_staff_proxy"), ("egress-club", "", "", "deploy_club_egress")]
+                ("caddy", "", "", "deploy_auth_proxy,deploy_club_proxy,deploy_staff_proxy"), ("egress-club", "", "", "deploy_club_egress,deploy_club_proxy")]
     VOLUMES = [("deploy_auth_demo_data", "demonstration"), ("deploy_club_data", "demonstration"), ("deploy_staff_data", ""),
                ("another", "")]
 
@@ -297,12 +322,60 @@ class Tests(unittest.TestCase):
         # A container with a name of its own, on the network of an app here.
         self.docker([("older", "", "", "deploy_club_proxy")])
         self.refused("refused: older: A container of the standard side")
+        self.assertIn("People cannot use the app from then until", self.out)
+        # From another project, or started by hand: its networks alone count.
+        for project in ("other", ""):
+            self.docker([("club" if project else "", "", "", "bridge,deploy_club_proxy", project, "by-hand")])
+            self.refused("refused: by-hand: A container of the standard side")
+            self.docker([("club" if project else "", "", "", "bridge,deploy_staff_proxy", project, "by-hand")])
+            self.assertEqual(self.run_check(), {}, self.out)
         self.docker([("staff", "demonstration", "", "deploy_x")])
         self.refused("refused: staff: A container of the demonstration side")
         self.docker(volumes=[("deploy_club_data", "")])
         self.refused("refused: deploy_club_data: A volume of the standard side", "That deletes the data in it")
         self.docker(volumes=[("deploy_staff_data", "demonstration")])
         self.refused("refused: deploy_staff_data: A volume of the demonstration side", "That deletes the data in it")
+        # A volume by the name that Compose gives it, and by the one it has by default.
+        volume = self.config["volumes"]["staff_data"]
+        for name, other in (("called-otherwise", "deploy_staff_data"), (None, "staff_data")):
+            volume.pop("name", None)
+            volume.update({"name": name} if name else {})
+            self.docker(volumes=[(name or "deploy_staff_data", "demonstration")])
+            self.refused("A volume of the demonstration side")
+            self.docker(volumes=[(other, "demonstration")])
+            self.assertEqual(self.run_check(), {}, self.out)
+
+    def test_an_image_that_carries_the_label_holds_its_app_alone(self):
+        """Docker copies it to the container, which says nothing then."""
+        image = self.services["staff"]["image"]
+        self.live = self.root.with_name("gone")
+        for ordinary in (False, True):
+            if ordinary:
+                self.ordinary()
+            for value in ("demonstration", "standard", ""):
+                with self.subTest(ordinary=ordinary, value=value):
+                    self.labels[image] = {SIDE: value}
+                    self.docker([self.STANDARD[0]])
+                    # The two fixture apps run one image.
+                    self.assertEqual(set(self.run_check()), {"staff", "club"}, self.out)
+                    self.assertIn("The image carries the label", self.out)
+            self.labels[image] = None
+            # Such a container from before this check: its networks say its side.
+            staff = ("staff", "demonstration", "", "deploy_staff_proxy")
+            self.docker([staff], labelled=["an-image"])
+            self.assertEqual(self.run_check(), {}, self.out)
+            self.docker([staff], labelled=["an-image", "deploy_staff_proxy"])
+            self.refused("refused: staff: A container of the demonstration side")
+
+    def test_the_label_in_the_compose_file_of_an_ordinary_server_holds_the_app(self):
+        self.ordinary()
+        self.docker(self.STANDARD)
+        for kind, name in (("services", "staff"), ("volumes", "staff_data")):
+            with self.subTest(kind):
+                before = copy.deepcopy(self.config[kind][name])
+                self.config[kind][name].setdefault("labels", {})[SIDE] = "demonstration"
+                self.held({"staff"}, "which only the renderer writes")
+                self.config[kind][name] = before
 
     def test_a_release_that_declares_nothing_finds_the_demonstrations_containers(self):
         """However many releases ago they came: nothing is read from the live one."""
@@ -348,8 +421,35 @@ class Tests(unittest.TestCase):
         self.ordinary()
         self.docker([("club",)])
         self.assertEqual(self.run_check(), {}, self.out)
+        self.assertIn("warning: Docker did not list what is on the server", self.out)
         self.docker([("club",), self.DEMO[2]])
         self.refused("refused: club: A container of the demonstration side")
+        # A server that has only now dropped its declaration does not go on.
+        side = self.live / ".generated/caddy/demo-side.yml"
+        side.parent.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.live)
+        side.write_text("")
+        self.docker([("club",)])
+        self.refused("refused: the live release: Docker did not list")
+        self.docker(self.STANDARD)
+        self.assertEqual(self.run_check(), {}, self.out)
+
+    def test_a_slow_docker_is_not_waited_for_twice(self):
+        spec = importlib.util.spec_from_file_location("demogateway", self.root / "scaffold/scripts/server/demogateway.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertLessEqual(module.DOCKER_SECONDS, 60)
+        module.DOCKER_SECONDS = 1
+        self.docker()
+        path = self.root / "bin/docker"
+        path.write_text(path.read_text().replace("cat ", "exec sleep 20; cat "))
+        split = module.Split(self.root)
+        before, began = os.environ["PATH"], time.monotonic()
+        os.environ["PATH"] = self.env["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", before)
+        split.moved(self.root.with_name("gone"), self.config, {})
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertIn("Docker did not list", str(split.refusals))
 
     def test_files_beside_the_compose_file_are_not_read_as_compose(self):
         self.release()
@@ -534,7 +634,7 @@ class Tests(unittest.TestCase):
 
     def test_without_the_module_a_declaring_server_is_refused(self):
         (self.root / "scaffold/scripts/server/demogateway.py").unlink()
-        self.refused("the demonstration gateway checks could not be loaded")
+        self.refused("refused: the demonstration gateway checks could not be loaded")
         self.release()  # the live one alone declares it
         self.inventory("")
         for app in ("club", "requests"):
