@@ -7,15 +7,15 @@
 # ssh.service.requires/ssh.socket, then starts ssh.service with no
 # daemon-reload. systemd still holds ssh.service's Requires= on the masked
 # socket, so the start fails, port 22 refuses connections, and root SSH goes
-# through the same daemon: the box is unreachable (2026-12-06 rebuild drill).
+# through the same daemon: the box is unreachable.
 #
 # Here one command disables the socket (systemctl disable removes the
 # Requires= link and reloads before it stops the socket, so ssh.service is not
 # stopped with it) and enables ssh.service. The running sshd keeps its
 # listening socket throughout. devsec's own tasks then find nothing to do.
 #
-# On fresh Lima VMs (2026-12-06) the old order, disable the socket and then
-# `systemctl enable --now ssh.service`, failed in three builds out of four:
+# Disabling the socket and then running `systemctl enable --now ssh.service`
+# failed in three fresh builds out of four:
 # the daemon-reload inside `systemctl enable`, coming after the socket had
 # stopped, made systemd drop the sshd the socket had started. ssh.service
 # then read inactive while that sshd kept port 22, so the start failed with
@@ -25,8 +25,7 @@
 # nothing here stops that sshd: it keeps answering on port 22. On a fresh box
 # reached over SSH, the play then reboots the box itself (ssh.service is
 # enabled and the socket disabled, so sshd comes back from ssh.service),
-# checks that ssh.service is active, and carries on. A fresh Hetzner build on
-# 2026-12-07 stopped here for a person, who did exactly that. A play run on
+# checks that ssh.service is active, and carries on. A play run on
 # the box itself (-c local) cannot reboot under itself, and still stops with
 # the instruction. Both messages carry the marker SSH-SOCKET-REBOOT-NEEDED,
 # which scripts/drillbox/build.sh and scripts/cis/cis-scan.sh look for to

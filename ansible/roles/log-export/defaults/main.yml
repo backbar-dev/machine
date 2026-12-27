@@ -26,9 +26,7 @@ log_export_s3_uri: ""            # e.g. s3://myorg-vps-logs/prod-host1
 # true — off-host tamper-evident logs are the forensic record for an incident.
 log_export_accept_none: false
 # Hourly. A host keeps about a day of journal, and an incident that wedges
-# the box should lose at most an hour of its record (2026-11-04 review:
-# one production server ran daily on this default while another overrode it
-# to hourly).
+# the box should lose at most an hour of its record.
 log_export_schedule: "*-*-* *:47:00"
 log_export_state_dir: /var/lib/log-export
 

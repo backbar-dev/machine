@@ -37,7 +37,7 @@ KEY_CATEGORY = {
     "scope": "sudo policy",
     "actions": "sudo policy",
     "audit_rules_usergroup_modification": "user/group accounts",
-    # CIS's key since 2026-12-06: passwd, shadow, group, opasswd, nsswitch.conf and PAM.
+    # CIS's key: passwd, shadow, group, opasswd, nsswitch.conf and PAM.
     "identity": "accounts, passwords and PAM",
 }
 

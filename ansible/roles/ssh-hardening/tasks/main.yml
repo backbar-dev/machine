@@ -9,9 +9,7 @@
 # sshd_custom_options (rendered into the real sshd_config) BEFORE the role
 # runs. set_fact outranks the role default so it reliably takes effect.
 # DisableForwarding overrides TCP, agent, X11 and stream-local forwarding in
-# one directive. Every server gets it: until 2026-12-06 it followed
-# baseline_cis_l2_audit_rules, so a server without the CIS L2 audit rules
-# (one production server) allowed stream-local forwarding. Nothing uses forwarding: site
+# one directive. Every server gets it. Nothing uses forwarding: site
 # plays and the deploy wrapper run commands, and the deploy key pulls from
 # GitHub outbound.
 - name: Append DisableForwarding to sshd_custom_options
@@ -158,8 +156,8 @@
 
 # Only the session lines that load pam_motd change; the auth, account and
 # password stacks, and every other session line, are left exactly as they
-# are, so faillock, cron, sudo and su are untouched (docs/08, the 2026-12-03
-# faillock jump fault). The edit is checked with pamtester by make cis-scan.
+# are, so faillock, cron, sudo and su are untouched. The edit is checked with
+# pamtester by make cis-scan.
 - name: Point the console login's pam_motd at the static motd only
   tags:
     - cisv2:1.6.4

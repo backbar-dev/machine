@@ -162,7 +162,7 @@ notify_gateway_ntfy_url: ""
 # message, plus a dated journal record as review evidence.
 notify_log_digest_enabled: true
 
-# Scheduled job records and freshness (2026-12-07). After each run of every
+# Scheduled job records and freshness. After each run of every
 # unit below, vps-job-result records the run in
 # /var/lib/vps-notify/job-results/<unit>.json: when it started, how it ended
 # and why, the last success, the next run, and whether a person is needed. Only
@@ -268,7 +268,7 @@ notify_panic_guard_stable_min: 30
 notify_panic_guard_on_oops: true
 notify_panic_guard_on_softlockup: true
 # On: a storage hang is the failure mode actually seen in the field
-# (a production server 2026-09-22 — the host kept serving cached pages while every
+# (the host kept serving cached pages while every
 # disk write blocked for 3.5 h, so nothing panicked and nothing was logged).
 # Tasks stuck in D state past hung_task_timeout_secs is exactly that, and it
 # raises a real panic, so the crash record captures it and the guard reboots

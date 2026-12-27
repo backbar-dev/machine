@@ -279,7 +279,7 @@
           - "'rewind_guard \"$new_head\"' in (vps_deploy_raw.content | b64decode)"
           - "'runuser -u deploy -- find .' in (vps_deploy_raw.content | b64decode)"
           - "'xargs' not in (vps_deploy_raw.content | b64decode)"
-        msg: "vps-deploy must pass GIT_DIR/GIT_WORK_TREE, refuse program-selecting config keys and stray attributes, run its chmod passes as the deploy account and refuse a rewind (2026-11-03 review)"
+        msg: "vps-deploy must pass GIT_DIR/GIT_WORK_TREE, refuse program-selecting config keys and stray attributes, run its chmod passes as the deploy account and refuse a rewind"
 
     # The deploy engine is opt-in (docs/deploy-engine.md): with the default
     # deploy_engine: shell, the wrapper never hands over and no engine is
@@ -312,7 +312,7 @@
         that:
           - "'xargs' not in (vps_git_heal_raw.content | b64decode)"
           - "'chown -h' in (vps_git_heal_raw.content | b64decode)"
-        msg: "vps-git-heal must use find -exec with chown -h (2026-11-03 review)"
+        msg: "vps-git-heal must use find -exec with chown -h"
 
     - name: Read the deploy sudoers file
       ansible.builtin.slurp:
@@ -1206,8 +1206,7 @@
       register: prune_service_content
 
     # system prune alone never removes digest-pinned deploy images (they are
-    # never dangling), so superseded images accumulate forever — observed live
-    # 2026-08-23: 99 stale images / ~2.4 GB despite the weekly prune. The
+    # never dangling), so superseded images accumulate forever. The
     # image-prune --all pass is what actually reclaims them.
     - name: Assert the prune reclaims superseded digest-pinned images
       ansible.builtin.assert:

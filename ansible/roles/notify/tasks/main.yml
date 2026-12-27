@@ -403,7 +403,7 @@
   notify: Reload systemd
 
 # Templated so that notify_panic_guard_stable_min sets the re-arm wait as well
-# as the message text; the shipped unit used to hard-code 30 minutes.
+# as the message text.
 - name: Install vps-panic-guard-stable.timer
   ansible.builtin.template:
     src: vps-panic-guard-stable.timer.j2
@@ -500,8 +500,8 @@
 # The arming service runs at boot and records an orderly stop when it is
 # stopped. In the boot it is installed in it has not run, so without this the
 # first deliberate reboot of a new server was counted as a crash: the guard
-# disarmed itself for PANIC_GUARD_STABLE_MIN and sent a high alert (the trial
-# of 2026-12-14). Plain "systemctl start" would run arm, which reads the
+# disarmed itself for PANIC_GUARD_STABLE_MIN and sent a high alert.
+# Plain "systemctl start" would run arm, which reads the
 # previous boot's outcome and would count this live host as having just
 # crashed; "adopt" leaves that boot, which ended before the guard ran,
 # unjudged, then starts the service. It does nothing in a boot where the

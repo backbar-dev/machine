@@ -484,7 +484,7 @@ def main():
             print(f"[FAIL] is_scaffold_init: {label}: {got} (want {want})")
         else:
             print(f"[OK] is_scaffold_init: {label}")
-    # Review 2026-12-07, R3: a container's uid and app label agree with app-uids.tsv.
+    # A container's uid and app label agree with app-uids.tsv.
     uids = {60578: "alpha", 60579: "beta"}
     def uc(user, app=None, init=False):
         labels = {"vps-scaffold.app": app} if app else {}
@@ -720,9 +720,9 @@ def main():
         cch.RELEASE[:] = []
 
     # Root's checker allows a copy's container only what Machine's renderer
-    # writes (review of #32, N1; round 17), and refuses for every container a
+    # writes, and refuses for every container a
     # profile of its own, another container's namespaces and an OOM exemption
-    # beyond the gateway's (N2; round 17).
+    # beyond the gateway's.
     with tempfile.TemporaryDirectory() as rel:
         os.makedirs(os.path.join(rel, "apps", "cat"))
         with open(os.path.join(rel, "apps", "cat", "backbar.yaml"), "w") as fh:
@@ -979,7 +979,7 @@ def main():
 
     # Each network a container joins is its own by its effective name, not
     # only by its compose key: no name: that takes another key's name in the
-    # project, no external network, no two keys with one name (review of #87).
+    # project, no external network, no two keys with one name.
     def joins(nets, top, who="evil"):
         services = {"cat": {"image": "app:1", "networks": {"cat_members": None, "cat_private": None}},
                     "auth": {"image": "app:1", "networks": {"cat_members": {"aliases": ["auth-members"]}}},

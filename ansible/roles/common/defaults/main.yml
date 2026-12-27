@@ -19,8 +19,8 @@ common_patch_check_schedule: "*-*-* 06:15:00"
 # Also let unattended-upgrades apply the distro's stable-release-updates pocket
 # (<codename>-updates: reviewed, phased bug-fix SRUs), not just -security.
 # Ubuntu's stock allow-list omits it, so non-security fixes silently pile up
-# until someone runs a play with the safe upgrade (40 packages on a production server
-# by 2026-09-05). Automatic reboot + vps-boot-check + live-restore make this
+# until someone runs a play with the safe upgrade. Automatic reboot +
+# vps-boot-check + live-restore make this
 # safe enough for an unattended host; set false to stay security-only.
 common_unattended_include_updates: true
 
@@ -31,7 +31,7 @@ common_automatic_reboot_time: "17:00"
 # random delay. Ubuntu's timer runs at 06:00 UTC plus up to an hour, which is
 # 17:00-18:00 AEDT; any package change then starts a full AIDE re-baseline 20
 # minutes later, and on a single vCPU that held a production server at 83-91% busy
-# for half an hour every evening (2026-12-01 and -02). 15:30 UTC is 02:30
+# for half an hour every evening. 15:30 UTC is 02:30
 # AEDT / 01:30 AEST: after the nightly AIDE check (baseline_aide_check_schedule)
 # has finished, with the re-baseline done before the 17:00 UTC reboot window.
 common_apt_upgrade_schedule: "*-*-* 15:30:00"
@@ -56,8 +56,8 @@ host_swap_crypt_name: cryptswap
 # Swap is two tiers. A zram device (compressed pages held in RAM, no disk I/O,
 # nothing written anywhere) takes every page first; the encrypted swapfile is
 # the overflow behind it. The kernel fills the device with the higher priority
-# before touching the lower one, so the loop-over-dm-crypt-over-ext4 path that
-# the 2026-11-01 stop was writing to is reached only once zram is full.
+# before touching the lower one, so the loop-over-dm-crypt-over-ext4 path is
+# reached only once zram is full.
 #
 # host_swap_zram_size is either "auto" (half of RAM, capped at 2048 MB; the
 # uncompressed capacity, and zram's RAM cost is roughly a third to a half of
@@ -80,9 +80,7 @@ host_swapfile_priority: 10
 # every dpkg run and cache update; loads the whole apt cache into memory to
 # serve a desktop that is not there), update-notifier's download and MOTD
 # timers (another apt-cache load twice a day), and motd-news (an HTTP fetch
-# for a login banner nobody reads). On 2026-11-01 the site play's `apt-get
-# update` started PackageKit, apt-news and esm-cache on a host already deep in
-# swap, and the unexplained stop followed within fifteen seconds. None of them
+# for a login banner nobody reads). None of them
 # does anything useful on an unattended host. PackageKit stays installed
 # (software-properties-common depends on it); its service is masked and its
 # conffile emptied, which dpkg keeps across upgrades (--force-confold).

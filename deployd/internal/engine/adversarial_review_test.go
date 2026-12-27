@@ -1,8 +1,5 @@
 package engine_test
 
-// The independent review's adversarial tests (2026-12-07), kept as they were
-// written: each one fails on the engine the review read.
-
 import (
 	"fmt"
 	"os"
@@ -16,7 +13,7 @@ import (
 	"github.com/backbar-dev/machine/deployd/internal/journal"
 )
 
-// A1: a legitimate app whose service name ends in -candidate.
+// A legitimate app whose service name ends in -candidate.
 func TestReviewCandidateSuffixApp(t *testing.T) {
 	r := newRig(t)
 	s := r.h.S
@@ -33,7 +30,7 @@ func TestReviewCandidateSuffixApp(t *testing.T) {
 	}
 }
 
-// A2: an app named shop-candidate with no app named shop: every deploy blocked.
+// An app named shop-candidate with no app named shop: every deploy blocked.
 func TestReviewCandidateSuffixAppBlocks(t *testing.T) {
 	r := newRig(t)
 	s := r.h.S
@@ -46,7 +43,7 @@ func TestReviewCandidateSuffixAppBlocks(t *testing.T) {
 	}
 }
 
-// A3: a journal written by a future engine (schema 2, unknown state).
+// A journal written by a future engine (schema 2, unknown state).
 func TestReviewFutureSchemaJournal(t *testing.T) {
 	r := newRig(t)
 	id := "20991231T000000Z-deadbeef"
@@ -59,7 +56,7 @@ func TestReviewFutureSchemaJournal(t *testing.T) {
 	}
 }
 
-// A4: crash after the automatic rollback switched the link and recorded the
+// Crash after the automatic rollback switched the link and recorded the
 // hold, before compose brought the previous release up; then auto-deploy.
 func TestReviewCrashAfterRollbackSwitchThenAuto(t *testing.T) {
 	r := newRig(t)
@@ -98,7 +95,7 @@ func TestReviewCrashAfterRollbackSwitchThenAuto(t *testing.T) {
 	}
 }
 
-// A5: a backward clock jump; the run's own record is pruned at once.
+// A backward clock jump; the run's own record is pruned at once.
 func TestReviewBackwardClockPrunesOwnRecord(t *testing.T) {
 	r := newRig(t)
 	for i := 0; i < 50; i++ {

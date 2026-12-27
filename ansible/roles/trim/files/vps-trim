@@ -55,8 +55,8 @@ BOOT = re.compile(
 
 
 # Device firmware for real hardware. A virtual machine loads none of it, so on
-# a virtual machine it is not protected as a boot package (the owner's
-# decision, 2026-12-07); it is still kept whenever a protected package
+# a virtual machine it is not protected as a boot package;
+# it is still kept whenever a protected package
 # depends on it.
 FIRMWARE = re.compile(r"^linux-firmware(-[a-z0-9.+-]+)?$")
 

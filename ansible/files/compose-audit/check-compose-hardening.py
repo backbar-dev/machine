@@ -102,7 +102,7 @@ PRIVILEGE_KEYS = {
     "no_devices", "network_none",
     # What a container shares with the host or with other containers: these
     # are judged here too, from root's own copy, so that no release's
-    # scaffold can turn them off (review of #32, H1).
+    # scaffold can turn them off.
     "no_new_privileges", "no_sensitive_mounts", "no_host_network", "no_host_namespaces",
     "binds_in_release", "no_group_add", "sysctls_minimal", "no_volumes_from", "granted_no_binds",
     "oom_score_bounded", "copy_compose_allowed", "init_extras", "init_shape",
@@ -238,7 +238,7 @@ def devices_ok(c):
 
 def cap_add_ok(c, granted=frozenset()):
     """With a grant, cap_add is a subset of the granted capabilities, and the
-    general allow-list does not apply (review of #32, M1); without one, the
+    general allow-list does not apply; without one, the
     allow-list."""
     host = c.get("HostConfig") or {}
     added = [x.upper().replace("CAP_", "") for x in (host.get("CapAdd") or [])]
@@ -459,7 +459,7 @@ INTERNAL_NET_CONTROLS = [
 # only thing between it and the host. web_no_swap asks this only of the
 # Caddy-reachable tier, so five containers (two Postgres, a Redis and two apps
 # excepted from web_no_swap, 1696 MiB of ceilings) sat outside every tier on a
-# live host without a finding (2026-11-02). One-shot init containers are
+# live host without a finding. One-shot init containers are
 # exempt: they run for seconds with network_mode none and a 64 MiB limit.
 TIER_SLICE_RE = re.compile(r"^vps(-[a-z0-9]+)*\.slice$")
 TIER_CONTROLS = [
@@ -551,7 +551,7 @@ def is_forbidden_uid(user, c=None):
 def no_new_privileges(sec):
     """True only when no-new-privileges is set on and never set off.
 
-    A substring test passed "no-new-privileges:false" (2026-11-04 review).
+    A substring test passed "no-new-privileges:false".
     """
     on = {"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"}
     vals = [s.strip().lower() for s in sec]
@@ -564,7 +564,7 @@ def confined(sec):
     """False when security_opt sets any seccomp, AppArmor, SELinux label or
     systempaths value at all: Docker's defaults are the only confinement a
     container may have, and a profile of the compose file's own choosing can
-    allow as much as unconfined does (review of #32, N2)."""
+    allow as much as unconfined does."""
     for s in sec:
         v = s.strip().lower().replace("=", ":")
         if v.split(":", 1)[0] in ("seccomp", "apparmor", "label", "systempaths"):
@@ -1001,7 +1001,7 @@ def copy_compose_refusal(c):
 # DAC_OVERRIDE, so the label alone must not make one: from a compose file,
 # root's checker takes it only in the exact shape that renderer writes, as
 # <app>-uid-init, giving <app>'s uid the volumes that <app>'s own services
-# mount as that uid, and nothing else (review of #32, after N1).
+# mount as that uid, and nothing else.
 INIT_KEYS = frozenset({"image", "restart", "user", "cap_drop", "cap_add", "security_opt", "read_only",
                        "network_mode", "mem_limit", "pids_limit", "command", "entrypoint", "volumes", "labels"})
 INIT_IMAGE = re.compile(r"busybox:[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}")
@@ -1466,7 +1466,7 @@ def is_egress_proxy(c, net):
         return False
     # The scaffold's proxies run the nginx official image (docker/egress-
     # proxy.yml); a service an app names egress-<x> with another image is
-    # not exempt (review 2026-12-07, R2).
+    # not exempt.
     image = str((c.get("Config") or {}).get("Image") or "")
     if not re.match(r"^(docker\.io/)?(library/)?nginx:", image):
         return False
@@ -1705,7 +1705,7 @@ def network_controls(inspected, links=None):
 # A healthcheck's start_period is the grace before failures count. On a
 # 1 vCPU host a deploy that recreates several services at once starved
 # planka, worker apps, mail tools and web services past theirs, and `up --wait`
-# marked the deploy failed (2026-09 and 2026-11). A user-facing service
+# marked the deploy failed. A user-facing service
 # whose start_period is missing or under this many seconds is reported as
 # ADVICE: it does not fail the audit, because a compiled app that answers in
 # a second is right to keep it short (the owner's rule: warn about an app's

@@ -69,7 +69,7 @@
     - "'unrestricted-deploy' not in (deploy_access_exceptions | map(attribute='name') | list)"
 
 # In the checkout layout root still reads, checks and executes files the deploy
-# account owns, and the 2026-11-03 review showed that account can steer those
+# account owns, and that account can steer those
 # checks (its own repository configuration, symlinks in trees root chmods).
 # The release tree removes the class.
 - name: Refuse the checkout layout without a declared exception
@@ -347,7 +347,7 @@
 
     # The release tree is checked against the manifest written when each
     # release was prepared, daily, in place of AIDE re-hashing every new
-    # release (2026-11-04 review). A difference fails the unit and alerts.
+    # release. A difference fails the unit and alerts.
     - name: Install the daily release verification
       ansible.builtin.copy:
         dest: "/etc/systemd/system/{{ item.name }}"
@@ -488,7 +488,7 @@
 # After the first clean release-tree deploy root holds its own copy of the
 # read-only deploy key, pulls with its own registry login and has no use for
 # the legacy checkout. Leaving them in the deploy account's reach hands it a
-# credential and a tree it could read or steer (2026-12 authority review, F5).
+# credential and a tree it could read or steer.
 # Nothing is removed before root's copy exists and a release has deployed.
 - name: Look for the marker of a completed release deploy
   ansible.builtin.stat:
@@ -553,7 +553,7 @@
         - deploy_legacy_dir.stat.exists
         - (deploy_legacy_mounts.stdout | default('0') | trim) == '0'
 
-# --- Lingering (2026-12 authority review, F4) -------------------------------
+# --- Lingering --------------------------------------------------------------
 # By default any account may ask logind to keep its user manager running after
 # it logs out, which gives the deploy account scheduled user timers that
 # survive its sessions. Refuse that for deploy, and end any lingering it has.
@@ -1457,9 +1457,7 @@
 # Root's registry logins (docs/13, "Registry logins") come from the repo:
 # vps-secrets-render writes secrets/registry/<host>.env.sops into
 # /root/.docker/config.json at every deploy, on a live server and on a
-# rebuild alike. This role used to copy them from the deploy account's
-# ~/.docker/config.json; it no longer reads that file, and a root
-# configuration the copy wrote stays in place until the repo carries a login.
+# rebuild alike.
 
 - name: Install root-owned app-logs wrapper
   ansible.builtin.copy:
@@ -1520,8 +1518,8 @@
 # one string, and the template's for-loop then iterates its characters and
 # writes a one-character-per-line trust store that refuses every
 # operator-signed deploy. The fault is silent at provision time and masked in
-# operation, because web-flow merges verify through the GPG keyring
-# (a production server, 2026-08-18). The play fails here instead.
+# operation, because web-flow merges verify through the GPG keyring.
+# The play fails here instead.
 - name: Refuse a deploy_allowed_signers that is not a list of signer lines
   ansible.builtin.assert:
     that:
@@ -1820,8 +1818,7 @@
 # --- Push-to-deploy trigger (see defaults for the model) ------------------
 
 # A drill box shares production's inventory values, including the trigger's
-# topic, and would otherwise subscribe to production's deploy pings (drill 2,
-# 2026-12-06, where bootstrap started it before any setting could stop it).
+# topic, and would otherwise subscribe to production's deploy pings.
 # The drill-box marker, which the common role writes before this role runs,
 # keeps the subscriber off whatever deploy_push_trigger says (docs/09).
 - name: Check whether this box is marked as a drill box

@@ -462,7 +462,7 @@ func TestCrashWithAnAppHeldBack(t *testing.T) {
 	})
 }
 
-// Final review F3: the second run is --auto, as auto-deploy and the boot unit
+// The second run is --auto, as auto-deploy and the boot unit
 // run it, so the hold is honoured. Whatever step the automatic rollback was
 // killed at, the host ends on A with B held, and nothing moves the hold.
 func TestCrashDuringAutomaticRollbackThenAuto(t *testing.T) {

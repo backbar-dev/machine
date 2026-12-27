@@ -458,7 +458,7 @@ confirm_version() {
 # Failure summary
 # ---------------------------------------------------------------------------
 
-# Backup alerts are ntfy only (owner decision 2026-12-06). The script sends no
+# Backup alerts are ntfy only. The script sends no
 # mail, whatever ALERT_EMAIL or SMTP_* the config still sets: it writes the
 # summary to the journal, and the unit's OnFailure=notify@ hook pushes the
 # failure to ntfy with a pointer to that journal.
@@ -474,7 +474,7 @@ RESTIC_LAST_OUTPUT=""
 
 # A dump that has grown close to the database container's memory limit is the
 # warning sign before pg_dump is killed inside it: an 800 MB dump was
-# OOM-killed in a 256 MiB container (2026-09-15) and the first anyone knew was
+# OOM-killed in a 256 MiB container and the first anyone knew was
 # a missing backup. Reads the size restic recorded for the stdin file in the
 # snapshot just written; a failure to read it is logged and never fails the
 # backup.
@@ -552,8 +552,8 @@ run_restic_with_lock_retry() {
     # Clear STALE locks before retrying: restic unlock only removes locks
     # whose owning process is verifiably gone, so it is safe against live
     # concurrent operations — but without it, a lock orphaned by an unclean
-    # interruption mid-backup (power loss, reboot under IO pressure; seen
-    # live 2026-07-10) defeats every retry until a human intervenes.
+    # interruption mid-backup (power loss, reboot under IO pressure) defeats
+    # every retry until a human intervenes.
     restic unlock >/dev/null 2>&1 || true
     sleep "$sleep_seconds"
     sleep_seconds=$((sleep_seconds * 2))
@@ -726,8 +726,7 @@ apply_retention() {
   local _b2_key_env="${b2_key:-${B2_ACCOUNT_KEY:-}}"
   # restic's default grouping is host+paths, so the moment a service's
   # BACKUP_PATHS changes its old snapshots form a group of their own that the
-  # keep-* rules never shrink again (a production server, 2026-10-31: July snapshots of
-  # a superseded path set still "kept" in October). Group by host only and
+  # keep-* rules never shrink again. Group by host only and
   # select each snapshot family by its tag instead: the database dumps carry the
   # service name, the file snapshots carry "<service>-files". The two families
   # keep their own retention, and a path change no longer forks either of them.
@@ -1071,7 +1070,7 @@ for p in (sys.argv[1], os.path.realpath(sys.argv[1])):
 
 # plan_component COPY CONTAINER: the compose service's own name, from
 # CONTAINER less the known deploy-<copy>-- prefix and -1 suffix; it fails for
-# a container that is not the copy's (#34 review, M1).
+# a container that is not the copy's.
 plan_component() {
   local copy="$1" c="$2" n
   [[ "$c" == "deploy-$copy--"*-1 ]] || return 1
@@ -1083,7 +1082,7 @@ plan_component() {
 # plan_container COPY SERVICE CONTAINER: CONTAINER, by its exact name, is the
 # one Compose made for the copy's service: project deploy, service
 # <copy>--<service>. A declared copy's dump never falls back to a looser
-# name, which could reach another copy's container (#34 review, H2).
+# name, which could reach another copy's container.
 plan_container() {
   local labels
   labels="$(docker inspect --type container -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' -- "$3" 2>/dev/null)" || return 1
@@ -1363,8 +1362,7 @@ backup_service() {
     # A configured path that is not on disk is a configuration fault, not a
     # partial success: restic would log "does not exist, skipping" and exit 0,
     # and the service would report success for months with that path missing
-    # (a production server: the Authelia user list moved directories in July and was
-    # silently absent from its repository until 2026-10-31). Fail the service
+    # (as when an app moves its user list to another directory). Fail the service
     # so the run's failure path (the journal summary and the ntfy push)
     # carries it. OPTIONAL services back up the paths that exist, having
     # already passed the any-exist check. The missing ones are left off the
@@ -1452,7 +1450,7 @@ backup_service() {
       warn "[$SERVICE_NAME] BACKUP_FILES_LIMIT is not a number of seconds, so 3180 is used."
       BACKUP_FILES_LIMIT=3180
     fi
-    # Consistent copies of any SQLite databases (2026-11-04 review): the live
+    # Consistent copies of any SQLite databases: the live
     # files are left out and the staged copies backed up in their place.
     local _stage="" _db _list
     local -a _dbs=() _copied=()
@@ -1461,7 +1459,7 @@ backup_service() {
       rm -rf -- "$_stage"
       # Checked by hand: this function runs where errexit is suspended, and an
       # empty staging path once made the helper copy the databases into the
-      # current directory (2026-12-04: a test run left one inside the repo).
+      # current directory.
       # The real path: a staging path through a symlink would be restored as
       # a directory in place of the link.
       local _said=""
@@ -1615,8 +1613,7 @@ verify_service() {
   # the data packs, not just metadata, so silent blob corruption is caught before a
   # restore needs it.
   local check_args=()
-  # Default 5% (2026-11-04 review: unset, the weekly check read metadata
-  # only). "none" keeps the metadata-only check.
+  # Default 5% of the data. "none" keeps the metadata-only check.
   local subset="${CHECK_READ_DATA_SUBSET:-5%}"
   if [[ -n "$subset" && "$subset" != "none" ]]; then
     check_args+=("--read-data-subset=${subset}")
@@ -1666,7 +1663,7 @@ main() {
 
   # The backup lock, which restore.sh also takes, so that no backup runs
   # while a database or folder is being restored and a half-restored copy
-  # never becomes the latest snapshot (#34 review, M3). The kernel releases
+  # never becomes the latest snapshot. The kernel releases
   # it when the job ends or dies.
   if ! "$DRY_RUN"; then
     if command -v flock > /dev/null 2>&1; then

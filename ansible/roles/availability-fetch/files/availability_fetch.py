@@ -95,7 +95,7 @@ MSG = {
 }
 
 # The record's words: the subject, method and measure labels were approved by
-# the owner on 2026-12-08.
+# the owner.
 SUBJECT = "The public pages, checked from outside the server."
 METHOD = ("An independent availability checker, run away from the server, asks for the public pages at a "
           "fixed interval and records whether every one answered. The figures cover the period shown, at "

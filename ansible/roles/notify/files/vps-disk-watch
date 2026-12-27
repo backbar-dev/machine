@@ -18,7 +18,7 @@
 #
 # Each Docker volume is measured too, at most once an hour, because a volume
 # has no quota and one app can fill the disk for every app (docs/08, "Disk
-# use"; scripts/containment, finding F5). A volume alerts on its own
+# use"; scripts/containment). A volume alerts on its own
 # transitions when it holds more than DISK_WATCH_VOLUME_WARN or
 # DISK_WATCH_VOLUME_CRIT percent of its file system (defaults 25 and 40), or,
 # where DISK_WATCH_VOLUME_LIMITS gives it a ceiling ("name=MB name=MB"), 80%

@@ -44,7 +44,7 @@ MemoryHigh=512M
 # above is what ranks it below the apps. IOWeight needs the BFQ scheduler, and these virtio disks use
 # mq-deadline, which ignores I/O weights and ionice; a bandwidth cap works
 # with any scheduler. On a production server the hourly copy of a demo app' SQLite
-# databases (about 500 MB in 30 s) held a page load for 6 s on 2026-12-03.
+# databases (about 500 MB in 30 s) held a page load for 6 s.
 # At 10 MB/s each way a 200 MB service takes about 40 s and leaves the disk
 # to the apps; raise it in a drop-in for a server with more data.
 Nice=19

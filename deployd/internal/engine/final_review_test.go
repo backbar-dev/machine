@@ -7,7 +7,7 @@ import (
 	"github.com/backbar-dev/machine/deployd/internal/fake"
 )
 
-// F1: crash after the switch, mid relay; the next run reconciles, then fails
+// Crash after the switch, mid relay; the next run reconciles, then fails
 // before activation (e.g. the fetch fails at boot). The interrupted record is
 // closed and no record is current, so auto-deploy (link == tip) never retries.
 func TestFinalInterruptForgottenWhenNextRunFailsEarly(t *testing.T) {
@@ -34,7 +34,7 @@ func TestFinalInterruptForgottenWhenNextRunFailsEarly(t *testing.T) {
 	}
 }
 
-// F2: a kit image for a service Caddy does not route to (a worker) that keeps
+// A kit image for a service Caddy does not route to (a worker) that keeps
 // no data, with no strategy label: default blue/green cannot relay it.
 func TestFinalDefaultBlueGreenWorker(t *testing.T) {
 	r := newRig(t)
@@ -57,7 +57,7 @@ func TestFinalDefaultBlueGreenWorker(t *testing.T) {
 	}
 }
 
-// F3: the converge run after a crash at the rollback switch hits a candidate
+// The converge run after a crash at the rollback switch hits a candidate
 // failure; Phase A's Hold(r.NewHead) replaces the hold on the failed tip with
 // the live commit, so auto-deploy would deploy the rolled-back tip again.
 func TestFinalConvergeCandidateFailureMovesHold(t *testing.T) {

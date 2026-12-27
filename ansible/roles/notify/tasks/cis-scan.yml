@@ -3,7 +3,7 @@
 # ComplianceAsCode release and the scaffold's tailoring, compared with the
 # scaffold's expected results. Opt-in per server (notify_cis_scan_enabled):
 # a scan holds about 300 MiB for half a minute, which is too much to impose on
-# a 1 GB server running apps (measured on a 1 GiB VM, 2026-12-06).
+# a 1 GB server running apps.
 #
 # The content, tailoring, expected results and comparison script all come from
 # the scaffold this play applies, so a scaffold update moves them together.
