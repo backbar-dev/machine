@@ -149,6 +149,18 @@ def fields(page):
     return {k: html.unescape(v) for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page)}
 
 
+def download(url, waits=(5, 20, 60)):
+    """The pinned file, asked for again while its host is busy. Its digest is checked."""
+    for wait in (*waits, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                return r.read()
+        except OSError as e:
+            if wait is None or getattr(e, "code", 503) < 500:
+                raise
+            time.sleep(wait)
+
+
 class Live(unittest.TestCase):
     requests = True
 
@@ -159,8 +171,7 @@ class Live(unittest.TestCase):
         cls.root, cls.project = cls.tmp / "server", f"demogateway-{os.getpid()}"
         catalogue = cls.tmp / "auth.caddy"
         _, url, digest = next(l.split() for l in SOURCES.read_text().splitlines() if l.startswith("apps/auth/auth.caddy"))
-        with urllib.request.urlopen(url, timeout=60) as r:
-            text = r.read()
+        text = download(url)
         import hashlib
         if hashlib.sha256(text).hexdigest() != digest:
             raise AssertionError("the gateway's catalogue is not the pinned one")
