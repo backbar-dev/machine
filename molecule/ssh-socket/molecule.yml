@@ -21,7 +21,7 @@ driver:
 
 platforms:
   - name: ubuntu-2404-ssh-socket
-    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:1429b3dd5fa4d141105cd24aa2e07c13927da4e68291ba37b1c035ea67556a85
+    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:3494249c1950704af5903c5394b8b3f3d50af7a185e37efe92ea754bfba39552
     command: ""
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
@@ -31,7 +31,7 @@ platforms:
     groups:
       - socket_activated
   - name: ubuntu-2404-ssh-masked
-    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:1429b3dd5fa4d141105cd24aa2e07c13927da4e68291ba37b1c035ea67556a85
+    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:3494249c1950704af5903c5394b8b3f3d50af7a185e37efe92ea754bfba39552
     command: ""
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
