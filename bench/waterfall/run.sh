@@ -1,32 +1,24 @@
 #!/usr/bin/env bash
 #
-# run.sh: the performance waterfall (design-docs/research/perf-waterfall-2026-12.md).
+# run.sh: the run behind baseline.sh, the performance baseline of each release.
 #
 # Makes two disposable Hetzner Cloud boxes in one location with the platform's
 # drillbox tool (Machine scripts/drillbox, which reads the token
-# from ~/.config/backbar/hcloud-token), builds the images, runs the stages,
-# the stage 7 variants and the profiles from the load-generator box, fetches
-# the results and deletes both boxes.
+# from ~/.config/backbar/hcloud-token), builds the images, runs five stages in
+# interleaved rounds from the load-generator box (lg/driver.py baseline),
+# fetches the results and deletes both boxes.
 #
 #   bench/waterfall/run.sh OUTDIR
-#   MODE=baseline bench/waterfall/run.sh OUTDIR     the short per-release run
-#
-# MODE=baseline is what baseline.sh runs at each Machine release: five stages in
-# interleaved rounds (lg/driver.py baseline), without the profiling tools, the
-# profiling image or the nginx control. It still needs the checkouts below. BASE
-# may be a tag, through BASE_REF (default origin/main).
 #
 # Needs here: Go (for the cross builds), ssh and rsync, and checkouts of
 # Machine (BASE=..., which holds scripts/drillbox/drillbox as
 # DRILLBOX=...), of Gas (TEMPLATE=...) and of Interlock,
-# the gateway (GATEWAY=...). A run takes about three and a half hours and
-# costs about US$0.25 at Hetzner's hourly prices (a cpx12 and a cpx22 in hel1).
+# the gateway (GATEWAY=...). BASE may be a tag, through BASE_REF (default
+# origin/main).
 #
 # The server under test is a cpx12 (1 shared AMD vCPU, 2 GB), the smallest
 # production size; the load generator is a cpx22 (2 vCPUs, 4 GB), the largest
 # size the drillbox allow-list gives. Both are in hel1.
-#
-# Each step below is what the run of 8 December 2026 did, in order.
 set -euo pipefail
 OUT=$(mkdir -p "$1" && cd "$1" && pwd)
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -36,7 +28,6 @@ DRILLBOX=${DRILLBOX:?path of vps-base-template scripts/drillbox/drillbox}
 TEMPLATE=${TEMPLATE:?path of a vps-app-template checkout}
 BASE=${BASE:?path of a vps-base-template checkout, for the renderer and caddy.base.yml}
 RUN=${RUN:-wf}
-MODE=${MODE:-full}
 BASE_REF=${BASE_REF:-origin/main}
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 
@@ -49,8 +40,8 @@ cleanup() {
 trap cleanup EXIT
 
 say "Two boxes in hel1"
-"$DRILLBOX" up --name "$RUN-sut" --type cpx12 --ttl "${TTL:-6h}" > "$OUT/sut.json"
-"$DRILLBOX" up --name "$RUN-lg" --type cpx22 --ttl "${TTL:-6h}" > "$OUT/lg.json"
+"$DRILLBOX" up --name "$RUN-sut" --type cpx12 --ttl "${TTL:-1h}" > "$OUT/sut.json"
+"$DRILLBOX" up --name "$RUN-lg" --type cpx22 --ttl "${TTL:-1h}" > "$OUT/lg.json"
 SC=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["ssh_config"])' "$OUT/sut.json")
 GC=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["ssh_config"])' "$OUT/lg.json")
 SUT_IP=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["ipv4"])' "$OUT/sut.json")
@@ -60,8 +51,7 @@ G() { ssh -F "$GC" -o BatchMode=yes "drill-$RUN-lg" "$@"; }
 
 say "Docker on both boxes, with the current compose plugin on the server under test"
 for h in S G; do
-  # shellcheck disable=SC2016  # expands on the remote server
-  $h 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq update >/dev/null; apt-get -qq install -y docker.io docker-compose-v2 rsync sysstat conntrack '"$([[ $MODE == baseline ]] || echo 'linux-tools-generic linux-tools-$(uname -r) strace')"' >/dev/null 2>&1' &
+  $h 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq update >/dev/null; apt-get -qq install -y docker.io docker-compose-v2 rsync sysstat conntrack >/dev/null 2>&1' &
 done
 wait
 # shellcheck disable=SC2016  # expands on the remote server
@@ -77,11 +67,7 @@ build() { GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath "$@"; }
 # the session seeder imports the gateway's own packages, so it is built inside that checkout
 mkdir -p "$ROOT/bench/waterfall" && rm -rf "$ROOT/bench/waterfall/seed" && cp -R "$HERE/seed" "$ROOT/bench/waterfall/seed"
 trap 'rm -rf "$ROOT/bench/waterfall/seed"; rmdir "$ROOT/bench/waterfall" "$ROOT/bench" 2>/dev/null; cleanup' EXIT
-(cd "$ROOT" && build -ldflags="-s -w" -o "$B/ctx/seedsessions" ./bench/waterfall/seed \
-  && cat > "$B/overlay.json" <<JSON
-{"Replace":{"$ROOT/pprof_bench.go":"$HERE/interlock-pprof.go.txt"}}
-JSON
-  if [[ $MODE != baseline ]]; then build -tags benchpprof -overlay "$B/overlay.json" -ldflags="-s -w" -o "$B/ctx/auth-prof" .; fi)
+(cd "$ROOT" && build -ldflags="-s -w" -o "$B/ctx/seedsessions" ./bench/waterfall/seed)
 # the starter app, with the /bench route and the profiler of its perf build
 rm -rf "$B/tpl"; git -C "$TEMPLATE" worktree add --detach "$B/tpl" origin/main >/dev/null
 (cd "$B/tpl" && git apply "$HERE/template-bench.patch" \
@@ -89,7 +75,7 @@ rm -rf "$B/tpl"; git -C "$TEMPLATE" worktree add --detach "$B/tpl" origin/main >
   && build -tags perf -ldflags="-s -w" -o "$B/ctx/starterseed" ./cmd/seed \
   && go run -tags perf ./cmd/server -caddy > "$B/starterapp.caddy")
 cp "$(go env GOROOT)/lib/time/zoneinfo.zip" "$B/ctx/"
-cp "$HERE"/Dockerfile.app "$HERE"/Dockerfile.interlock-prof "$B/ctx/"
+cp "$HERE"/Dockerfile.app "$B/ctx/"
 chmod 755 "$B"/ctx/*
 
 say "A mini server repo: the gateway's catalogue, the starter app, the platform's Caddy base and renderer"
@@ -128,8 +114,7 @@ G 'chmod 600 /root/sut_key; cd /root/interlock-src && docker build -q -t interlo
    docker build -q -f Dockerfile.app --build-arg BIN=echo -t echo:bench . &&
    docker build -q -f Dockerfile.app --build-arg BIN=starterapp -t starterapp:bench . &&
    docker build -q -f Dockerfile.app --build-arg BIN=authdummy -t authdummy:bench . &&
-   { [ '"$MODE"' = baseline ] || docker build -q -f Dockerfile.interlock-prof -t interlock:prof . ; } &&
-   docker save interlock:bench $([ '"$MODE"' = baseline ] || echo interlock:prof) echo:bench starterapp:bench authdummy:bench | gzip -1 | ssh -i /root/sut_key -o StrictHostKeyChecking=no root@'"$SUT_IP"' "gunzip | docker load"'
+   docker save interlock:bench echo:bench starterapp:bench authdummy:bench | gzip -1 | ssh -i /root/sut_key -o StrictHostKeyChecking=no root@'"$SUT_IP"' "gunzip | docker load"'
 
 say "The server under test"
 S 'mkdir -p /srv/out/tools /srv/bench'
@@ -140,26 +125,12 @@ S 'chmod +x /srv/out/tools/* /srv/out/echo /srv/out/seedsessions /srv/out/starte
 S 'cat /srv/out/tokens.txt' | G 'cat > /root/tokens.txt'
 rsync -a -e "ssh -F $GC" "$B/ctx/wfload" "$HERE/lg/driver.py" "drill-$RUN-lg:/root/"
 
-if [[ $MODE == baseline ]]; then
-  say "Running the baseline (${ROUNDS:-3} interleaved rounds of five stages)"
-  G "cd /root && chmod +x wfload && SUT=$SUT_IP ROUNDS=${ROUNDS:-3} BDUR=${BDUR:-12} python3 driver.py baseline"
-else
-say "Running (about three hours)"
-# The run of 8 December took the phases in a different order, and the unix-socket
-# transport was rerun after the echo image was rebuilt with socket support; the
-# set of measurements is the same.
-G "cd /root && chmod +x wfload && SUT=$SUT_IP bash -c 'for p in \"stages\" \"variants\" \"profiles\" \"extras dummy pool transport logging nginx more more2\" \"again\" \"vrepeats\" \"trepeats\" \"mrepeats\" \"erepeats\"; do python3 driver.py \$p; done'"
-
-fi
-[[ $MODE == baseline ]] || S 'docker pull -q nginx:1.27-alpine >/dev/null'
+say "Running the baseline (${ROUNDS:-3} interleaved rounds of five stages)"
+G "cd /root && chmod +x wfload && SUT=$SUT_IP ROUNDS=${ROUNDS:-3} BDUR=${BDUR:-12} python3 driver.py baseline"
 S '/srv/out/tools/provenance.sh' > "$OUT/provenance.txt"
-for b in wfload echo authdummy starterapp $([[ $MODE == baseline ]] || echo auth-prof); do printf '%s\n' "$(go version -m "$B/ctx/$b" | head -1)" >> "$OUT/provenance.txt"; done
+for b in wfload echo authdummy starterapp; do printf '%s\n' "$(go version -m "$B/ctx/$b" | head -1)" >> "$OUT/provenance.txt"; done
 # shellcheck disable=SC2129  # three provenance lines, kept apart for clarity
 git -C "$ROOT" rev-parse HEAD >> "$OUT/provenance.txt"; git -C "$B/tpl" rev-parse HEAD >> "$OUT/provenance.txt"; git -C "$BASE" rev-parse "$BASE_REF" >> "$OUT/provenance.txt"
 cp "$R/.generated/caddy/apps.caddy" "$OUT/apps.caddy.rendered"
 say "Fetching results"
 rsync -a -e "ssh -F $GC" "drill-$RUN-lg:/root/results.jsonl" "$OUT/"
-rsync -a -e "ssh -F $SC" "drill-$RUN-sut:/srv/out/prof drill-$RUN-sut:/srv/out/perf.*.txt" "$OUT/" || true
-[[ $MODE == baseline ]] && exit 0
-python3 "$HERE/summarise.py" "$OUT/results.jsonl" > "$OUT/tables.md"
-say "Tables in $OUT/tables.md; profiles with: go tool pprof -top -nodecount=30 $OUT/prof/stage7.caddy.pb.gz"

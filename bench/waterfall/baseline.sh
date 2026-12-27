@@ -44,7 +44,7 @@ TAG=${TAG:-$(git -C "$BASE" tag --list 'v*' --sort=-v:refname | head -1)}
 git -C "$BASE" rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null || { echo "baseline.sh: $TAG is not a tag in $BASE" >&2; exit 2; }
 export BASE_REF="refs/tags/$TAG"
 export DRILLBOX=${DRILLBOX:-$BASE/scripts/drillbox/drillbox}
-export MODE=baseline TTL=1h
+export TTL=1h
 RUN=${RUN:-pb-$(date +%m%d%H%M)}
 export RUN
 OUT=${OUT:-${XDG_STATE_HOME:-$HOME/.local/state}/backbar/perf-baseline/$TAG-$(date +%Y%m%d%H%M)}

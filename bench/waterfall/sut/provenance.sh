@@ -4,7 +4,7 @@ echo "date: $(date -u +%FT%TZ)"; echo "kernel: $(uname -r)"; echo "cpu: $(grep -
 echo "docker: $(docker version -f '{{.Server.Version}}')  compose: $(docker compose version --short)"
 cat /etc/docker/daemon.json
 echo "--- images (id, repo digests)"
-for i in interlock:bench interlock:prof echo:bench starterapp:bench authdummy:bench caddy:2.11.9-alpine nginx:1.27-alpine gcr.io/distroless/static-debian12:nonroot; do
+for i in interlock:bench echo:bench starterapp:bench authdummy:bench caddy:2.11.9-alpine gcr.io/distroless/static-debian12:nonroot; do
   docker image inspect -f '{{.RepoTags}} {{.Id}} {{.RepoDigests}}' "$i" 2>/dev/null
 done
 echo "--- caddy: $(docker exec bench-caddy-1 caddy version 2>/dev/null)"
