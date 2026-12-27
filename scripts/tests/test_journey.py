@@ -9,6 +9,8 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -140,14 +142,18 @@ class Journey(unittest.TestCase):
     def test_too_few_saves(self):
         self.stopped(lambda: self.j.check_accepted("notes", self.answers("303", "303")), "did not accept the last 3")
 
-    def cut(self, ended):
-        """The whole step, on a server that started again at 12:00:00 and whose record says that the deploy ended at ENDED."""
+    def cut(self, ended, states):
+        """The whole step, on a server that started again at 12:00:00. Its newest deploy ended at ENDED, and STATES says
+        how each deploy of the commit ended."""
         j, boots = self.j, iter(["before", "", "after"])
         j.save_records("first")
 
         def box(ip, command, **kw):
             if "ROWS" in kw.get("stdin", ""):
                 return self.box(ip, command)
+            if "DEPLOYS" in kw.get("stdin", ""):
+                self.assertIn("c0ffee1", command)
+                return j.Result("DEPLOYS " + json.dumps(states), 0)
             answers = {"docker events": "", "status --summary": json.dumps({"state": "committed", "new_head": "c0ffee1", "exit_code": 0, "updated": ended}),
                        "/proc/stat": "1798459200", "Config.Env": "[TZ=Australia/Melbourne]"}
             return j.Result(next(v for k, v in answers.items() if k in command), 0)
@@ -159,10 +165,26 @@ class Journey(unittest.TestCase):
         self.assertIn(("cut", "first"), self.world)
 
     def test_a_cut_that_meets_an_unfinished_deploy(self):
-        self.cut("2026-12-28T12:01:30.123456789Z")
+        self.cut("2026-12-28T12:01:30.123456789Z", ["interrupted", "committed"])
 
     def test_a_cut_after_the_deploy_had_ended(self):
-        self.stopped(lambda: self.cut("2026-12-28T11:59:59.9Z"), "the cut interrupted nothing")
+        self.stopped(lambda: self.cut("2026-12-28T11:59:59.9Z", ["committed"]), "no interrupted deploy of c0ffee1")
+
+    def test_a_cut_after_the_deploy_had_ended_and_a_later_deploy_of_the_same_commit(self):
+        self.stopped(lambda: self.cut("2026-12-28T12:01:30Z", ["committed", "committed"]), "no interrupted deploy of c0ffee1")
+
+    def test_a_deploy_that_was_finished_before_the_restart(self):
+        self.stopped(lambda: self.cut("2026-12-28T11:59:59.9Z", ["interrupted", "committed"]), "the cut interrupted nothing")
+
+    def test_the_look_at_the_journal(self):
+        """The program that runs on the server, on records as the engine writes them."""
+        with tempfile.TemporaryDirectory() as d:
+            for n, (seq, head, state) in enumerate(((3, "a", "committed"), (2, "a", "interrupted"), (1, "b", "interrupted"), (4, None, "skipped"))):
+                with open(f"{d}/{n}.json", "w", encoding="utf-8") as f:
+                    json.dump({"seq": seq, "state": state, **({"new_head": head} if head else {})}, f)
+            program = self.j.DEPLOYS.replace("/var/lib/vps-deploy/journal", d)
+            out = subprocess.run([sys.executable, "-I", "-", "a"], input=program, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out, 'DEPLOYS ["interrupted", "committed"]\n')
 
     def test_the_gateway_is_compared_table_by_table(self):
         held = {"groups": [[1, "staff"]], "suspensions": [["away@clinic.example", "owner"]], "admin_events": [[1, "give"]]}

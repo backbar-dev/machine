@@ -900,6 +900,19 @@ def newer_theatre(commit):
     version("Theatre after the update", commit)
 
 
+# How each deploy of a commit ended, from the engine's own journal (docs/deploy-engine.md, "The journal and reconcile").
+DEPLOYS = r'''
+import glob, json, sys
+records = [json.load(open(p)) for p in glob.glob("/var/lib/vps-deploy/journal/*.json")]
+print("DEPLOYS " + json.dumps([r["state"] for r in sorted(records, key=lambda r: r.get("seq", 0)) if r.get("new_head") == sys.argv[1]]))
+'''
+
+
+def deploys(ip, commit):
+    out = box(ip, f"sudo -n python3 -I - {commit}", stdin=DEPLOYS, quiet=True)
+    return json.loads(out[out.index("DEPLOYS ") + 8:].splitlines()[0])
+
+
 @step("Cut the power in the middle of an update while a person saves records")
 def power_cut():
     was = boot_id(FIRST)
@@ -923,11 +936,13 @@ def power_cut():
         time.sleep(LAST + 2)
     finally:
         answers = stop()
-    # The server's record of the deploy, against the start of the machine after the cut.
+    # The engine closes the record of the deploy that the cut stopped as interrupted, and a new deploy finishes the work.
+    if "interrupted" not in (states := deploys(FIRST, commit)):
+        raise Failure(f"ERROR: the server has no interrupted deploy of {commit[:7]}, so the cut interrupted nothing: {states}")
     started = int(box(FIRST, "awk '/^btime /{print $2}' /proc/stat", quiet=True).split()[-1])
     if calendar.timegm(time.strptime(ended_at[:19], "%Y-%m-%dT%H:%M:%S")) <= started:
         raise Failure(f"ERROR: the deploy had already ended at {ended_at}, before the power was cut, so the cut interrupted nothing")
-    print(f"the deploy that the cut interrupted ended at {ended_at}, after the restart")
+    print(f"\nthe cut interrupted a deploy of this commit, and the newest deploy of this commit ended at {ended_at}, after the restart")
     env = box(FIRST, "sudo -n sh -c \"docker inspect -f '{{.Config.Env}}' \\$(docker ps -q --filter label=com.docker.compose.service=notes)\"", quiet=True)
     if "Australia/Melbourne" not in env:
         raise Failure("ERROR: the app does not have the new setting after the power cut")
