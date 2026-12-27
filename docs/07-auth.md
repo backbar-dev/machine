@@ -577,7 +577,12 @@ in the label that the app's published workflow writes.
 An app or a gateway never changes sides under the same name. To move one,
 give the copy on the other side an app folder, services and volumes with
 names of their own. The deploy then removes the old container, and the old
-volume stays. A server that is wholly a demonstration cannot take this form
+volume stays. The renderer gives the services, volumes and networks of the
+demonstration the label `vps-scaffold.side: demonstration`, in
+`.generated/caddy/demo-side.yml`, and whatever has no such label counts as
+standard. A first deploy that failed can therefore be tried again as it is.
+When the deploy asks for a container to be removed, its data stays in its
+volumes. Removing a volume deletes the data in it. A server that is wholly a demonstration cannot take this form
 in place, because its `apps/auth` would change sides.
 
 `provision_demo_server: true` is for a server that is wholly a
@@ -597,10 +602,10 @@ The deploy refuses the whole release, and the live one stays as it is, when:
   upstream are all refused), or a site in the root `Caddyfile` passes
   requests on;
 - a service has an alias or a container name that is another service's;
-- an app folder, a service or a volume is on the other side in the live
-  release, or takes the name of a container or a volume that an earlier
-  deploy left;
-- the live release cannot be read, or the server deploys from a checkout;
+- a container or a volume of the other side is on the server under a name that
+  this release uses, or on the network of one of its apps, however many
+  releases ago it came;
+- the server deploys from a checkout, or Docker does not list what is on it;
 - another gateway's domain lies under the demonstration's domain; or
 - the two gateways list the same signing key.
 

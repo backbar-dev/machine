@@ -247,96 +247,132 @@ class Tests(unittest.TestCase):
 
     # --- a release that changes sides ----------------------------------------------
 
-    MOVED = "# scaffold-data-fictional: personal -- a demonstration now\nstaff.show.demo.test {\n" \
-            "\timport role \"staff\" \"user\" staff:8080\n}\n"
-
-    def docker(self, containers="", volumes=""):
-        """What is left on the server, by a docker that lists it. It passes on
-        every other command, so Caddy still runs."""
+    def docker(self, containers=(), volumes=()):
+        """What is on the server, by a docker that lists it: each container as
+        (service, side, build, networks) and each volume as (name, side). It
+        passes on every other command, so Caddy still runs."""
         folder = self.root / "bin"
         folder.mkdir(exist_ok=True)
+        for name, rows in (("containers", containers), ("volumes", volumes)):
+            (folder / name).write_text("".join("\t".join(r) + "\n" for r in rows))
         (folder / "docker").write_text(
-            f"#!/bin/sh\ncase \"$1 $2\" in\n'ps -a') case \"$*\" in *compose.project=*) printf '{containers}'; exit;; esac;;\n"
-            f"'volume ls') printf '{volumes}'; exit;;\nesac\nexec {shutil.which('docker')} \"$@\"\n")
+            f"#!/bin/sh\ncase \"$1 $2\" in\n'ps -a') case \"$*\" in *compose.project=deploy*) cat {folder}/containers; exit;; esac;;\n"
+            f"'volume ls') cat {folder}/volumes; exit;;\nesac\nexec {shutil.which('docker')} \"$@\"\n")
         (folder / "docker").chmod(0o755)
         self.env["PATH"] = f"{folder}:{os.environ['PATH']}"
 
-    def test_the_same_release_again_passes(self):
-        self.release()
-        self.docker(containers="auth\\nauth-demo\\nclub\\nstaff\\nrequests\\n", volumes="deploy_club_data\\n")
-        self.assertEqual(self.run_check(), {}, self.out)
+    # As the fixture leaves the server, and as a server of before it does.
+    DEMO = [("auth-demo", "demonstration", "demo", "deploy_auth-demo_proxy"), ("auth-demo-uid-init", "", "", "none"),
+            ("club", "demonstration", "", "deploy_club_proxy"), ("requests", "demonstration", "", "deploy_requests_proxy")]
+    STANDARD = [("auth", "", "standard", "deploy_auth_proxy"), ("staff", "", "", "deploy_staff_proxy"),
+                ("caddy", "", "", "deploy_auth_proxy,deploy_club_proxy,deploy_staff_proxy"), ("egress-club", "", "", "deploy_club_egress")]
+    VOLUMES = [("deploy_auth_demo_data", "demonstration"), ("deploy_club_data", "demonstration"), ("deploy_staff_data", ""),
+               ("another", "")]
 
-    def test_an_app_that_changes_sides_is_refused_both_ways(self):
-        self.release()
-        self.docker()
-        path = self.root / "apps/staff/staff.caddy"
-        path.write_text(self.MOVED)
-        self.rendered()
-        self.refused("refused: staff: staff is on the standard side in the live release and on the other side")
-        # Going back to the release before, which a rollback checks the same way.
-        self.root, self.live = self.live, self.root
-        self.config = json.loads(self.resolved.replace(str(self.base), str(self.root)))
-        self.services = self.config["services"]
-        self.refused("refused: staff: staff is on the demonstration side in the live release")
-
-    def test_a_gateway_that_changes_sides_is_refused_both_ways(self):
-        """The new release declares nothing, or the live one declared nothing."""
-        self.docker()
-        standard = self.root.with_name("standard-" + self.root.name)
-        shutil.copytree(self.root, standard, symlinks=True)
-        self.release()
-        fixture, self.root = self.root, standard
-        self.inventory("")
+    def ordinary(self, line=""):
+        """The release without the demonstration, whose names are standard ones."""
+        self.inventory(line)
         for app in ("club", "requests"):
-            path = self.root / f"apps/{app}/{app}.caddy"
-            path.write_text("\n".join(l for l in path.read_text().splitlines() if "data-fictional" not in l) + "\n")
+            self.edit(f"apps/{app}/{app}.caddy", "# scaffold-data-fictional", "# no longer")
         self.rendered()
         self.config = resolve(self.root)
-        self.labels = {v["image"]: None for v in self.config["services"].values()}
-        self.refused("refused: auth-demo: auth-demo is on the demonstration side", "refused: club: club is on")
-        self.root, self.live = fixture, standard
-        self.config = json.loads(self.resolved.replace(str(self.base), str(self.root)))
-        self.images()
-        self.refused("refused: auth-demo: auth-demo is on the standard side", "refused: club: club is on")
-
-    def test_a_service_or_a_volume_that_changes_sides_is_refused(self):
-        self.release()
-        self.docker()
-        for kind, name in (("volumes", "staff_data"), ("services", "staff")):
-            with self.subTest(kind):
-                shutil.rmtree(self.root / "apps/staff", ignore_errors=True)
-                shutil.copytree(self.live / "apps/club", self.root / "apps/club", dirs_exist_ok=True)
-                self.edit("apps/club/docker-compose.yml", "club_data" if kind == "volumes" else "  club:\n", name if kind == "volumes" else "  staff:\n")
-                (self.root / "docker-compose.yml").write_text((self.live / "docker-compose.yml").read_text().replace("  - apps/staff/docker-compose.yml\n", ""))
-                self.run_check()
-                self.assertEqual(self.code, 2, self.out)
-                self.assertIn(f"refused: {name}: {name} is on the standard side in the live release", self.out)
-
-    def test_a_name_that_comes_back_is_refused_while_something_of_it_is_left(self):
-        """Such as after a deploy that stopped between Caddy and the apps."""
-        self.release()
-        for f in ("docker-compose.yml",):
-            path = self.live / f
-            path.write_text(path.read_text().replace("  - apps/club/docker-compose.yml\n", ""))
-        self.docker()
-        self.assertEqual(self.run_check(), {}, self.out)
-        self.docker(containers="club\\n")
-        self.refused("refused: club: The container club is left")
-        self.docker(volumes="deploy_club_data\\n")
-        self.refused("refused: club_data: The volume club_data is left")
-
-    def test_a_live_release_that_cannot_be_read(self):
-        self.docker()
+        self.services = self.config["services"]
+        self.labels = {v["image"]: None for v in self.services.values()}
         self.live = self.root.with_name("gone")
-        self.assertEqual(self.run_check(), {}, self.out)  # nothing is live
-        self.live.symlink_to("nowhere")
-        self.refused("The live release could not be read")
-        self.inventory("")
-        for app in ("club", "requests"):
-            path = self.root / f"apps/{app}/{app}.caddy"
-            path.write_text("\n".join(l for l in path.read_text().splitlines() if "data-fictional" not in l) + "\n")
-        self.labels = dict.fromkeys(self.labels)
-        self.assertEqual(self.run_check(), {}, self.out)  # an ordinary server
+
+    def test_the_next_release_and_the_retry_of_a_failed_one_pass(self):
+        """Whatever part of the first deploy came to be, it says its side."""
+        self.release()
+        for n in range(len(self.DEMO) + 1):
+            self.docker(self.STANDARD + self.DEMO[:n], self.VOLUMES)
+            self.assertEqual(self.run_check(), {}, self.out)
+        self.live = self.root.with_name("gone")
+        self.assertEqual(self.run_check(), {}, self.out)
+
+    def test_a_name_that_the_other_side_has_on_the_server_is_refused(self):
+        self.release()
+        for service, network in (("auth-demo", "auth-demo"), ("club", "club")):
+            self.docker(self.STANDARD + [(service, "", "", f"deploy_{network}_proxy")])
+            self.refused(f"refused: {service}: A container of the standard side is still on the server")
+        # A container with a name of its own, on the network of an app here.
+        self.docker([("older", "", "", "deploy_club_proxy")])
+        self.refused("refused: older: A container of the standard side")
+        self.docker([("staff", "demonstration", "", "deploy_x")])
+        self.refused("refused: staff: A container of the demonstration side")
+        self.docker(volumes=[("deploy_club_data", "")])
+        self.refused("refused: deploy_club_data: A volume of the standard side", "That deletes the data in it")
+        self.docker(volumes=[("deploy_staff_data", "demonstration")])
+        self.refused("refused: deploy_staff_data: A volume of the demonstration side", "That deletes the data in it")
+
+    def test_a_release_that_declares_nothing_finds_the_demonstrations_containers(self):
+        """However many releases ago they came: nothing is read from the live one."""
+        self.ordinary()
+        self.docker(self.STANDARD, [("deploy_staff_data", ""), ("deploy_club_data", "")])
+        self.assertEqual(self.run_check(), {}, self.out)
+        for row, name in ((self.DEMO[0], "auth-demo"), (self.DEMO[2], "club"), (("auth-demo", "", "demo", ""), "auth-demo"),
+                          (("older", "demonstration", "", "deploy_club_proxy"), "older"),
+                          (("auth", "", "demo", "deploy_auth_proxy"), "auth")):  # wholly a demonstration before
+            with self.subTest(row):
+                self.docker([row])
+                self.refused(f"refused: {name}: A container of the demonstration side is still on the server")
+        self.docker(volumes=[("deploy_club_data", "demonstration")])
+        self.refused("refused: deploy_club_data: A volume of the demonstration side")
+        # One that nothing here has the name of is removed by the deploy, or stays.
+        self.docker([("gone", "demonstration", "demo", "deploy_gone_proxy")], [("deploy_gone_data", "demonstration")])
+        self.assertEqual(self.run_check(), {}, self.out)
+
+    def test_a_server_that_is_wholly_a_demonstration_has_one_side(self):
+        self.ordinary("      provision_demo_server: true\n")
+        self.docker([("auth", "", "demo", "deploy_auth_proxy"), *self.DEMO, ("staff", "", "", "deploy_staff_proxy")], self.VOLUMES)
+        self.assertEqual(self.run_check(), {}, self.out)
+
+    def test_the_live_release_need_not_be_readable(self):
+        self.docker(self.STANDARD)
+        self.live = self.root.with_name("broken-" + self.root.name)
+        (self.live / "ansible").mkdir(parents=True)
+        for f in ("docker-compose.yml", "ansible/inventory.yml"):
+            (self.live / f).write_text(": [ not yaml {{\n\t provision_demo_gateway: x")
+            (self.live / f).chmod(0)
+        self.assertEqual(self.run_check(), {}, self.out)
+        self.ordinary()
+        self.live = self.root.with_name("broken-" + self.root.name)
+        self.assertEqual(self.run_check(), {}, self.out)
+
+    def test_docker_that_lists_nothing_stops_a_declaring_server_alone(self):
+        self.release()
+        self.docker()
+        (self.root / "bin/docker").write_text((self.root / "bin/docker").read_text().replace("cat ", "false "))
+        self.refused("Docker did not list what is on the server")
+        self.docker([("club",)])
+        self.refused("Docker did not list what is on the server")
+        self.ordinary()
+        self.docker([("club",)])
+        self.assertEqual(self.run_check(), {}, self.out)
+        self.docker([("club",), self.DEMO[2]])
+        self.refused("refused: club: A container of the demonstration side")
+
+    def test_files_beside_the_compose_file_are_not_read_as_compose(self):
+        self.release()
+        self.docker(self.STANDARD + self.DEMO, self.VOLUMES)
+        for text in ("services: !override {}\n", "a: 1\n---\nb: 2\n", "- a\n", "services:\n  - name: x\n"):
+            (self.root / "apps/staff/settings.yml").write_text(text)
+            self.assertEqual(self.run_check(), {}, self.out)
+
+    def test_the_label_says_the_side_of_everything_on_it(self):
+        side = "vps-scaffold.side"
+        ours = {k: {n for n, v in self.config[k].items() if ((v or {}).get("labels") or {}).get(side) == "demonstration"}
+                for k in ("services", "volumes", "networks")}
+        self.assertEqual(ours, {
+            "services": {"auth-demo", "club", "requests"},
+            "volumes": {"auth_demo_data", "club_data", "requests_data"},
+            "networks": {"auth-demo_proxy", "club_proxy", "requests_proxy"}})
+        for kind, name, value in (("services", "club", None), ("services", "staff", "demonstration"),
+                                  ("volumes", "club_data", "other"), ("volumes", "staff_data", "demonstration")):
+            with self.subTest(name):
+                before = copy.deepcopy(self.config[kind][name])
+                self.config[kind][name].setdefault("labels", {})[side] = value
+                self.held({name.removesuffix("_data")}, "does not say which side it is on")
+                self.config[kind][name] = before
 
     def test_the_deploy_compares_with_the_live_release_without_being_asked(self):
         spec = importlib.util.spec_from_file_location("check", self.root / CHECK)
@@ -408,6 +444,43 @@ class Tests(unittest.TestCase):
                 self.rendered()
                 self.refused("which is not the name and port of a service on the site's own side")
                 path.write_text(before)
+
+    def test_what_caddys_configuration_may_say(self):
+        """One change at a time to the configuration that Caddy gave."""
+        def site(host):
+            return next(r for r in self.routes if any(host in (m.get("host") or []) for m in r.get("match") or []))
+
+        def proxy(host="club.show.demo.test"):
+            return next(n for n in demogateway.objects(site(host)) if n.get("handler") == "reverse_proxy"
+                        and any(u.get("dial", "").startswith("club:") for u in n.get("upstreams") or []))
+        apart, unclear, wrong = "is not an app's site behind one", "finds where to pass requests on only as it runs", "which is not the name and port"
+        errors = {"routes": [{"match": [{"host": ["staff.demo.test"]}], "handle": [
+            {"handler": "vars", "scaffold_gateway": "auth:8080"}, {"handler": "reverse_proxy", "upstreams": [{"dial": "club:8080"}]}]}]}
+        cases = {
+            "a site domain of the other gateway": (lambda: site("club.show.demo.test")["match"][0].update(host=["club.demo.test"]), apart),
+            "no host": (lambda: site("club.show.demo.test").pop("match"), apart),
+            "an error route": (lambda: self.server.update(errors=errors), wrong),
+            "a named route": (lambda: self.server.update(named_routes={"n": {"handle": [
+                {"handler": "reverse_proxy", "upstreams": [{"dial": "club:8080"}]}]}}), apart),
+            "a port that is not a number": (lambda: proxy()["upstreams"][0].update(dial="club:http"), wrong),
+            "no port": (lambda: proxy()["upstreams"][0].update(dial="club"), wrong),
+            "no upstream": (lambda: proxy().update(upstreams=[]), wrong),
+            "dynamic upstreams": (lambda: proxy().update(dynamic_upstreams={"source": "a", "name": "club"}), unclear),
+            "a transport through a proxy": (lambda: proxy().setdefault("transport", {}).update(forward_proxy_url="http://staff:8080"), unclear),
+            "a transport through a proxy module": (lambda: proxy().setdefault("transport", {}).update(network_proxy={"from": "url"}), unclear),
+        }
+        spec = importlib.util.spec_from_file_location("demogateway", self.root / "scaffold/scripts/server/demogateway.py")
+        demogateway = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(demogateway)
+        self.caddy = ["--caddy-config", str(self.root / "caddy.json")]
+        for name, (change, why) in cases.items():
+            with self.subTest(name):
+                adapted = json.loads((self.tmp / "caddy.json").read_text())
+                self.server = next(v for v in adapted["apps"]["http"]["servers"].values() if "club.show.demo.test" in json.dumps(v))
+                self.routes = self.server["routes"]
+                change()
+                (self.root / "caddy.json").write_text(json.dumps(adapted))
+                self.refused(why)
 
     def test_a_route_in_the_root_caddyfile_is_refused(self):
         with (self.root / "Caddyfile").open("a") as f:
@@ -536,6 +609,14 @@ class Tests(unittest.TestCase):
             with self.subTest("a volume with " + name):
                 self.config["volumes"]["club_data"] = spec
                 self.assertIn("club", self.run_check(), self.out)
+
+    def test_the_demonstrations_volumes_are_plain_ones(self):
+        for change in ({"name": "elsewhere"}, {"driver_opts": {"type": "none", "o": "bind", "device": "/srv"}}, {"external": True}):
+            with self.subTest(change):
+                before = dict(self.config["volumes"]["club_data"])
+                self.config["volumes"]["club_data"].update(change)
+                self.held({"club"}, "is not a plain volume of this stack")
+                self.config["volumes"]["club_data"] = before
 
     def test_a_service_outside_the_app_folders_is_held_too(self):
         self.services["extra"] = {"image": "example/extra@sha256:" + "0" * 64, "networks": {"club_proxy": None}}

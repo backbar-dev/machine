@@ -266,22 +266,6 @@ class Live(unittest.TestCase):
         return b.open(urllib.parse.urljoin(f"https://{AUTH}/", to))
 
     def test_the_two_stand_apart(self):
-        # The server's own check, on the resolved stack and the real images.
-        def check(live):
-            r = subprocess.run([sys.executable, "-I", repo.CHECK, "--root", ".", "--labels", "local", "--holds", "holds.tsv",
-                                "--live", str(live)], cwd=self.root, capture_output=True, text=True,
-                               env={**os.environ, "GITHUB_ACTIONS": "", "COMPOSE_PROJECT_NAME": self.project})
-            return r.returncode, r.stdout + r.stderr
-        before = self.tmp / "before"
-        shutil.copytree(self.root, before, symlinks=True)
-        self.assertEqual(check(before)[0], 0, check(before)[1])
-        # A live release without the club, whose container and volume are still there.
-        stack = before / "docker-compose.yml"
-        stack.write_text(stack.read_text().replace("  - apps/club/docker-compose.yml\n", ""))
-        code, out = check(before)
-        self.assertEqual(code, 2, out)
-        self.assertIn("The container club is left", out)
-
         b = Browser(self.port)  # one browser, signed in at both
         status, at, page, _ = self.demo_sign_in(b)
         self.assertEqual((status, at), (200, f"https://{CLUB}/"), page[:300])
@@ -334,6 +318,32 @@ class Live(unittest.TestCase):
         self.assertEqual(crossing, {n: "demo.test" for n in MARKS})
         self.assertIn((SESSION, STAFF, False), everything)
         self.assertIn((SESSION, CLUB, False), everything)
+
+    def test_what_runs_says_its_side(self):
+        """The deploy's own check, against these containers and volumes: the
+        same release may follow, and one that takes the demonstration's names
+        for the standard side may not, although no release declares any more."""
+        def check(root):
+            r = subprocess.run([sys.executable, "-I", repo.CHECK, "--root", ".", "--labels", "local", "--holds", "holds.tsv",
+                                "--live", str(self.tmp / "gone")], cwd=root, capture_output=True, text=True,
+                               env={**os.environ, "GITHUB_ACTIONS": "", "COMPOSE_PROJECT_NAME": self.project,
+                                    "COMPOSE_FILE": "docker-compose.yml"})
+            return r.returncode, r.stdout + r.stderr
+        code, out = check(self.root)
+        self.assertEqual(code, 0, out)
+        later = self.tmp / "later"
+        shutil.copytree(self.root, later, symlinks=True)
+        for f, old in (("ansible/inventory.yml", "      provision_demo_gateway: auth-demo\n"),
+                       ("apps/club/club.caddy", "# scaffold-data-fictional")):
+            text = (later / f).read_text()
+            self.assertIn(old, text)
+            (later / f).write_text(text.replace(old, "# no longer\n" if "caddy" not in f else "# no longer"))
+        r = repo.render(later)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        code, out = check(later)
+        self.assertEqual(code, 2, out)
+        for name in ("auth-demo: A container", "club: A container", f"{self.project}_club_data: A volume"):
+            self.assertIn(f"refused: {name} of the demonstration side is still on the server", out)
 
 
 if __name__ == "__main__":

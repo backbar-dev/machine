@@ -725,7 +725,7 @@ def demo_split(root, parse):
             return path.is_file() and "provision_demo_gateway" in path.read_text(errors="replace")
         refusals = []
         return SimpleNamespace(name=None, problem=why if named(root) else None, apps=set(), faults=[], refusals=refusals,
-                               moved=lambda live, config: named(live) and refusals.append(("the live release", why)),
+                               moved=lambda live, *_: named(live) and refusals.append(("the live release", why)),
                                marked=lambda app: f"The scaffold-data-fictional marker in apps/{app} does not count: {why}.")
 
 
@@ -1037,7 +1037,7 @@ def main():
         split.stack(config, owner_of, values=args.labels != "registry", adapted=args.caddy_config)
     live = live_release(args)
     if live and not split.problem:
-        split.moved(Path(live), config or {})
+        split.moved(Path(live), config or {}, owner_of)
     held = {app for app, _, _ in holds}
     faults = split.faults + [(a, split.marked(a)) for a in apps if markers[a]["fictional"] and not demo
                              and a not in held and split.marked(a)]

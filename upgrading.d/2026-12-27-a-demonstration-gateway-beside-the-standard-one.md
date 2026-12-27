@@ -10,7 +10,9 @@ Auto-apply: yes
   a demonstration.
 - The deploy refuses a release that puts an app without the
   `scaffold-data-fictional` marker behind that gateway, an app or a route on both
-  sides, or an app or a gateway that is on the other side in the live release.
+  sides, or a name that a container or a volume of the other side has on the server.
+  The renderer labels what is on the demonstration side
+  (`.generated/caddy/demo-side.yml`).
   Every route of such a server must name a service and its port, so a standard
   app's route to another host is refused too. It holds back an app that shares a volume, a network, a mounted
   file or a secret with the other side.

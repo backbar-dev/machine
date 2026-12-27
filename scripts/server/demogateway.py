@@ -56,6 +56,10 @@ SECRET = re.compile(r"(?i)(secret|key|token|passw|credential|private|_code)")
 NOT_SECRET = re.compile(r"(?i)(_file|_dir|_path|_url|_ttl|_host|_enabled)$")
 # Services of the scaffold's own that stand between the apps, and are on no side.
 NEUTRAL = ("caddy", "caddy-init")
+# The label that render-demo-side.py gives what is on the demonstration side,
+# and the one with which an image of the gateway says which build it is.
+SIDE, DEMONSTRATION = "vps-scaffold.side", "demonstration"
+BUILD = "org.backbar.gateway.build"
 
 
 class Undeclared(Exception):
@@ -248,71 +252,78 @@ class Split:
                     "demonstration gateway. Use an image with the org.backbar.gateway.build label.")
         return None
 
-    # --- the live release --------------------------------------------------------
+    # --- what is on the server ---------------------------------------------------
 
-    def names(self):
-        """{name: set(sides)} of each enabled app folder, and of each service
-        and volume its compose files declare. True is the demonstration side,
-        which is all of a server that is wholly a demonstration."""
-        import yaml
-        whole = re.search(rf"(?m)^\s*{SERVER_KEY}:\s*[\"']?true\b", inventory(self.root))
-        out = {}
-        for app in self.enabled:
-            ours = bool(whole) or (bool(self.name) and (app == self.name or app in self.apps))
-            names = {app}
-            for f in (self.root / "apps" / app).glob("*.y*ml"):
-                if f.name != "backbar.yaml" and f.name != "backbar-decisions.yaml":
-                    doc = yaml.safe_load(f.read_text()) or {}
-                    names.update(doc.get("services") or (), doc.get("volumes") or ())
-            for n in names:
-                out.setdefault(n, set()).add(ours)
-        return out
+    def sides(self, config, owner):
+        """{service: app} and {service: side}. True is the demonstration side,
+        and None is a service of the scaffold's own between the apps."""
+        services = config.get("services") or {}
+        apps = self.root.resolve() / "apps"
+        folders = {f.name for f in apps.iterdir() if f.is_dir()} if apps.is_dir() else set()
+        demo = self.apps | {self.name} if self.name else set()
+        # render-app-uids.py gives a service a <service>-uid-init, on its side.
+        app_of = {s: owner.get(s) or owner.get(s.removesuffix("-uid-init")) or s for s in services}
+        return app_of, {s: None if s in NEUTRAL or (s not in owner and s.startswith("egress-") and s[len("egress-"):] in folders)
+                        else app_of[s] in demo for s in services}
 
-    def moved(self, live, config):
-        """Refuses a release that changes the side of an app that is live. A
-        held service, or one a stopped deploy did not reach, keeps its old
-        container and data under its name, while Caddy loads the new routes."""
-        if not live.is_symlink() and not live.exists():
-            return  # nothing is live yet
-        old = Split(live)
-        if not self.name and not old.name and not old.problem:
-            return
-        if self.name and not live.is_symlink() and live.resolve() == self.root.resolve():
+    def moved(self, live, config, owner):
+        """Refuses a release that gives a name to one side while a container or
+        a volume of the other side has it on the server. A held service, or
+        one that a stopped deploy did not reach, keeps its container and data
+        under its name, while Caddy loads the new routes. What is there says
+        its own side, so no earlier release has to be read."""
+        if self.name and not live.is_symlink() and live.exists() and live.resolve() == self.root.resolve():
             self.refuse(self.name, "This server deploys from a checkout, which has already moved when this check "
                                    f"runs, so {GATEWAY_KEY} does not count here. It needs the release tree "
                                    "(deploy_release_tree: true).")
             return
-        remedy = ("Give the copy on the other side an app folder, services and volumes with names of their own. The "
-                  "deploy then removes the old container.")
-        now = self.names()
-        try:
-            before = old.names()
-            why = old.problem or ("" if old.enabled else "it lists no app")
-        except Exception as e:
-            why = f"{type(e).__name__}"
-        if why:
-            self.refuse(self.name or old.name or "docker-compose.yml",
-                        f"The live release could not be read, so it is not known which side its apps are on ({why}).")
-            return
-        for n in sorted(set(before) & set(now)):
-            if now[n] - before[n]:
-                self.refuse(n, f"{n} is on the {'demonstration' if True in before[n] else 'standard'} side in the live "
-                               f"release and on the other side in this one. {remedy}")
-        # A name that comes back after a release without it may find what an
-        # earlier release left: a container, or a volume, which no deploy removes.
-        project = config.get("name") or "deploy"
-        left = {"container": ["ps", "-a", "--format", '{{.Label "com.docker.compose.service"}}'],
-                "volume": ["volume", "ls", "--format", "{{.Name}}"]}
-        for kind, words in left.items():
-            r = subprocess.run(["docker", *words, "--filter", f"label=com.docker.compose.project={project}"],
-                               capture_output=True, text=True, timeout=60)
-            if r.returncode:
-                self.refuse(self.name or old.name, f"Docker did not list the server's {kind}s.")
-            for n in sorted({x.removeprefix(project + "_") if kind == "volume" else x for x in r.stdout.split()}):
-                if n in now and n not in before:
-                    self.refuse(n, f"The {kind} {n} is left from an earlier deploy, it is not known from which side, and "
-                                   f"this release uses its name again. Give the app a folder, services and volumes with "
-                                   f"other names, or have an administrator remove the {kind}.")
+        if not self.name and re.search(rf"(?m)^\s*{SERVER_KEY}:\s*[\"']?true\b", inventory(self.root)):
+            return  # wholly a demonstration: it has one side
+        project, (_, side) = config.get("name") or "deploy", self.sides(config, owner)
+        where = {"volume": {}, "network": {}}  # {name on the server: side of the services that use it}
+        for s, v in (config.get("services") or {}).items():
+            if side[s] is None:
+                continue
+            for kind, used in (("volume", [m.get("source") for m in v.get("volumes") or [] if m.get("type") == "volume"]),
+                               ("network", v.get("networks") or ())):
+                for n in filter(None, used):
+                    actual = ((config.get(kind + "s") or {}).get(n) or {}).get("name") or f"{project}_{n}"
+                    where[kind][actual] = side[s]
+
+        def listed(fields, *words):
+            try:
+                r = subprocess.run(["docker", *words], capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                r = None
+            lines = [line.split("\t") for line in r.stdout.splitlines() if line] if r and not r.returncode else [[]]
+            if any(len(line) != fields for line in lines):
+                # An ordinary server goes on with the lines that can be read.
+                if self.name:
+                    self.refuse(self.name, "Docker did not list what is on the server, so it is not known which side its "
+                                           "containers and volumes are on.")
+            return [line for line in lines if len(line) == fields]
+
+        def refuse(kind, name, demo, what):
+            self.refuse(name, f"A {kind} of the {'demonstration' if demo else 'standard'} side is still on the server, and "
+                              f"this release uses its name on the other side. Give the app here a folder, services and "
+                              f"volumes with other names, or have an administrator remove the {kind} {what}")
+
+        for service, label, build, networks in listed(
+                4, "ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format",
+                "\t".join("{{%s}}" % f for f in ('.Label "com.docker.compose.service"', f'.Label "{SIDE}"',
+                                                 f'.Label "{BUILD}"', ".Networks"))):
+            demo = label == DEMONSTRATION or build == "demo"
+            # An app's one-shot init carries no side, and its app's container does.
+            if service in NEUTRAL or service.endswith("-uid-init") or service.startswith("egress-") and side.get(service) is None:
+                continue
+            if side.get(service, demo) is not demo or any(where["network"].get(n, demo) is not demo for n in networks.split(",")):
+                refuse("container", service, demo, "first. Its data stays in its volumes.")
+        for name, label in listed(2, "volume", "ls", "--format", "{{.Name}}\t{{.Label \"%s\"}}" % SIDE):
+            demo = label == DEMONSTRATION
+            if where["volume"].get(name, demo) is not demo:
+                refuse("volume", name, demo, "first. That deletes the data in it, and is harmless only when " + (
+                    "nobody needs what visitors entered in the demonstration." if demo else
+                    "the app that used it never ran or its data is not needed any more."))
 
     # --- the resolved stack ----------------------------------------------------
 
@@ -325,11 +336,14 @@ class Split:
         volumes, networks = config.get("volumes") or {}, config.get("networks") or {}
         apps, generated = self.root.resolve() / "apps", self.root.resolve() / ".generated" / "caddy"
         folders = {f.name for f in apps.iterdir() if f.is_dir()}
-        demo = self.apps | {name}
-        # render-app-uids.py gives a service a <service>-uid-init, on its side.
-        app_of = {s: owner.get(s) or owner.get(s.removesuffix("-uid-init")) or s for s in services}
-        side = {s: None if s in NEUTRAL or (s not in owner and s.startswith("egress-") and s[len("egress-"):] in folders)
-                else app_of[s] in demo for s in services}
+        app_of, side = self.sides(config, owner)
+        for s, v in services.items():
+            mounts = {m.get("source") for m in v.get("volumes") or [] if m.get("type") == "volume"} & set(volumes)
+            for what, node in [(s, v)] * (not s.endswith("-uid-init")) + [(f"the volume {n} of {s}", volumes[n]) for n in sorted(mounts)]:
+                if ((node or {}).get("labels") or {}).get(SIDE) != (DEMONSTRATION if side[s] else None):
+                    self.fault(app_of[s], f"The label {SIDE} of {what} does not say which side it is on. The renderer writes "
+                                          "it for what an app's own docker-compose.yml declares: run "
+                                          "bash scaffold/docker/render-caddy-routes.sh and commit .generated.")
         used = {}
         for s, v in services.items():
             app, ours = app_of[s], side[s]
