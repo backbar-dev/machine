@@ -41,6 +41,8 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # a cache file would fail the release's verification
+
 LIVE = Path("/opt/deploy")
 STATE = Path("/var/lib/vps-deploy/demo-reset.json")
 JOURNAL = Path("/var/lib/vps-deploy/journal/current")
@@ -101,7 +103,6 @@ def placement(root):
         raise Stop("this server has no live release that knows of a demonstration gateway")
     spec = importlib.util.spec_from_file_location("demogateway", path)
     rules = importlib.util.module_from_spec(spec)
-    sys.dont_write_bytecode = True  # a cache file would fail the release's verification
     spec.loader.exec_module(rules)
     split = rules.Split(root)
     if split.problem or not split.name:

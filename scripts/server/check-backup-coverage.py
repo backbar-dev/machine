@@ -67,6 +67,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # a cache file would fail the release's verification
+
 EXEMPT_FILE = "backup/exempt-volumes.txt"
 WANTED_KEYS = ("BACKUP_PATHS", "CONTAINER_NAME", "DB_NAME", "BACKUP_DUMPS", "SQLITE_LIVE")
 # A folder's name that is for copies, as sqlite-live.py knows them.
@@ -245,7 +247,6 @@ def demonstration(root):
         return set()
     spec = importlib.util.spec_from_file_location("demogateway", path)
     rules = importlib.util.module_from_spec(spec)
-    sys.dont_write_bytecode = True
     spec.loader.exec_module(rules)
     return rules.Split(root, parse=False).volumes()
 
