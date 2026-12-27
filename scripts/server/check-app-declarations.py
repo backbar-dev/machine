@@ -706,6 +706,11 @@ def load_by_path(name, file):
     return mod
 
 
+def live_release(args):
+    """What the release is compared with: on the server, when it deploys."""
+    return args.live or ("/opt/deploy" if args.labels == "local" and args.holds else None)
+
+
 def demo_split(root, parse):
     """demogateway.py's reading of the server. Without that file the server
     counts as declaring no demonstration of either kind."""
@@ -1026,7 +1031,7 @@ def main():
     # each marked app stands, and what the two sides share.
     if split.name and config is not None:
         split.stack(config, owner_of, values=args.labels != "registry", adapted=args.caddy_config)
-    live = args.live or ("/opt/deploy" if args.labels == "local" and args.holds else None)
+    live = live_release(args)
     if live and not split.problem:
         split.moved(Path(live), config or {})
     held = {app for app, _, _ in holds}

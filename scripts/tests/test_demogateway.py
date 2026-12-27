@@ -7,7 +7,9 @@ real renderer and resolved by docker compose, then changed one thing at a time.
 
 Needs docker compose, and the Caddy image that this repo pins.
 """
+import argparse
 import copy
+import importlib.util
 import json
 import os
 import shutil
@@ -335,6 +337,14 @@ class Tests(unittest.TestCase):
             path.write_text("\n".join(l for l in path.read_text().splitlines() if "data-fictional" not in l) + "\n")
         self.labels = dict.fromkeys(self.labels)
         self.assertEqual(self.run_check(), {}, self.out)  # an ordinary server
+
+    def test_the_deploy_compares_with_the_live_release_without_being_asked(self):
+        spec = importlib.util.spec_from_file_location("check", self.root / CHECK)
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        for labels, holds, live in (("local", "f", "/opt/deploy"), ("registry", None, None)):
+            args = argparse.Namespace(live=None, labels=labels, holds=holds)
+            self.assertEqual(check.live_release(args), live)
 
     def test_a_checkout_cannot_declare(self):
         self.live = self.root
