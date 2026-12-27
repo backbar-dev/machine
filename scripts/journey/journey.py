@@ -3,9 +3,9 @@
 
   journey.py server            set up a server, install three copies of Gas, save records, update, cut the
                                power in the middle of an update, back up twice, and keep what a rebuild needs
-  journey.py rebuild drill     rebuild on a new server beside the old one, and compare every record
+  journey.py rebuild drill     rebuild on a new server as a drill, and compare every record
   journey.py rebuild real      the old server is gone: rebuild, move DNS, sign in again, and compare
-  journey.py leaks FILE        refuse to publish FILE while it holds a credential of the runner
+  journey.py leaks PATH        refuse to publish an archive or a folder while it holds a credential of the runner
   journey.py summary           write the result for the workflow's page
 
 The Whole journey workflow (.github/workflows/whole-journey.yml) runs it every
@@ -18,6 +18,10 @@ tag that it would get if it has none yet; THEATRE and GAS name the commits of
 the other two repositories. THEATRE_UPDATE, if it is set, names a second
 Theatre commit with the same Machine pin, and the server moves to it before the
 power is cut.
+
+From the first saved record on, every step begins with a look at the records of
+all three copies: each one that the journey has seen must still be there,
+unchanged and in its place.
 
 The three copies of Gas are:
   notes       from backbar.yaml, with the backup plan that Machine generates
@@ -55,8 +59,12 @@ What stands in for the outside world, and what that leaves unproven:
             or the check of who published it.
   alerts    ntfy at ntfy.sh, and an answer at hc-ping.com: not a phone, and
             not the alarm when the server falls silent.
-  server    QEMU: not a provider's image, console, firewall or network.
+  server    QEMU: not a provider's image, console, firewall or network. The
+            power cut resets the machine. What the server had already written
+            to its virtual disk survives, also when it was still in the disk's
+            cache, so the cut does not show what a real disk could lose.
 """
+import calendar
 import io
 import hashlib
 import json
@@ -107,6 +115,8 @@ def step(name):
             record()
             begun = time.time()
             try:
+                if KNOWN:
+                    still_there()
                 out = f(*a, **kw)
                 row["result"] = "passed"
                 return out
@@ -635,7 +645,7 @@ def live(commit, ip=FIRST, minutes=40):
         if d["state"] != "committed" or d["exit_code"] != 0 or held:
             log = box(ip, "sudo -n journalctl -u auto-deploy.service -o cat --no-pager -n 60", ok=None)
             raise Failure(f"ERROR: the server did not take {commit[:7]}: {json.dumps(d)}\n{log}")
-        return True
+        return d
     until(f"the deploy of {commit[:7]}", minutes, done)
 
 
@@ -691,11 +701,16 @@ def install_apps(image):
         browser(f"give {app} user {OWNER}")
 
 
+def marked(word, app):
+    return [f"{word} {n} in {app} & <kept>" for n in range(1, 9)]
+
+
 @step("Save marked records through the gateway")
-def save_records(word, count=8):
+def save_records(word):
     for app in APPS:
-        for n in range(1, count + 1):
-            browser(f"save {url(app)} '{word} {n} in {app} & <kept>'", quiet=n > 1)
+        for n, text in enumerate(marked(word, app)):
+            browser(f"save {url(app)} '{text}'", quiet=n > 0)
+    still_there()
 
 
 ROWS = r'''
@@ -712,6 +727,21 @@ def rows(ip, app, file="app.db"):
     """The records in the file that the running app has open."""
     out = box(ip, f"sudo -n python3 -I - {app} {file}", stdin=ROWS, quiet=True)
     return json.loads(out[out.index("ROWS ") + 5:].splitlines()[0])
+
+
+# The records that the journey has seen in each app, in order. Empty until the first are saved.
+KNOWN = {}
+
+
+def still_there():
+    """Require every record seen so far, unchanged and in its place, and remember the ones that came after them."""
+    for app in APPS:
+        now, seen = rows(FIRST, app), KNOWN.get(app, [])
+        if not now or now[:len(seen)] != seen:
+            lost = [r for r in seen if r not in now]
+            raise Failure(f"ERROR: {app} no longer has the records that it had: {len(lost)} of {len(seen)} are gone or changed "
+                          f"(first {lost[:1]}), and it holds {len(now)}")
+        KNOWN[app] = now
 
 
 # What the sign-in gateway keeps for good. The authenticator secrets, which it stores encrypted, are shown as hashes.
@@ -739,8 +769,10 @@ def gateway_rows(ip):
 def check_gateway(ip, mode):
     """The gateway's groups, roles, authenticators and administrators' actions."""
     with open(WORLD + "/gateway.json", encoding="utf-8") as f:
-        want = json.load(f)[mode]
-    have = gateway_rows(ip)
+        same_gateway(gateway_rows(ip), json.load(f)[mode])
+
+
+def same_gateway(have, want):
     for table, rows_ in want.items():
         if table == "suspensions":
             # A suspension that the gateway repeats names the restore, and not the administrator.
@@ -787,7 +819,7 @@ def check_all(ip, want, page=True):
 
 
 def saving(app, word):
-    """Save a record a second until stop() is called, and return what the app accepted."""
+    """Save a record a second until stop() is called, and return each record with the app's answer."""
     path = f"logs/{word}-{app}"
     t = threading.Thread(target=lambda: browser(f"saves {url(app)} {word} ~/{path}", ok=None, quiet=True))
     t.start()
@@ -796,43 +828,51 @@ def saving(app, word):
         op(f"touch ~/{path}.stop", where=".")
         t.join(60)
         answers = [ln.split() for ln in op(f"cat ~/{path}", where=".", quiet=True).splitlines()]
-        return [f"{word} {n}" for n, code in answers if code == "303"], len(answers)
+        return [(f"{word} {n}", code) for n, code in answers]
     return stop
 
 
-def check_accepted(app, accepted, sent):
+# A save is sent every second, so these are the ones from after the change.
+LAST = 3
+
+
+def check_accepted(app, answers):
+    """An accepted save is there once, one without that answer at most once, and the app accepts saves again at the end."""
     bodies = [r[1] for r in rows(FIRST, app)]
+    accepted = [text for text, code in answers if code == "303"]
     wrong = [a for a in accepted if bodies.count(a) != 1]
-    print(f"{app}: {len(accepted)} of {sent} saves were accepted, and {len(accepted) - len(wrong)} of them are there once")
+    print(f"{app}: {len(accepted)} of {len(answers)} saves were accepted, and {len(accepted) - len(wrong)} of them are there once")
     if wrong or not accepted:
         raise Failure(f"ERROR: {app} accepted {len(accepted)} saves, and {len(wrong)} of them are not there exactly once (first {wrong[:1]})")
+    if twice := [text for text, _ in answers if bodies.count(text) > 1]:
+        raise Failure(f"ERROR: {app} holds {len(twice)} saves more than once (first {twice[:1]})")
+    if len(answers) < LAST or any(code != "303" for _, code in answers[-LAST:]):
+        raise Failure(f"ERROR: {app} did not accept the last {LAST} saves: {answers[-LAST:]}")
 
 
 @step("Deploy an ordinary update while a person saves records")
 def update(image):
-    before = {a: rows(FIRST, a) for a in APPS}
     stop = saving("notes", "update")
     try:
         declared(image)
         composed(image)
         op("bash scaffold/docker/render-caddy-routes.sh")
         live(push("Update the notes app"))
+        time.sleep(LAST + 2)
     finally:
-        accepted, sent = stop()
-    check_accepted("notes", accepted, sent)
+        answers = stop()
+    check_accepted("notes", answers)
     for app in APPS:
         got = box(FIRST, f"sudo -n sh -c \"docker inspect -f '{{{{.Config.Image}}}}' \\$(docker ps -q --filter label=com.docker.compose.service={app})\"", quiet=True)
         if image.split("@")[1] not in got:
             raise Failure(f"ERROR: {app} does not run the new image: {got}")
-        now = rows(FIRST, app)
-        if now[:len(before[app])] != before[app]:
-            raise Failure(f"ERROR: {app} lost or changed a record in the update")
+    still_there()
 
 
 @step("Move the server to a newer Theatre while a person saves records")
 def newer_theatre(commit):
     """Theatre's changes since the server was made, applied to its repository beside its own changes."""
-    src, before, pinned = WORLD + "/theatre", {a: rows(FIRST, a) for a in APPS}, {}
+    src, held, pinned = WORLD + "/theatre", gateway_rows(FIRST), {}
     commit = sh(["git", "rev-parse", "--verify", commit + "^{commit}"], cwd=src, quiet=True).strip()
     if sh(["git", "diff", "--name-only", "HEAD", commit, "--", "scaffold"], cwd=src, quiet=True).strip():
         raise Failure("ERROR: the two Theatre commits pin different Machine commits, which this step does not move")
@@ -845,24 +885,24 @@ def newer_theatre(commit):
         op("git apply --3way --index", stdin=patch)
         op("bash scaffold/docker/render-caddy-routes.sh")
         live(push("Take the changes of a newer Theatre"))
+        time.sleep(LAST + 2)
     finally:
-        accepted, sent = stop()
-    check_accepted("notes", accepted, sent)
+        answers = stop()
+    check_accepted("notes", answers)
     for app, digest in pinned.items():
         got = box(FIRST, f"sudo -n sh -c \"docker inspect -f '{{{{.Config.Image}}}}' \\$(docker ps -q --filter label=com.docker.compose.service={app})\"", quiet=True)
         if digest not in got:
             raise Failure(f"ERROR: {app} does not run the image of the newer Theatre: {got}")
         print(f"{app} runs {digest}")
-    for app in APPS:
-        if rows(FIRST, app)[:len(before[app])] != before[app]:
-            raise Failure(f"ERROR: {app} lost or changed a record in the update")
+    still_there()
+    same_gateway(gateway_rows(FIRST), held)
     browser(f"signin {OWNER}")
     version("Theatre after the update", commit)
 
 
 @step("Cut the power in the middle of an update while a person saves records")
 def power_cut():
-    was, before = boot_id(FIRST), {a: rows(FIRST, a) for a in APPS}
+    was = boot_id(FIRST)
     stop = saving("notes", "cut")
     try:
         op("sed -i 's#default: \"UTC\"#default: \"Australia/Melbourne\"#' apps/notes/backbar.yaml && grep -q Melbourne apps/notes/backbar.yaml"
@@ -878,18 +918,21 @@ def power_cut():
             raise Failure("ERROR: the update did not replace the running app within 40 minutes")
         world("cut", "first")
         until("the restart after the power cut", 8, lambda: boot_id(FIRST) not in ("", was), 5)
-        live(commit)
+        ended_at = live(commit)["updated"]
         until("the app answers again", 10, lambda: op(f"curl -sS -o /dev/null -w '%{{http_code}}' --max-time 10 {url('notes')}", ok=None).strip().endswith("302"))
-        time.sleep(5)
+        time.sleep(LAST + 2)
     finally:
-        accepted, sent = stop()
+        answers = stop()
+    # The server's record of the deploy, against the start of the machine after the cut.
+    started = int(box(FIRST, "awk '/^btime /{print $2}' /proc/stat", quiet=True).split()[-1])
+    if calendar.timegm(time.strptime(ended_at[:19], "%Y-%m-%dT%H:%M:%S")) <= started:
+        raise Failure(f"ERROR: the deploy had already ended at {ended_at}, before the power was cut, so the cut interrupted nothing")
+    print(f"the deploy that the cut interrupted ended at {ended_at}, after the restart")
     env = box(FIRST, "sudo -n sh -c \"docker inspect -f '{{.Config.Env}}' \\$(docker ps -q --filter label=com.docker.compose.service=notes)\"", quiet=True)
     if "Australia/Melbourne" not in env:
         raise Failure("ERROR: the app does not have the new setting after the power cut")
-    check_accepted("notes", accepted, sent)
-    for app in APPS:
-        if rows(FIRST, app)[:len(before[app])] != before[app]:
-            raise Failure(f"ERROR: {app} lost or changed a record in the power cut")
+    check_accepted("notes", answers)
+    still_there()
 
 
 @step("Back up the server and send its logs away")
@@ -942,7 +985,12 @@ def removals():
 
 @step("Keep what a rebuild needs")
 def keep():
-    want = {a: rows(FIRST, a) for a in APPS}
+    still_there()
+    want = dict(KNOWN)
+    for app in APPS:
+        bodies = [r[1] for r in want[app]]
+        if wrong := [t for word in ("first", "second") for t in marked(word, app) if bodies.count(t) != 1]:
+            raise Failure(f"ERROR: {app} does not have {len(wrong)} of the marked records exactly once (first {wrong[:1]})")
     check_all(FIRST, want)
     with open(WORLD + "/want.json", "w", encoding="utf-8") as f:
         json.dump(want, f)
@@ -1131,12 +1179,13 @@ def server(product):
     save_records("first")
     back_up()
     update(new)
+    browser(f"signin {OWNER}")
+    people()
     if os.environ.get("THEATRE_UPDATE"):
         newer_theatre(os.environ["THEATRE_UPDATE"])
     power_cut()
     browser(f"signin {OWNER}")
     save_records("second")
-    people()
     back_up()
     removals()
     printed_commands()
@@ -1179,8 +1228,7 @@ def diagnose():
     """Keep the server's own account, when it still answers."""
     for ip in (FIRST, SECOND):
         out = box(ip, """sudo -n sh -c 'systemctl --failed --no-pager; docker ps -a; vps-deployd status --summary; free -m; df -h /;
-                  for f in $(ls -t /var/lib/vps-host-apply/logs/* | head -n 2); do echo "== $f"; tail -n 150 "$f"; done; echo "== how the journal filed the refusals of root";
-                  journalctl --no-pager -o json --output-fields=MESSAGE,_PID,_UID,_SYSTEMD_UNIT,_SYSTEMD_CGROUP -g "User root from .* not allowed" | tail -n 5;
+                  for f in $(ls -t /var/lib/vps-host-apply/logs/* | head -n 2); do echo "== $f"; tail -n 150 "$f"; done;
                   echo "== journal"; journalctl --no-pager -o short-precise -n 6000'""",
                   ok=None, quiet=True)
         if len(out) > 500:
@@ -1189,7 +1237,7 @@ def diagnose():
 
 
 def leaks(path):
-    """Everybody can read an artifact of a public repository."""
+    """Everybody can read an artifact of a public repository. PATH is an archive, or a folder of logs."""
     names = [k for k in os.environ if re.search(r"TOKEN|SECRET|PASSWORD|CREDENTIAL", k) and len(os.environ[k]) >= 16]
     values = {k: os.environ[k].encode() for k in names}
     shapes = {"a GitHub token": re.compile(rb"\b(ghs|ghp|ghu|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}"),
@@ -1201,6 +1249,14 @@ def leaks(path):
         blob = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
         return subprocess.run(["git", "-C", HERE, "cat-file", "-e", blob], capture_output=True, check=False).returncode == 0
 
+    def judge(name, data):
+        found.update((k, name) for k, v in values.items() if v in data)
+        # The tools' own files and tests hold examples of such tokens.
+        if not re.search(r"\.(pack|idx|so|pyc)$|/(ansible|boto3|botocore|\.local)/", name):
+            hits = [k for k, p in shapes.items() if p.search(data)]
+            if hits and not public(data):
+                found.update((k, name) for k in hits)
+
     def look(tar, where):
         for m in tar:
             if not m.isfile():
@@ -1208,15 +1264,18 @@ def leaks(path):
             data = tar.extractfile(m).read()
             if m.name.endswith("home.tar"):
                 look(tarfile.open(fileobj=io.BytesIO(data)), m.name + ":")
-                continue
-            found.update((k, where + m.name) for k, v in values.items() if v in data)
-            # The tools' own files and tests hold examples of such tokens.
-            if not re.search(r"\.(pack|idx|so|pyc|py)$|/(ansible|boto3|botocore|\.local)/", m.name):
-                hits = [k for k, p in shapes.items() if p.search(data)]
-                if hits and not public(data):
-                    found.update((k, where + m.name) for k in hits)
-    with tarfile.open(path) as t:
-        look(t, "")
+            else:
+                judge(where + m.name, data)
+    if os.path.isdir(path):
+        def refuse(e):
+            raise e
+        for folder, _, files in os.walk(path, onerror=refuse):
+            for name in files:
+                with open(os.path.join(folder, name), "rb") as f:
+                    judge(os.path.join(folder, name), f.read())
+    else:
+        with tarfile.open(path) as t:
+            look(t, "")
     print(f"looked for the values of {', '.join(names) or 'no variable'} and for the shapes of {', '.join(shapes)}")
     if found:
         sys.exit("ERROR: not published, because it holds " + "; ".join(f"{k} in {f}" for k, f in sorted(found)))

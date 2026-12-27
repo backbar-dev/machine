@@ -126,8 +126,15 @@ jobs:
         if: always()
         run: python3 -I scripts/journey/journey.py summary
 
-      - name: Keep the logs
+      - name: Look for the runner's own credentials in the logs
+        id: logs
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/journey/journey.py leaks /srv/journey/log
+
+      - name: Keep the logs
+        if: always() && steps.logs.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: journey-server-logs
@@ -162,10 +169,44 @@ jobs:
         if: always()
         run: python3 -I scripts/journey/journey.py summary
 
-      - name: Keep the logs
+      - name: Look for the runner's own credentials in the logs
+        id: logs
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/journey/journey.py leaks /srv/journey/log
+
+      - name: Keep the logs
+        if: always() && steps.logs.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: journey-${{ matrix.mode }}-logs
           path: /srv/journey/log
           retention-days: 7
+
+  # A nightly run has nobody watching, so its failure is sent to ntfy, as the
+  # daily CI's is. A job that runs out of time ends as cancelled.
+  scheduled-failure-alert:
+    name: Alert on a failed nightly run
+    needs: [product, server, rebuild]
+    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Send the ntfy alert
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Whole journey::NTFY_URL is not set, so no ntfy alert was sent."
+            exit 0
+          fi
+          body="$(printf 'The nightly whole journey of %s has failed. It blocks no release. Read the run to see which step failed.\n\n%s' "$REPO" "$RUN_URL")"
+          args=(-fsS --max-time 20 -H "Title: The nightly whole journey has failed" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."
