@@ -15,7 +15,9 @@ SETTING-UP.md tells a person to have, and everything that the person needs
 beyond that comes from the commands that the scripts print. PRODUCT is the
 Machine commit under test, which must be on main, and STAND_IN_TAG the release
 tag that it would get if it has none yet; THEATRE and GAS name the commits of
-the other two repositories.
+the other two repositories. THEATRE_UPDATE, if it is set, names a second
+Theatre commit with the same Machine pin, and the server moves to it before the
+power is cut.
 
 The three copies of Gas are:
   notes       from backbar.yaml, with the backup plan that Machine generates
@@ -827,6 +829,37 @@ def update(image):
             raise Failure(f"ERROR: {app} lost or changed a record in the update")
 
 
+@step("Move the server to a newer Theatre while a person saves records")
+def newer_theatre(commit):
+    """Theatre's changes since the server was made, applied to its repository beside its own changes."""
+    src, before, pinned = WORLD + "/theatre", {a: rows(FIRST, a) for a in APPS}, {}
+    commit = sh(["git", "rev-parse", "--verify", commit + "^{commit}"], cwd=src, quiet=True).strip()
+    if sh(["git", "diff", "--name-only", "HEAD", commit, "--", "scaffold"], cwd=src, quiet=True).strip():
+        raise Failure("ERROR: the two Theatre commits pin different Machine commits, which this step does not move")
+    patch = sh(["git", "diff", "--full-index", "HEAD", commit], cwd=src, quiet=True)
+    for app in ("auth", "ntfy"):
+        text = sh(["git", "show", f"{commit}:apps/{app}/docker-compose.yml"], cwd=src, quiet=True)
+        pinned[app] = re.search(r"^    image: \S*(?:interlock|ntfy):\S+@(sha256:[0-9a-f]{64})", text, re.M)[1]
+    stop = saving("notes", "theatre")
+    try:
+        op("git apply --3way --index", stdin=patch)
+        op("bash scaffold/docker/render-caddy-routes.sh")
+        live(push("Take the changes of a newer Theatre"))
+    finally:
+        accepted, sent = stop()
+    check_accepted("notes", accepted, sent)
+    for app, digest in pinned.items():
+        got = box(FIRST, f"sudo -n sh -c \"docker inspect -f '{{{{.Config.Image}}}}' \\$(docker ps -q --filter label=com.docker.compose.service={app})\"", quiet=True)
+        if digest not in got:
+            raise Failure(f"ERROR: {app} does not run the image of the newer Theatre: {got}")
+        print(f"{app} runs {digest}")
+    for app in APPS:
+        if rows(FIRST, app)[:len(before[app])] != before[app]:
+            raise Failure(f"ERROR: {app} lost or changed a record in the update")
+    browser(f"signin {OWNER}")
+    version("Theatre after the update", commit)
+
+
 @step("Cut the power in the middle of an update while a person saves records")
 def power_cut():
     was, before = boot_id(FIRST), {a: rows(FIRST, a) for a in APPS}
@@ -1098,6 +1131,8 @@ def server(product):
     save_records("first")
     back_up()
     update(new)
+    if os.environ.get("THEATRE_UPDATE"):
+        newer_theatre(os.environ["THEATRE_UPDATE"])
     power_cut()
     browser(f"signin {OWNER}")
     save_records("second")

@@ -5,7 +5,10 @@ name: Whole journey
 # power, back up, lose the server, rebuild it and compare every record.
 # scripts/journey/journey.py says what each step does, what stands in for the
 # outside world and what that leaves unproven. It is a report: no check of a
-# pull request, a merge or a release waits for it.
+# pull request, a merge or a release waits for it. Its result is attached to
+# the newest commit of main, which servers pin. Nothing on a server or in its
+# CI reads that result, and Machine publishes no image that the image
+# provenance check could judge by it.
 
 on:
   schedule:
@@ -17,6 +20,9 @@ on:
         default: ""
       theatre:
         description: The Theatre commit to start from. Empty for the newest.
+        default: ""
+      theatre_update:
+        description: A Theatre commit to move the server to, with the same Machine pin. Empty for no move.
         default: ""
       gas:
         description: The newest Gas commit to install. Empty for the newest.
@@ -38,6 +44,7 @@ concurrency:
 
 env:
   THEATRE: ${{ inputs.theatre }}
+  THEATRE_UPDATE: ${{ inputs.theatre_update }}
   GAS: ${{ inputs.gas }}
 
 jobs:
