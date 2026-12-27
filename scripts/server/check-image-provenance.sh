@@ -262,13 +262,16 @@ for ref in "${refs[@]}"; do
     continue
   fi
   # The build record that BuildKit keeps in the image names the workflow run,
-  # once for each platform. If any platform names something else, none counts.
+  # once for each platform. If any platform names something else, or nothing,
+  # none counts. Each platform has one "rootfs" above the line "@@".
+  record="$(docker buildx imagetools inspect "$ref" --format $'{{json .Image}}\n@@\n{{json .Provenance}}' 2>/dev/null)"
+  platforms="$(sed '/^@@$/,$d' <<<"$record" | grep -oE '"rootfs": *\{' | wc -l)"
+  names="$(sed '1,/^@@$/d' <<<"$record" | tr -d ' \n' | grep -oE '"builder":\{"id":"[^"]*"' | cut -d'"' -f6)"
   built=" "
-  while IFS= read -r id; do
+  [[ "$(grep -c . <<<"$names")" -eq "$platforms" ]] && while IFS= read -r id; do
     [[ "$id" =~ ^https://github\.com/[^/]+/[^/]+/actions/runs/([0-9]+)(/attempts/[0-9]+)?$ ]] || { built=" "; break; }
     built+="${BASH_REMATCH[1]} "
-  done < <(docker buildx imagetools inspect "$ref" --format '{{json .Provenance}}' 2>/dev/null \
-    | tr -d ' \n' | grep -oE '"builder":\{"id":"[^"]*"' | cut -d'"' -f6 | sort -u)
+  done < <(sort -u <<<"$names")
   if [[ -n "$tag" ]]; then
     verdict="FAIL The repository has a tag called main, and GitHub reports a push of that tag as a push to main. Delete the tag."
   else

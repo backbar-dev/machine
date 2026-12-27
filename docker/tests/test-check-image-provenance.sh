@@ -68,7 +68,15 @@ case "$*" in
   *org.opencontainers.image.revision*) echo "${REV:-0000000000000000000000000000000000000001}" ;;
   *org.opencontainers.image.source*) echo "https://github.com/${SOURCE_OWNER:-backbar-dev}/interlock" ;;
   *.Provenance*) [ "$BUILT" = unreadable ] && exit 1
-    [ "$BUILT" = none ] && echo '{}' || echo "{\"SLSA\":{\"builder\":{\"id\":\"https://github.com/backbar-dev/interlock/actions/runs/${BUILT:-51478907692}/attempts/1\"}}}" ;;
+    # Two platforms, over many lines as docker prints them. ARM is the run
+    # that the second one names, or none.
+    slsa() { echo "{\"SLSA\":{\"builder\":{\"id\":\"https://github.com/backbar-dev/interlock/actions/runs/$1/attempts/1\"}}}"; }
+    amd="${BUILT:-51478907692}" arm="${ARM:-${BUILT:-51478907692}}"
+    echo '{"linux/amd64":{"os":"linux","rootfs":{"type":"layers"}},"linux/arm64":{"os":"linux","rootfs":{"type":"layers"}}}' | jq .
+    echo @@
+    [ "$amd" = none ] && { echo '{}'; exit; }
+    [ "$arm" = none ] && { echo "{\"linux/amd64\":$(slsa "$amd")}" | jq .; exit; }
+    echo "{\"linux/amd64\":$(slsa "$amd"),\"linux/arm64\":$(slsa "$arm")}" | jq . ;;
 esac
 EOF
 cat > "$TMP/bin/gh" <<'EOF'
@@ -185,6 +193,10 @@ for record in none unreadable; do
   BUILT=$record judged refuse "record $record: a later job called rebuild failed" "The check \"rebuild\" did not pass (failure) $later by hand. The image does not name the run that built it" failed-by-hand "$rebuild"
   BUILT=$record judged refuse "record $record: a later run has not finished" "has not finished $later by hand. The image does not name" failed-by-hand "$hand_running"
 done
+
+ARM=none judged refuse "only one of two platforms names the push, and a later run failed" "The image does not name the run that built it" failed-by-hand
+ARM=none judged pass "only one of two platforms names the push, which passed" "!WARN" failed-by-hand "$push_only"
+ARM=52065082214 judged refuse "the second platform names a later run, which failed" "in the run that built the image, started by hand" failed-by-hand
 
 # The image names a later run as its build.
 export BUILT=52065082214
