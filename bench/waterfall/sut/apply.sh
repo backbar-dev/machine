@@ -12,7 +12,6 @@
 #   iface=bridge|host   Caddy on the bridge network (production) or the host's
 #   userland=0|1        docker's userland proxy (production runs with it off)
 #   keepalive=N         Caddy's idle upstream connections for each host (default 32)
-#   authimg=bench|prof  the gateway image (prof serves pprof)
 #   db=seeded|empty     the kit app's database
 # Diagnostics, never production settings:
 #   auth=dummy          a trivial Go handler (authdummy) in the gateway's place
@@ -30,7 +29,7 @@
 #   authcpus=0.5        a CPU limit on the gateway's container (shows throttling)
 set -euo pipefail
 cd /srv/bench
-declare -A o=([app]=echo [assertion]=off [auth]=none [caddy]="" [http]=0 [iface]=bridge [transport]=bridge [h2c]=0 [literal]=0 [logmode]=prod [encodemin]=0 [authcpus]="" [userland]=0 [keepalive]=32 [authimg]=bench [db]=seeded [caddyver]="" [gcdebug]=0)
+declare -A o=([app]=echo [assertion]=off [auth]=none [caddy]="" [http]=0 [iface]=bridge [transport]=bridge [h2c]=0 [literal]=0 [logmode]=prod [encodemin]=0 [authcpus]="" [userland]=0 [keepalive]=32 [db]=seeded [caddyver]="" [gcdebug]=0)
 for kv in "$@"; do o[${kv%%=*}]=${kv#*=}; done
 
 # the Caddy image: the rig's pin, or a named tag for the version comparison
@@ -191,7 +190,7 @@ fi
 if [[ ${o[auth]} == dummy ]]; then
   sed -i "s#image: [a-z]*:[a-z]*\$#image: authdummy:bench#" apps/auth/docker-compose.yml
 elif [[ ${o[auth]} != none ]]; then
-  sed -i "s#image: [a-z]*:[a-z]*\$#image: interlock:${o[authimg]}#" apps/auth/docker-compose.yml
+  sed -i "s#image: [a-z]*:[a-z]*\$#image: interlock:bench#" apps/auth/docker-compose.yml
 fi
 if [[ ${o[gcdebug]} == 1 ]]; then
   cat > docker-compose.gc.yml <<YML

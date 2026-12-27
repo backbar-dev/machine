@@ -127,8 +127,7 @@ how it sees copies added or removed and files outside a copy's folder.
 
 ## For callers
 
-The Backbar CLI's `backbar approve` and `backbar declare` call this script, pinned to a Machine release, and show
-its text as it is. The CLI keeps no rules of its own.
+A program that calls this script shows its text as it is, and keeps no rules of its own.
 
 - **No side effects.** The script reads the files it is given and writes only to standard output and standard
   error. It makes no network call and writes no file.

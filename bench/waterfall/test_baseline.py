@@ -126,6 +126,13 @@ class Baseline(unittest.TestCase):
             code, out = compare(export(d, "2026-12-16", GOOD, release="new"), d)
             self.assertIn("against prev", out)
 
+    def test_a_new_release_compares_with_the_committed_results(self):
+        with tempfile.TemporaryDirectory() as d:
+            code, out = compare(export(d, "2999-01-01", GOOD), HERE)
+            self.assertEqual(code, 0)
+            self.assertIn("11. Circuit page", out)
+            self.assertNotIn("nothing to compare", out)
+
 
 if __name__ == "__main__":
     unittest.main()

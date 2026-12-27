@@ -30,7 +30,7 @@ In **restricted mode** (`deploy_restricted_mode: true`):
   [15-release-tree.md](15-release-tree.md)) and the **signature gate**
   (`deploy_verify_signature`), and both are on by default. In the checkout
   layout root still reads, checks and executes files the deploy account owns,
-  and the 2026-11-03 review showed that account could steer those checks;
+  and that account could steer those checks;
   without the gate it owns the branch pointer root follows. Switching either
   off needs the `checkout-layout` or `unsigned-deploy` exception.
 - `admin` (created in both modes) is the break-glass operator: its own key,
@@ -47,85 +47,13 @@ In **restricted mode** (`deploy_restricted_mode: true`):
   `deploy_allowed_app_manage_commands`, default empty). With no verb set, the
   play installs neither the wrapper nor its sudoers line.
 
-## Goal
-
-Move from a single routine-and-privileged account to a split-trust model:
-
-- `deploy`: routine deployment identity
-- `admin`: break-glass operator identity
-
-The aim is not to eliminate high-trust access. A web server still needs a
-high-trust path for maintenance and incident response. The aim is to reduce how
-often that level of trust is exercised.
-
-## Target Model
-
-### `deploy`
-
-Intended purpose:
-
-- normal releases
-- controlled application maintenance commands
-- reading application logs if explicitly permitted
-
-Intended restrictions:
-
-- SSH login allowed
-- no unrestricted passwordless `sudo`
-- not in the `docker` group
-- no arbitrary `docker` or `docker compose` access
-
-### `admin`
-
-Intended purpose:
-
-- break-glass host administration
-- incident response
-- direct Docker access when needed
-- package/system repair
-
-Intended privileges:
-
-- separate SSH identity and key material
-- `sudo` access
-- either membership in `docker` or equivalent root-mediated Docker access
-
-## Why This Model
-
-This changes the trust distribution:
-
-- current model:
-  - routine deploy account is also the high-trust account
-- target model:
-  - routine deploy account is narrower
-  - high-trust account exists, but is used deliberately and less often
-
-That is a real security improvement even though `admin` remains powerful.
-
-## Operational Consequences
-
-The main tradeoff is flexibility versus control.
-
-Because `deploy` is not allowed arbitrary Docker commands in restricted mode,
-day-to-day operations go through approved entrypoints instead of free-form
-shell access.
-
-Commands that `deploy` can no longer type directly:
-
-```bash
-docker compose run --rm jw_django python manage.py migrate
-docker compose exec jw_postgres psql ...
-docker compose logs -f
-```
-
-Instead, `deploy` invokes the wrappers below, and anything else is done as
-`admin`.
-
 ## Command Model
 
 ### Root-owned wrapper commands
 
-The deploy-user role installs root-owned, audited entrypoints:
+Because `deploy` cannot run arbitrary Docker commands in restricted mode, it
+invokes the wrappers below, and anything else is done as `admin`. The
+deploy-user role installs these root-owned, audited entrypoints:
 
 - `/usr/local/sbin/vps-deploy`
 - `/usr/local/sbin/vps-app-manage` (only while verbs are set, below)
@@ -144,7 +72,7 @@ account; both are installed mode `0750`, so they are run with `sudo`:
   locks off, so `sudo vps-git status --short` never leaves a root-owned file
   behind. Plain `sudo git` in a checkout is the one known way to break the
   next deploy: git refreshes the index and rewrites it as root, and the deploy
-  account can no longer open it (seen on 2026-11-01 and again on 2026-11-02).
+  account can no longer open it.
 - `/usr/local/sbin/vps-git-heal` hands back to the deploy account anything
   under `/opt/deploy/.git` that root has taken, removes a stale root-owned lock
   file, logs the repair and announces it over ntfy. `auto-deploy` and
@@ -295,9 +223,6 @@ database and Caddy included. While `deploy_allowed_app_manage_commands` is
 empty (the default), the play removes the wrapper, the allowlist and the
 sudoers line.
 
-This preserves operational usefulness without giving `deploy` arbitrary Docker
-control.
-
 ## Sudoers Model
 
 The deploy-user role templates `/etc/sudoers.d/deploy` from
@@ -327,24 +252,9 @@ deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-manage *
 
 ## Docker Access Model
 
-There are three practical choices:
-
-1. `deploy` keeps `docker` group access
-   - simplest
-   - weakest separation
-   - this is the unrestricted posture, which needs the `unrestricted-deploy` exception
-
-2. `deploy` loses `docker` group access, and `admin` reaches Docker through
-   `sudo docker`
-   - the split-trust model
-   - `admin` remains break-glass operator
-   - this is restricted mode
-
-3. nobody has ad hoc Docker access
-   - strongest restriction
-   - worst operational ergonomics for a small VPS
-
-For this project, option 2 is the model in use.
+In restricted mode `deploy` is not in the `docker` group, and `admin` reaches
+Docker through `sudo docker`. Keeping `deploy` in the group is the unrestricted
+posture, which needs the `unrestricted-deploy` exception.
 
 `admin` is not in the `docker` group by default
 (`deploy_allow_direct_docker_for_admin: false`). The group gives `admin`
@@ -355,52 +265,12 @@ so `docker run -v /:/host` by group membership would appear nowhere. Through
 record. Setting the variable to `true` restores the group on the next play,
 and the docker-bench audit then lists `admin` as a trusted Docker user.
 
-## Incident Response
-
-This model only works if incidents remain fixable quickly.
-
-That means `admin` must retain an effective path to:
-
-- `docker compose exec`
-- `docker compose run`
-- inspect database containers
-- repair application state
-- restart services manually
-
-If `admin` cannot do that, the model becomes too restrictive for a small VPS.
-
 ## App Hook Compatibility
 
-The scaffold already supports app-specific deploy hooks:
-
-- `apps/<service>/deploy.sh`
-
-That pattern can remain.
-
-The change is only who invokes the hook:
-
-- unrestricted posture, checkout layout:
-  - `deploy` runs the hook directly with its own Docker access
-- restricted mode, and the release tree in either mode:
-  - root-owned `vps-deploy` invokes the hook under the controlled deployment
-    path, from the release, which the hook must not write into
-
-## Idempotence
-
-This model is fully compatible with idempotent Ansible.
-
-The idempotent parts are:
-
-- creating `admin`
-- creating or narrowing `deploy`
-- group memberships
-- sudoers files
-- installing wrapper scripts
-- permissions and ownership
-- enabling/disabling login paths
-
-The runtime deploy commands themselves are not configuration-idempotent in the
-Ansible sense, but that is already true today and is not a blocker.
+In restricted mode, and under the release tree in either mode, root-owned
+`vps-deploy` runs each `apps/<service>/deploy.sh` hook from the release, which
+the hook must not write into. In the unrestricted posture with the checkout
+layout, `deploy` runs the hook with its own Docker access.
 
 ## Moving an older server to restricted mode
 
@@ -525,8 +395,8 @@ not plain, readable YAML. What happens next depends on how the play is run:
 - **`bash scripts/site-play.sh`** stops before the play and names the fault.
 - **`provision.sh`**, for the first play, reports the fault as a failed
   preflight check when the repo carries `ansible/inventory.yml`.
-- **`ansible-playbook` run directly** on a laptop checks none of this, as
-  before, and nothing warns you. The server's CI and its next unattended
+- **`ansible-playbook` run directly** on a laptop checks none of this, and
+  nothing warns you. The server's CI and its next unattended
   apply both refuse the fault.
 
 To keep such a setting, move it into `ansible/inventory.yml`. A playbook of
@@ -637,13 +507,13 @@ Treat them with the same seriousness as SSH keys:
 
 - **Branch protection** on `main`: require PRs and passing CI; no force-push.
 - **CODEOWNERS** on the executable surface (`apps/*/deploy.sh`, compose files,
-  workflows, the `scaffold` submodule pointer) so those paths always require
-  an owner's review — the instance template ships one.
+  workflows, the `scaffold` submodule pointer) names who reviews those paths,
+  and the instance template ships one. GitHub requires an owner's review only
+  where the repository's rule for `main` requires review from code owners.
 - **Renovate cooldown** (`minimumReleaseAge`) applies to version bumps, which
   wait three days so a poisoned release can be pulled upstream before the
   deploy ships it. Digest bumps have no cooldown, because Renovate cannot date
-  a digest (an undated update would stay pending forever, which froze the
-  digest group from July 2026); a digest bump is a rebuild of the same tag,
+  a digest and an undated update would stay pending forever; a digest bump is a rebuild of the same tag,
   and CI plus the signed-deploy gate are its checks.
 - **2FA + hardware keys** on any GitHub account with merge rights.
 
@@ -657,30 +527,30 @@ explicit allowed-signers path and a fixed `GNUPGHOME`; the deploy user's git
 config and keyring are not read, and the verifier programs, hooks path and
 replace-ref handling are pinned on the command line so the deploy-owned
 repository config cannot choose them), and refuses to deploy a HEAD it cannot
-verify. Around that gate the wrapper also requires HEAD to equal the fetched
-`origin/<branch>`, refuses a project `.env` that sets any `COMPOSE_*` variable
-(the 2026-10-31 review), and makes every comparison with the checkout as root:
-the working tree is compared with HEAD, the scaffold submodule's checkout with
-the commit HEAD records and its own tree with that commit, the index flags are
-read so a skip-worktree bit cannot hide an edited file, and each hook is
-checked for being tracked, all with an isolated git configuration and a
-private copy of the index that absorbs the stat refresh. The 2026-11-03
-review found two ways the deploy-owned repository configuration could still
-change the answer (a `core.worktree` pointing the comparison at a clean
-copy, and a clean filter that ran as root during the index refresh), and two
-root-side passes that followed symlinks in the deploy-owned tree. The wrapper
-now passes the git and work-tree directories explicitly, requires them to be
-plain directories at their expected places, reads the repository
-configuration first and refuses any key that would run a program, redirect
-the tree or include another file, refuses an attributes file under either git
-directory, and runs its permission passes as the deploy account. It also
-keeps a root-owned record of the last deployed commit and refuses a HEAD that
-does not descend from it, so an older signed commit cannot be redeployed by
-moving the branch; `--rollback` (release tree) and an explicit
-`sudo vps-deploy --allow-rewind` by the admin account are the exceptions.
-These are the belt-and-braces for the checkout layout; the release tree
-removes the class, which is why restricted mode now requires it. The role
-provisions two root-owned trust anchors:
+verify. Around that gate the wrapper also:
+
+- requires HEAD to equal the fetched `origin/<branch>`
+- refuses a project `.env` that sets any `COMPOSE_*` variable
+- makes every comparison with the checkout as root, with an isolated git
+  configuration and a private copy of the index that absorbs the stat refresh:
+  the working tree against HEAD, the scaffold submodule's checkout against the
+  commit HEAD records and its own tree against that commit, the index flags, so
+  that a skip-worktree bit cannot hide an edited file, and each hook, which must
+  be tracked
+- passes the git and work-tree directories explicitly, and requires them to be
+  plain directories at their expected places
+- reads the repository configuration first, and refuses any key that would run
+  a program, redirect the tree or include another file
+- refuses an attributes file under either git directory
+- runs its permission passes as the deploy account, because a root-side pass
+  could follow a symlink in the deploy-owned tree
+- keeps a root-owned record of the last deployed commit and refuses a HEAD that
+  does not descend from it, so an older signed commit cannot be redeployed by
+  moving the branch. `--rollback` (release tree) and an explicit
+  `sudo vps-deploy --allow-rewind` by the admin account are the exceptions.
+
+These checks protect the checkout layout. The release tree removes the class of
+fault that they guard against, which is why restricted mode requires it. The role provisions two root-owned trust anchors:
 
 - `/etc/ssh/allowed_signers` from `deploy_allowed_signers` — the
   operator's SSH signing key(s), for direct pushes to main.
@@ -688,7 +558,7 @@ provisions two root-owned trust anchors:
   downloaded at provision time. Only the keys whose primary fingerprints are
   on the allow-list `deploy_github_webflow_fingerprints` are imported into
   `/etc/vps-scaffold/gnupg`, and any other key found there is removed; the
-  file GitHub serves also carries its 2017 key, expired in January 2024, which
+  file GitHub serves also carries an expired key, which
   is deliberately not listed. This covers every commit GitHub's own merge
   machinery creates: web-UI merges and API merges, which is what Renovate
   automerge produces.
@@ -736,14 +606,3 @@ writing the file.
 Cutover order matters: sign a commit on main FIRST (or merge any PR via
 GitHub), then enable the gate — enabling it while HEAD is unsigned refuses
 every deploy until a verifiable commit lands.
-
-## What This Does Not Solve
-
-This model improves access control, but it does not by itself solve:
-
-- app-level secrets management
-- container breakout risk inherent in privileged Docker access
-- weak application authentication or authorization
-- poor backup/restore procedures
-
-It should be treated as one layer of hardening, not the whole security model.

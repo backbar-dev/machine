@@ -52,13 +52,12 @@ fleet's Renovate runner is the one that updates servers.
 
 The post-upgrade task runs inside the fleet's Renovate runner, with the
 servers pass's token, so it must run only the scaffold's own code at the
-commit being moved to. The task used to be `bash scripts/check-server-files.sh
---fix`, which runs the server repository's own copy of the shim. Anyone who
-can change a server repository's `main` could have changed that file, or
-pointed `.gitmodules` at another repository, and had their code run with a
+commit being moved to. A server repository's own copy of a script is not safe
+there: anyone who can change that repository's `main` could change the file, or
+point `.gitmodules` at another repository, and have their code run with a
 token that also reaches the owner's other server repositories.
 
-The task is now the command below. Before it runs any scaffold code, it
+The task is therefore the command below. Before it runs any scaffold code, it
 checks these things in order:
 
 - the working folder is the top of the server repository;
@@ -327,9 +326,8 @@ maintenance window. In order, it:
      boundary", below);
 
    A change to SSH, sudoers, the deploy and admin accounts, the Docker
-   daemon or the firewall's SSH rule no longer waits for a person.
-   `ansible/host-apply-needs-person.tsv` is empty, and the real run is made
-   under the access guard ("The access guard", below);
+   daemon or the firewall's SSH rule does not wait for a person. The real run is
+   made under the access guard ("The access guard", below);
 5. takes the site-play lock, decrypts the play's secret variables into its
    runtime directory (each value tagged `!unsafe`, so no Jinja in a secret is
    ever evaluated), checks that `sshd -t` passes, SSH and Docker are up,
@@ -1010,7 +1008,7 @@ Run the play by hand after a "Host play needs you" alert, or on a server that do
    Expect **0 failed**.
 
    Almost every task is several round trips to the server, so the distance
-   decides how long the second way takes. Measured on 24 December 2026, with a
+   decides how long the second way takes. Measured with a
    server in Finland that had 2 GB of memory and little to change:
 
    | | Dry run | Apply |
@@ -1162,9 +1160,8 @@ Release workflow decides whether to publish it.
 
 ## The shared Renovate preset
 
-Every server repository used to carry its own copy of the same Renovate
-rules, and each change to them was made by hand in every repository. The
-preset `renovate/server.json5` now holds them: no Postgres major updates,
+The preset `renovate/server.json5` holds the Renovate rules that every server
+repository shares: no Postgres major updates,
 image digests grouped and merged once CI is green, the Machine release
 update with its 3-day wait and the verified command that moves the scaffold
 to the release, GitHub Actions updates staged (a digest update is
@@ -1258,11 +1255,7 @@ hand or by whoever makes the bump:
    assembled config) and commit.
 
 A server needs the scaffold bump
-first, because the checker that understands the preset arrives with it. The
-servers differ today: the Postgres hold and the gateway hold are missing from
-some, and the 3-day wait for third-party digests is missing from one server. Moving
-to the preset makes all five alike, so one server starts waiting 3 days for
-third-party digests, and the others gain whichever shared rule they lacked.
+first, because the checker that understands the preset arrives with it.
 
 ## Cadence
 

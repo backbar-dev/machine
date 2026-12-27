@@ -16,5 +16,16 @@ accounts:
     # op: op://Backbar – South Bay Sailing Club/Anthropic API/credential
 
 # Secrets the server makes for the app, which no outside account backs. The
-# recovery key opens them, and rotate.sh replaces them.
+# recovery key opens them. A person replaces them by hand; a script for it,
+# rotate.sh, is planned and not built. A new value from
+# scripts/set-app-secret.sh and a deploy are enough for a secret that only signs
+# sessions, such as the gateway's SESSION_SECRET. These need more:
+#   - a key that encrypts stored data, such as DATA_ENCRYPTION_KEY, because the
+#     data becomes unreadable;
+#   - a database password, which must also change in the database;
+#   - RESTIC_PASSWORD, which must also change in the backup repository;
+#   - AUTH_SIGNING_KEY, a token that two parties hold, or a password stored with
+#     its hash, because the other half must change too.
+# The steps are in docs/post-quantum-plan.md (section 1) and docs/13-secrets.md
+# ("An exposed recovery key").
 generated: [SECRET_KEY]

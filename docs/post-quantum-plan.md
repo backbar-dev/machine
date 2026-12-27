@@ -63,9 +63,11 @@ because the old values can be read from history.
 3. **Re-wrap and rotate the data keys.** For every file under `secrets/`,
    `sops updatekeys` and then `sops rotate`, in one signed commit. The box
    decrypts with either identity throughout, so a deploy at any point works.
-4. **Rotate every value.** The machine-made secrets (class A in the rotation
-   plan) go through `scripts/rotate.sh` (vps-base-template PR 269), one at a
-   time, each verified before the old value is retired. Credentials issued by
+4. **Rotate every value.** The machine-made secrets are replaced one at a time,
+   each verified before the old value is retired. A script to do it,
+   `scripts/rotate.sh`, is planned and not built, so today a person does it by
+   hand. The list below names the secrets that need more than a new value from
+   `scripts/set-app-secret.sh` and a deploy. Credentials issued by
    another service (AWS keys, GitHub tokens, SMTP passwords, ntfy tokens) are
    replaced by hand from a checklist that names each one, because a value that
    is re-encrypted but not replaced is still readable from history.
@@ -78,15 +80,54 @@ because the old values can be read from history.
 Some secrets need more than a new value.
 
 - The restic password unlocks a key file in the repository, and the
-  repository's master key does not change. `rotate.sh`'s restic method adds a
-  new key and removes the old one only after a backup succeeds. The removed key
-  file survives as an older object version under the bucket's Object Lock
-  retention (90 days), so the old password stops mattering only once that
-  version has expired.
+  repository's master key does not change. Until `rotate.sh` is built, a person
+  takes these steps for each service, in this order:
+  1. Add a key with the new password to the service's repository, with
+     `restic key add`.
+  2. Set the same password with
+     `scripts/set-app-secret.sh --backup <service> RESTIC_PASSWORD`, commit it
+     signed and push. The server receives the new password only when that
+     commit is deployed.
+  3. After the deploy, run a backup, and read an older snapshot with the new
+     password.
+  4. Remove the old key with `restic key remove`, only after both the backup
+     and the read have succeeded.
+
+  The removed key file survives for 90 days as an older object version, because
+  the backup bucket is versioned, so the old password stops mattering only once
+  that version has expired. The bucket does not have Object Lock yet. When
+  another person may have had the password and could read the repository, the
+  remedy is a new repository
+  ([13-secrets.md](13-secrets.md#an-exposed-recovery-key)).
 - The gateway's `DATA_ENCRYPTION_KEY` seals stored second-factor secrets. Its
   own procedure re-seals them under a new key with the old one as
-  `DATA_ENCRYPTION_KEY_PREVIOUS` (the gateway's key-management policy).
-- `SESSION_SECRET` can simply be replaced; everyone signs in again.
+  `DATA_ENCRYPTION_KEY_PREVIOUS` (the gateway's README, "Rotating the data
+  key"). The old key is kept for as long as backups made with it are kept.
+- The gateway's `AUTH_SIGNING_KEY` has a public line in `signing-keys.pub`. The
+  gateway's README gives the three commits that replace the pair
+  ([07-auth.md](07-auth.md#signed-identity)).
+- A database password is stored in the database as well as in the app's
+  settings. PostgreSQL's official image uses `POSTGRES_PASSWORD` only when it
+  starts with an empty data directory
+  ([the image's documentation](https://hub.docker.com/_/postgres)), so the
+  password must also be changed in the database itself.
+- A token that two parties hold must change for both. An app's
+  `GATEWAY_MEMBERS_TOKEN` is the gateway's `MEMBER_READER_TOKEN_<APP>`
+  ([04-server-repo.md](04-server-repo.md)). The host's alert token is in ntfy's
+  `NTFY_AUTH_TOKENS` and in `notify_ntfy_token`, which the site play installs.
+- `NTFY_ADMIN_PASSWORD` has a hash in `NTFY_AUTH_USERS`, and both must change.
+- An app's own secret needs more when the app encrypts stored data with it. The
+  app's documentation says whether it does.
+
+A new value alone is enough for the gateway's `SESSION_SECRET`, once the gateway
+has started with a `DATA_ENCRYPTION_KEY` of its own. Everyone then signs in
+again. A sign-in code that a person has not yet used stops working, and the
+gateway may send people a notice about a new browser when they next sign in. A
+backup from before the gateway had its own `DATA_ENCRYPTION_KEY` is sealed with
+a key derived from the old `SESSION_SECRET`, so keep the old `SESSION_SECRET`
+for as long as such backups are kept. After restoring such a backup, set
+the old `SESSION_SECRET` before the gateway starts on it for the first time,
+because the gateway seals those secrets again only at that first start.
 
 ### Order and proof
 

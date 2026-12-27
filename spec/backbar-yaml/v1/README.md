@@ -543,7 +543,7 @@ A widening change is accepted only when a commit at or after it carries a good S
 3. When it is widening, root looks for the newest commit in the range that verifies against `/etc/ssh/allowed_signers` alone and leaves only routine differences, or a platform update, between itself and the tip. If there is one, the deploy proceeds. If there is none, nothing from the range is deployed, the running release stays, and the administrator is told once through ntfy, with the change's summary from the report.
 4. The commit accepted becomes the comparison point for the next change.
 
-**What the administrator does.** When a change waits, the agent on the administrator's Mac runs `backbar approve`. The command shows the change in the report's words, then makes and pushes an empty approval commit signed with the administrator's SSH signing key, which macOS holds in the Keychain. No touch is needed.
+**What the administrator does.** When a change waits, the administrator reads the change, then makes and pushes a commit signed with their SSH signing key, which may be empty. An agent on the administrator's computer can do the same with that key, because no touch is needed.
 
 **The key.** The key is the signing key that Machine's setup already makes on the Mac (`scripts/setup.sh signing`). It is listed, enrolled and replaced as Machine does today: the agent sets `deploy_allowed_signers` in the server's inventory and applies the deploy-user role through the admin account. A server whose `allowed_signers` is empty accepts no widening change.
 

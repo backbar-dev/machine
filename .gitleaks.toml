@@ -14,11 +14,10 @@ regex = '''AGE-SECRET-KEY-PQ-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}'''
 keywords = ["AGE-SECRET-KEY-PQ-1"]
 
 [allowlist]
-description = "Test fixtures and *.example templates contain no real credentials"
+description = "Test fixtures and .env.example templates contain no real credentials"
 paths = [
   '''molecule/.*/fixtures/.*''',
   '''.*\.env\.example$''',
-  '''ansible/inventory/production\.example$''',
 ]
 # GitHub's published web-flow signing key fingerprints: public key material,
 # named in the deploy-user defaults and UPGRADING.md as the trust anchor's

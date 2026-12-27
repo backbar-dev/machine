@@ -1326,10 +1326,8 @@ priority before it touches the other:
 The file is kept as overflow because zram's capacity is the uncompressed size
 and its RAM cost when full is a third to a half of that; a workload that
 genuinely exceeds RAM still needs somewhere to go, and a 4 GB file that is
-rarely reached is cheaper than an OOM kill. The 2026-11-01 stop on
-a production server followed thirty seconds of writing about 200 MiB to that file
-while the kernel was reclaiming hard; with zram in front, the same burst stays
-in RAM. Encryption at rest is unaffected: zram never writes anywhere, and the
+rarely reached is cheaper than an OOM kill. With zram in front, a
+burst of swapping stays in RAM. Encryption at rest is unaffected: zram never writes anywhere, and the
 file is still re-keyed every boot.
 
 `vm.swappiness` stays at 10. It decides how readily anonymous memory is
@@ -1470,8 +1468,7 @@ exception with its reason instead of leaving the omission silent:
 
 Check the enforcement, never the intent (see below), and check *every host
 running the app*: the compose files are per-repo, so fixing one sibling leaves
-the other slow. That is exactly how an app stayed slow on one host for a
-fortnight after being fixed on the other.
+the other slow.
 
 Not `memswap_limit`. Docker records that field and the systemd cgroup driver
 does not apply it (seen on 29.8.1): the scope ends up `MemorySwapMax=infinity`

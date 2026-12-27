@@ -1,34 +1,13 @@
-# Secrets: SOPS-encrypted in git, Docker secrets at runtime
+# Secrets: SOPS-encrypted in git
 
-**Status (2026-11-04): phase 1 is built and in use on three production servers.**
-The owner has made both decisions below. Phase 2 is not built.
-
-## The problem this solves
-
-Each server holds its secrets as plaintext `.env` files under `/opt/deploy`,
-edited by hand over SSH. The only other copies are the encrypted env-files
-backup and the recovery bundle, which an operator has to remember to refresh.
-Four costs follow from that:
-
-- A change to a secret has no history, no author and no review, and it cannot
-  be reverted.
-- A rebuild depends on a recovery bundle being current. A stale bundle is a
-  quiet failure that surfaces only during an outage.
-- Hand edits leave copies behind (`.env.bak`, `/root/*-env.bak-*`) and leave
-  dead values in place, such as an `OIDC_CLIENT_SECRET` that nothing reads.
-- Every container receives its secrets as environment variables. Docker keeps
-  those in plaintext in each container's configuration on disk, shows them to
-  anyone who can run `docker inspect`, and passes them to every child process.
-
-## The design in one paragraph
-
-Secrets live in git, encrypted with [SOPS](https://github.com/getsops/sops)
-using [age](https://age-encryption.org) keys. Each server has its own age key,
-held root-only on the box. The owner has one key for editing and one offline
-recovery key. At deploy, the root-run wrapper decrypts the files and writes the
-`.env` files that Compose already reads. The apps do not change in phase 1. In
-phase 2, the most valuable secrets move from environment variables to Docker
-secrets, which are files mounted into only the container that needs them.
+Secrets live in each server's git repository, encrypted with
+[SOPS](https://github.com/getsops/sops) using
+[age](https://age-encryption.org) keys, so every change has a history, an author
+and a review. Each server has its own age key, held root-only on the box. The
+owner has one key for editing and one offline recovery key. At deploy, the
+root-run wrapper decrypts the files and writes the `.env` files that Compose
+reads. Moving the most valuable secrets out of environment variables is
+[phase 2](#phase-2-docker-secrets-for-the-valuable-ones), which is not built.
 
 ## Keys
 
@@ -48,29 +27,32 @@ keeps the old ciphertext, and the old key still opens it.
 
 ## Where the encrypted files live
 
-**Decision 1 (made 2026-11-02): in each server repo.** The alternatives that
-were weighed:
+The files sit in the server repo beside the apps they configure, so the
+wrapper's signed-commit check covers them. CI, Renovate and any session working
+in the repo can read the ciphertext, and none of them can decrypt it.
 
-- **In each server repo (chosen).** The files sit beside the apps they
-  configure, as `secrets/<app>.env.sops` and `secrets/root.env.sops`. The
-  wrapper's signed-commit check already covers them, so no second trust path
-  is needed. The cost is wider read access to the ciphertext: CI, Renovate
-  and any session working in the repo can see it, though none can decrypt it.
-- **In a separate private secrets repo.** Only the owner and the servers can
-  read it. The cost is a second clone on each server, with its own deploy key
-  and its own signature check in the wrapper. That is a second trust path to
-  build, test and keep honest.
+### The inventory and the restic configuration (Decision 2)
 
-The second option would change only where step 2 of the deploy reads from,
-so it remains open if the owner later wants a tighter circle of readers.
+A rebuild needs only the repo and the recovery key, because two more sets of
+files are encrypted there:
+
+- `secrets/recovery.sops` holds the inventory as one base64 value,
+  `ANSIBLE_HOSTS_B64`. It is encrypted to the owner and recovery keys only,
+  because the server never needs it.
+- `secrets/backup/` holds the restic configuration (`config.env` and
+  `services/*.env`), encrypted to the server key as well, because the renderer
+  installs it into `/etc/restic` at every deploy. The repo is the only source of
+  what restic backs up, so a service stops being backed up when its file leaves
+  the repo. The backup password is therefore in git as ciphertext, under the
+  key-retirement rule above.
 
 ## Deploy flow
 
 The wrapper (`vps-deploy`) runs as root and already verifies that `HEAD` is a
-signed commit before doing anything else. Decryption is a new step after that
-check and before `docker compose pull`:
+signed commit before doing anything else. Decryption follows that
+check and comes before `docker compose pull`:
 
-1. Verify the signed commit (existing).
+1. Verify the signed commit.
 2. Refuse any file under `secrets/` that git does not track. An untracked file
    is not part of the reviewed commit, so it is never decrypted.
 3. Run `vps-secrets-render`, which decrypts every `secrets/**/*.sops` file
@@ -105,7 +87,7 @@ check and before `docker compose pull`:
    stops before touching any container. A failed decrypt cannot take an app
    down. A file whose content has not changed is left untouched, so its ctime
    does not move and AIDE stays quiet.
-5. Continue as today (`compose pull`, the app hooks, `compose up`).
+5. Continue with `compose pull`, the app hooks and `compose up`.
 
 In default mode, `./deploy` runs the same render step through `sudo`, since
 only root can read the server key. The automatic deploy always uses the root
@@ -143,15 +125,14 @@ how to tell when the deploy has applied it.
 
 ## Whole files
 
-Some secrets are not environment variables: Authelia's OIDC signing key and
-its user list on one production server are files that the container reads from a mount. A
+Some secrets are not environment variables, such as a signing key or a user list
+that the container reads from a mount. A
 secrets file whose name does not end in `.env.sops` is a whole file. It is
 encrypted with sops' binary type and rendered byte for byte to its mirrored
 path, mode `0600`, owned like every rendered file:
 
 ```text
-secrets/apps/authelia/config/oidc.pem.sops           -> apps/authelia/config/oidc.pem
-secrets/apps/authelia/config/users_database.yml.sops -> apps/authelia/config/users_database.yml
+secrets/apps/myapp/config/oidc.pem.sops -> apps/myapp/config/oidc.pem
 ```
 
 Four rules apply to a whole file and not to a dotenv file:
@@ -183,7 +164,7 @@ file, with the binary type and the final path named so that `.sops.yaml`
 picks the recipients:
 
 ```bash
-f=apps/authelia/config/oidc.pem
+f=apps/myapp/config/oidc.pem
 out=/root/secrets-import/secrets/$f.sops
 mkdir -p "$(dirname "$out")"
 sops --encrypt --filename-override "secrets/$f.sops" \
@@ -220,7 +201,7 @@ rewritten without the pair. A `.env` written by hand is never removed.
 
 ## Registry logins
 
-A server pulls its private images (most of ours are on `ghcr.io`) with a
+A server pulls its private images with a
 login that lives in the repo like any other secret, one file per registry:
 
 ```text
@@ -235,8 +216,7 @@ source of root's logins: when the repo holds at least one login, the file
 holds exactly the repo's logins, and when the repo holds none, a file the
 renderer wrote earlier is removed. A live server and a rebuilt one are
 therefore configured the same way, and a rebuild can pull its images with
-nothing but the recovery set. Before 2026-12-06 the site play copied root's
-logins from the deploy account's `~/.docker/config.json`; that copy has gone.
+nothing but the recovery set.
 
 Before writing the file, the deploy offers each login to its registry the
 way `docker login` does. When the registry refuses a login, which is what an
@@ -308,13 +288,11 @@ usually the first sign that the token has expired.
 Renew the token before it expires. While root holds a login for `ghcr.io`
 that GitHub refuses, Docker sends it with every request to `ghcr.io`, so
 the server cannot pull even a public image from there, the scaffold's own
-sign-in gateway included. The drill box showed this on 2026-12-06: with a
-dummy login in place, a public `ghcr.io` image was refused while images from
-Docker Hub pulled normally.
+sign-in gateway included.
 
 ## Guards
 
-- **CI (built):** `scaffold/docker/check-secrets-encrypted.sh` fails if a
+- **CI:** `scaffold/docker/check-secrets-encrypted.sh` fails if a
   dotenv file under `secrets/` is not SOPS-encrypted with every line
   encrypted, empty or SOPS' age metadata, if a whole file is not the binary
   document sops writes, sits anywhere but below an app's subdirectory, or
@@ -328,7 +306,7 @@ Docker Hub pulled normally.
   `.scaffold-server.yml`; the shared CI (docs/14) then runs the check in its
   static checks, so it adds no minutes. The server's `ci.yml` is a canonical
   copy and is not edited directly.
-- **Tracked files only (built):** the wrapper refuses an untracked file under
+- **Tracked files only:** the wrapper refuses an untracked file under
   `secrets/`.
 - **Pre-commit (not built):** the same check as an optional hook for the
   owner's laptop.
@@ -341,49 +319,6 @@ Docker Hub pulled normally.
   that the server key exists with mode `0400`, that `vps-secrets-render --check`
   passes for everything but `secrets/host/`, and that no stray `*.env.bak*` or `*-env.bak-*` files remain in
   `/root`, `/home`, `/opt` or `/etc/restic`. It never prints a value.
-
-## Phase 1: SOPS with the apps unchanged
-
-1. **Scaffold** (`backbar-dev/machine`), built:
-   - deploy-user role tasks that install `age` from the Ubuntu archive and the
-     pinned, checksum-verified `sops` release, and create the server key on
-     first run (printing its public half, also kept in
-     `/etc/vps-scaffold/age/key.pub`);
-   - `vps-secrets-render` and the decrypt step in `vps-deploy.j2` and
-     `deploy.j2`;
-   - the CI check and its tests, and this document.
-2. **Pilot on one production server:**
-   - generate the keys and write `.sops.yaml`;
-   - encrypt the current `.env` files, removing dead values (such as the
-     Authelia leftovers) at the same time;
-   - deploy, then confirm that the outputs match the previous files byte for
-     byte, apart from the dead values;
-   - run a rebuild drill from the repo and the recovery key alone.
-3. **A second production server**, then the other servers, after a week
-   without incident on the first.
-4. **Clean-up:**
-   - delete the `/root/*-env.bak-*` copies and the stray `.env.bak` files;
-   - move the inventory (`ansible/hosts`) into `secrets/recovery.sops` and
-     the restic configuration into `secrets/backup/` (Decision 2); the
-     recovery bundle and its smoke-test check then retire themselves
-     (done 2026-11-03; the bundle script, `restore.sh`'s bundle mode and the
-     smoke test's bundle check were removed from the scaffold on
-     2026-12-06);
-   - retire the env-files backup once the drill has passed.
-
-**Decision 2 (made 2026-11-02, layout settled 2026-11-03): the restic
-configuration and the inventory move into SOPS.** The recovery bundle used to
-carry them. The inventory moves into `secrets/recovery.sops` (dotenv, like
-every secrets file; the inventory is one base64 value, `ANSIBLE_HOSTS_B64`),
-encrypted to the owner and recovery keys only, not to the server key, which
-never needs it. The restic configuration (`config.env` and
-`services/*.env`) moves into `secrets/backup/`, encrypted to the server key
-as well, because the renderer installs it into `/etc/restic` at every deploy;
-the repo is then the only source of what restic backs up, and a retired
-service stops being backed up when its file leaves the repo. A rebuild then
-needs only the repo and the recovery key, and the recovery bundle is retired.
-The price is the backup password living in git as ciphertext, under the key-retirement
-rule above.
 
 ## Hybrid post-quantum keys
 
@@ -465,7 +400,18 @@ signed, and push them.
 [11-incident-response.md](11-incident-response.md) gives the order of the work
 after an incident.
 
-Two values need more, because existing data is encrypted with them:
+Several secrets need more than a new value. The list is in
+[post-quantum-plan.md](post-quantum-plan.md#the-steps-for-one-server), under
+"Some secrets need more than a new value".
+
+After an exposure, Interlock's README says what is different for a data key that
+was exposed together with the database or a backup
+([Rotating the data key](https://github.com/backbar-dev/interlock#rotating-the-data-key))
+and for a members token that has leaked
+([Rotating a reader's token](https://github.com/backbar-dev/interlock#rotating-a-readers-token)).
+
+A mistake with `DATA_ENCRYPTION_KEY` or the restic password loses data, because
+existing data is encrypted with them:
 
 - When you set a new `DATA_ENCRYPTION_KEY` for the sign-in gateway, keep the
   earlier value in `DATA_ENCRYPTION_KEY_PREVIOUS`
@@ -617,15 +563,14 @@ with a custom entrypoint.
   file once through no-follow handles. The release tree (docs/15) closes this
   window: root fetches, verifies and exports each commit into a tree the
   deploy account cannot write, and renders the secrets into it. Restricted
-  mode requires the release tree for that reason, and both production servers
-  run on it. On a server still in the checkout layout, the window remains.
+  mode requires the release tree for that reason. On a server still in the checkout layout, the window remains.
 
-- Root on a server can read that server's key and every secret in use. That is
-  no change, since root could read them from the running containers anyway.
+- Root on a server can read that server's key and every secret in use, as it can
+  from the running containers.
 - Losing every private key loses the secrets. The recovery key exists to
   prevent that, and the rebuild drill proves it works.
 - Until phase 2 reaches an app, its secrets remain visible to `docker inspect`
-  and to its child processes, exactly as today.
+  and to its child processes.
 
 ## The register of what the secrets are for
 
@@ -637,10 +582,3 @@ app's `accounts.yaml` does not list. It also warns about each GitHub Actions
 secret a workflow uses that `vault.yaml` does not list under
 `workflow_secrets`. These are warnings until a server turns on
 `--enforce-secret-register`.
-
-## Effort
-
-- Phase 1 scaffold work: about a day, including tests.
-- Each server: about two hours, including the rebuild drill.
-- Phase 2: about half a day for our own apps' `*_FILE` support, then an hour or
-  so per app converted.

@@ -10,10 +10,6 @@ Backbar instance that pins Machine as its `scaffold/` submodule.
 [How it fits together](design-docs/how-it-fits-together.md) describes the whole
 platform and where each piece belongs.
 
-Machine is the infrastructure base for hardened VPS instances running
-Dockerised apps behind Caddy, and each server repository uses it as a git
-submodule.
-
 ## Two repos, one server
 
 ```
@@ -107,60 +103,8 @@ applies `bootstrap.yml` plus `site-first-run.yml`, then publishes OpenSCAP and
 Docker audit reports as workflow artifacts. On `main`, it also publishes a
 static report index to GitHub Pages.
 
-Workflow files:
-- `.github/workflows/ci.yml`
-- `.github/workflows/compliance-audits.yml`
-
 The reusable `.github/workflows/pins-resolve.yml` checks that every pinned
 commit, tag, image digest and raw URL in a repository still resolves, and fails
 on one that has gone. Machine runs it nightly and on pull requests that touch a
 pinned file; a registry outage only raises a warning, and known exceptions go in
 `.github/pins-allow.txt` with a reason.
-
-## Repository structure
-
-```
-machine/
-├── ansible/
-│   ├── roles/
-│   │   ├── common/          # base packages, auto-updates, fail2ban, swap (zram + encrypted file), monitoring, earlyoom
-│   │   ├── deploy-user/     # deploy + admin accounts, sudoers, root-owned wrappers, server age key
-│   │   ├── ssh-hardening/   # wraps dev-sec.io ssh_hardening
-│   │   ├── os-hardening/    # wraps dev-sec.io os_hardening
-│   │   ├── baseline-hardening/  # auditd, AIDE, AppArmor, sysctls, CIS closures
-│   │   ├── docker/          # Docker CE + compose plugin, memory tier slices, weekly prune timer
-│   │   ├── firewall/        # ufw + Docker-aware published-port filtering
-│   │   ├── backup/          # hourly PostgreSQL → Restic backups + weekly verification + restore drill
-│   │   ├── vuln-scan/       # daily Trivy scan of running images
-│   │   ├── log-export/      # hourly off-host log export (Object-Locked bucket)
-│   │   ├── trim/            # packages the server does not need (minimal-manifest derived)
-│   │   └── notify/          # ntfy, dead-man's switch, panic guard, crash record, digest
-│   ├── bootstrap.yml
-│   ├── prepare-first-run.yml
-│   ├── site-first-run.yml
-│   ├── site-quick.yml
-│   ├── rebuild-open.yml
-│   ├── site-common.yml
-│   ├── audit-all.yml
-│   ├── audit-lynis.yml
-│   ├── audit-openscap.yml
-│   ├── audit-docker.yml
-│   ├── audit-compose.yml
-│   ├── audit-vuln.yml
-│   ├── group_vars/all.yml
-│   └── requirements.yml
-├── backup/
-│   ├── backup.sh            # wrapper → ansible/roles/backup/files/backup.sh
-│   ├── restore.sh           # wrapper → ansible/roles/backup/files/restore.sh
-│   └── tests/integration/   # end-to-end backup + restore tests (Docker + restic)
-├── docker/
-│   ├── caddy.base.yml
-│   ├── Caddyfile.example
-│   └── Caddyfile.local.example
-├── molecule/
-│   ├── default/             # Ubuntu 24.04 — all roles, restricted mode
-│   └── backup/              # Ubuntu 24.04 — backup role deployment
-├── scripts/                 # repo tooling; scripts/server/ is the servers' shared tooling (docs/14)
-├── server-files/            # canonical copies of what every server repo carries
-└── docs/
-```

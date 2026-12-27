@@ -445,7 +445,7 @@ the entry names.
 | Algorithm | Ed25519 |
 | Key or output size | Ed25519 |
 | Library and version | OpenSSH |
-| Lifetime and rotation | Until rotated by hand; rotate.sh covers machine-made secrets only (vps-base-template PR 269, open). |
+| Lifetime and rotation | Until a person replaces them by hand; no script replaces them. |
 | Replacement | ssh-mldsa44-ed25519 keys for deploy and admin once the servers run OpenSSH 10.6 or later; for the GitHub deploy key, when GitHub accepts the type. |
 | Blocker | Ubuntu 24.04's OpenSSH 9.6 on the servers. Whether GitHub accepts ssh-mldsa44-ed25519 keys was not checked. |
 | Verified | Not verified. |

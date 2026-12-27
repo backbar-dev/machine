@@ -30,12 +30,6 @@
 #                        guard (docs/12) on a normal play, a bad sshd_config,
 #                        a firewall rule denying 22, an emptied authorized_keys,
 #                        a killed apply and a reboot while armed
-#   5  interrupted-deploy  deploys cut off part-way recover by themselves
-#                        (stub: #295 and #296)
-#   6  blue-green        blue/green under continuous requests (stub: #295)
-#   7  userns-remap      userns-remap on a clean install (stub: #315)
-#   8  restore           destroy and restore the whole install from backup
-#                        (stub: needs a throwaway backup target)
 #   9  revoked-credentials  the restored gateway does not revive revoked
 #                        credentials: the real gateway image with its restore
 #                        guard, backed up, restored on the same host and after
@@ -68,14 +62,13 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 
 ALL_STAGES=(provision witness audit-live audit-smoke audit-cis containment txn-change
-  interrupted-deploy blue-green userns-remap restore revoked-credentials soak)
+  revoked-credentials soak)
 # step NAME prints the stage's number in the programme (macOS's bash 3.2 has
 # no associative arrays, so these are functions).
 step() {
   case $1 in
     provision) echo 1 ;; witness) echo 2 ;; audit-live|audit-smoke|audit-cis|containment) echo 3 ;;
-    txn-change) echo 4 ;; interrupted-deploy) echo 5 ;; blue-green) echo 6 ;; userns-remap) echo 7 ;;
-    restore) echo 8 ;; revoked-credentials) echo 9 ;; soak) echo 10 ;; *) echo "" ;;
+    txn-change) echo 4 ;; revoked-credentials) echo 9 ;; soak) echo 10 ;; *) echo "" ;;
   esac
 }
 WANTED=" "
@@ -99,7 +92,7 @@ while [[ $# -gt 0 ]]; do
     --gateway-src) GATEWAY_SRC=$(cd "$2" && pwd); shift ;;
     --box) BOX_FILE=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift ;;
     --list-stages) for s in "${ALL_STAGES[@]}"; do printf '%-3s %s\n' "$(step "$s")" "$s"; done; exit 0 ;;
-    -h|--help) sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "drill-rebuild: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -494,12 +487,6 @@ txn_change() {
   [[ $fails == 0 ]]
 }
 stage txn-change txn_change
-
-# --- 5 to 9: stages waiting on other work --------------------------------------
-stage interrupted-deploy skip "waits for #295 and #296 (vps-deployd) to merge"
-stage blue-green skip "waits for #295 (blue/green relays) to merge"
-stage userns-remap skip "waits for #315 (the userns-remap trial) to merge"
-stage restore skip "needs a throwaway backup target and a restore of the fixture server repo; not built yet"
 
 # --- 9 revoked-credentials ------------------------------------------------------
 # The gateway's restore guard end to end, on the box (revoked-credentials.sh
