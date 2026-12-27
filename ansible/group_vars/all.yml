@@ -94,8 +94,6 @@ host_oom_protected_units:
 ssh_permit_root_login: "no"
 ssh_password_authentication: "no"
 ssh_challenge_response_authentication: "no"
-ssh_gss_api_authentication: "no"
-ssh_kerberos_authentication: "no"
 ssh_x11_forwarding: false
 ssh_max_auth_retries: 3
 ssh_max_sessions: 2
@@ -150,7 +148,6 @@ ssh_allow_users: "{{ deploy_user }} {{ deploy_admin_user | default('admin') }}"
 # OS hardening (passed to devsec.hardening.os_hardening)
 # Skipped automatically when running inside Docker (Molecule tests)
 # -----------------------------------------------------------------------------
-os_security_kernel_enable_module_loading: true
 os_security_suid_sgid_enforce: true
 os_auth_retries: 4
 os_auth_lockout_time: 900

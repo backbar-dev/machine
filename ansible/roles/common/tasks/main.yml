@@ -718,7 +718,6 @@
         owner: root
         group: root
         mode: "0644"
-      register: common_crypttab
 
     # Boot-time activation is a dedicated unit, NOT an fstab entry. The
     # fstab-generated .swap unit waits for dev-mapper-<name>.device to reach
