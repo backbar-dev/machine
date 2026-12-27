@@ -332,14 +332,15 @@ Docker Hub pulled normally.
   `secrets/`.
 - **Pre-commit (not built):** the same check as an optional hook for the
   owner's laptop.
-- **Smoke test (built in part):** `post-provision-smoke-test.sh` reports the
+- **Smoke test (built):** `post-provision-smoke-test.sh` reports the
   recovery set as held in SOPS when `secrets/recovery.sops` exists, and
   checks with `vps-secrets-render --restic-compare` that `/etc/restic`
   matches what the deploy installs: `secrets/backup/`, each declared copy's
   plan, and for a recorded held copy exactly what the install did. The check
-  prints file names only. Still to build: that
-  the server key exists with mode `0400`, that `vps-secrets-render --check`
-  passes, and that no stray `.env.bak` or `*-env.bak-*` files remain.
+  prints file names only. When the repo holds `.sops` files, it also checks
+  that the server key exists with mode `0400`, that `vps-secrets-render --check`
+  passes for everything but `secrets/host/`, and that no stray `*.env.bak*` or `*-env.bak-*` files remain in
+  `/root`, `/home`, `/opt` or `/etc/restic`. It never prints a value.
 
 ## Phase 1: SOPS with the apps unchanged
 

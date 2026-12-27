@@ -60,7 +60,9 @@ TAKES_AWAY = re.compile(r"gpasswd (-d|--delete)\b|\b(user|group)del\b")
 VARIABLE = re.compile(
     r"^(deploy_(user|admin)(_|$)|deploy_(restricted_mode|access_|allow|verify_signature|two_signature|trust_|"
     r"github_webflow|stack_|repo_url)|audit_compose_exceptions$|lock_root_password$|"
-    r"ssh_(allow|deny|permit|password_|challenge_|authorized|trusted|ca_)|sshd_custom_options$|"
+    r"ssh_(allow|deny|permit|password_|challenge_?|authorized|trusted|ca_|gssapi_|pubkey_|"
+    r"(use_pam|gateway_ports|listen_to|hardening_enabled)$|server_(password_|match_|permit_|revoked_|(hardening|ports|config_file)$))|"
+    r"sshd_(custom_options|authenticationmethods|strict_modes)$|os_security_users_allow$|"
     r"docker_firewall_|firewall_(allowed_tcp|allowed_udp|container_to_host_|default_))")
 # Settings that list what is allowed, so that a shorter list allows less.
 ALLOWS = re.compile(r"^(deploy_(allowed_|github_webflow|\w+_exceptions$)|audit_compose_exceptions$|"
@@ -73,6 +75,12 @@ PROTECTED = re.compile(r"/usr/local/(s?bin|lib/vps-[\w-]+)(/|\b)|/etc/vps-scaffo
 IGNORED = {"name", "tags", "register", "changed_when", "failed_when", "until", "retries", "delay", "no_log",
            "check_mode", "notify", "loop_control"}
 NESTED = ("block", "rescue", "always")
+# Ansible also reads settings from a file with .json or no extension, and from
+# host_vars/ under a host's name, which has dots. A README beside them is not
+# one, but Ansible does read a file called README in a folder below them.
+SETTINGS_FILE = re.compile(
+    r"\.ya?ml$|/(group_vars|host_vars|defaults|vars)/(.*/)?[^/.][^/]*\.json$|/(defaults|vars)/(.*/)?[^/.~]+$|"
+    r"/(group|host)_vars/((?!README$)|.+/)[^/.~]+$|/host_vars/(?!README)[^/.][^/]*[^/~]$")
 TASK_LISTS = ("tasks", "pre_tasks", "post_tasks", "handlers")
 
 
@@ -248,6 +256,10 @@ class Access:
         for key, value in node.items() if isinstance(node, dict) else ():
             if VARIABLE.match(str(key)):
                 self.setting(str(key), value)
+            # The shorthand "set_fact: name=value": each name has the whole line as its value.
+            if str(key).rsplit(".", 1)[-1] in ("set_fact", "action", "local_action") and isinstance(value, str):
+                for name in filter(VARIABLE.match, re.findall(r"(?<!\S)(\w+)=", value)):
+                    self.setting(name, value)
             if key == "docker_daemon_config" and isinstance(value, dict) and "hosts" in value:
                 self.setting("docker_daemon_config.hosts", value["hosts"])
             if key in TASK_LISTS:
@@ -257,8 +269,8 @@ class Access:
 
     def file(self, path, content):
         self.path = path
-        if re.search(r"\.ya?ml$", path) and "/files/" not in path:
-            for doc in yaml.load_all(content, Loader=Loader):
+        if SETTINGS_FILE.search(path) and "/files/" not in path:
+            for doc in [json.loads(content)] if path.endswith(".json") else yaml.load_all(content, Loader=Loader):
                 # A tasks file is a list of tasks, and a playbook a list of plays.
                 plays = isinstance(doc, list) and any(
                     isinstance(d, dict) and ({"hosts", "roles", *TASK_LISTS} & set(d)
