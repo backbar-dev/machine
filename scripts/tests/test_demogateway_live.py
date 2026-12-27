@@ -86,6 +86,7 @@ class Browser:
     def __init__(self, port):
         self.port, self.jar = port, {}
         self.tls = ssl.create_default_context()
+        self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
         self.tls.check_hostname, self.tls.verify_mode = False, ssl.CERT_NONE  # Caddy's local CA
 
     def cookies(self, host):
