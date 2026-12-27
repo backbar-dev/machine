@@ -140,6 +140,30 @@ class Journey(unittest.TestCase):
     def test_too_few_saves(self):
         self.stopped(lambda: self.j.check_accepted("notes", self.answers("303", "303")), "did not accept the last 3")
 
+    def cut(self, ended):
+        """The whole step, on a server that started again at 12:00:00 and whose record says that the deploy ended at ENDED."""
+        j, boots = self.j, iter(["before", "", "after"])
+        j.save_records("first")
+
+        def box(ip, command, **kw):
+            if "ROWS" in kw.get("stdin", ""):
+                return self.box(ip, command)
+            answers = {"docker events": "", "status --summary": json.dumps({"state": "committed", "new_head": "c0ffee1", "exit_code": 0, "updated": ended}),
+                       "/proc/stat": "1798459200", "Config.Env": "[TZ=Australia/Melbourne]"}
+            return j.Result(next(v for k, v in answers.items() if k in command), 0)
+        j.box, j.boot_id, j.push = box, lambda ip: next(boots), lambda message: "c0ffee1"
+        j.op = lambda *a, **kw: j.Result("302", 0)
+        j.saving = lambda app, word: lambda: self.answers("303", "502", "303", "303", "303")
+        with mock.patch.object(j.time, "sleep"):
+            j.power_cut()
+        self.assertIn(("cut", "first"), self.world)
+
+    def test_a_cut_that_meets_an_unfinished_deploy(self):
+        self.cut("2026-12-28T12:01:30.123456789Z")
+
+    def test_a_cut_after_the_deploy_had_ended(self):
+        self.stopped(lambda: self.cut("2026-12-28T11:59:59.9Z"), "the cut interrupted nothing")
+
     def test_the_gateway_is_compared_table_by_table(self):
         held = {"groups": [[1, "staff"]], "suspensions": [["away@clinic.example", "owner"]], "admin_events": [[1, "give"]]}
         self.j.same_gateway({**held, "admin_events": [[1, "give"], [2, "take"]]}, held)

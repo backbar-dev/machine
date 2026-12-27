@@ -646,7 +646,7 @@ def live(commit, ip=FIRST, minutes=40):
             log = box(ip, "sudo -n journalctl -u auto-deploy.service -o cat --no-pager -n 60", ok=None)
             raise Failure(f"ERROR: the server did not take {commit[:7]}: {json.dumps(d)}\n{log}")
         return d
-    until(f"the deploy of {commit[:7]}", minutes, done)
+    return until(f"the deploy of {commit[:7]}", minutes, done)
 
 
 def url(app):
