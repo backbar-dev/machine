@@ -405,4 +405,7 @@ elif [[ $rc -eq 0 ]]; then
 else
   warnings+="vps-deploy-stack-gate: warning, not refusing: the subnets of the networks were not checked: $out"$'\n'
 fi
+# The release has passed. When it changes the image of an app behind the
+# demonstration gateway, that image writes the app's fictional data first.
+[[ ! -x "$DEMO_RESET" ]] || "$DEMO_RESET" --in-deploy "$dir" 2>&1 | logger -t vps-demo-reset || true
 exit 0

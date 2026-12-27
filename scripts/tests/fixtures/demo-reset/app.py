@@ -13,6 +13,7 @@ import urllib.request
 
 PATH = os.environ["SQLITE_PATH"]
 FOLDER = os.path.dirname(PATH)
+VERSION = int(os.environ.get("APP_VERSION", "1"))  # a later one refuses the data of an earlier one
 
 
 def make(value, sick=0, killed=False):
@@ -23,7 +24,7 @@ def make(value, sick=0, killed=False):
             os.unlink(PATH + ".new" + side)
     db = sqlite3.connect(PATH + ".new")
     db.executescript("CREATE TABLE entries (body TEXT); INSERT INTO entries VALUES ('fictional'), ('fictional');"
-                     "CREATE TABLE sick (yes INTEGER);"
+                     f"CREATE TABLE sick (yes INTEGER); CREATE TABLE made_by (version INTEGER); INSERT INTO made_by VALUES ({VERSION});"
                      "CREATE TABLE demo_generation (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL)")
     db.execute("INSERT INTO demo_generation VALUES (1, ?)", (value,))
     db.execute("INSERT INTO sick VALUES (?)", (sick,))
@@ -101,6 +102,8 @@ def main():
         signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
         if not os.path.exists(PATH):
             make(secrets.token_hex(16))
+        if sqlite3.connect(PATH).execute("SELECT version FROM made_by").fetchone()[0] < VERSION:
+            sys.exit("an earlier version made this data")
         http.server.ThreadingHTTPServer(("", 8080), Handler).serve_forever()
 
 

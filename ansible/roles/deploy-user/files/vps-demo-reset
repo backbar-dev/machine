@@ -19,6 +19,10 @@ can reach, so it leaves the old data or the new and never a mixture:
     _demo-old    the data before the swap, until the app is healthy again
     _demo-bad    data that nothing needs any more, on its way out
 
+A deploy that changes the image of an app here makes the same reset first, for
+which the new image writes that app's data (update): a new version need not
+accept what an older one prepared. The deploy changes the container afterwards.
+
 STATE exists from before the gateway stops until it is open again. A run that
 finds it finishes that reset instead of beginning one: the next run, a deploy
 (vps-deploy-stack-gate) or the server's start (vps-demo-reset-repair.service).
@@ -44,6 +48,7 @@ sys.dont_write_bytecode = True  # a cache file would fail the release's verifica
 
 LIVE = Path("/opt/deploy")
 STATE = Path("/var/lib/vps-deploy/demo-reset.json")
+WRITERS = Path("/var/lib/vps-deploy/demo-data.json")  # {app: the image that wrote its data}, after an update
 JOURNAL = Path("/var/lib/vps-deploy/journal/current")
 RESTORES = Path("/var/lib/vps-backup/restore-unfinished")
 LOCKS = ("/run/vps-deploy.lock", "/run/vps-backup.lock")
@@ -75,6 +80,14 @@ def run(*words, timeout=120, **more):
                               stdin=subprocess.DEVNULL, **more)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(words, 124, "", f"no answer in {timeout} seconds")
+
+
+def resolve(root):
+    """The stack of a release, as a deploy resolves it."""
+    r = run(COMPOSE, "compose", "config", "--format", "json", cwd=root, env=environment())
+    if r.returncode:
+        raise Stop(f"docker compose could not read the release: {last_line(r)}")
+    return json.loads(r.stdout)
 
 
 def docker(*words, timeout=120):
@@ -131,7 +144,8 @@ class Service:
         self.probe = test[1:] if test[:1] == ["CMD"] else ["/bin/sh", "-c", *test[1:]] if test[:1] == ["CMD-SHELL"] else None
         if not self.probe:
             raise Stop(f"{name} has no health check")
-        self.running = c["State"]["Running"]
+        self.running, self.image = c["State"]["Running"], image["Id"]
+        self.writer = {"image": self.spec["image"]}  # what writes new data; an update changes it
         if volume:
             self.base = Path(inspect("volume", volume)["Mountpoint"]).parent
             env = dict(e.split("=", 1) for e in image["Config"].get("Env") or [] if "=" in e)
@@ -222,7 +236,7 @@ class Service:
         spec = {k: v for k, v in self.spec.items()
                 if k not in ("build", "container_name", "depends_on", "dns", "expose", "extra_hosts", "links", "networks",
                              "ports", "profiles", "restart", "secrets", "configs")}
-        spec.update(network_mode="none", read_only=True, pull_policy="never", healthcheck={"disable": True}, labels={},
+        spec.update(self.writer, network_mode="none", read_only=True, pull_policy="never", healthcheck={"disable": True}, labels={},
                     volumes=[{"type": "bind", "source": str(new), "target": self.folder}])
         with tempfile.TemporaryDirectory(dir="/run") as tmp:  # private: the settings can hold secrets
             (Path(tmp) / "compose.json").write_text(json.dumps({"services": {self.name: spec}}))
@@ -277,10 +291,7 @@ class Demo:
     def __init__(self):
         self.root = LIVE.resolve()
         rules, split = placement(self.root)
-        r = run(COMPOSE, "compose", "config", "--format", "json", cwd=self.root, env=environment())
-        if r.returncode:
-            raise Stop(f"docker compose could not read the live release: {last_line(r)}")
-        self.config = json.loads(r.stdout)
+        self.config = resolve(self.root)
         split.stack(self.config, rules.owners(self.root, self.config), values=True, routes=False)
         faults = split.refusals + split.faults
         if faults or self.config.get("name") != PROJECT:
@@ -302,15 +313,16 @@ def environment():
 # --- The reset -------------------------------------------------------------------
 
 
-def save(state):
-    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = STATE.with_suffix(".tmp")
+def save(state, path=None):
+    path = path or STATE
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
     with open(tmp, "w") as f:
         json.dump(state, f)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, STATE)
-    fd = os.open(STATE.parent, os.O_RDONLY | os.O_DIRECTORY)
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -371,6 +383,7 @@ def finish(demo, state):
     step("gateway started")
     say(f"the demonstration was away for {time.monotonic() - began:.1f} seconds")
     forget_snapshots(demo)
+    save({name: image for name, image in state["writers"].items() if name not in state["failed"]}, WRITERS)
     STATE.unlink()
     return [f"{name} {why}" for name, why in state["failed"].items()]
 
@@ -405,7 +418,42 @@ def reset(only_repair):
             return
     if only_repair:
         return
-    demo = Demo()
+    renew(Demo(), closed)
+
+
+def update(root):
+    """Before the deploy of the release in root: a reset with the new images,
+    when one of these apps gets another image."""
+    try:
+        demo = Demo()
+        rules, split = placement(root)
+        config = resolve(root)
+        split.stack(config, rules.owners(root, config), values=True, routes=False)
+        if split.refusals or split.faults:
+            raise Stop("the new release does not keep its demonstration apart")
+    except Stop as e:  # such as a first deploy, or a release that the deploy is about to refuse
+        say(f"no new data before this deploy: {e}")
+        return
+    wrote = json.loads(WRITERS.read_text()) if WRITERS.exists() else {}
+    coming = {service: (argument, volume, folder) for service, argument, volume, folder in split.resets.values()}
+    changed = False
+    for app in demo.apps:
+        argument, volume, folder = coming.get(app.name, (None,) * 3)
+        spec = config["services"].get(app.name) or {}
+        if (volume, folder) != (app.volume, app.folder) or spec.get("image") == app.spec["image"]:
+            continue
+        image = inspect("image", spec["image"])["Id"]
+        # The new image, and the settings that go with it. Its user, limits and
+        # privileges stay those of the release that runs.
+        app.argument, app.writer = argument, {"image": spec["image"], "environment": spec.get("environment") or {}}
+        app.image = image
+        changed = changed or wrote.get(app.name) != image  # a deploy that is tried again finds its data here
+    if changed:
+        renew(demo)
+
+
+def renew(demo, closed=False):
+    """New data for every app, and then the exchange."""
     for service in [demo.gateway, *demo.apps]:
         if not service.running and not closed:
             raise Stop(f"{service.name} is not running")
@@ -418,7 +466,7 @@ def reset(only_repair):
             app.drop("_demo-new")
         raise
     os.sync()
-    state = {"failed": {}}
+    state = {"failed": {}, "writers": {app.name: app.image for app in demo.apps}}
     save(state)
     step("closing")
     wrong = finish(demo, state)
@@ -447,6 +495,8 @@ def main(argv):
     if argv in ([], ["--repair"]):  # Deploys, backups and plays take this lock, and these pass it on.
         os.execv(HEAVY, [HEAVY, "run", "--owner", "the demonstration's reset", "--wait", "1800", "--notify", "--",
                          "/usr/local/sbin/vps-demo-reset", "--locked", *argv])
+    release = Path(argv[1]).resolve() if len(argv) == 2 and argv[0] == "--in-deploy" else None
+    argv = argv[:1] if release else argv
     if argv not in (["--locked"], ["--locked", "--repair"], ["--in-deploy"]):
         print(__doc__, file=sys.stderr)
         return 2
@@ -456,14 +506,17 @@ def main(argv):
             raise Stop("a deploy did not finish; the next reset waits until it has")
         if RESTORES.is_dir() and any(RESTORES.iterdir()):
             raise Stop("a restore did not finish; the next reset waits until it has")
-        reset(only_repair=argv != ["--locked"])
+        if release and not STATE.exists():
+            update(release)
+        else:
+            reset(only_repair=argv != ["--locked"])
         del held
     except Exception as e:
         why = str(e) if isinstance(e, Stop) else f"{type(e).__name__}: {e}"
         shut = STATE.exists()
         say(f"{why}. " + ("The demonstration is closed." if shut else "The demonstration is open."))
         run(NOTIFY, "The demonstration is closed" if shut else "The demonstration was not reset",
-            f"The scheduled reset of the demonstration did not succeed: {why}.\n\n"
+            f"The reset of the demonstration did not succeed: {why}.\n\n"
             + ("The demonstration is closed. " if shut else "The demonstration is open, with visitors' entries still in it. ")
             + "The rest of the server is not affected.\n\nTo try again, run: sudo vps-demo-reset", "high", "warning")
         return 1

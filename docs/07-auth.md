@@ -694,6 +694,13 @@ waits for a deploy, a backup or a restore to end. Before each step it checks
 that the app, the container and the volume belong to the demonstration, and
 it stops if it cannot be sure.
 
+A deploy that changes the image of one of these apps resets the demonstration
+first, and the new image writes that app's data. A new version therefore need
+not accept data that an older one prepared. The older version runs on the new
+data until the deploy replaces its container, so an app must accept data that
+its next version wrote. If it does not, it keeps its earlier data, the server
+sends an alert, and the deploy goes on.
+
 To reset the demonstration at once, an administrator runs:
 
 ```bash
@@ -701,9 +708,9 @@ sudo vps-demo-reset
 ```
 
 The hourly backup leaves out the volumes of the demonstration, its gateway's
-included, even when a file in `backup/services/` names one. The deploy
-engine still copies an app's data before an update that changes the
-database, and the next reset deletes that copy.
+included, even when a file in `backup/services/` names one. A deploy can
+still copy an app's data before an update that changes the database, and the
+next reset deletes that copy.
 
 ## Signed identity
 

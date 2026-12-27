@@ -6,6 +6,8 @@ Auto-apply: yes
   the fictional data back in every app behind it, and ends every session, at
   midnight and at midday, UTC. `deploy_demo_reset_times` sets other times, and
   `sudo vps-demo-reset` resets at once (docs/07, "The reset").
+- A deploy that changes the image of such an app has the new image write the
+  app's fictional data first.
 - The deploy refuses an app behind that gateway unless it has one service, one
   writable volume and the label `vps-scaffold.demo.prepare`, whose value is
   the argument that makes the app's image write its fictional data.

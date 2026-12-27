@@ -315,6 +315,54 @@ class Reset(live.Live):
                 self.open()
         self.assertEqual(self.standard(), before)
 
+    def test_a_deploy_that_changes_an_apps_image(self):
+        """The new image refuses the data of the old one, and writes its own
+        before the deploy reaches the container."""
+        new = f"{self.project}-app:next"
+        sh("docker", "build", "-q", "-t", new, "-", input=f"FROM {self.image}\nENV APP_VERSION=2\n")
+        self.addCleanup(sh, "docker", "image", "rm", "-f", new, check=False)
+        coming = self.tmp / "coming"
+
+        def release(club=self.image, staff=self.image, argument="-demo-data"):
+            shutil.rmtree(coming, ignore_errors=True)
+            shutil.copytree(self.root, coming, symlinks=True)
+            for app, image in (("club", club), ("staff", staff)):
+                path = coming / f"apps/{app}/docker-compose.yml"
+                path.write_text(path.read_text().replace(self.image, image).replace('"-demo-data"', f'"{argument}"'))
+        self.assertEqual(self.host().returncode, 0)
+        before, dataset, files = self.standard(), self.club()[0], self.files()
+
+        # Nothing to do: the same images, and an image that only the standard side changes.
+        for images in ({}, {"staff": new}):
+            release(**images)
+            r = self.host("--in-deploy", str(coming))
+            self.assertEqual((r.returncode, "step:" in r.stdout), (0, False), r.stdout + r.stderr)
+            self.assertEqual(self.club()[0], dataset)
+
+        # New data that the running version is not healthy with: it keeps its own.
+        release(club=new, argument="-demo-sick")
+        r = self.host("--in-deploy", str(coming), seconds="10")
+        self.assertEqual((r.returncode, len(self.alerts())), (1, 1), r.stdout + r.stderr)
+        self.assertEqual((self.club()[0], self.files()), (dataset, files))
+        self.open()
+
+        release(club=new)
+        r = self.host("--in-deploy", str(coming))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.fresh(dataset)  # with the version that still runs
+        self.open()
+        dataset = self.club()[0]
+        r = self.host("--in-deploy", str(coming))  # the deploy, tried again
+        self.assertNotIn("step:", r.stdout)
+        up = lambda folder: sh("docker", "compose", "-p", self.project, "-f", "docker-compose.yml", "-f", "test.yml", "up", "-d",
+                               "--no-deps", "club", cwd=folder)
+        up(coming)
+        self.addCleanup(self.wait)
+        self.addCleanup(up, self.root)
+        self.wait()
+        self.assertEqual(self.club()[0], dataset)
+        self.assertEqual(self.standard(), before)
+
     def test_a_first_start_that_was_killed_halfway(self):
         """The first deploy of an app, whose volume is still empty."""
         volume = f"{self.project}-first"

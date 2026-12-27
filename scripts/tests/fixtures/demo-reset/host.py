@@ -16,6 +16,7 @@ m.PREPARE = m.PROJECT + "-prepare"
 m.COMPOSE = m.DOCKER
 m.PREPARE_SECONDS = m.HEALTHY_SECONDS = int(os.environ.get("SECONDS_EACH", "20"))
 home = Path(os.environ["HOST_STATE"])
+m.WRITERS = home / "demo-data.json"
 m.STATE, m.JOURNAL, m.RESTORES = home / "demo-reset.json", home / "journal", home / "restores"
 m.NOTIFY = str(home / "notify")
 (home / "notify").write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$1" "$(echo "$2" | head -1)" >> {home}/alerts\n')
