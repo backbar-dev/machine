@@ -631,10 +631,13 @@ fi
 if remote "[[ -n \$(sudo find /opt/deploy/secrets -name '*.sops' -print -quit) ]]" >/dev/null 2>&1; then
   check_remote "The server's age key exists, and only root can read it (mode 0400)" \
     "[[ -n \$(sudo find /etc/vps-scaffold/age/key.txt -maxdepth 0 -type f -user root -perm 0400 -size +0) ]]"
-  check_remote "Every secret decrypts and is valid (vps-secrets-render --check)" \
-    "sudo /usr/local/sbin/vps-secrets-render --repo /opt/deploy --check"
-  check_soft "No plaintext copy of a settings file is left on the server (delete each file listed)" \
-    "sudo true || exit 1; left=''; for d in /root /home /opt /etc/restic; do sudo test -d \$d || continue; f=\$(sudo find \$d -xdev -type f \\( -name '*.env.bak*' -o -name '*-env.bak-*' \\)) || exit 1; left+=\"\$f\"; done; [[ -z \$left ]] || { echo \"\$left\"; exit 1; }"
+  # With --check, --docker-config writes nothing: it adds secrets/registry/.
+  check_remote "Every secret that a deploy uses decrypts and is valid (vps-secrets-render --check; secrets/host/ is not covered)" \
+    "sudo /usr/local/sbin/vps-secrets-render --repo /opt/deploy --docker-config /root/.docker/config.json --check"
+  check_soft "No plaintext copy of a settings file is left on the server (--strict lists each file to delete)" \
+    "sudo true || exit 1; left=''; for d in /root /home /opt /etc/restic; do sudo test -d \$d || continue; f=\$(sudo find \$d -xdev -type f \\( -name '*.env.bak*' -o -name '*-env.bak-*' \\)) || exit 1; left+=\"\${f:+\$f\$'\\n'}\"; done; [[ -z \$left ]] || { printf %s \"\$left\"; exit 1; }"
+elif [[ -n "$(find "${SERVER_ROOT:-$(dirname "$0")/../../..}/secrets" -name '*.sops' -print -quit 2>/dev/null)" ]]; then
+  soft_note "The server's secrets were not checked: this repository has encrypted files in secrets/, and none was found in /opt/deploy/secrets on the server. Deploy the repository, then run this check again"
 fi
 
 header "Live state"

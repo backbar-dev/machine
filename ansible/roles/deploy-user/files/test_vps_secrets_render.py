@@ -1278,10 +1278,22 @@ class RegistryLoginTests(Base):
             self.assertEqual(self.run_docker(), 1)
         self.assertNotIn("github_pat_SECRET", out.getvalue() + err.getvalue())
 
-    def test_check_mode_writes_no_config(self):
-        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
-        self.assertEqual(self.run_docker("--check"), 0)
-        self.assertFalse(os.path.exists(self.config))
+    def test_check_mode_reads_the_logins_and_writes_nothing(self):
+        def files():
+            return {os.path.join(d, n): os.stat(os.path.join(d, n)).st_mtime_ns for d, dirs, names in os.walk(self.tmp) for n in dirs + names}
+        self.secret(".env.sops", "DOMAIN=example.org\n")
+        for login, code in (("USERNAME=bot\nTOKEN=t\n", 0), ("USERNAME=bot\nTOKEN=FAIL\n", 1)):
+            for made_by_hand in (False, True):
+                with self.subTest(login=login, made_by_hand=made_by_hand):
+                    shutil.rmtree(self.docker_dir, ignore_errors=True)
+                    if made_by_hand:
+                        os.makedirs(self.docker_dir)
+                        with open(self.config, "w") as f:
+                            f.write("{}")
+                    self.secret("registry/ghcr.io.env.sops", login)
+                    before = files()
+                    self.assertEqual(self.run_docker("--check"), code)
+                    self.assertEqual(files(), before)
 
 
 def age_keygen_has_pq():

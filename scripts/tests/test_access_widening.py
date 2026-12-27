@@ -159,12 +159,31 @@ class AccessWidening(unittest.TestCase):
                                ("ssh_server_match_local_port", "false", "[a]"), ("ssh_server_permit_environment_vars", "'no'", "'yes'"),
                                ("ssh_server_revoked_keys", "[a]", "[]"), ("ssh_hardening_enabled", "true", "false"),
                                ("ssh_server_hardening", "true", "false"), ("ssh_gateway_ports", "false", "true"),
-                               ("ssh_listen_to", "[10.0.0.1]", "[0.0.0.0]"), ("ssh_server_ports", "['22']", "['22', '2222']")):
+                               ("ssh_listen_to", "[10.0.0.1]", "[0.0.0.0]"), ("ssh_server_ports", "['22']", "['22', '2222']"),
+                               ("ssh_server_config_file", "/etc/ssh/sshd_config", "/tmp/x"), ("os_security_users_allow", "[]", "[change_user]")):
             with self.subTest(name=name):
                 self.adds(f"{name} is set", {DEFAULTS: "a: 1\n"}, {DEFAULTS: f"a: 1\n{name}: {new}\n"})
                 self.adds(f"{name} has a new value", {DEFAULTS: f"{name}: {old}\n"}, {DEFAULTS: f"{name}: {new}\n"})
         for name, old, new in (("ssh_banner", "true", "false"), ("ssh_max_sessions", "2", "3"), ("ssh_client_password_login", "false", "true")):
             self.silent({DEFAULTS: f"{name}: {old}\n"}, {DEFAULTS: f"{name}: {new}\n"})
+        # The other forms in which Ansible reads a setting.
+        for path in ("ansible/group_vars/all", "ansible/group_vars/all/ssh", "ansible/host_vars/box.example.test",
+                     "ansible/roles/x/defaults/main", "ansible/roles/x/vars/main/ssh", "ansible/roles/x/vars/main.json"):
+            with self.subTest(path=path):
+                old, new = ('{"ssh_use_pam": %s}\n' % v for v in ("true", "false"))
+                self.adds(f"ssh_use_pam is set in {path}", {path: "{}\n"}, {path: new})
+                self.adds(f"ssh_use_pam has a new value in {path}", {path: old}, {path: new})
+                self.silent({path: old}, {path: old + "\n"})
+                self.git("rm", "-rq", path)
+        self.assertEqual(self.judge({}, {"ansible/group_vars/all": "a: [\n"})[0], 2)
+        self.git("rm", "-rq", "ansible/group_vars/all")
+        for form in ("set_fact: %s", "ansible.builtin.set_fact: a=1 %s", "action: set_fact %s"):
+            with self.subTest(form=form):
+                task = "- name: t\n  " + form + "\n"
+                self.adds("deploy_restricted_mode is set", {TASKS: task % "b=1"}, {TASKS: task % "deploy_restricted_mode=false"})
+                self.adds("deploy_restricted_mode has a new value", {TASKS: task % "deploy_restricted_mode='{{ a }}'"},
+                          {TASKS: task % "deploy_restricted_mode='{{ b }}'"})
+                self.silent({TASKS: task % "b=1"}, {TASKS: task % "b=2 x_deploy_user=1"})
         daemon = "docker_daemon_config:\n  icc: %s\n"
         self.silent({DEFAULTS: daemon % "false"}, {DEFAULTS: daemon % "true"})
         self.adds("docker_daemon_config.hosts is set", {DEFAULTS: daemon % "false"},
