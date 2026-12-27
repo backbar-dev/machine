@@ -293,12 +293,29 @@ def phase(earlier):
         return None
 
 
+# SQLite makes a database's -wal and -shm files when they are missing. Made by
+# root, they are root's for an instant, and an app that opens them then can
+# save nothing for as long as it runs. So a child process opens the database
+# as its owner, with its folder as the root folder, as sqlite-snapshot.py does.
+READ = """import json, os, sqlite3, sys
+folder, name, sql = sys.argv[1:]
+os.chdir(folder)
+found = os.stat(name)
+os.chroot(".")
+os.setgroups([])
+os.setgid(found.st_gid)
+os.setuid(found.st_uid)
+db = sqlite3.connect(f"file:{name}?mode=ro", uri=True, timeout=10)
+print(json.dumps([r[0] for r in db.execute(sql)]))
+db.close()
+"""
+
+
 def rows(sql, path=VOLUME + "/notes.db"):
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
-    try:
-        return [r[0] for r in db.execute(sql)]
-    finally:
-        db.close()
+    r = subprocess.run([sys.executable, "-I", "-c", READ, *os.path.split(path), sql], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"{path} could not be read: {r.stderr}")
+    return json.loads(r.stdout)
 
 
 def notes_image():
