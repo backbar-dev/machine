@@ -107,8 +107,10 @@ Some secrets need more than a new value.
   gateway's README gives the three commits that replace the pair
   ([07-auth.md](07-auth.md#signed-identity)).
 - A database password is stored in the database as well as in the app's
-  settings. PostgreSQL's image reads `POSTGRES_PASSWORD` only when it creates an
-  empty database, so the password must also be changed in the database itself.
+  settings. PostgreSQL's official image uses `POSTGRES_PASSWORD` only when it
+  starts with an empty data directory
+  ([the image's documentation](https://hub.docker.com/_/postgres)), so the
+  password must also be changed in the database itself.
 - A token that two parties hold must change for both. An app's
   `GATEWAY_MEMBERS_TOKEN` is the gateway's `MEMBER_READER_TOKEN_<APP>`
   ([04-server-repo.md](04-server-repo.md)). The host's alert token is in ntfy's

@@ -399,7 +399,10 @@ signed, and push them.
 [11-incident-response.md](11-incident-response.md) gives the order of the work
 after an incident.
 
-Two values need more, because existing data is encrypted with them:
+Several secrets need more than a new value. The list is in
+[post-quantum-plan.md](post-quantum-plan.md#the-steps-for-one-server), under
+"Some secrets need more than a new value". A mistake with either of these two
+loses data, because existing data is encrypted with them:
 
 - When you set a new `DATA_ENCRYPTION_KEY` for the sign-in gateway, keep the
   earlier value in `DATA_ENCRYPTION_KEY_PREVIOUS`
