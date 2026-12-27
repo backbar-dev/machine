@@ -1,5 +1,5 @@
 {
-  "commit": "993cf0a12dc0c523eb8b326e2cdb23f131ec202c",
-  "image_digest": "sha256:e71a29e94c33c064f089625b73ab244edfa384c93e0deea8468714cbecac26db",
+  "commit": "acd19f1c4980ea2650f8328094eaeec40bcf920c",
+  "image_digest": "sha256:63ed1e84d9d541caa7cdb7b0c896fdaa09f0985fc3289608991c8987cb72f1be",
   "guard_contract": 6
 }
