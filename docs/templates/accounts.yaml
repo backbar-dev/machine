@@ -16,5 +16,6 @@ accounts:
     # op: op://Backbar – South Bay Sailing Club/Anthropic API/credential
 
 # Secrets the server makes for the app, which no outside account backs. The
-# recovery key opens them, and rotate.sh replaces them.
+# recovery key opens them. A person replaces each one with
+# scripts/set-app-secret.sh; a script for it, rotate.sh, is planned and not built.
 generated: [SECRET_KEY]

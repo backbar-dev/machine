@@ -168,9 +168,9 @@ four changes:
   offer the agent instead of writing `~/.ssh/git-signing`, and `provision.sh`
   and `restore.sh` would accept an agent in place of
   `ansible_ssh_private_key_file`.
-- **Outside credentials.** Where `set-app-secret.sh` or `rotate.sh` now
-  prompts for a value, it could read it from the account's vault item with
-  `op read`.
+- **Outside credentials.** Where `set-app-secret.sh` now prompts for a value, it
+  could read it from the account's vault item with `op read`. `rotate.sh`, which
+  is planned and not built, could do the same.
 - **Other password managers.** A small `vault-read` shim would map an item
   reference to 1Password (`op read`), Bitwarden (`bw get`) or a hidden
   prompt.

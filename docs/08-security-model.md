@@ -199,6 +199,7 @@ that oscap made. These need a note:
 | Caddy keeps `cap_add: NET_BIND_SERVICE` | Single retained capability so Caddy binds 80/443 as a non-root user. It still `cap_drop: ALL` first. |
 | ufw logging off (`host_ufw_logging`) | Per-packet `[UFW BLOCK]` lines, which are background internet noise, would be the largest single consumer of the journal budget that bounds on-box retention. The rules, their counters (`iptables -nvL`) and the evidence capture (`ufw status verbose`) are unaffected, and fail2ban logs its own bans from sshd. Blocked packets are then recorded nowhere: the auditd rule set does not cover netfilter. Set `"low"` on a host that wants them in the journal and the hourly export. |
 | `log_martians` lines from Docker bridges | `net.ipv4.conf.all.log_martians=1` is kept for the benchmark. Containers' gratuitous ARP on the `172.x` bridge networks at start trips it; these are the stack's own interfaces, not spoofed traffic, and are accepted as noise rather than silenced, since the sysctl is per-interface and the bridges are ephemeral. |
+| The vulnerability scanner mounts the Docker socket (`vuln-scan`, `audit-vuln.yml`) | Trivy runs as a container so that nothing is installed on the host, and it reads the running images through the socket. Access to the socket is equivalent to root, so the scanner image is pinned by digest, like any other privileged helper image. The daily scan makes its tables in a second container that has no network and no socket. |
 
 ### Declared access exceptions
 

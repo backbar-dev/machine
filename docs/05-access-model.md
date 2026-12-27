@@ -507,8 +507,9 @@ Treat them with the same seriousness as SSH keys:
 
 - **Branch protection** on `main`: require PRs and passing CI; no force-push.
 - **CODEOWNERS** on the executable surface (`apps/*/deploy.sh`, compose files,
-  workflows, the `scaffold` submodule pointer) so those paths always require
-  an owner's review — the instance template ships one.
+  workflows, the `scaffold` submodule pointer) names who reviews those paths,
+  and the instance template ships one. GitHub requires an owner's review only
+  where the repository's rule for `main` requires review from code owners.
 - **Renovate cooldown** (`minimumReleaseAge`) applies to version bumps, which
   wait three days so a poisoned release can be pulled upstream before the
   deploy ships it. Digest bumps have no cooldown, because Renovate cannot date

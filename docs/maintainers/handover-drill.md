@@ -90,8 +90,9 @@ The task passes when:
 - the predecessor no longer has the vault shared with them, is no longer an
   owner of the GitHub organisation, and is no longer an allowed signer;
 - each login in the vault has a new password and second factor, and
-  `rotate.sh --all` has run, or each step that could not be done is recorded
-  as a finding with its reason;
+  each secret that the server makes has been replaced by hand with
+  `scripts/set-app-secret.sh` (`rotate.sh` is planned and not built), or each
+  step that could not be done is recorded as a finding with its reason;
 - `check-ownership.py --strict` passes, or each remaining finding is recorded.
 
 ### 2. Understand which apps exist

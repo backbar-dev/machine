@@ -63,9 +63,10 @@ because the old values can be read from history.
 3. **Re-wrap and rotate the data keys.** For every file under `secrets/`,
    `sops updatekeys` and then `sops rotate`, in one signed commit. The box
    decrypts with either identity throughout, so a deploy at any point works.
-4. **Rotate every value.** The machine-made secrets (class A in the rotation
-   plan) go through `scripts/rotate.sh` (vps-base-template PR 269), one at a
-   time, each verified before the old value is retired. Credentials issued by
+4. **Rotate every value.** The machine-made secrets are replaced one at a time,
+   each verified before the old value is retired. A script to do it,
+   `scripts/rotate.sh`, is planned and not built, so today a person sets each new
+   value with `scripts/set-app-secret.sh` and deploys. Credentials issued by
    another service (AWS keys, GitHub tokens, SMTP passwords, ntfy tokens) are
    replaced by hand from a checklist that names each one, because a value that
    is re-encrypted but not replaced is still readable from history.
@@ -78,8 +79,10 @@ because the old values can be read from history.
 Some secrets need more than a new value.
 
 - The restic password unlocks a key file in the repository, and the
-  repository's master key does not change. `rotate.sh`'s restic method adds a
-  new key and removes the old one only after a backup succeeds. The removed key
+  repository's master key does not change. Until `rotate.sh` is built, a person
+  adds a new key with `restic key add`, sets the new password with
+  `scripts/set-app-secret.sh`, and removes the old key with `restic key remove`
+  only after a backup succeeds. The removed key
   file survives for 90 days as an older object version, because the backup
   bucket is versioned, so the old password stops mattering only once that
   version has expired. The bucket does not have Object Lock yet.
