@@ -80,9 +80,9 @@ Some secrets need more than a new value.
 - The restic password unlocks a key file in the repository, and the
   repository's master key does not change. `rotate.sh`'s restic method adds a
   new key and removes the old one only after a backup succeeds. The removed key
-  file survives as an older object version under the bucket's Object Lock
-  retention (90 days), so the old password stops mattering only once that
-  version has expired.
+  file survives for 90 days as an older object version, because the backup
+  bucket is versioned, so the old password stops mattering only once that
+  version has expired. The bucket does not have Object Lock yet.
 - The gateway's `DATA_ENCRYPTION_KEY` seals stored second-factor secrets. Its
   own procedure re-seals them under a new key with the old one as
   `DATA_ENCRYPTION_KEY_PREVIOUS` (the gateway's key-management policy).
