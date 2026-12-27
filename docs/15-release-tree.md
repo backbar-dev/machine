@@ -1,9 +1,7 @@
 # 15 — The release tree
 
-Status (2026-12-08): the release tree is the default (`deploy_release_tree:
-true`), and every production server runs restricted mode on it. The checkout
-layout needs the `checkout-layout` exception (docs/08). Owner decisions are
-recorded in §2.
+The release tree is the default (`deploy_release_tree: true`). The checkout
+layout needs the `checkout-layout` exception (docs/08).
 
 ## 1. The weakness this closes
 
@@ -22,19 +20,17 @@ fetches the repository itself, verifies the commit itself, and exports that
 commit into a tree it owns. Nothing the deploy account can touch is consulted
 or executed.
 
-## 2. Decisions (owner, 2026-11-02 and 2026-11-03)
+## 2. Decisions
 
-1. Root owns git state for the release path. This lifts the 2026-10-31 rule
-   that root must not own git state: that rule existed because root and the
-   deploy account shared one repository, and the mixed ownership broke deploys.
-   In this design the two never share a repository.
+1. Root owns git state for the release path, and root and the deploy account
+   never share a repository, because mixed ownership breaks deploys.
 2. Releases are versioned. Each deploy exports into
    `/opt/deploy-releases/<commit>`, and `/opt/deploy` becomes a symlink that is
    switched to the new release in one rename. A deploy cannot leave a
    half-updated tree, and rollback is switching the link back.
-3. Nothing is hand-placed inside a release. Files that today live untracked in
-   `/opt/deploy` move to SOPS (secrets), a Docker volume (anything a container
-   writes) or out of the deploy path altogether. The renderer's whole-file
+3. Nothing is hand-placed inside a release. Secrets belong in SOPS, anything a
+   container writes belongs in a Docker volume, and other untracked files stay
+   out of the deploy path. The renderer's whole-file
    mode (docs/13 "Whole files") carries a secret that is not a dotenv file.
 
 ## 3. How a deploy runs
@@ -62,8 +58,8 @@ work: they say that one is at work, and answer.
    pinned `known_hosts`, never the deploy account's SSH configuration.
 2. **Choose the commit.** The commit to deploy is the fetched tip, never a
    name the deploy account can influence.
-3. **Verify.** The signature check of today's `vps-deploy` runs against the
-   mirror, with the same root-owned trust stores (`/etc/ssh/allowed_signers`,
+3. **Verify.** The signature check runs against the
+   mirror, with the root-owned trust stores (`/etc/ssh/allowed_signers`,
    `/etc/vps-scaffold/gnupg`). It covers every commit from the baseline to the
    tip, not the tip alone. The baseline is the last tip `vps-release` verified
    in full (`/var/lib/vps-deploy/verified`), else the commit last deployed
@@ -119,7 +115,7 @@ work: they say that one is at work, and answer.
    declaration is then compared with what the server allows, and an image
    that asks for more is held back while the rest deploys (docs/04, "What an
    app may declare"). App hooks and `docker
-   compose up --wait` then run, as today, from `/opt/deploy`. The first
+   compose up --wait` then run from `/opt/deploy`. The first
    switch from a checkout recreates every container once, so none keeps a
    mount opened in the old checkout; later deploys recreate only the services
    whose settings or mounted files changed ("What a deploy recreates",
@@ -313,7 +309,7 @@ that changes an app's settings carries the same risk as a deploy that does:
 check before running it
 on an app whose key change is irreversible (an app's `DATA_ENCRYPTION_KEY`, for example).
 
-### Automatic rollback (owner decision, 2026-11-06)
+### Automatic rollback
 
 A deploy whose acceptance probes fail is rolled back by `vps-deploy` itself,
 in the same run, when all of the following hold: the server deploys from the
@@ -336,7 +332,7 @@ passed, and ending with the way to resume: automatic deploys skip the
 failed commit until a new commit reaches the branch, and
 `sudo vps-release unhold` lets them deploy the same commit again once the
 cause has been fixed outside the repo. The deploy still exits non-zero, so
-`auto-deploy` records the failure as before.
+`auto-deploy` records the failure.
 
 A new image may migrate its data as it starts, and a changed hook may migrate
 it directly, and the previous release may not read the result. Whether it
@@ -368,7 +364,7 @@ alert is titled `Deploy probes failed and the rollback did not come up`,
 names the release that `/opt/deploy` now points at, and asks for
 `sudo docker ps -a`; the failed commit is held as above.
 
-### The health wait, the watch and the limits (owner decision, 2026-12-10)
+### The health wait, the watch and the limits
 
 The rule above applies to three failures, not one, and each sends one alert
 and holds the failed commit.
@@ -435,8 +431,8 @@ alerts and exit codes; the engine starts no post-deploy watch
   an ordinary merge commit brings the pull request's own commits into that
   range, so a merge commit that carries an unsigned commit is refused even
   though GitHub signs the merge itself. A squash merge is one commit signed
-  by GitHub. The Renovate automerge workflow already squashes in all five
-  server repos (`merge_method=squash`); only a person merging by hand needs
+  by GitHub. The Renovate automerge workflow already squashes
+  (`merge_method=squash`); only a person merging by hand needs
   to choose "Squash and merge", and each repo's settings should allow no
   other method.
 - `~/deploy` (both modes) runs `sudo vps-deploy`. In default mode the deploy
@@ -537,11 +533,9 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   for that warning, not the check turned off.
 
 - `provision.sh` and `restore.sh` build every server straight onto the
-  release tree (2026-12-06), and refuse an inventory that turns
-  the release tree off, or has no SSH `deploy_repo_url`. Neither script
-  needs the checkout layout any more; the layout itself stays until a drill
-  has passed on this path, and its removal is a separate change. The order
-  comes from the 2026-12-06 rebuild drill. Bootstrap runs as root and may
+  release tree, and refuse an inventory that turns
+  the release tree off, or has no SSH `deploy_repo_url`. The checkout layout
+  stays only until its removal, which is a separate change. Bootstrap runs as root and may
   run with the release tree on: the deploy account does not exist before
   it, so bootstrap alone goes on without the deploy key. The re-key commit
   is signed and on the deployed branch before the first deploy, because the
@@ -556,8 +550,8 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   In either case the box never holds a checkout. The plays and checks
   connect as the inventory's `ansible_user`, so a server can use restricted
   mode from its first boot.
-- A drill box receives its re-keyed secrets from a signed drill branch
-  (owner decision, 2026-12-06). `restore.sh --drill` commits the re-key and
+- A drill box receives its re-keyed secrets from a signed drill branch.
+  `restore.sh --drill` commits the re-key and
   the drill settings (`deploy_branch`, `vps_drill_box`, the backup timers
   off, container egress blocked, the dead-man URL blank and the CloudWatch
   heartbeat off) to

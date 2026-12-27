@@ -170,42 +170,35 @@ ComplianceAsCode rules (CIS v1.0.0): `nftables_rules_permanent`, `set_nftables_l
 > satisfies `partition_for_tmp` and the `mount_option_tmp_*` and
 > `mount_option_var_tmp_*` rules; the full CIS L2 audit ruleset is loaded and
 > locked (`-e 2`); and AIDE is installed, initialised and checked daily.
+> Re-verify these after any change to the roles that implement them.
 
-### Scanner `error` results
+### Rules the scanner evaluates with a helper
 
-No rule reports `error` since 2026-12-06. Until then eleven did, and this
-register put the cause down to UFW and the filesystem sweeps. Both claims were
-wrong. Every one of the eleven is a ComplianceAsCode SCE rule, a shell script
-inside the datastream. oscap unpacks those scripts into `/tmp/oscap.XXXXXX`
-(the path is compiled in) without the execute bit, `/tmp` is mounted noexec on
-these servers, and oscap then hands each script to a helper named
-`oscap-run-sce-script`, which Ubuntu's `openscap-scanner` package does not
-ship. The scaffold now installs a small helper of its own
+Eleven rules are ComplianceAsCode SCE rules, which are shell scripts inside the
+datastream. oscap hands each script to a helper named `oscap-run-sce-script`,
+which Ubuntu's `openscap-scanner` package does not ship. The scaffold therefore
+installs a small helper of its own
 (`ansible/files/openscap/oscap-run-sce-script`), used by `audit-openscap.yml`
 and the weekly scan, which runs only a script inside a root-only directory
-that oscap made.
-
-Once evaluated, the eleven gave these results on a fresh Lima build
-(2026-12-06):
+that oscap made. These need a note:
 
 | SSG rule(s) | Result | Notes |
 |-------------|--------|-------|
-| `check_ufw_active`, `set_ufw_default_rule`, `set_ufw_loopback_traffic`, `set_nftables_base_chain` | pass | |
 | `ufw_rules_for_open_ports` | pass on a server | The check lists every port listening off loopback and looks for each in `ufw status`. On the Lima VM it fails, because Lima turns on mDNS in systemd-resolved (5353); `expected-lima.tsv` records it. A server whose provider assigns its address by DHCP has systemd-networkd listening on 68, so the firewall role adds a rule for DHCP replies (67 to 68) when the server holds a DHCPv4 lease. ufw's own before.rules already accept those replies, so the rule opens nothing new. |
 | `set_nftables_table`, `set_nftables_loopback_traffic` | excepted | They check a stand-alone nftables firewall: [The firewall is UFW](#the-firewall-is-ufw). |
-| `file_permissions_unauthorized_world_writable`, `file_permissions_ungroupowned` | pass | |
-| `no_files_unowned_by_user` | pass | The first evaluated scan failed on files `make cis-scan` itself had unpacked with the laptop's uid; the scan now unpacks them as root. |
-| `audit_rules_privileged_commands` | pass | The first evaluated scan found two setgid binaries with no audit rule, `dotlockfile` and `utempter` (whose path differs off x86). baseline-hardening now adds a rule for every setuid and setgid binary the host has beyond `privileged.rules`. |
+| `audit_rules_privileged_commands` | pass | baseline-hardening adds a rule for every setuid and setgid binary the host has beyond `privileged.rules`. |
+
+### Accepted findings
 
 | Finding | Why accepted |
 |---------|--------------|
 | Ports 80/443 open; bound to all interfaces (UFW + KICS) | A public reverse proxy must listen publicly. (Docker Bench 5.8, KICS privileged-ports / host-interface.) |
 | `net.ipv4.ip_forward=1` | Docker requires IP forwarding. |
-| UFW kept instead of nftables | The scaffold uses UFW with Docker-aware `DOCKER-USER` filtering, and CIS Ubuntu 24.04 v2.0.0 keeps UFW as its only firewall path (4.1). The owner confirmed UFW on 2026-12-06. |
+| UFW kept instead of nftables | The scaffold uses UFW with Docker-aware `DOCKER-USER` filtering, and CIS Ubuntu 24.04 v2.0.0 keeps UFW as its only firewall path (4.1). |
 | `deploy` user in the `docker` group (Docker Bench 1.1.2), only under the declared `unrestricted-deploy` exception | One half of a single accepted risk: **with `unrestricted-deploy` declared, `deploy` is root-equivalent** (docker group here + passwordless sudo, see the L2 `sudo_require_authentication` row; same risk, one entry in spirit). Restricted mode is the default and removes both grants, so a server that declares nothing does not carry this risk. Compensating, where a server declares it: key-only SSH, single operator, auditd on sudo/docker paths, quarterly access review. |
 | Caddy keeps `cap_add: NET_BIND_SERVICE` | Single retained capability so Caddy binds 80/443 as a non-root user. It still `cap_drop: ALL` first. |
-| ufw logging off (`host_ufw_logging`) | Per-packet `[UFW BLOCK]` lines (582 in two hours on a live host, all background internet noise) were the largest single consumer of the journal budget that bounds on-box retention. The rules, their counters (`iptables -nvL`) and the evidence capture (`ufw status verbose`) are unaffected, and fail2ban logs its own bans from sshd. Blocked packets are then recorded nowhere: the auditd rule set does not cover netfilter. Set `"low"` on a host that wants them in the journal and the hourly export. |
-| `log_martians` lines from Docker bridges | `net.ipv4.conf.all.log_martians=1` is kept for the benchmark. Containers' gratuitous ARP on the `172.x` bridge networks at start trips it (about 400 lines per boot on a twenty-container host); these are the stack's own interfaces, not spoofed traffic, and are accepted as noise rather than silenced, since the sysctl is per-interface and the bridges are ephemeral. |
+| ufw logging off (`host_ufw_logging`) | Per-packet `[UFW BLOCK]` lines, which are background internet noise, would be the largest single consumer of the journal budget that bounds on-box retention. The rules, their counters (`iptables -nvL`) and the evidence capture (`ufw status verbose`) are unaffected, and fail2ban logs its own bans from sshd. Blocked packets are then recorded nowhere: the auditd rule set does not cover netfilter. Set `"low"` on a host that wants them in the journal and the hourly export. |
+| `log_martians` lines from Docker bridges | `net.ipv4.conf.all.log_martians=1` is kept for the benchmark. Containers' gratuitous ARP on the `172.x` bridge networks at start trips it; these are the stack's own interfaces, not spoofed traffic, and are accepted as noise rather than silenced, since the sysctl is per-interface and the bridges are ephemeral. |
 
 ### Declared access exceptions
 
@@ -244,15 +237,14 @@ uses one adds a row for it to its own compliance pack.
 
 | Exception | Why accepted |
 |-----------|--------------|
-| `/var/lib/*` churn subtrees excluded (docker, containerd, apt, aide, systemd/timers+timesync+random-seed, fail2ban, sudo, logrotate, cloud, ubuntu-advantage, update-notifier, vuln-scan, backup-drill, log-export) | Narrowed from a former blanket `/var/lib` exclusion (which blinded the tripwire to `dpkg/info` maintainer scripts). What remains excluded churns by design on its own timers. The evidence state dirs' integrity anchor is the journal + the **off-host Object-Locked copies** (log-export), not AIDE — the local `hash-chain.log` changes nightly and would be pure alert noise. `dpkg`, `polkit-1` and the rest of `/var/lib/systemd` are now monitored. |
+| `/var/lib/*` churn subtrees excluded (docker, containerd, apt, aide, systemd/timers+timesync+random-seed, fail2ban, sudo, logrotate, cloud, ubuntu-advantage, update-notifier, vuln-scan, backup-drill, log-export) | A blanket `/var/lib` exclusion would blind the tripwire to `dpkg/info` maintainer scripts. What is excluded churns by design on its own timers. The evidence state dirs' integrity anchor is the journal + the **off-host Object-Locked copies** (log-export), not AIDE — the local `hash-chain.log` changes nightly and would be pure alert noise. `dpkg`, `polkit-1` and the rest of `/var/lib/systemd` are monitored. |
 | `~/.bash_history` excluded | Churns on every session and is trivially forgeable; auditd execve records (L2 `privileged.rules`) are the authoritative command trail. `.ssh/authorized_keys`, `.bashrc`, `.profile` stay fully monitored. |
 | `/opt/deploy` uses `DeployConf` (Full minus mtime/ctime) | Deploys re-chmod the working tree, bumping ctime with no content change. Content hashes, permissions, owner and inode data — the real tripwire — are retained. |
 | Auto re-baseline after apt (`baseline_aide_rebaseline_on_apt`) | apt is treated as the trusted change channel (signed packages); whitelisting `/usr/bin` instead would blind the tripwire to backdoored binaries. **Every re-baseline is preceded by a recorded `aide --check`** whose diff goes to the journal (retained ≥12 months off-host via log-export) and is announced via ntfy — a non-package change slipped in between checks leaves a recorded, alerted trace instead of being silently legitimised. Set `false` for manual-acknowledgement posture. |
 
 ### Secrets handling (design position)
 
-On a server that has adopted SOPS ([13-secrets.md](13-secrets.md)), which
-every production server has, secrets are kept in the server repo as
+On a server that has adopted SOPS ([13-secrets.md](13-secrets.md)), secrets are kept in the server repo as
 age-encrypted files and rendered into the `.env` files at deploy by the
 root-run wrapper, root-owned under the release tree. The recovery root is the
 offline recovery key together with `secrets/recovery.sops`, which holds the
@@ -268,7 +260,7 @@ under `/etc/restic` and `/etc/vps-scaffold` is 0600 in both cases.
 |--------|-----------|
 | In git | Ciphertext only; CI (`check-secrets-encrypted.sh`, switched by `secrets_sops` in `.scaffold-server.yml`) fails on any plaintext env file or any line left unencrypted. The signed-commit gate covers the secrets as it covers every other file. |
 | At rest on host | Rendered files 0600, root-owned in a release; the server's age key is root `0400`. Restricted mode confines readers to root/admin. Disk-level encryption is the open B1 register item and is the real at-rest control. Swap is zram first (compressed pages held in RAM, nothing written) with the random-key encrypted swapfile as overflow, so paged-out secrets never persist. |
-| In containers | Compose `env_file:` puts values in container env, visible to `docker inspect` / `/proc/*/environ`. **Accepted**: only root/admin (and the daemon) can inspect; apps publish no ports and log via journald (no env dumps). Improvement path (docs/13 phase 2, not built): Compose file-based `secrets:` where images support `*_FILE`. |
+| In containers | Compose `env_file:` puts values in container env, visible to `docker inspect` / `/proc/*/environ`. **Accepted**: only root/admin (and the daemon) can inspect; apps publish no ports. Improvement path (docs/13 phase 2, not built): Compose file-based `secrets:` where images support `*_FILE`. |
 | Change detection | A release never changes after its export; `vps-release verify` (daily timer, `OnFailure` alert) checks the live release, rendered secrets included, against the manifest written when it was prepared, and AIDE leaves `/opt/deploy-releases` alone so a deploy no longer forces a whole-host re-baseline. In the checkout layout the deploy tree including the `.env` files is AIDE-monitored with content hashing (`DeployConf`). auditd records writes in both. |
 | Off-host / DR | SOPS server: the repository on GitHub plus the recovery key in the password manager rebuild the box (`restore.sh --real`, rehearsed with `restore.sh --drill`); the old server key is treated as exposed after a rebuild, because git history keeps ciphertext it can open, so every value is rotated rather than re-encrypted. Server without SOPS: the `env-files` restic service keeps client-side-encrypted copies, and its repository+passphrase pair is the recovery root in the password manager. In both cases rotated secrets persist in old snapshots until retention prunes them, so rotation must revoke the credential at its issuer, not merely replace the file. |
 | Rotation | Quarterly access review (docs/05): rotate anything unexplained or older than 12 months; app-level secrets (SESSION_SECRET etc.) per their app docs. |
@@ -282,51 +274,8 @@ already has several hosts, and SOPS covers them from one owner key.
 
 | Item | Status |
 |------|--------|
-| CIS Ubuntu 24.04: the OpenSCAP score of record measures **v1.0.0** (ComplianceAsCode 0.1.83); CIS published **v2.0.0** in June 2026 | Since 2026-12-06 the hardening targets v2.0.0 as well. `make cis-scan` scores v2.0.0 with Ansible Lockdown's audit run by syver, on throwaway VMs and the drill box only (docs/06), and the rule map carries both numberings. Move the score of record to v2.0.0 when ComplianceAsCode ships a v2.0.0 profile for Ubuntu 24.04, and consider contributing it. |
+| CIS Ubuntu 24.04: the OpenSCAP score of record measures **v1.0.0** (ComplianceAsCode 0.1.83); CIS published **v2.0.0** in June 2026 | The hardening targets v2.0.0 as well. `make cis-scan` scores v2.0.0 with Ansible Lockdown's audit run by syver, on throwaway VMs and the drill box only (docs/06), and the rule map carries both numberings. Move the score of record to v2.0.0 when ComplianceAsCode ships a v2.0.0 profile for Ubuntu 24.04, and consider contributing it. |
 | CIS Docker: docker-bench trails catalogue **v1.9.0** (September 2026) | Adopt when docker-bench-security updates; §5 checks are asserted independently by `audit-compose.yml`. |
-
-### Register verification log
-
-Claims in this register are tied to scans, not intent — record verification
-events here:
-
-- **2026-12-06** — The live-state checks now fail closed (docs/06): an outside
-  review found that a missing `auditctl`, an unreadable sysctl or a failed
-  Python step could count as a pass, and that audit rules were compared by
-  count only. The second rebuild drill found that `DisableForwarding` was set
-  only with the CIS Level 2 audit rules; every server now has it. On
-  a budget provider's test server, the provider's installer had left an inert
-  `sshd_config.d` drop-in allowing root and password logins; the
-  hardening now removes such drop-ins and the live-state check reports one.
-- **2026-12-06** — A fresh Lima build (`make cis-scan`, aarch64) showed that
-  the eleven `error` results came from oscap's missing SCE helper, not from
-  UFW or the sweeps; with the helper installed every rule evaluates (the
-  scanner section above). The same day the summary table was corrected from
-  Level 1 to Level 2, the egress section from "cannot make arbitrary outbound
-  connections" to a port-only limit, and the unattended-updates section to
-  include the nightly host apply.
-
-- **2026-07-02** — full register exercised by the real-VM compliance CI run
-  (branch dispatch, then main). Notable: the `/var/tmp` tmpfs "satisfied"
-  claim was found to be **false** (devsec silently skips non-mountpoint
-  paths) and fixed the same day — the register had overclaimed since the
-  entry was written. Lesson: re-verify "satisfied" rows after any change to
-  the roles that implement them.
-- **2026-11-02** — Swap is zram first with the encrypted file as overflow;
-  `vps.slice` caps the whole container estate and `vps-data.slice` holds the
-  data tier (`memory_tier` audit control); desktop-era and Ubuntu Pro apt
-  hooks masked; ufw logging off and `log_martians` bridge noise accepted
-  (rows above); the weekly prune removes unused tagged images by ID.
-- **2026-11-03** — Restricted mode on the release tree with the signature
-  gate is in force on both production servers; on those hosts the
-  docker-group and `sudo_require_authentication` exceptions no longer apply
-  to the deploy account. Secrets are SOPS files rendered at deploy on both,
-  and the recovery bundle is retired there (and from the scaffold on
-  2026-12-06).
-- **2026-07-03** — AIDE exceptions narrowed (blanket `/var/lib` removed),
-  pre-re-baseline recording added, deploy root-equivalence closure
-  (`deploy_restricted_mode`) implemented; restricted posture proven by
-  molecule; default-mode path proven by real-VM CI.
 
 ## Container CIS Docker §5 controls
 
@@ -431,7 +380,7 @@ server's `audit_compose_exceptions`, so CI and the audit agree.
 
 UFW denies incoming, outgoing and routed traffic by default and allows SSH,
 HTTP and HTTPS in, and a short list of ports out. UFW's shipped rules files
-also accept some traffic ahead of those rules. Since 2026-12-06 the firewall
+also accept some traffic ahead of those rules. The firewall
 role comments out the parts a single-homed server does not need: mDNS and
 UPnP multicast discovery, and the ICMPv6 types that only a router, a
 multicast router, a mobile-IPv6 node or SEND uses
@@ -443,9 +392,8 @@ report a server whose loaded rules still accept the removed traffic.
 Containers may not open connections to the host itself, except on the ports
 the host publishes to the internet, less SSH (by default 80 and 443 over TCP,
 and 443 over UDP, which Caddy publishes and an app may reach through the
-host's own address). Until 2026-12-06 any container could reach the host's
-sshd through its bridge gateway, because UFW's rule for port 22 accepts every
-source, the Docker bridges included. The firewall role now refuses TCP and UDP
+host's own address). UFW's rule for port 22 accepts every
+source, the Docker bridges included, so the firewall role refuses TCP and UDP
 from `docker0` and `br+` to the host ahead of UFW's user rules
 (`firewall_container_to_host_tcp_ports`, `_udp_ports`). Traffic a container
 sends to the host never reaches `DOCKER-USER`, which filters only forwarded
@@ -456,11 +404,9 @@ cis-scan` proves it from two containers, and the live-state checks report a
 server without the rule.
 
 No container may reach a link-local address or a cloud metadata address, on
-any port. Until 2026-12-07 the outbound allowlist's port 80 let any container
-reach 169.254.169.254, where most cloud providers serve an instance's metadata
-and often its credentials. The test provider serves nothing there, but a server moved
-to a cloud host would have exposed it. The containment suite found it
-(scripts/containment, finding F2). The Docker-aware chain now drops traffic
+any port. Most cloud providers serve an instance's metadata, and often its
+credentials, at 169.254.169.254, and the outbound allowlist's port 80 alone
+would let a container reach it. The Docker-aware chain therefore drops traffic
 from the bridges to `169.254.0.0/16`, and over IPv6 to `fe80::/10` and AWS's
 `fd00:ec2::254`, ahead of the port rules
 (`docker_firewall_blocked_destinations_v4`, `_v6`). Traffic between
@@ -474,21 +420,13 @@ a laptop does, so it is not used.
 
 ## Weak dependencies
 
-Since 2026-12-06 apt installs no Recommends or Suggests (CIS v2.0.0 1.2.1.2,
+On the host, apt installs no Recommends or Suggests (CIS v2.0.0 1.2.1.2,
 `/etc/apt/apt.conf.d/60-no-weak-dependencies`, written by the common role
 before its first install). Every package a role needs is named in that role.
-A fresh build compared with one made before the change (both on `make
-cis-scan`, 2026-12-06) differs by ten packages. One was needed and is now
-named: `cracklib-runtime`, the dictionary `pam_pwquality` reads, without which
-every password change is refused. `aide-common` and `logrotate`, which also
-arrived as Recommends, were named before the comparison, and CI's container
-test showed that `openssh-client` and `ca-certificates` came only through
-git's Recommends on a minimal image, so the common role names them too. The other nine are
-not needed: `docker-ce-rootless-extras` (rootless Docker), `pigz` (Docker
-falls back to gzip), `python3-pyinotify` and `whois` (fail2ban reads the
-journal and sends no mail), and `libnsl2`, `libopendbx1-sqlite3`,
-`rpm-common`, `ssl-cert` and `wamerican` (libraries and a word list nothing
-here uses). An existing
+These arrive only as recommendations elsewhere, so the roles name them:
+`cracklib-runtime` (the dictionary `pam_pwquality` reads, without which every
+password change is refused), `aide-common`, `logrotate`, `openssh-client` and
+`ca-certificates`. An existing
 server keeps the recommended packages it already has, because apt still
 counts them as important when it autoremoves.
 
@@ -521,22 +459,20 @@ own pool, `10.231.0.0/16` by default, and the renderer refuses an
 sets in its own `docker_default_address_pools` in `ansible/inventory.yml`,
 which the renderer reads in place of the default.
 
-A network keeps its subnet until it is removed. A server that was running
-before 8 December 2026 keeps its networks in `172.16.0.0/12` and
+A network keeps its subnet until it is removed. A server that ran before the
+pool was set keeps its networks in `172.16.0.0/12` and
 `192.168.0.0/16`, and only the networks it creates afterwards come from the
 new pool. The firewall rules name Docker's bridges by interface (`docker0`
 and `br+`), not by address, so they cover both. The default bridge,
 `docker0`, keeps `172.17.0.1/16` on a server whose Docker first started
-before the pool was set, which includes every server running today. On a
-server built or rebuilt with the pool already in `daemon.json`, `docker0`
-takes a /24 from the new pool as well, such as `10.200.1.1/24`.
+before the pool was set. On a server built with the pool already in
+`daemon.json`, `docker0` takes a /24 from the pool as well, such as
+`10.200.1.1/24`.
 
 Changing the pool restarts Docker. With `live-restore` the containers keep
 running, but requests to a published port can fail for a second or two
-while Docker restores its rules. A drill on 8 December 2026 sent five
-requests a second to a published port through the restart, and two of 113
-failed. The change therefore waits for a person, as every change to the
-Docker role does.
+while Docker restores its rules. The change therefore waits for a person, as
+every change to the Docker role does.
 
 Cloud-init's hotplug hook also runs for each interface that Docker makes. It
 fails where the provider's metadata does not know that interface, and systemd
@@ -615,13 +551,9 @@ limit.
 Each container logs to files of its own with Docker's `local` driver: at
 most three files of 5 MB (`docker_log_max_file`, `docker_log_max_size`),
 compressed when rotated. A container that writes too much rotates out only
-its own earlier lines. Until 2026-12-07 every container logged to journald
-through dockerd, which journald rate-limits as one unit, `docker.service`,
-for each priority. The containment suite showed that one app's flood dropped
-another app's next lines, which then never reached the journal or the log
-export (scripts/containment, finding F6). Raising journald's limit would not
-have helped: the journal's size cap would then let a flood rotate every app's
-older lines out before the hourly export read them.
+its own earlier lines. journald is not used, because it rate-limits every
+container as one unit, `docker.service`, so one app's flood would drop another
+app's lines.
 
 The log export ships each container's lines as files of their own, one
 folder for each app (`containers/<project>_<service>/` in the archive), so
@@ -633,8 +565,7 @@ because a container's files go when the container does. A container removed
 by anything else loses at most the lines since the last export. The worst
 case on disk is about 15 MB for each container before compression, so about
 15 MB times the number of containers on the server, beside the journal's own
-cap. `docker logs` reads the files as before; `journalctl` no longer shows
-container output.
+cap. `docker logs` reads the files; `journalctl` does not show container output.
 
 A server with the log export turned off (`log_export_enabled: false`) keeps
 each container's lines only in those files: the last 15 MB or so for each
@@ -651,26 +582,21 @@ one reaches 50 MiB, keeps the last 20 rolled files, deletes a rolled file
 after 90 days, and leaves rolled files uncompressed.
 
 The log is incident evidence, so the settings keep every entry until the log
-export has shipped it. Until 8 December 2026 the log rolled at 20 MiB and
-Caddy compressed each rolled file with gzip. A load test found that the
-compression ran in the request path and, at the test's rate of one roll every
-30 to 40 seconds, stalled requests for up to a second. The log export
-compresses what it ships, so compressing on the box saved disk only.
+export has shipped it. Rolled files are not compressed on the box, because Caddy
+compresses in the request path and stalls requests while it does so. The log
+export compresses what it ships.
 
-The change costs disk. The worst case is the current file and 20 rolled
-files, 21 files of 50 MiB, about 1 GiB in the `caddy_logs` volume, where the
-old settings used about 50 MiB. A quiet server reaches the worst case only
+The worst case is the current file and 20 rolled
+files, 21 files of 50 MiB, about 1 GiB in the `caddy_logs` volume. A quiet server reaches the worst case only
 after about 1 GiB of traffic in 90 days. Disk watch measures the volume like
 any other (see "Disk use" above).
 
 The hourly log export copies every file in the volume written since its last
 run, rolled files included, so it ships every entry while the log grows by
-less than about 1 GiB an hour. The load test's peak, about 2 GiB an hour, would
-delete the oldest rolled files before the export read them if it lasted more
-than about half an hour; ordinary traffic on the scaffold's servers is far
-below that. The export also copies the current file in full each hour it
+less than about 1 GiB an hour. Faster growth than that can delete the oldest
+rolled files before the export reads them. The export also copies the current file in full each hour it
 changes, so the log bucket holds up to 50 MiB of it, before compression, in
-each hourly archive, where it held up to 20 MiB before.
+each hourly archive.
 
 ## Least functionality: the trim
 
@@ -873,8 +799,7 @@ by a bot, validated by repo CI (compose smoke, image-pin enforcement,
 container security scans), merged only on green, applied at a scheduled
 window, announced via ntfy, and reversible via git.
 
-The host layer (the Ansible roles) has a third channel. Since December 2026
-each server applies a deployed scaffold's host changes itself, in the nightly
+The host layer (the Ansible roles) has a third channel. Each server applies a deployed scaffold's host changes itself, in the nightly
 window, through `vps-host-apply` (docs/12). It waits for a person instead
 whenever an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no`.
 A change that could lock everyone out of SSH or sudo (sshd, sudoers, the
@@ -883,12 +808,11 @@ which restores what it needs if the box cannot prove that people can still
 get in; it never restores authority (docs/12, "The access guard"). A change
 the guard cannot see (PAM password logins, ufw's `before.rules`, the Docker
 chains), and one that adds access, waits for a person.
-`ansible/host-apply-needs-person.tsv` is empty.
 
 A change to the files that enforce the deploy boundary also applies by itself,
 provided the server confirms that it comes from an official Machine release
 published at least 3 days earlier (docs/12, "Changes to the deploy boundary").
-The owner accepted the risk on 22 December 2026: a compromised Machine release
+The accepted risk is that a compromised Machine release
 process, or anyone else who can write to Machine, could reach every server
 without a person seeing the change. The wait
 and the upgrade test reduce that risk but do not remove it. A server that
@@ -906,8 +830,3 @@ should not carry it sets `host_auto_apply: false`.
 4. **Images:** Trivy HIGH/CRITICAL → bump the digest (freshness issue / Renovate PR) or rebuild;
    report-only in CI so an unfixable upstream CVE does not block deploys.
 5. **Lynis:** read qualitatively; investigate large regressions, don't chase 100.
-
-### Regenerating the tailoring file
-
-The tailoring file is generated from the CIS rule map
-([The CIS rule map](#the-cis-rule-map)); never edit it by hand.
