@@ -18,9 +18,9 @@ Auto-apply: no — read the list of SSH settings below, and run `sudo vps-host-a
     `ssh_server_permit_environment_vars`, `sshd_strict_modes`,
     `ssh_hardening_enabled`, `ssh_server_hardening`, `ssh_server_config_file`
     and `os_security_users_allow`.
-- The rule now also reads the settings in a variables file that has no
-  extension or ends in `.json`, and those that a task sets in the short form
-  `set_fact: name=value`.
+- The rule now also reads the settings in a variables file in `group_vars/`,
+  `host_vars/`, `defaults/` or `vars/` that has no extension or ends in `.json`,
+  and those that a task sets in the short form `set_fact: name=value`.
 - Machine sets none of these, so each keeps the hardening role's own value.
 - A change to this rule always waits for a person, so this release does too.
 
