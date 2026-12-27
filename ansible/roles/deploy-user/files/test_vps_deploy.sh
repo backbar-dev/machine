@@ -1474,8 +1474,8 @@ before="$(live)"
 echo 'not json' >/srv/work/compose.json && commit "rt-broken"
 if run >/tmp/out.log 2>&1; then fail "a deploy whose check could not run exited 0"; fi
 [[ "$(live)" == "$before" ]] || fail "the release was switched although the check could not run"
-grep -q 'the app declaration check could not run' /tmp/out.log || fail "the refusal is not explained: $(cat /tmp/out.log)"
-grep -q '^notify: Deploy refused: the app declaration check could not run$' /tmp/notify.log || fail "no alert: $(cat /tmp/notify.log)"
+grep -q 'the app declaration check refused the release or could not run' /tmp/out.log || fail "the refusal is not explained: $(cat /tmp/out.log)"
+grep -q '^notify: Deploy refused: the app declaration check refused the release or could not run$' /tmp/notify.log || fail "no alert: $(cat /tmp/notify.log)"
 if grep -q 'docker compose up' /tmp/docker.log; then fail "compose up ran although the check could not run"; fi
 ok "release tree: a check that cannot run refuses the deploy and leaves the running release"
 rm -f /tmp/with-checker /tmp/next-scaffold

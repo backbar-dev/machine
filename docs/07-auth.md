@@ -557,7 +557,28 @@ carries `# scaffold-data-fictional: personal -- <why>` in its snippet
 (docs/04, "What an app may declare"). A copy declared in `backbar.yaml`
 cannot carry the marker, so it cannot stand behind this gateway. Then
 render the routes again and commit `.generated`, which now holds
-`site-gateways.tsv`, the gateway of each site.
+`site-gateways.tsv`, the gateway of each site. This needs the release tree
+(docs/15). A server that deploys from a checkout refuses the declaration,
+because its checkout has already moved when the check runs.
+
+An app such as Requests is added as a hand-written `apps/requests/`. Copy
+`deploy/apps/requests/` from the app's repository, pin its image by digest,
+write its host under the demonstration's domain
+(`requests.demo.example.org`), and add this line above its other markers:
+
+```
+# scaffold-data-fictional: personal -- <why the records are fictional>
+```
+
+Its `scaffold-signed-identity` marker also needs the demonstration gateway's
+own `apps/auth-demo/signing-keys.pub`. The image must carry its declaration
+in the label that the app's published workflow writes.
+
+An app or a gateway never changes sides under the same name. To move one,
+give the copy on the other side an app folder, services and volumes with
+names of their own. The deploy then removes the old container, and the old
+volume stays. A server that is wholly a demonstration cannot take this form
+in place, because its `apps/auth` would change sides.
 
 `provision_demo_server: true` is for a server that is wholly a
 demonstration. A server sets one of the two, never both.
@@ -571,7 +592,15 @@ The deploy refuses the whole release, and the live one stays as it is, when:
   build;
 - an app behind the demonstration gateway carries no marker, or an app has
   sites behind both gateways;
-- a route on one side sends requests to a service on the other side;
+- a route passes requests to anything but the name and port of a service on
+  its own site's side (a setting, a variable, an address and a dynamic
+  upstream are all refused), or a site in the root `Caddyfile` passes
+  requests on;
+- a service has an alias or a container name that is another service's;
+- an app folder, a service or a volume is on the other side in the live
+  release, or takes the name of a container or a volume that an earlier
+  deploy left;
+- the live release cannot be read, or the server deploys from a checkout;
 - another gateway's domain lies under the demonstration's domain; or
 - the two gateways list the same signing key.
 
@@ -597,8 +626,9 @@ The two sides still share the server, Caddy, its access log and the backup
 repository. An app on `demo.example.org` can set a cookie for all of
 `example.org`. The gateway's session cookies are protected from this by
 their `__Host-` prefix, and an app on the standard side should use the same
-prefix for its own cookies. A separate domain for the demonstration removes
-the question.
+prefix for its own cookies. A flawed demonstration app could still sign
+people out of the standard side, or lock a browser out of it until its
+cookies are cleared.
 
 ## Signed identity
 

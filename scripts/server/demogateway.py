@@ -36,7 +36,9 @@ CI, where the secrets are stand-ins, so their values are not compared.
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # a release stays as its manifest lists it
@@ -84,6 +86,9 @@ def declared(root, parse=True):
         return None
     if len(set(values)) != 1 or not NAME.fullmatch(values[0]):
         raise Undeclared(f"{GATEWAY_KEY} in ansible/inventory.yml must name one second gateway, such as auth-demo")
+    if re.search(r"(?mi)^[ \t]*[\"']?deploy_release_tree[\"']?[ \t]*:[ \t]*(?!true[ \t]*(#.*)?$)", text):
+        raise Undeclared(f"{GATEWAY_KEY} needs the release tree, and ansible/inventory.yml sets deploy_release_tree to "
+                         "something other than true")
     if any(k == SERVER_KEY and v.strip("'\"") != "false" for k, v in lines):
         raise Undeclared(f"ansible/inventory.yml sets both {SERVER_KEY}, for a server that is wholly a demonstration, "
                          f"and {GATEWAY_KEY}, for one gateway of a server that is not. Keep one of them")
@@ -129,8 +134,7 @@ def key_lines(root, app):
 
 def site_gateways(root):
     """{app: set(gateways)} from the renderer's table, held to the routes that
-    Caddy loads: the same sites, each with the same gateway. Also returns
-    each site's app and gateway with the lines of its block."""
+    Caddy loads: the same sites, each with the same gateway."""
     folder = root / ".generated" / "caddy"
     table, routes = folder / "site-gateways.tsv", folder / "apps.caddy"
     again = "Run bash scaffold/docker/render-caddy-routes.sh and commit .generated"
@@ -142,35 +146,24 @@ def site_gateways(root):
             app, gateway, address = line.split("\t")
             out.setdefault(app, set()).add(gateway)
             listed.append((address, gateway))
-    served, address, blocks = [], None, {}
+    served, address = [], None
     for line in routes.read_text().splitlines():
         m = re.match(r"\s+vars scaffold_gateway (\S+):8080$", line)
         if m:
             served.append((address, m.group(1)))
         elif re.match(r"[^\s#}(].*\{\s*$", line):
             address = line.rstrip()[:-1].strip()
-            blocks[address] = []
-        elif address:
-            blocks[address].append(line)
     if sorted(listed) != sorted(served):
         raise Undeclared(f".generated/caddy/site-gateways.tsv does not agree with the routes in apps.caddy. {again}")
-    owner = {line.split("\t")[2]: tuple(line.split("\t")[:2])
-             for line in table.read_text().splitlines() if line and not line.startswith("#")}
-    return out, [(*owner[a], lines) for a, lines in blocks.items() if a in owner]
-
-
-def upstreams(lines):
-    """The host names a site block sends requests to: every word with a port or
-    a scheme, and every word of a line that names upstreams."""
-    out = set()
-    for line in lines:
-        words = line.split("#")[0].split()
-        named = words[:1] and words[0] in ("reverse_proxy", "to", "forward_auth", "php_fastcgi", "import")
-        for w in words:
-            m = re.fullmatch(r"([a-z0-9]+://)?([A-Za-z0-9][\w.-]*)(:\d+)?(/\S*)?", w.strip("\"'`"))
-            if m and (m.group(1) or m.group(3) or (named and not w.startswith('"'))):
-                out.add(m.group(2).lower())
     return out
+
+
+def objects(node):
+    """Every object in a piece of JSON."""
+    if isinstance(node, dict):
+        yield node
+    for v in node.values() if isinstance(node, dict) else node if isinstance(node, list) else ():
+        yield from objects(v)
 
 
 class Split:
@@ -205,22 +198,19 @@ class Split:
         if folder.is_symlink() or not self.domains or name not in self.enabled:
             raise Undeclared(f"{GATEWAY_KEY} names {name}, and apps/{name} is not an enabled second gateway with a "
                              "scaffold-gateway-domains marker")
-        by_app, self.sites = site_gateways(self.root)
+        by_app = site_gateways(self.root)
         if by_app.get(name) != {name}:
             self.refuse(name, f"The sign-in site in apps/{name} is not under the gateway's own domains.")
         for app, on in sorted(by_app.items()):
             if app == name or name not in on:
                 continue
             self.apps.add(app)
-            if GATEWAY.fullmatch(app):
-                self.refuse(app, f"A site of the gateway apps/{app} is under a domain of the demonstration gateway "
-                                f"apps/{name}.")
-            elif len(on) > 1:
+            if len(on) > 1:
                 self.refuse(app, f"The sites of apps/{app} stand behind the demonstration gateway apps/{name} and "
                                 "another gateway. Give each side an app of its own.")
-            elif not FICTIONAL.search(snippets(self.root, app)):
-                self.refuse(app, f"apps/{app} stands behind the demonstration gateway apps/{name} without a "
-                                "scaffold-data-fictional marker in its .caddy snippet.")
+            elif GATEWAY.fullmatch(app) or not FICTIONAL.search(snippets(self.root, app)):
+                self.refuse(app, f"apps/{app} stands behind the demonstration gateway apps/{name}, and it is another "
+                                 "gateway or its .caddy snippet has no scaffold-data-fictional marker.")
         for other in sorted(p.name for p in (self.root / "apps").iterdir() if GATEWAY.fullmatch(p.name)):
             if other == name:
                 continue
@@ -258,113 +248,186 @@ class Split:
                     "demonstration gateway. Use an image with the org.backbar.gateway.build label.")
         return None
 
+    # --- the live release --------------------------------------------------------
+
+    def names(self):
+        """{name: set(sides)} of each enabled app folder, and of each service
+        and volume its compose files declare. True is the demonstration side,
+        which is all of a server that is wholly a demonstration."""
+        import yaml
+        whole = re.search(rf"(?m)^\s*{SERVER_KEY}:\s*[\"']?true\b", inventory(self.root))
+        out = {}
+        for app in self.enabled:
+            ours = bool(whole) or (bool(self.name) and (app == self.name or app in self.apps))
+            names = {app}
+            for f in (self.root / "apps" / app).glob("*.y*ml"):
+                if f.name != "backbar.yaml" and f.name != "backbar-decisions.yaml":
+                    doc = yaml.safe_load(f.read_text()) or {}
+                    names.update(doc.get("services") or (), doc.get("volumes") or ())
+            for n in names:
+                out.setdefault(n, set()).add(ours)
+        return out
+
+    def moved(self, live, config):
+        """Refuses a release that changes the side of an app that is live. A
+        held service, or one a stopped deploy did not reach, keeps its old
+        container and data under its name, while Caddy loads the new routes."""
+        if not live.is_symlink() and not live.exists():
+            return  # nothing is live yet
+        old = Split(live)
+        if not self.name and not old.name and not old.problem:
+            return
+        if self.name and not live.is_symlink() and live.resolve() == self.root.resolve():
+            self.refuse(self.name, "This server deploys from a checkout, which has already moved when this check "
+                                   f"runs, so {GATEWAY_KEY} does not count here. It needs the release tree "
+                                   "(deploy_release_tree: true).")
+            return
+        remedy = ("Give the copy on the other side an app folder, services and volumes with names of their own. The "
+                  "deploy then removes the old container.")
+        now = self.names()
+        try:
+            before = old.names()
+            why = old.problem or ("" if old.enabled else "it lists no app")
+        except Exception as e:
+            why = f"{type(e).__name__}"
+        if why:
+            self.refuse(self.name or old.name or "docker-compose.yml",
+                        f"The live release could not be read, so it is not known which side its apps are on ({why}).")
+            return
+        for n in sorted(set(before) & set(now)):
+            if now[n] - before[n]:
+                self.refuse(n, f"{n} is on the {'demonstration' if True in before[n] else 'standard'} side in the live "
+                               f"release and on the other side in this one. {remedy}")
+        # A name that comes back after a release without it may find what an
+        # earlier release left: a container, or a volume, which no deploy removes.
+        project = config.get("name") or "deploy"
+        left = {"container": ["ps", "-a", "--format", '{{.Label "com.docker.compose.service"}}'],
+                "volume": ["volume", "ls", "--format", "{{.Name}}"]}
+        for kind, words in left.items():
+            r = subprocess.run(["docker", *words, "--filter", f"label=com.docker.compose.project={project}"],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode:
+                self.refuse(self.name or old.name, f"Docker did not list the server's {kind}s.")
+            for n in sorted({x.removeprefix(project + "_") if kind == "volume" else x for x in r.stdout.split()}):
+                if n in now and n not in before:
+                    self.refuse(n, f"The {kind} {n} is left from an earlier deploy, it is not known from which side, and "
+                                   f"this release uses its name again. Give the app a folder, services and volumes with "
+                                   f"other names, or have an administrator remove the {kind}.")
+
     # --- the resolved stack ----------------------------------------------------
 
-    def stack(self, config, owner, values):
+    def stack(self, config, owner, values, adapted=None):
         """Adds the faults of the resolved stack. owner is {service: app};
         values says whether the settings are the server's own."""
         if not self.name:
             return
         name, services = self.name, {s: v or {} for s, v in (config.get("services") or {}).items()}
         volumes, networks = config.get("volumes") or {}, config.get("networks") or {}
-        gateway = services.get(name)
-        if gateway is None:
-            self.refuse(name, f"The resolved stack has no service named {name}.")
-            return
         apps, generated = self.root.resolve() / "apps", self.root.resolve() / ".generated" / "caddy"
-        demo = self.apps | {name}
         folders = {f.name for f in apps.iterdir() if f.is_dir()}
+        demo = self.apps | {name}
         # render-app-uids.py gives a service a <service>-uid-init, on its side.
         app_of = {s: owner.get(s) or owner.get(s.removesuffix("-uid-init")) or s for s in services}
-        neutral = {s for s in services if s in NEUTRAL or
-                   (s not in owner and s.startswith("egress-") and s[len("egress-"):] in folders)}
-        side = {s: None if s in neutral else app_of[s] in demo for s in services}
-
-        def both(a, b, what):
-            """The fault of two services on different sides, for each app."""
-            for s, t in ((a, b), (b, a)):
-                self.fault(app_of[s], f"The services {s} and {t} share {what}, and one of them is on the "
-                                      f"demonstration side (apps/{name}).")
-
+        side = {s: None if s in NEUTRAL or (s not in owner and s.startswith("egress-") and s[len("egress-"):] in folders)
+                else app_of[s] in demo for s in services}
         used = {}
         for s, v in services.items():
-            if side[s] is None:
+            app, ours = app_of[s], side[s]
+            # Caddy is on every app's network, where a second name could answer for another service.
+            for alias in [v.get("container_name")] + [a for n in (v.get("networks") or {}).values()
+                                                      for a in (n or {}).get("aliases") or []]:
+                if alias in services and alias != s:
+                    self.refuse(app, f"The service {s} also answers to the name {alias}, which is another service's.")
+            if ours is None:
                 continue
             for m in v.get("volumes") or []:
                 kind, source = m.get("type"), m.get("source") or ""
                 if kind == "volume" and source:
-                    spec = volumes.get(source) or {}
-                    used.setdefault(("the volume", spec.get("name") or source), set()).add(s)
-                    device = (spec.get("driver_opts") or {}).get("device")
-                    if device:
-                        used.setdefault(("the volume at", os.path.realpath(device)), set()).add(s)
-                    if s == name and (spec.get("external") or spec.get("driver_opts") or spec.get("driver", "local") != "local"):
-                        self.fault(name, f"The volume {source} of the demonstration gateway is not a plain volume of "
-                                         "this stack.")
+                    actual = (volumes.get(source) or {}).get("name") or source
+                    used.setdefault(("volume", actual), set()).add(s)
+                    if ours and (set(volumes.get(source) or {}) - {"name", "labels"}
+                                 or actual != f"{config.get('name')}_{source}"):
+                        self.fault(app, f"The volume {source} of {s} is not a plain volume of this stack, as each one on "
+                                        "the demonstration side must be.")
                 elif kind == "bind":
-                    self.bind(s, app_of[s], side[s], Path(os.path.realpath(source)), apps, generated, folders)
-                elif kind not in ("tmpfs", "volume") and s == name:
-                    self.fault(name, f"The demonstration gateway has a mount of the kind {kind}.")
-            for n in v.get("networks") or ([] if v.get("network_mode") else ["default"]):
-                used.setdefault(("the network", (networks.get(n) or {}).get("name") or n), set()).add(s)
-                if s == name and (networks.get(n) or {}).get("external"):
-                    self.fault(name, f"The network {n} of the demonstration gateway is not one of this stack.")
-            for kind in ("secrets", "configs"):
-                for item in v.get(kind) or []:
-                    source = item.get("source") if isinstance(item, dict) else item
-                    spec = (config.get(kind) or {}).get(source) or {}
-                    if s == name:
-                        self.fault(name, f"The demonstration gateway takes the Compose {kind} entry {source}. Its "
-                                         "settings belong in its own .env.")
-                    used.setdefault((f"the {kind} entry", spec.get("file") or spec.get("name") or source), set()).add(s)
-            for key in ("network_mode", "pid", "ipc", "uts", "volumes_from"):
-                for value in ([v[key]] if isinstance(v.get(key), str) else v.get(key) or []):
-                    other = value.split(":")[1] if value.startswith("service:") else value.split(":")[0]
-                    if other in services and side[other] is not None and side[other] != side[s]:
-                        both(s, other, f"a namespace or mounts ({key})")
-                    elif s == name and value != "none":
-                        self.fault(name, f"The demonstration gateway sets {key}, which takes it out of its own "
-                                         "namespaces.")
+                    self.bind(s, app, ours, Path(os.path.realpath(source)), apps, generated, folders)
+                elif ours and kind not in ("tmpfs", "volume"):
+                    self.fault(app, f"{s}, on the demonstration side, has a mount of the kind {kind}.")
+            for n in v.get("networks") or ():
+                used.setdefault(("network", (networks.get(n) or {}).get("name") or n), set()).add(s)
+            others = [k for k in ("network_mode", "pid", "ipc", "uts", "volumes_from", "secrets", "configs")
+                      if v.get(k) and v[k] not in ("none", "private")]
+            if ours and others:
+                self.fault(app, f"{s}, on the demonstration side, sets {', '.join(others)}, which can reach outside its "
+                                "own container.")
+            for k in set(others) - {"secrets", "configs"}:
+                for t in re.findall(r"[\w.-]+", str(v[k])):
+                    if side.get(t):
+                        self.fault(app, f"{s} takes {k} from {t}, on the demonstration side.")
         for (what, which), by in sorted(used.items()):
-            ours = sorted(s for s in by if side[s])
-            theirs = sorted(s for s in by if not side[s])
-            for a in ours:
-                for b in theirs:
-                    both(a, b, f"{what} {os.path.basename(which)}")
-        # A site whose gateway is on one side and whose upstream is on the
-        # other, by any name Docker answers for a container.
-        project = config.get("name") or "deploy"
-        named = {}
-        for s, v in services.items():
-            alias = [a for n in (v.get("networks") or {}).values() if isinstance(n, dict) for a in n.get("aliases") or []]
-            for n in (s, v.get("container_name") or s, f"{project}-{s}-1", v.get("hostname") or s, *alias):
-                named.setdefault(n.lower(), set()).add(s)
-        sites = [(app, gateway == name, lines) for app, gateway, lines in self.sites]
-        caddyfile = self.root / "Caddyfile"
-        if caddyfile.is_file():
-            sites.append((name, False, caddyfile.read_text(errors="replace").splitlines()))
-        for app, ours, lines in sites:
-            for n in sorted(upstreams(lines) & set(named)):
-                if any(side[s] is not None and side[s] != ours for s in named[n]):
-                    self.refuse(app, f"A route of apps/{app} sends requests to {n}, which is on the other side of the "
-                                     f"demonstration gateway apps/{name}.")
+            if len({side[s] for s in by}) > 1:
+                for s in sorted(by):
+                    self.fault(app_of[s], f"The services {', '.join(sorted(by))} share the {what} {which} across the two "
+                                          f"sides of the demonstration gateway apps/{name}.")
+        caddy = json.loads(Path(adapted).read_text()) if adapted else self.caddy(services, values)
+        if caddy:
+            self.routes(caddy, side)
         if values:
             self.settings(services, app_of, side)
 
     def bind(self, service, app, ours, source, apps, generated, folders):
         """A mounted path, which must not reach the other side's files."""
-        def meets(folder):
-            return source == folder or folder in source.parents or source in folder.parents
         name, demo = self.name, self.apps | {self.name}
-        if service == name:
-            if not any(f == source or f in source.parents for f in (apps / name, generated / name)):
-                self.fault(name, f"The demonstration gateway mounts {source.name} from outside apps/{name}/ and "
-                                 f".generated/caddy/{name}/.")
-            return
-        other = [a for a in folders if (a in demo) != ours and meets(apps / a)]
-        if other or (not ours and meets(generated / name)) or (ours and meets(generated) and not meets(generated / name)):
-            self.fault(app, f"The service {service} mounts {source.name}, which belongs to the other side of the "
-                            f"demonstration gateway apps/{name}.")
+        if ours:
+            allowed = [apps / app] + ([generated / name] if service == name else [])
+            if source != apps / name / "signing-keys.pub" and not any(f == source or f in source.parents for f in allowed):
+                self.fault(app, f"{service}, on the demonstration side, mounts {source.name} from outside apps/{app}/.")
+        elif any(source == f or f in source.parents or source in f.parents
+                 for f in [generated / name] + [apps / a for a in folders if a in demo]):
+            self.fault(app, f"{service} mounts {source.name}, which holds files of the demonstration side.")
+
+    def caddy(self, services, values):
+        """What Caddy makes of the whole configuration, or None, refused."""
+        here = Path(__file__).resolve().parent / "check-caddy-adapt.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            stack, out = Path(tmp) / "stack.json", Path(tmp) / "caddy.json"
+            # Private to this user: the caddy service's settings can be secrets.
+            stack.write_text(json.dumps({"services": {"caddy": services.get("caddy")}}))
+            r = subprocess.run(["bash", str(here), *(["--compose-config", str(stack)] if values else []), "--adapted", str(out)],
+                               cwd=self.root, env={**os.environ, "SERVER_ROOT": str(self.root)}, capture_output=True, text=True)
+            try:
+                return json.loads(out.read_text())
+            except (OSError, ValueError):
+                self.refuse(self.name, "The routes could not be read from Caddy, so it is not known where they lead "
+                                       f"({(r.stderr.strip().splitlines() or ['no answer'])[0]}).")
+                return None
+
+    def routes(self, caddy, side):
+        """Every request that Caddy passes on goes to a service on the side of
+        the site's own gateway. Caddy's own reading of the configuration
+        leaves out no way of writing a route."""
+        for server in caddy["apps"]["http"]["servers"].values():
+            for route in [*(server.get("routes") or []), *((server.get("errors") or {}).get("routes") or []),
+                          {"named": server.get("named_routes")}]:
+                nodes = list(objects(route))
+                proxies = [n for n in nodes if n.get("handler") == "reverse_proxy"]
+                gateways = {n["scaffold_gateway"] for n in nodes if n.get("handler") == "vars" and "scaffold_gateway" in n}
+                names = [h for m in route.get("match") or [] for h in m.get("host") or []]
+                hosts, ours = ", ".join(names) or "every host", gateways == {self.name + ":8080"}
+                if proxies and (len(gateways) != 1 or not names or any(under(h, self.domains) != ours for h in names)):
+                    self.refuse(self.name, f"A route for {hosts} passes requests on and is not an app's site behind one "
+                                           "gateway. Put it in the site block of an app's .caddy snippet.")
+                    continue
+                for p in proxies:
+                    dials = [str(u.get("dial")) for u in p.get("upstreams") or []]
+                    for d in dials or ["nothing it names"]:
+                        host, _, port = d.partition(":")
+                        if d != "{http.vars.scaffold_gateway}" and not (port.isdigit() and side.get(host) is ours):
+                            self.refuse(self.name, f"The site {hosts} passes requests on to {d}, which is not the name and "
+                                                   "port of a service on the site's own side of the demonstration gateway.")
+                    if "dynamic_upstreams" in p or {"forward_proxy_url", "network_proxy"} & set(p.get("transport") or {}):
+                        self.refuse(self.name, f"The site {hosts} finds where to pass requests on only as it runs. Name the "
+                                               "service and its port.")
 
     def settings(self, services, app_of, side):
         def env(s):

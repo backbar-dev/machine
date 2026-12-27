@@ -898,8 +898,11 @@ def main():
     ap.add_argument("--holds", help="write each refused image here as app<TAB>services<TAB>reason")
     ap.add_argument("--markers-only", action="store_true", help="check the server's own markers and stop")
     ap.add_argument("--owner", action="append", default=[], help="a first-party GitHub owner (repeatable)")
+    ap.add_argument("--live", help="the live release, to compare with (default /opt/deploy with --labels local --holds)")
     ap.add_argument("--compose-config", help="the stack as docker compose config --format json printed it, read "
                     "instead of running compose")
+    ap.add_argument("--caddy-config", help="the configuration as check-caddy-adapt.sh --adapted wrote it, read instead "
+                    "of running Caddy")
     args = ap.parse_args()
     root = Path(args.root).resolve()
     gha = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -1022,7 +1025,10 @@ def main():
     # What the build label and the declaration of one image cannot show: where
     # each marked app stands, and what the two sides share.
     if split.name and config is not None:
-        split.stack(config, owner_of, values=args.labels != "registry")
+        split.stack(config, owner_of, values=args.labels != "registry", adapted=args.caddy_config)
+    live = args.live or ("/opt/deploy" if args.labels == "local" and args.holds else None)
+    if live and not split.problem:
+        split.moved(Path(live), config or {})
     held = {app for app, _, _ in holds}
     faults = split.faults + [(a, split.marked(a)) for a in apps if markers[a]["fictional"] and not demo
                              and a not in held and split.marked(a)]

@@ -6,3 +6,4 @@ include:
   - apps/auth-demo/docker-compose.yml
   - apps/staff/docker-compose.yml
   - apps/club/docker-compose.yml
+  - apps/requests/docker-compose.yml

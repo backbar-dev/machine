@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_demogateway as repo  # noqa: E402
 
 SOURCES = repo.REPO / "scripts/containment/sources.tsv"
-STAFF, CLUB = "staff.demo.test", "club.show.demo.test"
+STAFF, CLUB, REQUESTS = "staff.demo.test", "club.show.demo.test", "requests.show.demo.test"
 AUTH, DEMO = "auth.demo.test", "auth.show.demo.test"
 SESSION = "__Host-backbar-session"
 MARKS = {"__Secure-vps_signed_out", "vps_signed_out"}
@@ -56,6 +56,8 @@ OVERRIDE = """services:
       - ./mail/cert.pem:/mail-ca.pem:ro
     networks:
       mail: {}
+  requests:
+    platform: linux/amd64
   mailpit:
     image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     user: "65532:65532"
@@ -168,6 +170,19 @@ class Live(unittest.TestCase):
                     f"TOTP_ISSUER=demo.test\nTOTP_SETUP_CODE={os.urandom(32).hex()}\nAUTH_SIGNING_KEY={os.urandom(32).hex()}\n")
         with (cls.root / "apps/auth-demo/.env").open("a") as f:
             f.write(f"DEFAULT_REDIRECT=https://{CLUB}\nAUTH_SIGNING_KEY={os.urandom(32).hex()}\n")
+        # Requests, as its repository publishes it, checks each signed identity.
+        image = next(l.split()[1] for l in (cls.root / "apps/auth-demo/docker-compose.yml").read_text().splitlines()
+                     if l.strip().startswith("image:"))
+        made = subprocess.run(["docker", "run", "--rm", image, "-gen-signing-key"], capture_output=True, text=True,
+                              check=True).stdout
+        key, public = [l for l in made.splitlines() if l.strip()][:2]
+        demo_env = cls.root / "apps/auth-demo/.env"
+        demo_env.write_text(re.sub(r"(?m)^AUTH_SIGNING_KEY=.*$", key if "=" in key else f"AUTH_SIGNING_KEY={key}",
+                                   demo_env.read_text()))
+        (cls.root / "apps/auth-demo/signing-keys.pub").write_text(public + "\n")
+        (cls.root / "apps/requests/.env").write_text(
+            f"PUBLIC_URL=https://{REQUESTS}\nAUTH_URL=https://{DEMO}\nGATEWAY_ASSERTION=enforce\nEMAIL_BACKEND=off\n"
+            "GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub\nTIME_ZONE=Australia/Melbourne\n")
         r = repo.render(cls.root)
         if r.returncode:
             raise AssertionError(r.stderr)
@@ -186,7 +201,10 @@ class Live(unittest.TestCase):
         cls.compose("stop", "auth")  # the seed needs the database to itself
         cls.compose("run", "--rm", "--no-deps", "-e", "SEED_ALLOW=lab", "-v", f"{cls.root}/seed.json:/seed.json:ro",
                     "auth", "-seed", "/seed.json")
-        cls.compose("up", "-d", "--quiet-pull")
+        # The image of Requests runs on amd64 alone, as in CI. The check reads it anywhere.
+        cls.amd64 = subprocess.run(["docker", "info", "--format", "{{.Architecture}}"], capture_output=True,
+                                   text=True).stdout.strip() in ("x86_64", "amd64")
+        cls.compose("up", "-d", "--quiet-pull", *([] if cls.amd64 else ["--scale", "requests=0"]))
         cls.port = int(cls.compose("port", "caddy", "443").rsplit(":", 1)[1])
         cls.wait()
 
@@ -210,13 +228,14 @@ class Live(unittest.TestCase):
         b, last = Browser(cls.port), None
         for _ in range(90):
             try:
-                last = [b.ask("GET", f"https://{h}/login", cookies={})[0] for h in (AUTH, DEMO)]
-                if last == [200, 200]:
+                last = [b.ask("GET", f"https://{h}", cookies={})[0]
+                        for h in [f"{AUTH}/login", f"{DEMO}/login"] + [f"{REQUESTS}/healthz"] * cls.amd64]
+                if set(last) == {200}:
                     return
             except OSError as e:
                 last = e
             time.sleep(1)
-        raise AssertionError(f"the gateways did not answer: {last}\n" + cls.compose("logs", "--tail", "40"))
+        raise AssertionError(f"the stack did not answer: {last}\n" + cls.compose("logs", "--tail", "40"))
 
     def demo_sign_in(self, b):
         status, at, page, _ = b.open(f"https://{CLUB}/")
@@ -248,15 +267,30 @@ class Live(unittest.TestCase):
 
     def test_the_two_stand_apart(self):
         # The server's own check, on the resolved stack and the real images.
-        r = subprocess.run([sys.executable, "-I", repo.CHECK, "--root", ".", "--labels", "local", "--holds", "holds.tsv"],
-                           cwd=self.root, capture_output=True, text=True, env={**os.environ, "GITHUB_ACTIONS": ""})
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        def check(live):
+            r = subprocess.run([sys.executable, "-I", repo.CHECK, "--root", ".", "--labels", "local", "--holds", "holds.tsv",
+                                "--live", str(live)], cwd=self.root, capture_output=True, text=True,
+                               env={**os.environ, "GITHUB_ACTIONS": "", "COMPOSE_PROJECT_NAME": self.project})
+            return r.returncode, r.stdout + r.stderr
+        before = self.tmp / "before"
+        shutil.copytree(self.root, before, symlinks=True)
+        self.assertEqual(check(before)[0], 0, check(before)[1])
+        # A live release without the club, whose container and volume are still there.
+        stack = before / "docker-compose.yml"
+        stack.write_text(stack.read_text().replace("  - apps/club/docker-compose.yml\n", ""))
+        code, out = check(before)
+        self.assertEqual(code, 2, out)
+        self.assertIn("The container club is left", out)
 
         b = Browser(self.port)  # one browser, signed in at both
         status, at, page, _ = self.demo_sign_in(b)
         self.assertEqual((status, at), (200, f"https://{CLUB}/"), page[:300])
         self.assertRegex(page, r"(?m)^Remote-Roles: .*admin")
         self.assertNotIn("backbar-session", page)
+        if self.amd64:
+            status, at, page, _ = b.open(f"https://{REQUESTS}/admin")
+            self.assertEqual((status, at), (200, f"https://{REQUESTS}/admin"), page[:300])
+            self.assertEqual(b.ask("GET", f"https://{REQUESTS}/privacy", cookies={})[0], 200)
         demo_held = dict(b.jar)
         status, at, page, seen = b.open(f"https://{STAFF}/")
         self.assertEqual(at.split("?")[0], f"https://{AUTH}/login", "the demonstration's session opened the standard side")
