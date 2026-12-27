@@ -437,8 +437,7 @@ test_retention_selfheals_stale_lock() {
 
   # Plant a GENUINE stale lock: a real restic process holds its shared lock
   # while blocked on stdin, then dies uncleanly (SIGKILL) — exactly what a
-  # reboot mid-backup leaves behind (seen live 2026-07-10, when one repo's
-  # retention then failed every hourly run until a manual unlock). The
+  # reboot mid-backup leaves behind, and retention then fails every run until it goes. The
   # backup script's retry wrapper must clear it and complete unaided.
   local repo="${RESTIC_REPO_DIR}/testapp" job_pid output exit_code=0 i=0
   local input="$CONFIG_DIR/retention-input" lock=""

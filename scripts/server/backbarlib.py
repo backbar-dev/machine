@@ -671,7 +671,7 @@ def readers_of(route) -> list[str]:
     return sorted(route.get("readers", ["person"]))
 
 
-# --- A3's three route rules (revision 16), as the bench's render16.file_check ---
+# --- A3's route rules ---------------------------------------------------------------
 
 CLASS_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 LITERAL_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+\Z")
@@ -734,8 +734,8 @@ def _admits_all(a, b) -> bool:
 
 def _admits_all_for_post(a, b) -> bool:
     """Rule 3's comparison: route a admits every request that route b
-    admits, where a webhook admits only its own senders, not everyone (owner,
-    16 December 2026). A public route or another webhook admits those senders."""
+    admits, where a webhook admits only its own senders, not everyone.
+    A public route or another webhook admits those senders."""
     if "webhook" not in (a["who"], b["who"]):
         return _admits_all(a, b)
     if b["who"] == "platform":
@@ -830,13 +830,12 @@ def openings(routes, x) -> list[bool]:
 
 
 def route_rules(d, x) -> list[str]:
-    """A3's rules (revision 17), as the bench's render17.file_check. Each
+    """A3's rules. Each
     compares patterns, with no probes and no limit on the work. x is
     backbar-decisions.yaml, or None. A pattern is an address or a folder. A
     webhook is a public route with a check: an address, counted as public.
-    - A webhook sits only inside a public folder or outside every folder
-      (round 19, W1), and its address carries no other route (owner, 16
-      December 2026).
+    - A webhook sits only inside a public folder or outside every folder,
+      and its address carries no other route.
     1. A role changes only at a folder or an address: two routes whose
        patterns overlap have the same who and readers, unless one lies
        inside the other as written and either admits no more than the route
@@ -844,17 +843,16 @@ def route_rules(d, x) -> list[str]:
        address may also differ from an overlapping route that admits
        everyone it admits. Two nested routes neither of which admits everyone
        the other admits are refused. Two routes on the same address or folder
-       must be comparable: one admits everyone the other admits (owner, 16
-       December 2026); a pair with a webhook is left to the webhook's rule.
+       must be comparable: one admits everyone the other admits; a
+       pair with a webhook is left to the webhook's rule.
     2. Addresses and folders in the same folder whose names share a stem
        share one rule.
     3. A route that allows POST admits no more than every other route on its
        pattern, or on a folder that contains it, whatever methods that route
-       allows; in this comparison a webhook admits only its own senders
-       (owner, 16 December 2026).
+       allows; in this comparison a webhook admits only its own senders.
     4. An opening contains no route, apart from the opening folder's own
-       address with the same rule, readers and methods. Like
-       render17.file_check, it is judged once the rules above hold."""
+       address with the same rule, readers and methods. It is
+       judged once the rules above hold."""
     out = _webhook_check_errors(x)
     if out:
         return out
@@ -1226,7 +1224,7 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
         stale(f"a pin for the service {name}")
     # A4: a product's main container counts as a container with its own image,
     # so A2.2's engine rules apply to it, read from the image the decisions
-    # file pins (round 21, I1). Its own folders take files, sqlite or none, so
+    # file pins. Its own folders take files, sqlite or none, so
     # an engine's folder states none with its grant.
     web = str(x.get("image", "")).split("@", 1)[0]
     if is_database_engine(web):

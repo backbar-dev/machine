@@ -315,7 +315,7 @@ def gateways_of(cfg):
 
 
 def check_writers(cfg, where, problems):
-    """Only a gateway writes its guard (review of #389, finding 2): in every
+    """Only a gateway writes its guard: in every
     app's resolved configuration, refuse a writable mount of a Docker volume
     named *_guard other than a gateway's own mount at its RESTORE_GUARD_DIR,
     and a writable bind of a guard's directory or of a directory above the

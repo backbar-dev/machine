@@ -197,7 +197,7 @@
       "automerge": true,
     },
     // Gateway releases are pinned by hand after a security pass and never
-    // automerged (decided 2026-11-27). Renovate still opens the pull request.
+    // automerged. Renovate still opens the pull request.
     // The gateway has a pull request of its own: Renovate automerges a group
     // only if every member may automerge, so in the first-party group a new
     // gateway build would hold every app update back until it was pinned.

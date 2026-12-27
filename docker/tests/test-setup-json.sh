@@ -119,7 +119,7 @@ inv="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")')"
 
 # --- ntfy's admin password is asked for before the run -----------------------
 # Without NTFY_ADMIN_PASSWORD no ntfy admin user exists, and provision.sh
-# cannot make the alert token at stage 9 (the trial of 2026-12-14).
+# cannot make the alert token at stage 9.
 ntfy_state() { field "$(setup --json 2>/dev/null || true)" 'next(s for s in d["steps"] if s["id"] == "ntfy-password")["state"]'; }
 [[ "$(ntfy_state)" == "done" ]] && ok "a server without the ntfy app needs no ntfy password" || bad "a server without the ntfy app needs no ntfy password"
 mkdir -p "$repo/apps/ntfy"

@@ -2,9 +2,8 @@
 """preflight-asserts.py -- run the plays' own assert and fail tasks against an
 inventory, without connecting to the server.
 
-Bootstrap and the site play refuse an inventory at the task that checks it:
-trial 6 lost nine minutes of image verification before bootstrap refused a
-missing deploy_admin_public_key. A list of the variables those tasks read,
+Bootstrap and the site play refuse an inventory at the task that checks it,
+minutes into image verification. A list of the variables those tasks read,
 written by hand, would drift from the plays. This script reads the plays
 instead. For each play file it follows import_playbook, roles (with their
 dependencies), include_role, import_role, include_tasks and import_tasks,

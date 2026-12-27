@@ -290,7 +290,7 @@ class Stack:
             self.owner[svc] = apps[0]
 
     def path_checks(self):
-        """Review 2026-12-07, N2: an app's files reach no file outside
+        """An app's files reach no file outside
         apps/<app>/. Every env_file, bind-mount source and configs or secrets
         file of the app's services, as its own files resolve them, lies under
         apps/<app>/ (a bind mount may also read the rendered .generated/caddy);
@@ -308,7 +308,7 @@ class Stack:
         def filled(path, what, app):
             # The app's files are read unfilled, so a ${VARIABLE} in a path
             # would be checked as a folder name and filled in when compose
-            # runs (review P1). No path may carry one.
+            # runs. No path may carry one.
             if "$" in str(path):
                 out.append(f"apps/{app}: the {what} {path} carries a variable; write the path out")
                 return True

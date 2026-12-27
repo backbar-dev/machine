@@ -79,7 +79,7 @@ TOOL_REFUSALS = {
     "override-to-get": "/notes/today for user allows POST and admits more than /notes/today for admin, which covers it",
     "pair-relax-without-grant": "asks for relax for db, and backbar-decisions.yaml does not grant it",
     "pair-unbacked-without-grant": "asks for backup: none for /data of app, and backbar-decisions.yaml does not grant it",
-    # A webhook inside a role's folder: the folder rule (round 19) and rule 3.
+    # A webhook inside a role's folder: the folder rule and rule 3.
     "pair-webhook-check-app-override": ("the webhook /admin/hooks/import lies inside /admin/** for admin",
                                         "/admin/hooks/import for webhook allows POST and admits more than /admin/** for admin"),
     "post-through-opening": "/feedback for public allows POST and admits more than /** for user, which covers it",
@@ -379,7 +379,7 @@ class Patterns(unittest.TestCase):
                 self.assertEqual(self.rule(self.routes(rows)), [])
 
     def test_a_webhook_sits_only_in_a_public_folder_or_outside_every_folder(self):
-        # Round 19, W1: a POST to a webhook can name, through _method, any
+        # A POST to a webhook can name, through _method, any
         # action the framework keeps on its path, whatever the folder allows.
         refused = {
             "inside a user folder that allows only POST": [("/hooks/**", ["POST"], "user"), ("/hooks/mail", ["POST"], "webhook")],
@@ -401,7 +401,7 @@ class Patterns(unittest.TestCase):
                 self.assertEqual(self.rule(self.routes(rows)), [])
 
     def test_routes_on_one_pattern_are_comparable(self):
-        # Owner, 16 December 2026: rule 1 also covers two routes on one
+        # Rule 1 also covers two routes on one
         # address or folder; one must admit everyone the other admits.
         refused = {
             "two roles on an address in a user site": [("/**", ["GET", "PUT"], "user"), ("/a", ["GET"], "admin"),
@@ -424,7 +424,7 @@ class Patterns(unittest.TestCase):
                 self.assertEqual(self.rule(self.routes(rows)), [], label)
 
     def test_a_post_is_no_more_open_than_any_route_around_it(self):
-        # Repair 4 (owner, 16 December 2026): every route around a POST route
+        # Every route around a POST route
         # counts, whatever its methods, and a webhook admits only its senders.
         for who in ("user", "public"):
             with self.subTest(who=who):
@@ -445,7 +445,7 @@ class Patterns(unittest.TestCase):
         self.assertIn("A wrong method is answered 405, to anyone, and never falls through to another pattern.", text)
 
     def test_a_webhook_address_carries_no_other_route(self):
-        # Owner, 16 December 2026: a webhook that allows GET beside a POST
+        # A webhook that allows GET beside a POST
         # route for a role could be reached with _method=GET without passing
         # the app's sender check.
         for rows in ([("/hooks/verify", ["GET"], "webhook"), ("/hooks/verify", ["POST"], "admin")],
@@ -457,7 +457,7 @@ class Patterns(unittest.TestCase):
         self.assertEqual(self.rule(self.routes([("/**", ["GET"], "public"), ("/hooks/verify", ["GET", "POST"], "webhook")])), [])
 
     def test_an_opening_contains_no_route(self):
-        # Rule 4 of revision 17: the round 17 break's S1 shape, a public
+        # Rule 4: a public
         # folder inside a user opening, and an address inside an opening.
         s1 = [("/**", ["GET"], "public"), ("/admin/**", ["GET", "POST"], "admin"), ("/admin/pub/**", ["GET"], "public"),
               ("/admin/pub/team/**", ["GET"], "user")]
@@ -546,7 +546,6 @@ class Patterns(unittest.TestCase):
                 self.assertEqual(lib.openings(routes, decisions), [False, False])
 
     def test_the_break_rounds_copies(self):
-        # Round 15 and 16's folder copy and product copy are accepted.
         fold = [("/**", ["GET"], "public"), ("/admin/**", ["GET", "POST"], "admin"), ("/admin/help", ["GET"], "public"),
                 ("/admin/pub/**", ["GET"], "public"), ("/report", ["GET"], "admin"), ("/exports/**", ["GET"], "admin"),
                 ("/hooks/mail", ["POST"], "webhook")]
@@ -760,7 +759,7 @@ class Grants(unittest.TestCase):
         self.assertEqual(lib.check_pair(d, x), [])
 
     def test_a_third_party_product_may_not_ask_framable(self):
-        # Owner, 17 December 2026: framing for third-party products is not in version 1 (A2.5).
+        # Framing for third-party products is not in version 1 (A2.5).
         tp = "third_party: { why: x }"
         for decl, dec in (("browser: { framable: true }\n",
                            f"grants: {{ {tp}, browser: {{ framable: {{ copies: [frontdesk], why: x }} }} }}\n"),
@@ -830,7 +829,7 @@ class Grants(unittest.TestCase):
         self.assertTrue(any("asks for relax for the web service" in e for e in out), out)
 
     def test_a_products_main_container_follows_the_engine_rules(self):
-        # Round 21, I1: A4 counts a product's main container as a container
+        # A4 counts a product's main container as a container
         # with its own image, so A2.2's engine rules apply to the image pinned.
         couch = f"image: couchdb:3.4@{DIGEST}\n"
         dec = f"backbar-decisions: 1\n{couch}"
@@ -906,8 +905,7 @@ class Grants(unittest.TestCase):
 
 
 class Services(unittest.TestCase):
-    """The service rules of A2.2 and A5, on check_declaration alone (the
-    schema keys of revision 11, such as health, come with #30)."""
+    """The service rules of A2.2 and A5, on check_declaration alone ."""
     PG = 'image: postgres:16-alpine, storage: [{ path: /var/lib/postgresql/data, kind: data, backup: postgres }]'
 
     def errors(self, services, extra=""):
@@ -916,7 +914,7 @@ class Services(unittest.TestCase):
         return lib.check_declaration(d)
 
     def test_cards_need_a_card_role_and_a_card_page(self):
-        # A3 of revision 17: a card page is on a card role's or user's
+        # A3: a card page is on a card role's or user's
         # address, and a card role belongs to an app with a card page.
         def check(roles, routes):
             return lib.check_declaration(load(BASE.replace("routes:\n  - { path: /**, methods: [GET], who: user }\n", "")
@@ -977,7 +975,7 @@ class Services(unittest.TestCase):
         self.assertEqual(len(out), 1, out)
         self.assertIn("more than one backup: postgres folder", out[0])
 
-    # The round 18 break's 21 images that run a database engine, and two that do not.
+    # 21 images that run a database engine, and two that do not.
     ENGINE_IMAGES = (
         "mariadb:11.4", "docker.io/library/postgres:16", "pgvector/pgvector:pg16", "ankane/pgvector",
         "ghcr.io/immich-app/postgres:14", "lscr.io/linuxserver/mariadb:latest", "linuxserver/mariadb",
@@ -1005,7 +1003,7 @@ class Services(unittest.TestCase):
                                               "storage: [{ path: /data, kind: data, backup: files }]"]), [])
 
     def test_an_engine_states_its_backup_and_keeps_no_cache(self):
-        # A2.2 of revision 17: files and sqlite, written or by default, never
+        # A2.2: files and sqlite, written or by default, never
         # apply to an engine; an engine declares a data folder and no cache.
         cases = (
             ("files by default", "storage: [{ path: /data, kind: data }]", "takes the default backup, files"),

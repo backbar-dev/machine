@@ -567,7 +567,7 @@ BACKBAR_LABEL = "run.backbar.declaration"
 
 
 def as_label(yaml_text, **dump):
-    """The label an app's CI writes for this backbar.yaml: JSON (revision 11, A1)."""
+    """The label an app's CI writes for this backbar.yaml: JSON (A1)."""
     import yaml
     return json.dumps(yaml.safe_load(yaml_text), **dump)
 
@@ -651,7 +651,7 @@ class BackbarCopies(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.out)
 
     def test_a_hostile_label_holds_its_copy_and_no_other(self):
-        # The complete example leaves site.port to its default (revision 17),
+        # The complete example leaves site.port to its default,
         # so each hostile port is written into the site.
         assert self.label.count('"site": {') == 1
         for label in (self.label.replace('"site": {', '"site": {"port": ' + "9" * 5000 + ", "),
@@ -812,7 +812,7 @@ print(json.dumps([{{"verificationResult": {{
         self.assertIn("the image is not first-party", r.out)
 
     def test_the_deploy_never_asks_for_the_attestation(self):
-        # Verification is CI's only (revision 13): the deploy records connected.
+        # Verification is CI's only: the deploy records connected.
         self.stub({"labels": {BACKBAR_LABEL: self.label}, "docker": "ok", "gh": "match"})
         r = self.run_mode("local")
         self.assertEqual(r.returncode, 0, r.out)

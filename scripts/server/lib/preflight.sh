@@ -73,7 +73,7 @@ PF_SLOWER=4
 
 # --- keeping the laptop awake -------------------------------------------------
 # keep_awake -- a sleeping laptop drops the SSH connection and ends the run
-# part-way (the 14 December trial lost an hour to it). On macOS, caffeinate
+# part-way. On macOS, caffeinate
 # holds off display, idle, disk and system sleep, and AC-power sleep, for as
 # long as this script's process lives (-w), so it ends with the run however
 # the run ends. A dry run changes nothing and takes seconds, so it skips this.
@@ -191,8 +191,8 @@ sys.exit(0 if a >= b else 1)' "$1" "$2" 2>/dev/null
 }
 
 # --- inventory ---------------------------------------------------------------------
-# The tracked inventory, then the INI inventory the plays read. The trial's
-# quoted list passed the tracked inventory and became a string in the INI.
+# The tracked inventory, then the INI inventory the plays read. A
+# quoted list passes the tracked inventory and becomes a string in the INI.
 pf_inventory() {
   local out line n=0 json rc=0 ini="${INVENTORY_FILE:-ansible/hosts}"
   if [[ -f ansible/inventory.yml ]]; then
@@ -296,8 +296,8 @@ if names:
 
 # --- the plays' own assertions -----------------------------------------------------------
 # Bootstrap and the site play refuse an inventory at the task that checks it,
-# which trial 6 reached nine minutes into image verification (a missing
-# deploy_admin_public_key). preflight-asserts.py reads the plays, collects
+# which comes minutes into image verification (a missing
+# deploy_admin_public_key, say). preflight-asserts.py reads the plays, collects
 # every assert and fail task in them and their roles, and runs those on this
 # laptop against the inventory, so no list of variables is kept by hand.
 pf_asserts() {
@@ -420,8 +420,8 @@ pf_play_syntax() {  # pf_play_syntax <play>
 }
 
 # --- a task delegated to this laptop -----------------------------------------------------------
-# The 14 December trial lost 43 minutes to a task delegated to the laptop that
-# could not make its temporary folder. First the folders themselves, then one
+# A task delegated to the laptop fails late if it cannot make its temporary
+# folder. First the folders themselves, then one
 # real delegated task with the run's configuration and inventory.
 # pf_dir_writable <dir> -- true when <dir> is a directory this account can make
 # a temporary folder in. It tests the folder itself and then tries mktemp, so

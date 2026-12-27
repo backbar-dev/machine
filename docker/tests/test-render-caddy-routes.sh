@@ -2394,7 +2394,7 @@ fi
 
 # --- a gateway that is off -------------------------------------------------------
 # A server with no email service runs with apps/auth commented out of the
-# include list (the trial of 2026-12-14). The gateway's own site is then left
+# include list. The gateway's own site is then left
 # out of apps.caddy and route-access.tsv, so neither Caddy nor the deploy
 # probes ask for it, and its snippet definitions stay for the other apps'
 # guards. Enabled, the gateway's site is rendered as before.

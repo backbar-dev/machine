@@ -31,7 +31,7 @@ def uncommented(text):
 # --- fail2ban before its package ---------------------------------------------
 # apt starts fail2ban as it installs it, and the stock jail reads the last ten
 # minutes of the journal; the failed sign-ins from before a fresh server had
-# its keys then banned the operator mid-bootstrap (2026-12-06, 2026-12-07). The
+# its keys then banned the operator mid-bootstrap. The
 # SSH jail, with its ignoreip, must be written before any task installs
 # fail2ban.
 common_tasks = ROLES / "common" / "tasks" / "main.yml"
@@ -50,7 +50,7 @@ if not jail_tpl.exists() or "ignoreip" not in jail_tpl.read_text():
 
 # --- systemd timers -------------------------------------------------------
 # Requires= in a timer starts the service whenever the timer starts, which is
-# at every boot: every batch job ran at once after each reboot (2026-07-07).
+# at every boot: every batch job ran at once after each reboot.
 # Persistent=true on the heavy weekly jobs fired them together with the first
 # backup after an outage and raised a false BACKUP FAILED; a timer whose
 # comment says "No Persistent=true" must keep it that way.
@@ -80,7 +80,7 @@ for t in timers:
 # path. Two lessons: binaries and system config must never be excluded, even
 # when an upgrade makes them noisy; and every state directory the scaffold
 # itself rewrites daily needs an exclusion, because nothing re-baselines
-# between plays any more (2026-11-05: backup stamps tripped the daily check).
+# between plays (backup stamps trip the daily check).
 defaults = ROLES / "baseline-hardening" / "defaults" / "main.yml"
 text = defaults.read_text()
 m = re.search(r"^baseline_aide_exclude_paths:\n((?:[ \t]*(?:-.*|#.*)?\n)+)", text, re.M)
@@ -223,7 +223,7 @@ for name in box_colls.keys() - box_sums.keys():
 
 # --- backup layer in the site plays ---------------------------------------
 # The backup scripts ran only from each server repo's own backup.yml, so the
-# nightly host apply never delivered a fix to them (2026-12-05). Both site
+# nightly host apply never delivered a fix to them. Both site
 # plays carry the role, before notify (which wires OnFailure to the units it
 # finds), and only where the server repo keeps its backup set in SOPS.
 # Both entry playbooks run the one shared play, each with its own three settings.
@@ -310,7 +310,7 @@ for wf in workflow_files:
 # A path named in ReadWritePaths= (or the other *Paths= settings) that does
 # not exist stops the unit from starting, with 226/NAMESPACE. vps-image-age
 # and vps-job-freshness both named /var/spool/vps-notify, which exists only
-# once vps-notify has spooled an alert (Lima VM, 2026-12-07). Each path must
+# once vps-notify has spooled an alert. Each path must
 # carry the "-" prefix, which tolerates a missing path, or be a directory
 # that a role's tasks create.
 created = set()
@@ -336,9 +336,9 @@ for unit in sorted(p for p in ROLES.rglob("*") if p.is_file() and re.search(r"\.
 # --- ufw comments hold no quote ----------------------------------------------
 # community.general.ufw splits its command line like a shell, so a quote in a
 # rule's comment fails the task ("No closing quotation"). The comment "this
-# server's lease" (#348) did exactly that on every server that takes its
+# server's lease" did exactly that on every server that takes its
 # address by DHCP, where the task runs, and stopped the first site play on
-# Hetzner drill boxes (2026-12-07); Lima and CI hold no lease, so they never
+# Hetzner drill boxes; Lima and CI hold no lease, so they never
 # ran it.
 ufw_comments = 0
 for f in sorted(p for p in (ROOT / "ansible").rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml")):

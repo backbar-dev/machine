@@ -140,7 +140,7 @@ class RenderAppUids(unittest.TestCase):
 
 
 class VolumeOptions(unittest.TestCase):
-    """Review 2026-12-07, U1: the init changes owners as root, so a moved
+    """The init changes owners as root, so a moved
     app's volumes must be its own plain named volumes."""
 
     def test_volume_options_are_refused(self):
@@ -202,7 +202,7 @@ class Verify(unittest.TestCase):
 
 
 class Authority(unittest.TestCase):
-    """Review 2026-12-07, R3: the rendered app-users.yml is the authority for
+    """The rendered app-users.yml is the authority for
     who runs as an app's uid or carries its label."""
 
     def setUp(self):
@@ -278,7 +278,7 @@ EGRESS = os.path.join(HERE, "..", "render-egress.py")
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class InitExact(unittest.TestCase):
-    """Review 2026-12-07, H3: an init must equal the rendered one exactly,
+    """An init must equal the rendered one exactly,
     and no app's file may reach it, so another app cannot turn the victim's
     init against its volume."""
 
@@ -335,7 +335,7 @@ class InitExact(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class VolumeAlias(InitExact):
-    """Review 2026-12-07, N1: a volume key in another app's file whose name:
+    """A volume key in another app's file whose name:
     is this app's volume is the same Docker volume, and is refused by both
     checks, by the names Docker uses."""
 
@@ -365,7 +365,7 @@ class VolumeAlias(InitExact):
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class ImageUsers(unittest.TestCase):
-    """Review 2026-12-07, M5: the uid an image chooses, by number or by name,
+    """The uid an image chooses, by number or by name,
     is read from the image before the deploy."""
 
     IMAGE = "vps-scaffold-test-users:local"

@@ -7,8 +7,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Ansible temp/caches must live OUTSIDE /tmp and /var/tmp: the play itself
 # converts both into size-capped tmpfs mounts (os-hardening), and when the
 # mount activates mid-run everything underneath vanishes — including the
-# AnsiballZ payload of the task currently executing (the June 2026 weekly
-# failures: apt module dying with FileNotFoundError on its own payload zip).
+# AnsiballZ payload of the task currently executing (the apt
+# module then dies with FileNotFoundError on its own payload zip).
 CI_TMP_BASE="${RUNNER_TEMP:-$HOME/.vps-scaffold-ci-tmp}"
 export ANSIBLE_HOME="${ANSIBLE_HOME:-$CI_TMP_BASE/ansible}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$CI_TMP_BASE/.cache}"
@@ -79,7 +79,7 @@ cd "$REPO_ROOT"
 
 # The runner's sshd is socket-activated, and this play runs locally, so it
 # cannot reboot to finish the move to ssh.service that the ssh-hardening role
-# makes (SSH-SOCKET-REBOOT-NEEDED, 2026-12-08). The runner is reached through
+# makes (SSH-SOCKET-REBOOT-NEEDED). The runner is reached through
 # its own agent, not SSH, so mask the socket first, which the role treats as
 # already moved.
 if systemctl list-unit-files ssh.socket >/dev/null 2>&1 && ! systemctl is-enabled ssh.socket 2>&1 | grep -q masked; then
@@ -99,8 +99,7 @@ ansible-playbook -i "$INVENTORY_FILE" ansible/bootstrap.yml
 # NO package upgrade in CI, deliberately: runners are freshly imaged by
 # GitHub, the audited control is the unattended-upgrades CONFIGURATION (not
 # the act of upgrading), and upstream churn has repeatedly broken or stalled
-# evidence runs (2026-07-03: a bad amd64 postinst, then a 191kB/s GNOME snap
-# transition). Real provisions run the safe upgrade inside site-first-run
+# evidence runs. Real provisions run the safe upgrade inside site-first-run
 # and fail loudly there.
 # notify_deadman_accept_none: the runner is ephemeral — an external heartbeat
 # is meaningless here; real hosts must set notify_deadman_url (notify role

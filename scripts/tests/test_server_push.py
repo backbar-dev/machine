@@ -770,7 +770,7 @@ def make_privileged(fx):
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class Review(unittest.TestCase):
-    """What the independent review of the first version found."""
+    """The harder cases."""
 
     def test_a_late_git_add_is_not_signed(self):
         # The signing program runs while the key is in use (a passphrase prompt

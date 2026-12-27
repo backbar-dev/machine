@@ -319,7 +319,7 @@ class Credentials(Base):
 class Records(Base):
     def test_missing_records_created(self):
         # --caa: the fixture zone holds other records, and the apex CAA is
-        # added to such a zone only when asked for (final review, 2026-12-07).
+        # added to such a zone only when asked for.
         p = self.run_script(*records_args(), "--caa")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(len(self.batches()), 1, "want exactly one change call")

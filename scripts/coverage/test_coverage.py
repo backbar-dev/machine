@@ -6,8 +6,7 @@
 The extractor runs on a copy of this Machine tree and on a small Interlock
 module written here, so the test needs Go and no network.
 
-PlantTest is the regression test for the two attack reviews of Machine #65:
-each plant is a form of mechanism an earlier version missed or let through,
+PlantTest is the regression test for the check itself: each plant is a form of mechanism an earlier version missed or let through,
 and each must make the check fail with its own message. GapTest holds the
 forms the check cannot see, and fails when one of them starts to be caught.
 """
@@ -216,8 +215,7 @@ def go(pkg: str, imports: str, body: str) -> str:
 # (path, text) to write a file, ("+" + path, text) to append to one, or
 # ("^" + path, (anchor, text)) to insert text after an anchor. Paths under
 # il/ are in the small Interlock, paths under m/ in the copy of Machine.
-# They are the plants of the two attack reviews of #65, each with a file
-# name or a name of its own so that its failure can be told apart.
+# Each has a file name or a name of its own so that its failure can be told apart.
 PLANTS = [
     # Settings.
     ("A1 os.Getenv in internal/email", [("il/internal/email/plant_a1.go",
@@ -616,7 +614,7 @@ class ExtractTest(unittest.TestCase):
 
 
 class PlantTest(unittest.TestCase):
-    """Every plant from the reviews of #65 must fail the check."""
+    """Every plant must fail the check."""
 
     @classmethod
     def setUpClass(cls):

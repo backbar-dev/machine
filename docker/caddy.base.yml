@@ -92,7 +92,7 @@ services:
     cgroup_parent: vps-noswap-front.slice
     # The slice is shared with the gateway and Planka, whose ceilings add up
     # to more than the slice's own. When the slice runs out, the kernel kills
-    # its likeliest process, which must not be Caddy (2026-11-04 review). The
+    # its likeliest process, which must not be Caddy. The
     # gateway carries the same setting in its own compose file.
     oom_score_adj: -800
     # Host deploys add their own resource override. A plain Compose invocation
@@ -101,8 +101,7 @@ services:
     pids_limit: 256
     # Docker's init (tini) as PID 1, so that children started inside the
     # container (a debugging session's wget, say) are reaped. Caddy as PID 1
-    # never reaps them: on 2026-12-01 a timing loop left ssl_client zombies
-    # until Caddy hit 253 of its 256 pids and went unhealthy.
+    # never reaps them, and the zombies fill its 256 pids.
     init: true
     # Caddy shares a network with every app and, when outbound access is
     # enforced, the internet through edge; it proxies requests and never

@@ -220,7 +220,7 @@ func remapped() bool {
 // user-namespace remap, runc delegates the container's own cgroup directory
 // to the container's user (cgroup.procs, cgroup.subtree_control and a few
 // more), so the app can arrange its own processes in sub-cgroups; the owner
-// accepted this on 2026-12-07 as long as the limits stay root's. Under a
+// accepted this as long as the limits stay root's. Under a
 // remap, then, a writable cgroup.procs counts as refused when no limit file
 // can be opened for writing, and as allowed when one can. Without a remap,
 // a writable cgroup.procs is allowed, as before.

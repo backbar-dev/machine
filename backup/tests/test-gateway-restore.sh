@@ -557,7 +557,7 @@ order="$(calls | grep -E "^docker |$STOP_RE|$AFTER_RE|$UP_RE" | tr '\n' ';')"
 [[ $rrc -eq 0 && "$order" == "docker stop peer;stop auth;run --rm --no-deps -T auth -after-restore;docker start peer;up -d auth;" ]] \
   && ok "another container that uses the gateway's data is stopped first, and starts after -after-restore" || bad "another container that uses the gateway's data (exit $rrc): $order"
 
-# --- the release is compared with its manifest first (review of #32, H2) -----
+# --- the release is compared with its manifest first -----
 grep -qx "$W/deploy" "$W/verify.log" 2>/dev/null \
   && ok "the restore compares the deployed release with its manifest" || bad "the restore did not verify the release: $(cat "$W/verify.log" 2>/dev/null)"
 restore_fixture
@@ -693,11 +693,11 @@ a="$(first_line "$AFTER_RE")"; u="$(first_line "$UP_RE")"
 [[ ! -e "$GUARD/generation" ]] && ok "a rebuild never creates the generation file" || bad "a rebuild created the generation file"
 
 # =============================================================================
-# 4. Regressions from the independent review of #362 (H1, H2, M2, M3, M4, L1, L2)
+# 4. The harder cases, each under a code (H1, M2, L1) of its own
 # =============================================================================
-echo "--- review regressions"
+echo "--- the harder cases"
 
-# L5, the owner's decision: when -check-revocations fails after the start,
+# L5: when -check-revocations fails after the start,
 # the gateway keeps serving and one urgent alert names the failure and the
 # command that finishes the job. The check runs only after the start.
 restore_fixture; : > "$STUB_NOTIFY_LOG"
@@ -864,7 +864,7 @@ do_restore --service vols --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" ]] \
   && ok "L2: a path above the data volume stops and marks the gateway" || bad "L2: parent path restore (exit $rrc): $(calls | tr '\n' ';')"
 
-# Final review, gap 2: BACKUP_PATHS of "/" (or "//") holds every volume, so
+# BACKUP_PATHS of "/" (or "//") holds every volume, so
 # the gateway is stopped and marked as for its own path. The snapshot is the
 # volumes directory's, restored to / as any file restore is.
 for rootp in / //; do
@@ -880,7 +880,7 @@ for rootp in / //; do
     && ok "gap 2: BACKUP_PATHS=$rootp stops and marks the gateway, and its WAL is not replayed" || bad "gap 2: BACKUP_PATHS=$rootp (exit $rrc): $(calls | tr '\n' ';')"
 done
 
-# Review of #389, finding 1: the gateway is stopped and marked whatever form
+# The gateway is stopped and marked whatever form
 # the path takes. vol_case <BACKUP_PATHS at restore> <snapshot path> <why>.
 # The snapshot holds the volumes directory, or the given path, without the
 # side files, as backup.sh's staged copies leave them.
