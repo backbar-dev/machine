@@ -134,7 +134,7 @@ The shared CI reads `.scaffold-server.yml` in the server repo:
 gateway_chain: true        # run the gateway's end-to-end suite against apps/auth/auth.caddy
 gateway_repo: uppertoe/vps-scaffold-auth  # optional; backbar-dev/interlock during the move
 gateway_ref: <commit>      # exact commit in gateway_repo; bump with the gateway image
-image_provenance: true     # first-party digests must come from their source repo's main
+image_provenance: true     # first-party digests must come from their source repo's main, and its CI must have passed
 secrets_sops: true         # secrets/*.sops must be encrypted; no env file tracked
 declarations_enforced: false   # a host an image declares beyond its scaffold-egress marker warns; true holds the image back
 image_signing_enforced: false  # a first-party image with no declaration warns; true holds it back

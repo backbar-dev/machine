@@ -19,10 +19,27 @@
 # gap, not that specific hole.
 #
 # Since the 2026-11-04 review it also FAILS when the commit is not on the
-# source repo's main branch (a branch or pull-request build), and when any
-# check run on that commit failed. That is the gate that lets first-party
+# source repo's main branch (a branch or pull-request build), and when the CI
+# of that commit did not pass. That is the gate that lets first-party
 # digests automerge without a minimum release age: a digest reaches the
 # server only when its code is on main and its CI passed.
+#
+# How its CI is judged. "Passed" means that a run finished with success:
+#   - Every run that the push to main started must have passed, and there must
+#     be at least one. The last attempt of a run counts, so a rerun that fails
+#     refuses the image.
+#   - The build record in an image can name the run that built it. That run must
+#     be one of this commit, and must have passed, whatever started it.
+#   - A failure in any other run started by schedule or by hand is a warning,
+#     but only if the image names its run. If it does not, the later run may be
+#     the one that built it, so a failed or unfinished run is a refusal.
+#   - A pull_request run is ignored unless the image names it, because anybody
+#     can start one on a commit of main.
+#   - Any other failure is a refusal. That includes a check from another GitHub
+#     app, for which GitHub does not say what started it.
+# The build record is not signed: this finds a mistake, not a forged image.
+# GitHub reports a push of a tag called main as it reports a push to the
+# branch, so a repo that has such a tag is refused. A deleted tag is not seen.
 #
 # An image with no revision label, or whose source repo the token cannot read,
 # cannot be checked. These stay warnings so that adopting this check does not
@@ -92,6 +109,64 @@ label() { # ref, label-key -> first non-empty value across platforms
     | grep -v '^$' | sort -u | head -1
 }
 
+# judge: reads GitHub's workflow runs of a commit and its check runs, one a
+# line, with the total that GitHub gives for each. "built" has the ids of the
+# runs that the image names, with a space around each. Prints PASS, or a FAIL
+# line for each reason to refuse the image, and a WARN line for each failure
+# that is no reason to.
+judge() {
+  awk -F'\t' -v built="$1" '
+    function failed(c) { return c != "success" && c != "skipped" && c != "neutral" }
+    function say(level, why) {
+      if (!(why in said)) print level " " why
+      said[why] = 1
+      if (level == "FAIL") refused = 1
+    }
+    function tell(what, suite,   by) {
+      by = suite in how ? how[suite] : ""
+      if (kind[suite] == "pull request") return
+      if (kind[suite] == "push") say("FAIL", what " in the push to main.")
+      else if (kind[suite] == "built") say("FAIL", what " in the run that built the image, started " by ".")
+      else if (kind[suite] == "later" && named) say("WARN", what " in a later run, started " by ". The image is not refused for this, but look at the failure.")
+      else if (kind[suite] == "later") say("FAIL", what " in a later run, started " by ". The image does not name the run that built it, so it may be this one.")
+      else if (by) say("FAIL", what " in a run started " by ".")
+      else say("FAIL", what ". GitHub does not say what started this check, so it counts against the image.")
+    }
+    $1 == "total" { if ($2 in total && total[$2] != $3) moved = 1; total[$2] = $3; next }
+    NF && !(($1, $2) in seen) { seen[$1, $2] = 1; count[$1]++ }
+    $1 == "run" {
+      suite = $3; title[suite] = $8; listed[$2] = 1
+      status[suite] = $6; conclusion[suite] = $7
+      how[suite] = $4 == "schedule" ? "by schedule" : $4 == "workflow_dispatch" ? "by hand" : "by the event " $4
+      if ($4 == "push" && $5 == "main") { kind[suite] = "push"; pushes++ }
+      else if (index(built, " " $2 " ")) kind[suite] = "built"
+      else if ($4 == "schedule" || $4 == "workflow_dispatch") kind[suite] = "later"
+      else kind[suite] = $4 == "pull_request" ? "pull request" : "other"
+    }
+    $1 == "check" && $6 == "completed" && failed($7) {
+      suite = $4 == "github-actions" ? $3 : "app " $4
+      bad[++n] = "The check \"" $8 "\" did not pass (" $7 ")"; from[n] = suite; told[suite] = 1
+    }
+    END {
+      if (moved || total["run"] != count["run"] + 0 || total["check"] != count["check"] + 0)
+        say("FAIL", "GitHub did not list every run and check of the commit. Run this check again.")
+      if (!pushes) say("FAIL", "GitHub has no workflow run for its push to main.")
+      named = split(built, ids, " ")
+      for (i = 1; i <= named; i++) if (!(ids[i] in listed))
+        say("FAIL", "The image names run " ids[i] " as the one that built it, and GitHub does not list that run for the commit.")
+      for (i = 1; i <= n; i++) tell(bad[i], from[i])
+      for (suite in kind) {
+        what = "The workflow \"" title[suite] "\""
+        must = kind[suite] == "push" || kind[suite] == "built"
+        if (status[suite] != "completed") {
+          if (must || !named) tell(what " has not finished", suite)
+        } else if (must ? conclusion[suite] != "success" : failed(conclusion[suite]))
+          if (!(suite in told)) tell(what " did not pass (" conclusion[suite] ")", suite)
+      }
+      if (!refused) print "PASS"
+    }'
+}
+
 for ref in "${refs[@]}"; do
   name="${ref%@*}"
   # A private package the token cannot pull reads as "no labels"; say so
@@ -109,6 +184,14 @@ for ref in "${refs[@]}"; do
     echo "| \`$name\` | — | (no revision label) | — | ⚠️ unverifiable |" >> "$summary"
     echo "WARN: $name carries no revision label — build it with docker/metadata-action so provenance is traceable." >&2
     [[ "$strict" == 1 ]] && fail=1
+    continue
+  fi
+
+  # A branch or tag name here would be judged as whatever it points to today.
+  if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "| \`$name\` | — | — | — | ❌ revision is not a commit |" >> "$summary"
+    echo "FAIL: the revision label of $name is not a full commit SHA (40 hexadecimal characters)." >&2
+    fail=1
     continue
   fi
 
@@ -165,32 +248,52 @@ for ref in "${refs[@]}"; do
       ;;
   esac
 
-  # Its CI must have passed: no check run on the commit failed, and at least
-  # one succeeded. Paged, because a busy commit has more than one page of runs.
-  if ! runs="$(gh api --paginate "repos/$slug/commits/$rev/check-runs?per_page=100" \
-                 --jq '.check_runs[] | "\(.status) \(.conclusion) \(.name)"' 2>/dev/null)"; then
+  # Its CI must have passed. A check run does not say what started it, but the
+  # workflow run of the same check suite does. Paged, because a busy commit has
+  # more than one page of either.
+  if ! tag="$(gh api "repos/$slug/git/matching-refs/tags/main" --jq '.[] | select(.ref == "refs/tags/main") | .ref' 2>/dev/null)" \
+       || ! runs="$(gh api --paginate "repos/$slug/actions/runs?head_sha=$rev&per_page=100" --jq '["total", "run", .total_count], (.workflow_runs[]
+                 | ["run", .id, .check_suite_id, .event, .head_branch, .status, .conclusion, .name] | map(. // "-")) | @tsv' 2>/dev/null)" \
+       || ! checks="$(gh api --paginate "repos/$slug/commits/$rev/check-runs?per_page=100" --jq '["total", "check", .total_count], (.check_runs[]
+                 | ["check", .id, .check_suite.id, .app.slug, "-", .status, .conclusion, .name] | map(. // "-")) | @tsv' 2>/dev/null)"; then
     echo "| \`$name\` | \`$short\` | — | ${vsmain} | ❌ checks unreadable |" >> "$summary"
-    echo "FAIL: cannot read the check runs on $short in $slug." >&2
+    echo "FAIL: cannot read the tags, workflow runs and check runs on $short in $slug." >&2
     fail=1
     continue
   fi
-  bad="$(awk '$1=="completed" && ($2=="failure" || $2=="cancelled" || $2=="timed_out" || $2=="action_required" || $2=="startup_failure") {sub(/^[^ ]+ [^ ]+ /,""); print}' <<<"$runs" | sort -u | paste -sd, -)"
-  good="$(awk '$1=="completed" && $2=="success"' <<<"$runs" | wc -l | tr -d ' ')"
-  if [[ -n "$bad" ]]; then
-    echo "| \`$name\` | \`$short\` | — | ${vsmain} | ❌ CI failed |" >> "$summary"
-    echo "FAIL: $name was built from $short, whose checks did not pass in $slug: $bad." >&2
-    fail=1
-    continue
+  # The build record that BuildKit keeps in the image names the workflow run,
+  # once for each platform. If any platform names something else, or nothing,
+  # none counts. Each platform has one "rootfs" above the line "@@".
+  record="$(docker buildx imagetools inspect "$ref" --format $'{{json .Image}}\n@@\n{{json .Provenance}}' 2>/dev/null)"
+  platforms="$(sed '/^@@$/,$d' <<<"$record" | grep -oE '"rootfs": *\{' | wc -l)"
+  names="$(sed '1,/^@@$/d' <<<"$record" | tr -d ' \n' | grep -oE '"builder":\{"id":"[^"]*"' | cut -d'"' -f6)"
+  built=" "
+  [[ "$(grep -c . <<<"$names")" -eq "$platforms" ]] && while IFS= read -r id; do
+    [[ "$id" =~ ^https://github\.com/[^/]+/[^/]+/actions/runs/([0-9]+)(/attempts/[0-9]+)?$ ]] || { built=" "; break; }
+    built+="${BASH_REMATCH[1]} "
+  done < <(sort -u <<<"$names")
+  if [[ -n "$tag" ]]; then
+    verdict="FAIL The repository has a tag called main, and GitHub reports a push of that tag as a push to main. Delete the tag."
+  else
+    verdict="$(judge "$built" <<<"$runs"$'\n'"$checks")"
   fi
-  if [[ "$good" -eq 0 ]]; then
-    echo "| \`$name\` | \`$short\` | — | ${vsmain} | ❌ no passing CI |" >> "$summary"
-    echo "FAIL: $name was built from $short, which has no successful check run in $slug." >&2
+  later="$(sed -n 's/^WARN //p' <<<"$verdict")"
+  if [[ -n "$later" ]]; then
+    while IFS= read -r why; do
+      echo "WARN: $name was built from $short in $slug. $why" >&2
+    done <<<"$later"
+  fi
+  if ! grep -q '^PASS$' <<<"$verdict"; then
+    echo "| \`$name\` | \`$short\` | — | ${vsmain} | ❌ CI did not pass |" >> "$summary"
+    while IFS= read -r why; do
+      echo "FAIL: $name was built from $short in $slug. $why" >&2
+    done < <(sed -n 's/^FAIL //p' <<<"$verdict" | grep . || echo "Its CI could not be judged.")
     fail=1
     continue
   fi
 
   subject="${subject//|/\\|}"
-  echo "| \`$name\` | \`$short\` | ${subject} | ${vsmain} | ✅ in $slug |" >> "$summary"
+  echo "| \`$name\` | \`$short\` | ${subject} | ${vsmain} | ✅ in $slug${later:+, ⚠️ a later check failed} |" >> "$summary"
   echo "OK: $name ← $short \"$subject\" ($vsmain)"
 done
 
