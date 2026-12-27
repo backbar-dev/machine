@@ -228,6 +228,10 @@ echo "Checking outbound access against the resolved stack"
 # app's plain named volumes.
 echo "Checking the volume-owner inits against the resolved stack"
 "${BASE_COMPOSE[@]}" config --format json | python3 -I scaffold/docker/render-app-uids.py --verify .
+# One demonstration gateway beside the standard one (docs/07): what the two
+# sides share shows only in the resolved stack.
+echo "Checking a declared demonstration gateway against the resolved stack"
+"${BASE_COMPOSE[@]}" config --format json | python3 -I scaffold/scripts/server/demogateway.py --verify .
 
 echo "Starting caddy with production config"
 started=yes

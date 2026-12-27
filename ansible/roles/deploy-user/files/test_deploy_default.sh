@@ -177,7 +177,7 @@ reset; (cd "$w" && echo 'not json' >compose.json && git commit -qam broken && gi
 if deploy >/tmp/out.log 2>&1; then fail "a deploy whose check could not run exited 0"; fi
 if grep -q 'docker compose up' /tmp/docker.log; then fail "compose up ran although the check could not run"; fi
 if grep -q notes-hook-ran /tmp/hook.log; then fail "a hook ran although the check could not run"; fi
-grep -q '^notify: Deploy refused: the app declaration check could not run$' /tmp/notify.log || fail "no alert: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy refused: the app declaration check refused the release or could not run$' /tmp/notify.log || fail "no alert: $(cat /tmp/notify.log)"
 ok "default mode: a check that cannot run stops the deploy before any container changes"
 
 echo "all default-mode deploy checks passed"

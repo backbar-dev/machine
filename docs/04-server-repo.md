@@ -948,7 +948,9 @@ image declares personal information:
 The marker goes in the app's `.caddy` snippet; in a compose file it is refused,
 because a compose file can hold the same text inside a value. The check
 honours the statement only when `ansible/inventory.yml` records the
-class `public` and sets `provision_demo_server: true`. The marker takes
+class `public` and sets `provision_demo_server: true`, or when the app stands
+behind the one gateway that `provision_demo_gateway` names (docs/07, "A
+demonstration gateway beside the standard one"). The marker takes
 `personal` alone and needs the text after ` -- `, so it never admits health
 information. The check prints the statement as an A line, "Data class: The
 server owner states that this copy holds only fictional records: <why>",
@@ -993,7 +995,8 @@ vps-deploy holds an image back in these cases:
 - The image is the sign-in gateway's demonstration build (the label
   `org.backbar.gateway.build=demo`), and `ansible/inventory.yml` does not
   mark the server as a demonstration server with
-  `provision_demo_server: true`. The same applies the other way round: the
+  `provision_demo_server: true` or name that gateway in
+  `provision_demo_gateway`. The same applies the other way round: the
   standard build (`standard`) is held back on a server that is marked. The
   demonstration build is also held back on a server whose
   `provision_data_class` lines name anything but `public`, including lines

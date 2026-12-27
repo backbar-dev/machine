@@ -15,7 +15,8 @@ image and compares it with the server repo:
     copy holds only fictional records, "# scaffold-data-fictional: personal --
     <why>" in its .caddy snippet (never its compose file). It admits an image that declares personal
     information on a server whose class is public and which sets
-    provision_demo_server: true, and nowhere else. It never admits health
+    provision_demo_server: true, or behind the one gateway that
+    provision_demo_gateway names, and nowhere else. It never admits health
     information, and the image's own class is still reported as it is;
   - the hosts the app may reach, from "# scaffold-egress: <hosts> -- <why>";
   - the card roles and card pages the app's snippet grants.
@@ -26,7 +27,9 @@ One build check holds an app back too, whatever its image declares:
     demonstration build) on a server whose ansible/inventory.yml does not
     set provision_demo_server: true, or on one whose provision_data_class
     is personal or health; or one labelled standard on a server marked as a
-    demonstration server.
+    demonstration server. A server that runs one demonstration gateway beside
+    a standard one names it instead (provision_demo_gateway: auth-<name>),
+    and demogateway.py keeps the two apart.
 
 It refuses an image built while one of the app's hard-to-undo decisions (the
 organisation's network, the data class, what leaves the server) was still
@@ -93,6 +96,7 @@ LABEL = "org.vps-app-kit.declaration"
 # marks a demonstration server (docs/04 "What an app may declare").
 BUILD_LABEL = "org.backbar.gateway.build"
 BUILDS = ("demo", "standard")
+SIDE_LABEL = "vps-scaffold.side"  # demogateway.py's, which an image may not carry
 # The label in which an app built for Backbar carries its backbar.yaml (A1).
 BACKBAR_LABEL = "run.backbar.declaration"
 # The wall-clock seconds one backbar.yaml copy's check may take. A copy that
@@ -341,8 +345,9 @@ def held_service(app, service):
 
 
 def compose_services(root, use_compose, config_file=None):
-    """Images, app owners and the local ports in the resolved stack."""
-    owner, local = {}, set()
+    """Images, app owners, the local ports in the resolved stack, and the
+    stack itself (None when the compose files were read as text)."""
+    owner, local, config = {}, set(), None
     # Each app's compose file first, then any other file in its folder (a
     # file the root includes beside it), which never takes a service from it.
     files = sorted((root / "apps").glob("*/docker-compose.yml"))
@@ -360,7 +365,8 @@ def compose_services(root, use_compose, config_file=None):
             if r.returncode != 0:
                 raise RuntimeError("docker compose config failed: " + r.stderr.strip()[-500:])
             text = r.stdout
-        services = json.loads(text).get("services") or {}
+        config = json.loads(text)
+        services = config.get("services") or {}
         images = {s: (v or {}).get("image", "") for s, v in services.items()}
         local = {s[len("egress-"):] for s, v in services.items()
                  if s.startswith("egress-") and (v or {}).get("ports")}
@@ -368,11 +374,17 @@ def compose_services(root, use_compose, config_file=None):
         images = {}
         for f in sorted((root / "apps").glob("*/docker-compose.yml")):
             images.update(dict(parse_services(f.read_text(errors="replace"))))
-    return images, owner, local
+    return images, owner, local, config
 
 
-def build_refusal(build, demo, class_ok=True):
-    """The refusal for an image's gateway build label against this server, or None."""
+def build_refusal(build, demo, class_ok=True, split=None, app=None, svcs=()):
+    """The refusal for an image's gateway build label against this server, or
+    None. split is the server's one demonstration gateway (demogateway.py)."""
+    if split and split.name and build in (None, *BUILDS):
+        why = split.build(build, app, list(svcs))
+        if why:
+            return why
+        demo = app == split.name
     if build is None:
         return None
     if build not in BUILDS:
@@ -383,7 +395,8 @@ def build_refusal(build, demo, class_ok=True):
                 "use the standard build, or record the server's class as public.")
     if build == "demo" and not demo:
         return (f"The image is the sign-in gateway's demonstration build, and this server is not marked as a "
-                f"demonstration server ({DEMO_MARKER}: true in ansible/inventory.yml). Use the standard build.")
+                f"demonstration server ({DEMO_MARKER}: true in ansible/inventory.yml) and names no demonstration "
+                f"gateway (provision_demo_gateway). Use the standard build.")
     if build == "standard" and demo:
         return (f"The image is the sign-in gateway's standard build, and this server is marked as a demonstration "
                 f"server ({DEMO_MARKER}: true in ansible/inventory.yml). Use the demonstration build.")
@@ -467,12 +480,12 @@ def raw_labels(ref, mode, fixture):
 
 
 def image_labels(ref, mode, fixture):
-    """{LABEL: value or None, BUILD_LABEL: value or None} for the image; the
+    """{LABEL, BUILD_LABEL and SIDE_LABEL: value or None} for the image; the
     platforms of a multi-platform image must agree on each. Raises
     RuntimeError when the image cannot be read and Unreadable when a label
     is not text."""
     found = raw_labels(ref, mode, fixture)
-    return {key: agreed(found, key) for key in (LABEL, BUILD_LABEL)}
+    return {key: agreed(found, key) for key in (LABEL, BUILD_LABEL, SIDE_LABEL)}
 
 
 def agreed(found, key):
@@ -637,7 +650,8 @@ def compare(d, app, mk, cls, egress_on, demo=False, class_ok=True):
         why = ""
         if mk.get("fictional"):
             why = (" The scaffold-data-fictional marker in apps/" + app + " does not count here: it counts only "
-                   "on a server whose provision_data_class is public and which sets provision_demo_server: true"
+                   "on a server whose provision_data_class is public and which sets provision_demo_server: true, "
+                   "or behind the gateway that provision_demo_gateway names"
                    + (", and never for health information" if want > RANK["personal"] else "") + ".")
         refuse.append(f"The new image declares {HOLDS[want]}, and this server is set up for "
                       f"{HOLDS[RANK[cls]]} at most (provision_data_class in ansible/inventory.yml).{why}")
@@ -685,6 +699,30 @@ def load_by_path(name, file):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def live_release(args):
+    """What the release is compared with: on the server, when it deploys."""
+    return args.live or ("/opt/deploy" if args.labels == "local" and args.holds else None)
+
+
+def demo_split(root, parse):
+    """demogateway.py's reading of the server. Without that file the server
+    counts as declaring no demonstration of either kind."""
+    try:
+        return load_by_path("demogateway", "demogateway.py").Split(root, parse)
+    except Exception as e:
+        from types import SimpleNamespace
+        why = f"the demonstration gateway checks could not be loaded ({clean(str(e))[:120]})"
+
+        def named(release):
+            path = release / "ansible" / "inventory.yml"
+            return path.is_file() and "provision_demo_gateway" in path.read_text(errors="replace")
+        refusals = []
+        return SimpleNamespace(name=None, problem=why if named(root) else None, apps=set(), faults=[], refusals=refusals,
+                               warnings=[], stack=lambda *_, **__: None,
+                               moved=lambda live, *_: named(live) and refusals.append(("the live release", why)),
+                               marked=lambda app: f"The scaffold-data-fictional marker in apps/{app} does not count: {why}.")
 
 
 def backbar_copies(root):
@@ -865,8 +903,11 @@ def main():
     ap.add_argument("--holds", help="write each refused image here as app<TAB>services<TAB>reason")
     ap.add_argument("--markers-only", action="store_true", help="check the server's own markers and stop")
     ap.add_argument("--owner", action="append", default=[], help="a first-party GitHub owner (repeatable)")
+    ap.add_argument("--live", help="the live release, to compare with (default /opt/deploy with --labels local --holds)")
     ap.add_argument("--compose-config", help="the stack as docker compose config --format json printed it, read "
                     "instead of running compose")
+    ap.add_argument("--caddy-config", help="the configuration as check-caddy-adapt.sh --adapted wrote it, read instead "
+                    "of running Caddy")
     args = ap.parse_args()
     root = Path(args.root).resolve()
     gha = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -883,20 +924,30 @@ def main():
     errors = [e for a in apps for e in markers[a]["errors"]]
     for e in errors:
         print(f"check-app-declarations: {e}", file=sys.stderr)
+    # The one gateway that runs the demonstration build beside a standard one.
+    split = demo_split(root, parse=not args.markers_only)
+    if split.problem and args.markers_only:
+        errors.append(split.problem)
+        print(f"check-app-declarations: {split.problem}.", file=sys.stderr)
     if args.markers_only:
-        return 1 if errors else 0
+        for app, why in split.refusals:
+            print(f"check-app-declarations: {app}: {why}", file=sys.stderr)
+        return 1 if errors or split.refusals else 0
 
     cfg = settings(root)
     egress_on, signing_on = enforced(cfg, "declarations_enforced"), enforced(cfg, "image_signing_enforced")
     owners = {o.lower() for o in re.split(r"[\s,]+", cfg.get("first_party_owners", "").strip()) + args.owner} - {""}
     cls = server_class(root)
-    demo, class_ok = demo_server(root), demo_class_ok(root)
+    demo, class_ok = demo_server(root) and not split.problem, demo_class_ok(root)
+    if split.name and not class_ok:
+        split.refusals.append((split.name, "provision_demo_gateway counts only on a server whose provision_data_class "
+                                           "in ansible/inventory.yml is public."))
     fixture = None
     if args.labels not in ("local", "registry"):
         fixture = json.loads(Path(args.labels).read_text())
     try:
-        images, owner_of, local = compose_services(root, use_compose=args.labels == "local",
-                                                   config_file=args.compose_config)
+        images, owner_of, local, config = compose_services(root, use_compose=args.labels == "local",
+                                                           config_file=args.compose_config)
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         print(f"check-app-declarations: cannot list the stack's images: {e}", file=sys.stderr)
         return 2
@@ -927,9 +978,19 @@ def main():
             continue
         try:
             found = image_labels(ref, args.labels, fixture)
-            why = build_refusal(found[BUILD_LABEL], demo, class_ok)
+            why = build_refusal(found[BUILD_LABEL], demo, class_ok, split, app, svcs)
+            if why and found[BUILD_LABEL] == "demo" and app.startswith("auth-") and app in markers \
+                    and not demo and app != split.name:
+                # A hold would leave the container of a gateway that an
+                # earlier release declared, with this release's routes.
+                split.refusals.append((app, f"{why} Or name {app} in provision_demo_gateway."))
             if why:
                 refuse.append(why)
+            if found[SIDE_LABEL] is not None:
+                # Docker would copy it to the container, which would then say it
+                # is the demonstration's.
+                refuse.append(f"The image carries the label {SIDE_LABEL}, which only this server's own release may give. "
+                              "Build the image without it.")
             text = found[LABEL]
             d = parse_declaration(text) if text is not None else None
             if text is None and app in backbar_copies(root) and any(
@@ -948,16 +1009,17 @@ def main():
                 refuse.append(f"A scaffold-data, scaffold-data-fictional or scaffold-egress marker in apps/{app} is malformed, so the "
                               "image's declaration could not be compared with it.")
             else:
-                more, warn = compare(d, app, mk, cls, egress_on, demo, class_ok)
+                fictional_here = demo or app in split.apps
+                more, warn = compare(d, app, mk, cls, egress_on, fictional_here, class_ok)
                 refuse += more
-                why = fictional_honoured(mk, cls, demo, class_ok)
+                why = fictional_honoured(mk, cls, fictional_here, class_ok)
                 if why and RANK[d["data_class"]] == RANK["personal"] and not more:
                     print(f"check-app-declarations: note: {app}: [A] {clean(fictional_line(why))} "
                           f"The image declares {HOLDS[RANK['personal']]}.")
         except Unreadable as e:
             refuse.append(f"The image's declaration could not be read: {e}.")
         except BuildUnreadable as e:
-            refuse.append(f"The image's {BUILD_LABEL} label could not be read: {e}.")
+            refuse.append(f"The image's {BUILD_LABEL} or {SIDE_LABEL} label could not be read: {e}.")
         except Exception as e:  # any other failure holds this image back, never the rest
             detail = clean(str(e))[:120]
             if args.labels == "registry":
@@ -970,6 +1032,33 @@ def main():
             say("error", app, msg)
         if refuse:
             holds.append((app, svcs, " ".join(refuse)))
+    # What the build label and the declaration of one image cannot show: where
+    # each marked app stands, and what the two sides share.
+    if config is not None:
+        split.stack(config, owner_of, values=args.labels != "registry", adapted=args.caddy_config)
+    live = live_release(args)
+    if live and not split.problem:
+        split.moved(Path(live), config or {}, owner_of)
+    for why in split.warnings:
+        print(f"check-app-declarations: warning: {clean(why)}")
+    held = {app for app, _, _ in holds}
+    faults = split.faults + [(a, split.marked(a)) for a in apps if markers[a]["fictional"] and not demo
+                             and a not in held and split.marked(a)]
+    for app, why in faults:
+        svcs = sorted(s for s in images if (owner_of.get(s) or s) == app)
+        if svcs:
+            say("error", app, why)
+            holds.append((app, svcs, why))
+    # A held app keeps its container, and Caddy loads the new routes all the
+    # same. So a site on the wrong side refuses the deploy, and the release
+    # that is live stays whole.
+    whole = [split.problem + "."] if split.problem else []
+    whole += [f"{app}: {why}" for app, why in split.refusals]
+    if whole:
+        for why in whole:
+            print(f"check-app-declarations: refused: {clean(why)}")
+        print("check-app-declarations: a hold cannot keep the two gateways apart here, so nothing of this release may deploy.")
+        return 2 if args.holds else 1
     copies = backbar_copies(root)
     if copies:
         try:

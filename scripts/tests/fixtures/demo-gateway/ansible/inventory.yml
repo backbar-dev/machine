@@ -1,0 +1,6 @@
+all:
+  hosts:
+    myserver:
+      ansible_host: 192.0.2.10
+      provision_data_class: public
+      provision_demo_gateway: auth-demo

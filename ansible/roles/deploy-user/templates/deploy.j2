@@ -76,9 +76,9 @@ if [[ -f "$checker" ]]; then
   fi
   rm -f "$holds"
   if [[ "$check_rc" -ne 0 && "$check_rc" -ne 1 ]]; then
-    echo "deploy: the app declaration check could not run (exit $check_rc); no container has been changed." >&2
-    sudo -n /usr/local/bin/vps-notify "Deploy refused: the app declaration check could not run" \
-"deploy has not brought up ${new_head:0:7}, because the check that compares each image's declaration with what this server allows could not run. The checkout has moved, but no container has changed. The deploy log has the check's own message." \
+    echo "deploy: the app declaration check refused the release or could not run (exit $check_rc); no container has been changed." >&2
+    sudo -n /usr/local/bin/vps-notify "Deploy refused: the app declaration check refused the release or could not run" \
+"deploy has not brought up ${new_head:0:7}, because the check that compares each image's declaration with what this server allows refused the whole release or could not run. The checkout has moved, but no container has changed. The deploy log has the check's own message." \
       high warning || true
     exit 1
   fi

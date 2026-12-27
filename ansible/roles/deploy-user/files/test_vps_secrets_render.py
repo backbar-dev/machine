@@ -1516,6 +1516,25 @@ class GatewayAlertsTests(Base):
         self.assertFalse(self.exists("apps/auth-notes/.env"))
         self.assertFalse(self.exists("apps/planka/.env"))
 
+    def test_a_declared_demonstration_gateway_gets_no_alert_token(self):
+        self.gateway("auth")
+        self.gateway("auth-demo")
+        inventory = os.path.join(self.repo, "ansible", "inventory.yml")
+        os.makedirs(os.path.dirname(inventory), exist_ok=True)
+        for line, given in (("provision_demo_gateway: auth-demo", False), ('provision_demo_gateway: "auth-demo"  # note', False),
+                            ("# provision_demo_gateway: auth-demo", True), ("provision_demo_gateway: auth-other", True)):
+            with self.subTest(line):
+                with open(inventory, "w") as f:
+                    f.write(f"all:\n  hosts:\n    box:\n      {line}\n")
+                self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+                self.assertTrue(self.exists("apps/auth/.env"))
+                self.assertEqual(self.exists("apps/auth-demo/.env"), given)
+        # The token goes from a gateway that is declared after it was given one.
+        with open(inventory, "w") as f:
+            f.write("provision_demo_gateway: auth-demo\n")
+        self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+        self.assertFalse(self.exists("apps/auth-demo/.env"))
+
     def test_a_gateway_that_sets_either_setting_gets_neither(self):
         for own in ("NTFY_URL=https://other.example.org/x\n", "NTFY_TOKEN=tk_ownownownownown\n"):
             with self.subTest(own):

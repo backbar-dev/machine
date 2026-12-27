@@ -1,0 +1,43 @@
+services:
+  auth-demo:
+    image: ghcr.io/backbar-dev/interlock:demo-sha-acd19f1c4980ea2650f8328094eaeec40bcf920c@sha256:add5efdb31320f7a163f9ef5635318b679ac1b5eb892a5b7ad07bc51c646a0aa
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      vps-scaffold.deploy.precheck: "-check-config"
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - DEMO_MODE=on
+      - DEMO_DOMAIN=demo.test
+      - DOMAIN=show.demo.test
+      - COOKIE_DOMAIN=.show.demo.test
+      - AUTH_PUBLIC_URL=https://auth.show.demo.test
+      - EMAIL_BACKEND=capture
+      - DEMO_PERSONA_ROLES_FILE=/etc/vps-auth/account-roles.tsv
+      - APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
+      - ROUTE_ACCESS_FILE=/etc/vps-auth/route-access.tsv
+    volumes:
+      - auth_demo_data:/data
+      - ./account-roles.tsv:/etc/vps-auth/account-roles.tsv:ro
+      - ../../.generated/caddy/auth-demo/app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
+      - ../../.generated/caddy/auth-demo/route-access.tsv:/etc/vps-auth/route-access.tsv:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  auth_demo_data:

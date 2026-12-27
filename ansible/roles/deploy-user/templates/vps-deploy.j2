@@ -392,9 +392,9 @@ check_declarations() {  # check_declarations STACK_DIR
     summary="$found_summary"
   fi
   if [[ "$rc" -ne 0 && "$rc" -ne 1 ]]; then
-    echo "vps-deploy: the app declaration check could not run (exit $rc) — refusing to deploy ${new_head:0:7}." >&2
-    /usr/local/bin/vps-notify "Deploy refused: the app declaration check could not run" \
-"vps-deploy has not deployed ${new_head:0:7}, because the check that compares each image's declaration with what this server allows could not run. The running release has not changed. The deploy log has the check's own message." \
+    echo "vps-deploy: the app declaration check refused the release or could not run (exit $rc) — refusing to deploy ${new_head:0:7}." >&2
+    /usr/local/bin/vps-notify "Deploy refused: the app declaration check refused the release or could not run" \
+"vps-deploy has not deployed ${new_head:0:7}, because the check that compares each image's declaration with what this server allows refused the whole release or could not run. The running release has not changed. The deploy log has the check's own message." \
       high warning || true
     exit 1
   fi

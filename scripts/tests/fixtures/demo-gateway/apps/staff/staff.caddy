@@ -1,0 +1,3 @@
+staff.{$DOMAIN} {
+	import role "staff" "user" staff:8080
+}
