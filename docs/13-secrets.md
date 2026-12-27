@@ -401,8 +401,16 @@ after an incident.
 
 Several secrets need more than a new value. The list is in
 [post-quantum-plan.md](post-quantum-plan.md#the-steps-for-one-server), under
-"Some secrets need more than a new value". A mistake with either of these two
-loses data, because existing data is encrypted with them:
+"Some secrets need more than a new value".
+
+After an exposure, Interlock's README says what is different for a data key that
+was exposed together with the database or a backup
+([Rotating the data key](https://github.com/backbar-dev/interlock#rotating-the-data-key))
+and for a members token that has leaked
+([Rotating a reader's token](https://github.com/backbar-dev/interlock#rotating-a-readers-token)).
+
+A mistake with `DATA_ENCRYPTION_KEY` or the restic password loses data, because
+existing data is encrypted with them:
 
 - When you set a new `DATA_ENCRYPTION_KEY` for the sign-in gateway, keep the
   earlier value in `DATA_ENCRYPTION_KEY_PREVIOUS`

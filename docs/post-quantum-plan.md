@@ -121,7 +121,11 @@ Some secrets need more than a new value.
 
 A new value alone is enough for the gateway's `SESSION_SECRET`, once the gateway
 has started with a `DATA_ENCRYPTION_KEY` of its own. Everyone then signs in
-again.
+again. A sign-in code that a person has not yet used stops working, and the
+gateway may send people a notice about a new browser when they next sign in. A
+backup from before the gateway had its own `DATA_ENCRYPTION_KEY` is sealed with
+a key derived from the old `SESSION_SECRET`, so keep the old `SESSION_SECRET`
+for as long as such backups are kept.
 
 ### Order and proof
 
