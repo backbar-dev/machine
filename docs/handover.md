@@ -18,9 +18,7 @@ The successor then removes the predecessor's access:
 3. Replace every secret that the server makes for itself, following the
    rule in [docs/13-secrets.md](13-secrets.md) that a retired or exposed key
    means rotating every secret it could decrypt. The successor does this by
-   hand for now. A script to do it, `scripts/rotate.sh`, is planned in
-   [pull request 269](https://github.com/uppertoe/vps-base-template/pull/269)
-   and has not merged.
+   hand.
 4. Replace the signing key and the admin SSH key, and put the new ones in
    the vault.
 

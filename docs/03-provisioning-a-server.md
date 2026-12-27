@@ -420,10 +420,9 @@ At your hosting provider:
    choose a provider and plan whose disk is encrypted at rest, and keep the
    provider's statement of it for the hosting record.
 3. Choose the size from the apps the server will run. The smallest size the
-   scaffold supports is 1 GB of memory, and one production server serves its
-   apps on 955 MB. A server with several database-backed apps needs more:
-   another production server runs on 2 GB. A 512 MB server is not yet supported; the
-   measurements below say what would have to change first.
+   scaffold supports is 1 GB of memory. A server with several database-backed
+   apps needs more. [Why 1 GB is the floor](#why-1-gb-is-the-floor) explains why
+   a 512 MB server is not supported.
 4. **Paste your SSH public key** when prompted — this is how you'll connect:
    ```bash
    cat ~/.ssh/id_ed25519.pub
@@ -445,57 +444,13 @@ ssh root@YOUR_SERVER_IP
 > If you can't connect, check the provider's firewall/security group settings.
 > Port 22 must be open.
 
-### The 512 MB floor, measured
+### Why 1 GB is the floor
 
-A trimmed server was measured on 6 December 2026 at 512 MB of memory and one
-vCPU (Lima on Apple Silicon, arm64), keeping the scaffold's zram and
-encrypted swap. Two profiles were measured. The first ran Caddy, the sign-in
-gateway, ntfy and one small Go app from the app template, and the second ran
-the same without the gateway. A request through Caddy was timed every second
-throughout.
-
-- **At rest,** each profile used about 225 MB, leaving about 225 MB
-  available, with 60 to 80 MB in zram. The containers' own memory was small:
-  Caddy 11 MB, the gateway 12 MB, ntfy 11 MB and the app 3 to 5 MB. Docker
-  and containerd together held about 110 MB, and the gateway added only
-  about 25 MB.
-- **The nightly host apply** (the site play run by Ansible on the server)
-  took four to six minutes, peaked at 336 MB used with 118 MB available,
-  and moved about 1 GB through swap. Requests stayed under 65 ms.
-- **The weekly CIS scan** peaked at 360 MB used with 93 MB available, for
-  under a minute.
-- **A deploy that recreated every container** took 11 to 13 seconds and lost
-  one request while Caddy restarted.
-- **An unattended-upgrades run with nothing to install, and a small backup,**
-  barely registered.
-- **AIDE** read every file for 15 to 17 minutes on each of four scans (three
-  daily checks and one re-baseline), with the check itself peaking at about
-  160 MB. The first of the four scans stopped the server after seven
-  minutes. The journal ends without a shutdown, and the server booted again
-  three minutes later, which is what the kernel's hung-task panic and the
-  panic guard do together; arm64 keeps no crash record, so that cause is
-  inferred. Memory was not exhausted at the time (about 125 MB available,
-  nothing killed), so the server most likely stalled on I/O while AIDE read
-  every file and the system swapped. The other three scans completed, and
-  requests stayed under 0.4 s throughout them.
-
-The test laptop was itself short of memory during the runs, which may have
-lengthened the stall, so the AIDE result is a warning rather than a verdict.
-512 MB is possible with the following reductions, and is not dependable as
-the scaffold ships:
-
-- AIDE watches a narrower set of files, or checks weekly rather than daily.
-- The site play runs from the laptop rather than by the nightly host apply
-  (`host_auto_apply: false`), which keeps Ansible's controller off the
-  server.
-- The weekly CIS scan stays off.
-- Container memory limits are set to what the apps use (64 MB each was
-  ample here) rather than the defaults, which add up to more than the
-  server has.
-
-The heavy jobs are already scheduled apart, so scheduling needs no change.
-Until a 512 MB server has run a fortnight with these reductions and without
-a stall, 1 GB remains the floor.
+A trimmed server with 512 MB of memory served requests in a test, but it is not
+dependable: it restarted during one of four AIDE scans, most likely because
+reading every file while the system swapped stalled its disk. Leave the memory
+at 1 GB or more. [The 512 MB benchmark](maintainers/benchmark-512mb.md) is how
+maintainers measure a smaller server.
 
 ## Step 2 — Create an inventory file
 
@@ -908,7 +863,6 @@ with `bash scripts/setup.sh seal-inventory` after any change to
 `ansible/hosts` (`provision.sh` does it at the end of a run), confirm the
 recovery key is stored where it should be, and check that
 `scripts/post-provision-smoke-test.sh` reports the set as held in SOPS.
-The encrypted recovery bundle of earlier releases is retired (2026-12-06).
 The full rebuild drill and RTO log are in [09-recovery.md](09-recovery.md).
 
 ## Step 13 — Evidence baseline

@@ -313,7 +313,7 @@ public-web-server and Docker exceptions (`ip_forward`, UFW-over-nftables, the
 `deploy` user in the `docker` group in default mode only, ports 80/443, and
 Caddy's single retained capability).
 
-> Note: `/tmp` and `/var/tmp` are no longer exceptions — the `os-hardening` role now
+> Note: `/tmp` and `/var/tmp` are not exceptions — the `os-hardening` role now
 > mounts them as size-capped tmpfs with `nodev,nosuid,noexec`, so the corresponding
 > CIS rules pass.
 
