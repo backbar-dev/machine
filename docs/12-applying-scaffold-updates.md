@@ -862,6 +862,8 @@ see:
   `ufw prepend`;
 - Docker's socket opened with `dockerd -H` and an address that does not begin
   with `tcp://`, or with a group in `docker_daemon_config`;
+- a changed `when:` on a `set_fact` task that sets a setting which decides
+  access;
 - a setting in a file that Ansible Vault encrypts, in a file with an unusual
   extension that `include_vars` names, or in the shorthand of `add_host`;
 - a sudoers template whose new name does not begin with `sudoers`;

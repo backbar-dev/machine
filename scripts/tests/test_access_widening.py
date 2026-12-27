@@ -175,8 +175,15 @@ class AccessWidening(unittest.TestCase):
                 self.adds(f"ssh_use_pam has a new value in {path}", {path: old}, {path: new})
                 self.silent({path: old}, {path: old + "\n"})
                 self.git("rm", "-rq", path)
-        self.assertEqual(self.judge({}, {"ansible/group_vars/all": "a: [\n"})[0], 2)
-        self.git("rm", "-rq", "ansible/group_vars/all")
+        for path, content in (("ansible/group_vars/all", "a: [\n"), ("ansible/roles/x/vars/main.json", "a: 1\n")):
+            self.assertEqual(self.judge({}, {path: content})[0], 2, path)
+            self.git("rm", "-rq", path)
+        for path in ("ansible/group_vars/README.md", "ansible/group_vars/README", "ansible/host_vars/README.md",
+                     "ansible/group_vars/all/README.md", "ansible/group_vars/all/ssh~", "ansible/host_vars/.x.swp",
+                     "ansible/roles/x/templates/daemon.json"):
+            self.silent({}, {path: "Notes: `a: [`\nssh_use_pam: false\n"})
+        self.adds("ssh_use_pam is set", {}, {"ansible/group_vars/all/README": "ssh_use_pam: false\n"})
+        self.git("rm", "-rq", "ansible/group_vars/all/README")
         for form in ("set_fact: %s", "ansible.builtin.set_fact: a=1 %s", "action: set_fact %s"):
             with self.subTest(form=form):
                 task = "- name: t\n  " + form + "\n"

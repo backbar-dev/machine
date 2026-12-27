@@ -75,9 +75,12 @@ PROTECTED = re.compile(r"/usr/local/(s?bin|lib/vps-[\w-]+)(/|\b)|/etc/vps-scaffo
 IGNORED = {"name", "tags", "register", "changed_when", "failed_when", "until", "retries", "delay", "no_log",
            "check_mode", "notify", "loop_control"}
 NESTED = ("block", "rescue", "always")
-# Ansible also reads settings from a file with no extension or with .json, and
-# from any name under group_vars/ and host_vars/ (a host's name has dots).
-SETTINGS_FILE = re.compile(r"\.(ya?ml|json)$|/(group|host)_vars/|/(defaults|vars)/(.*/)?[^/.]+$")
+# Ansible also reads settings from a file with .json or no extension, and from
+# host_vars/ under a host's name, which has dots. A README beside them is not
+# one, but Ansible does read a file called README in a folder below them.
+SETTINGS_FILE = re.compile(
+    r"\.ya?ml$|/(group_vars|host_vars|defaults|vars)/(.*/)?[^/.][^/]*\.json$|/(defaults|vars)/(.*/)?[^/.~]+$|"
+    r"/(group|host)_vars/((?!README$)|.+/)[^/.~]+$|/host_vars/(?!README)[^/.][^/]*[^/~]$")
 TASK_LISTS = ("tasks", "pre_tasks", "post_tasks", "handlers")
 
 
@@ -267,7 +270,7 @@ class Access:
     def file(self, path, content):
         self.path = path
         if SETTINGS_FILE.search(path) and "/files/" not in path:
-            for doc in yaml.load_all(content, Loader=Loader):
+            for doc in [json.loads(content)] if path.endswith(".json") else yaml.load_all(content, Loader=Loader):
                 # A tasks file is a list of tasks, and a playbook a list of plays.
                 plays = isinstance(doc, list) and any(
                     isinstance(d, dict) and ({"hosts", "roles", *TASK_LISTS} & set(d)
