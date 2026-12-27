@@ -312,7 +312,7 @@ db.close()
 
 
 def rows(sql, path=VOLUME + "/notes.db"):
-    r = subprocess.run([sys.executable, "-I", "-c", READ, *os.path.split(path), sql], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-I", "-c", READ, *os.path.split(path), sql], capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise RuntimeError(f"{path} could not be read: {r.stderr}")
     return json.loads(r.stdout)
