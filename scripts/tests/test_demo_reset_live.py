@@ -618,7 +618,8 @@ class Reset(live.Live):
         r = sh(sys.executable, "-I", PRECHECK, "--commit", "c", *(a for app in refused for a in ("--skip", app)), cwd=self.root,
                env={**os.environ, "COMPOSE_PROJECT_NAME": self.project, "COMPOSE_FILE": "docker-compose.yml:test.yml",
                     "VPS_DEPLOY_PRECHECK_NOTIFY": "", "VPS_DEPLOY_PRECHECK_DEMO": str(self.state / "none"),
-                    "VPS_DEPLOY_PRECHECK_RECORD": str(self.state / "prechecks.jsonl")})
+                    "VPS_DEPLOY_PRECHECK_RECORD": str(self.state / "prechecks.jsonl"),
+                    "VPS_DEPLOY_PRECHECK_DEMO_LOCK": str(self.state / "check.lock")})
         self.assertIn("is not installed", r.stderr)
         self.assertEqual(r.stdout.split(), [])
 
@@ -656,6 +657,31 @@ class Reset(live.Live):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("it is not known whether a deploy refused it", r.stdout)
         self.assertEqual(self.compose("ps", "-aq", "club"), "")
+        self.deploy(self.hold())
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.assertEqual(self.running(), ["auth-demo", "club"])
+        self.open()
+        self.assertEqual(self.standard(), before)
+
+    def test_a_deploy_that_refuses_an_app_during_an_alert(self):
+        """The alert's own change of the record keeps what the deploy wrote."""
+        before = self.standard()
+        self.compose("rm", "-sf", "club")
+        self.reset_was(9999, scheduled=2400)
+        self.record(tried=time.time() - 600, tries=4, next=0)
+        alerting = threading.Thread(target=lambda: self.host("--scheduled", BUSY="deploy", SLOW="12"))
+        alerting.start()
+        while alerting.is_alive() and not (self.state / "alerting").exists():
+            time.sleep(0.1)
+        self.assertEqual(self.hold("club"), EVERYTHING)
+        self.assertEqual(self.alerts(), [])  # it is still being sent
+        alerting.join()
+        self.assertEqual(len(self.alerts()), 1)
+        record = self.record()
+        self.assertEqual((record["refused"], record["renew"], record["told"]), ({"club": self.image}, True, "open"))
+        r = self.host("--scheduled")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.running(), self.compose("ps", "-aq", "club")), (["auth-demo"], ""))
         self.deploy(self.hold())
         self.assertEqual(self.host("--scheduled").returncode, 0)
         self.assertEqual(self.running(), ["auth-demo", "club"])

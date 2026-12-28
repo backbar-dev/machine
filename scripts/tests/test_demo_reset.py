@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -30,6 +31,8 @@ class Tests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
+        self.addCleanup(setattr, reset, "RECORD_LOCK", reset.RECORD_LOCK)
+        reset.RECORD_LOCK = str(self.tmp / "record.lock")
 
     def test_when_a_reset_is_due(self):
         self.addCleanup(setattr, reset, "TIMES", reset.TIMES)
@@ -158,6 +161,77 @@ class Tests(unittest.TestCase):
                 reset.failed = lambda why, busy=False: asked.append(busy)
                 reset.take = lambda *_: False
                 self.assertEqual((reset.main(argv), asked), (code, [True]))
+
+    def refusing(self, wait=20):
+        """A deploy that refuses the club, as another process: vps-deploy-precheck
+        itself. The timer's record is where it looks for one."""
+        code = ("import importlib.machinery as m, importlib.util as u, sys\nsys.dont_write_bytecode = True\n"
+                "l = m.SourceFileLoader('p', sys.argv[1]); p = u.module_from_spec(u.spec_from_loader('p', l)); l.exec_module(p)\n"
+                "p.DEMO_RECORD, p.DEMO_LOCK, p.DEMO_LOCK_SECONDS = sys.argv[2], sys.argv[3], float(sys.argv[4])\n"
+                "print('ready', flush=True)\n"
+                "p.refuse({'club': {'image': 'refused', 'labels': {'vps-scaffold.side': 'demonstration'}}}, {'club'})\n")
+        deploy = subprocess.Popen([sys.executable, "-I", "-c", code, REPO / "ansible/roles/deploy-user/files/vps-deploy-precheck",
+                                   reset.RECORD, reset.RECORD_LOCK, str(wait)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(deploy.communicate)
+        self.addCleanup(deploy.kill)
+        self.assertEqual(deploy.stdout.readline(), "ready\n")
+        return deploy
+
+    def test_a_refusal_during_an_alert_stays(self):
+        self.slot = reset.time.time() - 7200
+        self.attempts(at=5, refused={})
+        reset.run = lambda *_, **__: self.assertEqual(self.refusing().wait(20), 0)  # the alert holds no lock
+        reset.tell("why", False)
+        self.assertEqual(reset.load(), {"at": 5, "refused": {"club": "refused"}, "told": "open"})
+        reset.run = lambda *_, **__: reset.change(anew=True, at=6)  # a reset succeeds: a later fault is told again
+        reset.tell("why", True)
+        self.assertEqual(reset.load(), {"at": 6, "refused": {"club": "refused"}})
+
+    def test_a_refusal_at_any_moment_of_another_change_stays(self):
+        """The deploy comes between the reading and the replacing."""
+        self.slot = reset.time.time() - 7200
+        services = {"club": {"image": "refused", "labels": {"vps-scaffold.side": "demonstration"}}}
+        for name, change in (("failed", lambda: reset.failed("why")), ("change", lambda: reset.change(closed=True)),
+                             ("success", lambda: reset.change(anew=True, at=6)), ("hold", lambda: reset.hold(services, []))):
+            with self.subTest(name):
+                self.attempts(at=5, closed=True, told="closed", refused={})
+                reset.ours = lambda *_: []
+                load, deploys = reset.load, []
+
+                def slow():
+                    record = load()
+                    if not deploys:
+                        deploys.append(self.refusing())
+                        time.sleep(0.5)  # long enough to write, if nothing stops it
+                        self.assertIsNone(deploys[0].poll())
+                    return record
+                reset.load = slow
+                try:
+                    change()
+                finally:
+                    reset.load = load
+                self.assertEqual(deploys[0].wait(20), 0)
+                self.assertEqual(reset.load()["refused"], {"club": "refused"})
+
+    def test_without_the_records_lock_nothing_refused_can_start(self):
+        self.slot = reset.time.time() - 7200
+        self.addCleanup(setattr, reset, "RECORD_LOCK_SECONDS", reset.RECORD_LOCK_SECONDS)
+        reset.RECORD_LOCK_SECONDS = 0.1
+        attempt = self.attempts(at=5, refused={})
+        text = reset.RECORD.read_text()
+        with reset.alone() as mine:
+            self.assertTrue(mine)
+            deploy = self.refusing(0.1)  # it cannot say what it refuses, so it ends
+            self.assertEqual(deploy.wait(20), 1)
+            self.assertIn("could not be told", deploy.stderr.read())
+            self.assertEqual(attempt()[:2], ([], ["The demonstration is closed"]))  # as when the disk is full
+            for change in (lambda: reset.change(closed=True), lambda: reset.hold({}, [])):  # the club has stopped
+                with self.assertRaises(reset.Busy):
+                    change()
+            self.assertEqual(reset.RECORD.read_text(), text)
+        reset.RECORD_LOCK = str(self.tmp / "none/lock")  # it cannot be made
+        with reset.alone() as mine:
+            self.assertFalse(mine)
 
     def test_times_that_only_a_wrong_clock_can_have_written(self):
         now = reset.time.time()

@@ -126,6 +126,7 @@ class PrecheckTest(unittest.TestCase):
                    VPS_DEPLOY_PRECHECK_DOCKER=os.path.join(self.fake, "docker"),
                    VPS_DEPLOY_PRECHECK_NOTIFY=os.path.join(self.fake, "notify"),
                    VPS_DEPLOY_PRECHECK_RECORD=self.record,
+                   VPS_DEPLOY_PRECHECK_DEMO_LOCK=os.path.join(self.fake, "demo.lock"),
                    VPS_DEPLOY_PRECHECK_DEMO=os.path.join(self.fake, "demo-reset"),
                    VPS_DEPLOY_PRECHECK_TIMEOUT=timeout)
         r = subprocess.run(["python3", HELPER, "--commit", FAKE_COMMIT, *args],

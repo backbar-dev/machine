@@ -8,6 +8,13 @@ Auto-apply: yes
 - If the record of these apps is lost or cannot be written, the reset starts no
   app that has no container, and it stops until the next deploy has written the
   record.
+- A refusal that a deploy writes while the reset sends an alert or notes a
+  failed attempt is kept. Before, the reset could write its older record over
+  the refusal and then start the app. If the deploy cannot get the lock of that
+  record, `/run/vps-demo-reset.lock`, within 20 seconds, the deploy stops.
+- While the reset is installed, the reset starts an app of the demonstration that
+  has a new image or no container without the app's own pre-deploy check
+  (`docs/07-auth.md`, "The reset").
 - The log of a deploy has a warning when `AUTH_URL`, `GATEWAY_ASSERTION_ISSUER`
   or `DEMO_SWITCH_URL` of a demonstration's app names another host than its
   gateway.

@@ -777,7 +777,14 @@ An app that the deploy held back and that has no container is left out of the
 reset until a deploy accepts it. This also holds for a deploy that ran before
 the reset was installed. The record names these apps. If the record is lost or
 could not be written, a reset starts no app that has no container, and it
-stops until the next deploy has written the record again.
+stops until the next deploy has written the record again. A deploy that cannot
+write the record stops.
+
+While the reset is installed, a deploy does not run the pre-deploy check
+(`vps-scaffold.deploy.precheck`, docs/04) of an app that it leaves to the
+reset, that is one with a new image or without a container. The reset starts
+that app without the check. If the app is then not healthy, the demonstration
+is closed until a reset succeeds.
 
 A reset waits for a deploy, a backup or a restore to end. It pulls a missing
 image before it takes the lock that they share, and limits the time that it

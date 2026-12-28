@@ -42,6 +42,7 @@ apps, containers and volumes come from the live release each time, by the same
 rules that admitted it (demogateway.py), and are looked at again before each
 step. Any doubt ends the run. Closing needs only the containers' own labels.
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -68,6 +69,8 @@ TIMES = Path("/etc/vps-scaffold/demo-reset-times")  # "HH:MM" in UTC, one per li
 #   tried, tries, next   the last attempt, the failed ones, and when to try again
 #   told       what the last alert said, one of TOLD
 RECORD = Path("/var/lib/vps-deploy/demo-reset.json")
+RECORD_LOCK = "/run/vps-demo-reset.lock"  # see alone()
+RECORD_LOCK_SECONDS = 20
 JOURNAL = Path("/var/lib/vps-deploy/journal/current")
 RESTORES = Path("/var/lib/vps-backup/restore-unfinished")
 LOCKS = ("/run/vps-deploy.lock", "/run/vps-backup.lock")
@@ -486,6 +489,45 @@ def save(record, **changes):
         os.close(fd)
 
 
+@contextlib.contextmanager
+def alone():
+    """The record's own lock, from reading the record to replacing it, so that
+    nobody writes an old one over what a deploy refused. vps-deploy-precheck
+    takes it too. It is always the last lock: whoever has it waits for no other
+    lock and runs no program. Gives False when it cannot be had, and then the
+    record stays as it is."""
+    end, lock, mine = time.monotonic() + RECORD_LOCK_SECONDS, None, False
+    try:
+        lock = open(RECORD_LOCK, "a")
+        while not mine:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mine = True
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.05)
+    except OSError as e:
+        print(f"vps-demo-reset: {RECORD_LOCK} could not be used: {e}", file=sys.stderr)
+    try:
+        yield mine
+    finally:
+        if lock:
+            lock.close()
+
+
+def change(anew=False, **changes):
+    """Changes the record as it is now. With anew, only what a deploy refused stays of it."""
+    with alone() as mine:
+        if not mine:
+            raise Busy(f"another job held {RECORD_LOCK}")
+        record = load()
+        if anew:
+            record = {"refused": record.get("refused") or {}}
+        save(record, **changes)
+    return record
+
+
 def keep(record, **changes):
     """Saves the record where that can be done. A full disk must not stop the
     demonstration from being closed."""
@@ -530,36 +572,36 @@ def shut():
 
 def hold(services, refused):
     """Before a deploy: which services it leaves as they are."""
-    record, now = load(), time.time()
+    now = time.time()
     mine = {n: s for n, s in services.items() if (s.get("labels") or {}).get(SIDE[0]) == SIDE[1]}
     here = {}
     for cid in ours("-a", "--filter", "label=com.docker.compose.oneoff=False"):
         c = inspect("container", cid)
         here[c["Config"]["Labels"]["com.docker.compose.service"]] = c
-    before = record.get("refused") or {}
-    record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
-
-    def write():
-        # The old record would let the reset start what this deploy refuses.
-        if not keep(record) and any(before.get(n) != image for n, image in record["refused"].items()):
-            RECORD.unlink(missing_ok=True)
-    if not set(record) - {"refused"} and not here:
-        write()
-        return []  # the first deploy, for which each app writes its data as it starts
     up = lambda n: n in here and here[n]["State"]["Running"]
     # One that is not here may find data of an earlier time in its volume.
     held = {n for n, s in mine.items() if n not in refused
             and (n not in here or inspect("image", s["image"])["Id"] != here[n]["Image"])}
-    if record.get("closed") or missed(record, now) or not all(map(up, held)):
-        held = set(mine)  # it stays closed, or closes now, as a whole
-    closed = not all(map(up, held))
-    # The reset sets the owner of an app's new data. The gateway's volume keeps the deploy's own step for that.
-    held |= {f"{n}-uid-init" for n in held if "vps-scaffold.demo.prepare" in mine[n]["labels"]} & set(services)
-    if held:
-        record.update(renew=True, next=0)
-        if closed:
-            record["closed"] = True
-    write()
+    with alone() as locked:
+        if not locked:  # the deploy then leaves all of these, and does not go on until it can write what it refused
+            raise Busy(f"another job held {RECORD_LOCK}")
+        record = load()
+        before = record.get("refused") or {}
+        record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
+        if not set(record) - {"refused"} and not here:
+            held = set()  # the first deploy, for which each app writes its data as it starts
+        elif record.get("closed") or missed(record, now) or not all(map(up, held)):
+            held = set(mine)  # it stays closed, or closes now, as a whole
+        closed = not all(map(up, held))
+        # The reset sets the owner of an app's new data. The gateway's volume keeps the deploy's own step for that.
+        held |= {f"{n}-uid-init" for n in held if "vps-scaffold.demo.prepare" in mine[n]["labels"]} & set(services)
+        if held:
+            record.update(renew=True, next=0)
+            if closed:
+                record["closed"] = True
+        # The old record would let the reset start what this deploy refuses.
+        if not keep(record) and any(before.get(n) != image for n, image in record["refused"].items()):
+            RECORD.unlink(missing_ok=True)
     if record.get("closed"):
         shut()  # the recovery of an interrupted deploy may have started some
     if held:  # it waits for the lock that this deploy holds
@@ -591,7 +633,7 @@ def renew(back):
         raise
     os.sync()
     began, clock = time.time(), time.monotonic()
-    save(record, closed=True, next=0)
+    record = change(closed=True, next=0)
     step("closing")
     demo.gateway.check()
     docker("stop", "-t", "10", demo.gateway.id)
@@ -636,12 +678,11 @@ def renew(back):
         raise Stop(f"{demo.gateway.name} could not end the old sessions: {last_line(marked)}")
     if sick and not back:
         raise Stop(f"not healthy with new data: {names}")
-    record = {"at": began, "refused": record.get("refused") or {}}
-    save(record)
+    change(anew=True, at=began)
     step("open")
     demo.gateway.start()
     if not demo.gateway.healthy():
-        keep(record, closed=True)
+        change(closed=True)
         raise Stop("the demonstration gateway did not become healthy")
     say(f"the demonstration was away for {time.monotonic() - clock:.1f} seconds")
     forget_snapshots(demo)
@@ -727,8 +768,11 @@ def tell(why, closed, now=True, busy=False):
     fault follows on a lock that was only busy."""
     record, state = load(), "open" if not closed else "busy" if busy else "closed"
     if now and TOLD.index(state) > TOLD.index(record.get("told")):
-        alert(why, closed)
-        keep(record, told=state)
+        alert(why, closed)  # it can take minutes, in which a deploy may write
+        with alone() as mine:
+            new = load()
+            if mine and new.get("at") == record.get("at"):  # else a reset has succeeded since
+                keep(new, told=state)
 
 
 def due(record, now):
@@ -742,15 +786,17 @@ def failed(why, busy=False):
     demonstration may stay open until then. An attempt that only found a lock
     busy says nothing of the next one, so a closed demonstration does not wait
     the hour for it."""
-    record, now = load(), time.time()
-    slot = scheduled(now)
-    tries = 1 if slot > past(record, "tried", now) else (record.get("tries") or 0) + 1
-    late = missed(record, now) and (tries >= TRIES or now >= slot + GRACE_SECONDS)
-    # Never while a deploy is waiting for these containers: the next run, in five minutes, closes it then.
-    close = bool(record.get("closed")) or (late and take(LOCKS[0], 0))
-    gives_up = close or (tries >= TRIES and not late)
-    wait = CLOSED_SECONDS if gives_up and not busy else 0 if late or close else AGAIN_SECONDS
-    kept = keep(record, closed=close, tried=now, tries=tries, next=now + wait)
+    now = time.time()
+    with alone() as mine:
+        record = load()
+        slot = scheduled(now)
+        tries = 1 if slot > past(record, "tried", now) else (record.get("tries") or 0) + 1
+        late = missed(record, now) and (tries >= TRIES or now >= slot + GRACE_SECONDS)
+        # Never while a deploy is waiting for these containers: the next run, in five minutes, closes it then.
+        close = bool(record.get("closed")) or (late and take(LOCKS[0], 0))  # which does not wait
+        gives_up = close or (tries >= TRIES and not late)
+        wait = CLOSED_SECONDS if gives_up and not busy else 0 if late or close else AGAIN_SECONDS
+        kept = mine and keep(record, closed=close, tried=now, tries=tries, next=now + wait)
     step("giving up" if close else "to be tried again")
     stopped = False
     if close:
