@@ -550,16 +550,40 @@ of their own, which runs the gateway's demonstration build, while
           provision_demo_gateway: auth-demo
 ```
 
-Set up `apps/auth-demo/` as a second gateway, with
-`# scaffold-gateway-domains: demo.example.org`, and set its `DOMAIN`,
-`COOKIE_DOMAIN` and `AUTH_PUBLIC_URL` under that domain. Each app behind it
-carries `# scaffold-data-fictional: personal -- <why>` in its snippet
-(docs/04, "What an app may declare"). A copy declared in `backbar.yaml`
-cannot carry the marker, so it cannot stand behind this gateway. Then
-render the routes again and commit `.generated`, which now holds
-`site-gateways.tsv`, the gateway of each site. This needs the release tree
-(docs/15). A server that deploys from a checkout refuses the declaration,
-because its checkout has already moved when the check runs.
+To set it up:
+
+1. Copy the template, not `apps/auth`, whose settings the demonstration build
+   refuses:
+
+   ```bash
+   cp -R scaffold/docs/templates/auth-demo apps/auth-demo
+   ```
+
+2. Replace `show.demo.test` in `apps/auth-demo/docker-compose.yml` and
+   `apps/auth-demo/auth-demo.caddy` with the demonstration's domain, and set
+   `DEMO_DOMAIN`. The demonstration build accepts `backbar.run` and
+   `demo.test` there and nothing else, and every address of the gateway must
+   lie under it. The examples below use `demo.example.org`.
+3. List the roles of the two shared accounts, `admin` and `member`, for each
+   app in `apps/auth-demo/account-roles.tsv`.
+4. Put `# scaffold-data-fictional: personal -- <why>` in the snippet of each
+   app behind the gateway (docs/04, "What an app may declare"). A copy declared
+   in `backbar.yaml` cannot carry the marker, so it cannot stand behind this
+   gateway.
+5. Run `bash scripts/setup.sh gateway-keys auth-demo`, which writes the
+   gateway's keys.
+6. Add `apps/auth-demo/docker-compose.yml` and each app to the root
+   `docker-compose.yml`, render the routes again, and commit all of it signed.
+   `.generated` now holds `site-gateways.tsv`, the gateway of each site.
+7. After the deploy, run `sudo vps-host-apply` on the server. It installs the
+   reset ("The reset", below), which the inventory's new line asks for. Without
+   this step the server does so in its next nightly run, and until then nothing
+   removes what visitors enter. The deploy sends an alert while the reset is
+   missing.
+
+This needs the release tree (docs/15). A server that deploys from a checkout
+refuses the declaration, because its checkout has already moved when the check
+runs.
 
 An app such as Requests is added as a hand-written `apps/requests/`. Copy
 `deploy/apps/requests/` from the app's repository, pin its image by digest,
@@ -573,6 +597,12 @@ write its host under the demonstration's domain
 Its `scaffold-signed-identity` marker also needs the demonstration gateway's
 own `apps/auth-demo/signing-keys.pub`. The image must carry its declaration
 in the label that the app's published workflow writes.
+
+Two settings of an app such as Requests must name the demonstration gateway,
+for example `https://auth.demo.example.org`: `AUTH_URL`, where the sign-out
+link leads, and `GATEWAY_ASSERTION_ISSUER`, the one gateway whose signed
+identity the app accepts. Set them with `scripts/set-app-secret.sh`, as for
+the app's other settings.
 
 An app or a gateway never changes sides under the same name. To move one,
 give the copy on the other side an app folder, services and volumes with
@@ -723,6 +753,8 @@ server replaces the container together with it. A new version therefore need
 not accept data that an older one prepared. When the container of an app is not
 there, the deploy closes the demonstration until that reset has succeeded, so
 an app that was removed and added again starts with new data.
+An app that the deploy held back and that has no container is left out of the
+reset until a deploy accepts it.
 
 A reset waits for a deploy, a backup or a restore to end. It pulls a missing
 image before it takes the lock that they share, and limits the time that it

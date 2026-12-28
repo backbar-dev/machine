@@ -194,7 +194,11 @@ do_gateway_keys() {
   # A gateway that has never run also needs a code for its first
   # administrator's authenticator. Interlock stops accepting the code once any
   # administrator has one, so a gateway that already had its keys gets none.
-  if { [[ -z "$have" ]] || ((new_gateway)); } && ! grep -qx TOTP_SETUP_CODE <<< "$held"; then
+  # The gateway's demonstration build has no administrators, and does not start
+  # with the setting.
+  if { [[ -z "$have" ]] || ((new_gateway)); } && ! grep -qx TOTP_SETUP_CODE <<< "$held" \
+     && ! grep -qsE '^[[:space:]]*(-[[:space:]]*)?["'"'"']?DEMO_MODE["'"'"']?[[:space:]]*[=:]' "apps/$app/docker-compose.yml" \
+     && ! grep -qx DEMO_MODE <<< "$held"; then
     new_keys+=(TOTP_SETUP_CODE)
   fi
   # A gateway without any key has never signed for an app, so it gets the key

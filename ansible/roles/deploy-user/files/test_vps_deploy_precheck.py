@@ -491,7 +491,10 @@ class PrecheckTest(unittest.TestCase):
         def demo(body):
             self.write("demo-reset", "#!/bin/sh\n" + body)
             os.chmod(os.path.join(self.fake, "demo-reset"), stat.S_IRWXU)
-        self.assertEqual(self.run_helper("--all-due"), (0, []))  # a server without the reset
+        self.assertEqual(self.run_helper("--all-due"), (0, []))  # the host layer has not installed the reset yet
+        self.assertIn("Run sudo vps-host-apply", self.stderr)
+        self.assertEqual(self.notify_log().count("The demonstration has no reset yet"), 1)
+        self.write("notify.log", "")
         demo('cat > "$FAKE/given"; echo "$@" > "$FAKE/args"; echo auth-demo; echo club; echo club-uid-init; echo unknown\n')
         self.write("docker.log", "")
         self.assertEqual(self.run_helper("--all-due", "--skip", "club"), (0, ["auth-demo", "club-uid-init"]))

@@ -585,6 +585,29 @@ class Reset(live.Live):
         self.open()
         self.assertEqual(self.standard(), before)
 
+    def test_an_app_that_a_deploy_refused_and_that_never_ran(self):
+        """The reset goes on without it. Once a deploy accepts the app, it
+        starts with new data, whatever its volume held."""
+        before, dataset = self.standard(), self.club()[0]
+        self.club("post")
+        self.compose("rm", "-sf", "club")
+        self.assertEqual(self.hold("club"), [])
+        for scheduled in ((), ("--scheduled",)):
+            self.reset_was(9999)
+            self.record(refused={"club": self.image}, renew=bool(scheduled))
+            r = self.host(*scheduled)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("club is left out", r.stdout)
+            self.assertEqual((self.running(), self.compose("ps", "-aq", "club")), (["auth-demo"], ""))
+            self.open()
+        held = self.hold()
+        self.assertEqual(held, EVERYTHING)
+        self.deploy(held)
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.fresh(dataset)
+        self.open()
+        self.assertEqual(self.standard(), before)
+
     def test_an_app_that_fills_what_it_can(self):
         """Folders as deep as AppArmor lets a container go, and output without end."""
         before, dataset = self.standard(), self.club()[0]

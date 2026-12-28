@@ -40,6 +40,7 @@ def assemble(root, catalogue):
     """The server repo, with throwaway settings, before it is rendered."""
     shutil.copytree(FIXTURE, root)
     shutil.copytree(AUTH, root / "apps/auth")
+    shutil.copytree(REPO / "docs/templates/auth-demo", root / "apps/auth-demo")
     shutil.copy(catalogue, root / "apps/auth/auth.caddy")
     (root / "apps/auth-demo/signing-keys.pub").write_text("k1 ed25519 " + "A" * 43 + "\n")
     files = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=REPO,

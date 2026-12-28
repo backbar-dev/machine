@@ -340,6 +340,10 @@ def notify(commit, held_apps):
     body = "\n\n".join(parts)
     if len(body) > 3800:
         body = body[:3800] + "\n…"
+    send(title, body)
+
+
+def send(title, body):
     try:
         subprocess.run([NOTIFY, title, body, "high", "warning"], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
@@ -355,7 +359,15 @@ def demonstration(services, skip):
     gives no answer, that is everything of the demonstration."""
     ours = {n for n, s in services.items() if isinstance(s, dict)
             and (s.get("labels") or {}).get("vps-scaffold.side") == "demonstration"}
-    if not ours or not os.path.exists(DEMO_RESET):
+    if not ours:
+        return set()
+    if not os.path.exists(DEMO_RESET):
+        # The host layer installs the reset, and it was last applied before the inventory named the gateway.
+        log("the reset of the demonstration is not installed. Run sudo vps-host-apply once this deploy has ended.")
+        send("The demonstration has no reset yet",
+             "The server's host layer has not been applied since the inventory named the demonstration gateway, so "
+             "nothing removes what visitors enter. The server applies the host layer in its next nightly run.\n\n"
+             "To apply it now, run: sudo vps-host-apply")
         return set()
     try:
         r = subprocess.run([DEMO_RESET, "--hold", *sorted(skip)], input=json.dumps(services), capture_output=True,

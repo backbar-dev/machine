@@ -237,6 +237,18 @@ mkdir -p "$repo/apps/auth-staff"
 keys auth-staff >/dev/null || bad "a second gateway's keys are generated"
 [[ "$(plain secrets/apps/auth-staff/.env.sops | grep -c '^[A-Z_]*=[0-9a-f]\{64\}$')" == 4 && -s "$repo/apps/auth-staff/signing-keys.pub" ]] \
   && ok "a second gateway gets its keys and a setup code" || bad "a second gateway gets its keys and a setup code"
+# The demonstration build does not start with a setup code, however the setting is written.
+mkdir -p "$repo/apps/auth-demo"
+for line in "      - DEMO_MODE=on" '      - "DEMO_MODE=on"' "      DEMO_MODE: 'on'" secret; do
+  rm -rf "$repo/secrets/apps/auth-demo" "$repo/apps/auth-demo/signing-keys.pub"
+  : > "$repo/apps/auth-demo/docker-compose.yml"
+  if [[ "$line" == secret ]]; then printf on | bash "$here/scripts/server/set-app-secret.sh" auth-demo DEMO_MODE >/dev/null
+  else printf '    environment:\n%s\n' "$line" > "$repo/apps/auth-demo/docker-compose.yml"; fi
+  keys auth-demo >/dev/null; keys auth-demo --new-gateway >/dev/null
+  got="$(plain secrets/apps/auth-demo/.env.sops | sed -n 's/=[0-9a-f]\{64\}$//p' | sort | paste -sd' ' -)"
+  [[ "$got" == "AUTH_SIGNING_KEY DATA_ENCRYPTION_KEY SESSION_SECRET" && -s "$repo/apps/auth-demo/signing-keys.pub" ]] \
+    && ok "a demonstration gateway gets its keys and no setup code ($line)" || bad "a demonstration gateway ($line): $got"
+done
 keys notes >/dev/null && bad "an app that is not a gateway is refused" || ok "an app that is not a gateway is refused"
 [[ ! -e "$repo/secrets/apps/notes" ]] && ok "a refused app gets no file" || bad "a refused app gets no file"
 keys auth-missing >/dev/null && bad "a gateway with no folder is refused" || ok "a gateway with no folder is refused"
