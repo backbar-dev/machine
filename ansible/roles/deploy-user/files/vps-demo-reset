@@ -489,6 +489,14 @@ def save(record, **changes):
         os.close(fd)
 
 
+def lock_file(path):
+    """Opens a lock that root alone can open, since a reader can hold it too.
+    One that a shell or an earlier version made can be readable by everyone."""
+    f = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+")
+    os.fchmod(f.fileno(), 0o600)
+    return f
+
+
 @contextlib.contextmanager
 def alone():
     """The record's own lock, from reading the record to replacing it, so that
@@ -498,7 +506,7 @@ def alone():
     record stays as it is."""
     end, lock, mine = time.monotonic() + RECORD_LOCK_SECONDS, None, False
     try:
-        lock = open(RECORD_LOCK, "a")
+        lock = lock_file(RECORD_LOCK)
         while not mine:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -724,7 +732,7 @@ HELD = {}
 def take(path, seconds):
     if path in HELD:
         return True
-    f = open(path, "a")
+    f = lock_file(path)
     end = time.monotonic() + seconds
     while path not in HELD:
         try:

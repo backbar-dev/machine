@@ -367,7 +367,8 @@ def refuse(services, names, record=None):
     record's lock from reading to replacing it, as the reset does (its alone()).
     Without the lock another job could write the old record over this one, so
     then this check fails, and with it the deploy."""
-    with open(DEMO_LOCK, "a") as lock:
+    with os.fdopen(os.open(DEMO_LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+") as lock:
+        os.fchmod(lock.fileno(), 0o600)  # a reader could hold it too
         end = time.monotonic() + DEMO_LOCK_SECONDS
         while True:
             try:
