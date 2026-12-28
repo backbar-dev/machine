@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -130,6 +131,9 @@ type State struct {
 	DeclHoldsPrev []engine.Hold `json:"decl_holds_prev,omitempty"`
 	PrecheckHeld  []string      `json:"precheck_held,omitempty"`
 	PrecheckArgs  []string      `json:"precheck_args,omitempty"`
+	// DemoClosed: vps-demo-reset's record says that the demonstration is
+	// closed. Its --hold, which the pre-deploy check asks, then stops what runs.
+	DemoClosed bool `json:"demo_closed,omitempty"`
 	// ChangedNets maps a release directory to the networks whose live
 	// definition differs from it.
 	ChangedNets map[string][]string `json:"changed_nets,omitempty"`
@@ -332,6 +336,8 @@ func (r *rel) Fingerprint(dir string) (string, error) {
 	b, _ := json.Marshal(x)
 	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
 }
+func (r *rel) DemoClosed() bool { return r.S.DemoClosed }
+
 func (r *rel) ReadFile(dir, name string) ([]byte, error) {
 	if dir == "/opt/deploy" {
 		dir = r.S.Link
@@ -977,6 +983,11 @@ func (g *gates) Precheck(dir string, a engine.PrecheckArgs) ([]string, bool, err
 		g.S.PrecheckArgs = append(g.S.PrecheckArgs, "--skip", sk)
 	}
 	(*Host)(g).logf("precheck %s", strings.Join(g.S.PrecheckArgs, " "))
+	for _, c := range g.S.Containers {
+		if g.S.DemoClosed && slices.Contains(g.S.PrecheckHeld, c.Service) {
+			c.Running = false
+		}
+	}
 	(*Host)(g).Save()
 	return g.S.PrecheckHeld, true, nil
 }

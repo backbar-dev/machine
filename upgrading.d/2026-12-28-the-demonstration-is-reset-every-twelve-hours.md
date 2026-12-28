@@ -11,6 +11,9 @@ Auto-apply: yes
   Neither a deploy nor a restart of the server opens it before that.
 - After a deploy that changes the image of such an app, the new image writes
   the app's fictional data, and the reset replaces the container.
+- The deploy engine (deployd 0.1.23) treats the services behind that gateway as
+  having no data to protect, so neither their updates nor a closed
+  demonstration keep a deploy or a rollback of the other apps waiting.
 - The deploy refuses an app behind that gateway unless it has one service, one
   writable volume and the label `vps-scaffold.demo.prepare`, whose value is
   the argument that makes the app's image write its fictional data.

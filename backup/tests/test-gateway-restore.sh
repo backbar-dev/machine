@@ -468,6 +468,18 @@ json.dump(c, open(sys.argv[1], "w"))
 PY
 }
 
+# A demonstration gateway beside it, whose data no backup holds (docs/07-auth.md).
+config_with_demonstration() {
+  python3 - "$STUB_CONFIG_JSON" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+demo = json.loads(json.dumps(c["services"]["auth"]).replace('"auth_', '"auth_demo_'))
+c["services"]["auth-demo"] = {**demo, "labels": {"vps-scaffold.side": "demonstration"}}
+c["volumes"].update({f"auth_demo_{v}": {"name": f"deploy_auth_demo_{v}"} for v in ("data", "guard")})
+json.dump(c, open(sys.argv[1], "w"))
+PY
+}
+
 # restore_fixture: back up db-v1, then move the live state on: db-v2, a stale
 # WAL/SHM/journal, the live generation and an older ledger.
 restore_fixture() {
@@ -881,11 +893,12 @@ for rootp in / //; do
 done
 
 # Review of #389, finding 1: the gateway is stopped and marked whatever form
-# the path takes. vol_case <BACKUP_PATHS at restore> <snapshot path> <why>.
+# the path takes. vol_case <BACKUP_PATHS at restore> <snapshot path> <why> [config function].
 # The snapshot holds the volumes directory, or the given path, without the
 # side files, as backup.sh's staged copies leave them.
 vol_case() {
   restore_fixture
+  [[ -z "${4:-}" ]] || "$4"
   service_env vols "$1" "$W/repos/vols"
   rm -rf "$W/repos/vols"
   RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" init >/dev/null
@@ -894,12 +907,13 @@ vol_case() {
     --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$2" >/dev/null
   printf 'db-v2' > "$DATA/auth.db"
   do_restore --service vols --gateway-ledger-dir "$W/ledgers"
-  [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && "$(cat "$DATA/auth.db")" == db-snap ]] \
+  [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && "$(cat "$DATA/auth.db")" == db-snap && "$(calls)" != *auth-demo* ]] \
     && ok "finding 1: $3: the gateway is stopped and marked, and its database restored" || bad "finding 1: $3 (exit $rrc, db $(cat "$DATA/auth.db")): $(calls | tr '\n' ';')"
 }
 vol_case "$VOL/./deploy_auth_data" "$VOL/deploy_auth_data" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
 vol_case "${VOL%/volumes}//volumes" "$VOL" "BACKUP_PATHS with // (…/docker//volumes)"
 vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes)"
+vol_case "$VOL" "$VOL" "the volumes directory, with a demonstration gateway on the server" config_with_demonstration
 vol_case "$VOL/caf"$'\xc3'":$DATA" "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
 # The configuration changed since the backup: BACKUP_PATHS now names another
 # volume, but the snapshot holds the gateway's, which is left alone.

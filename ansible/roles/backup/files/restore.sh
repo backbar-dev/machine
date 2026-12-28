@@ -320,7 +320,9 @@ need_launcher() {
 }
 
 # gateways: one line per compose service that sets RESTORE_GUARD_DIR,
-# "service TAB guard-volume TAB data-volume..." with Docker's volume names.
+# "service TAB guard-volume TAB data-volume..." with Docker's volume names. A
+# demonstration gateway is not one of them, because no backup holds its data
+# (docs/07-auth.md, "The reset"). The deploy lets only that gateway have the label.
 # Only names are printed: the configuration holds the gateway's secrets.
 gateways() {
   compose config --format json 2>/dev/null | python3 -c '
@@ -338,7 +340,7 @@ for svc, s in sorted((cfg.get("services") or {}).items()):
     if isinstance(env, list):
         env = dict(e.split("=", 1) if "=" in e else (e, None) for e in env)
     guard = env.get("RESTORE_GUARD_DIR")
-    if not guard:
+    if not guard or (s.get("labels") or {}).get("vps-scaffold.side") == "demonstration":
         continue
     guard = guard.rstrip("/") or "/"
     gvol, data = "", []

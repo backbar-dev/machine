@@ -48,6 +48,7 @@ const gatewayLabel = "org.backbar.gateway.build"
 //
 //   - a service that can write nothing that outlives it, or a one-shot service
 //     that had run to its end, has nothing to protect;
+//   - neither has a service on the demonstration side (demo.go);
 //   - two versions with equal fingerprints share their data;
 //   - any other version is tried on a copy and updated on the safe path;
 //   - what cannot be tried first waits for a person.
@@ -59,10 +60,19 @@ func (e *Engine) classifyData(p *plan.Plan) error {
 	for _, a := range e.W.Releases.ExecutableHooks(e.rec.Release) {
 		hooks[a] = true
 	}
+	demo := e.demo()
 	for i := range p.Services {
 		c := &p.Services[i]
 		s := e.newProj.Services[c.Name]
 		if s == nil || c.Strategy == plan.Remove {
+			continue
+		}
+		if demo[c.Name] {
+			c.DataBlock = ""
+			if c.Change != plan.Unchanged {
+				c.ShareData(s, p.FirstSwitch, hooks[c.Name])
+				c.NoSideBySide("a demonstration needs no second copy")
+			}
 			continue
 		}
 		if err := e.classify(p, c, s, hooks[c.Name]); err != nil {
@@ -2365,8 +2375,12 @@ func (e *Engine) settleData(p *plan.Plan) error {
 	if e.W.Data == nil {
 		return nil
 	}
+	demo := e.demo()
 	for _, c := range p.Services {
 		s := e.newProj.Services[c.Name]
+		if demo[c.Name] {
+			continue // its reset changes its version and its data without the engine
+		}
 		// Machine tests Caddy both ways (untestedCaddy), so it has no record.
 		if s == nil || c.Name == "caddy" || e.isHeld(c.Name) || c.Strategy == plan.SafeUpdate || c.Finishing || e.keepsNothing(c.Name, s) {
 			continue
@@ -2409,7 +2423,11 @@ func (e *Engine) openedSince(prev string) string {
 		return "the records of the apps' data could not be read"
 	}
 	var p *plan.Project
+	demo := e.demo()
 	for _, svc := range names {
+		if demo[svc] {
+			continue // a record from before the engine knew of demonstrations
+		}
 		led, err := e.Ledgers.Load(svc)
 		if err != nil {
 			return "the data record of " + svc + " could not be read"

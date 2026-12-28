@@ -328,6 +328,7 @@ class Reset(live.Live):
             r = self.host("--scheduled")
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             self.closed()
+            self.assertEqual(self.files(), [])  # the old data has made room for the new
             self.assertEqual(len(self.alerts()), 1)
             self.assertTrue(self.alerts()[0].startswith("The demonstration is closed|"))
             self.assertGreater(self.record()["next"] - time.time(), 3000)
@@ -387,9 +388,8 @@ class Reset(live.Live):
         # Past the half hour: a deploy that may be starting them is not disturbed, a backup does not matter.
         self.reset_was(9999, scheduled=2400)
         self.host("--scheduled", BUSY="deploy")
-        self.assertEqual(self.running(), ["auth-demo", "club"])
-        self.record(next=0)
-        self.host("--scheduled", BUSY="backup")
+        self.assertEqual((self.running(), self.alerts()), (["auth-demo", "club"], []))
+        self.host("--scheduled", BUSY="backup")  # five minutes later, and it is due
         self.closed()
         self.record(next=0)
         self.assertEqual(self.host("--scheduled").returncode, 0)
@@ -551,6 +551,56 @@ class Reset(live.Live):
                 self.assertEqual(runs(), self.image)
                 self.open()
                 dataset = self.club()[0]
+        self.assertEqual(self.standard(), before)
+
+    def test_what_a_deploy_finds_missing_or_started(self):
+        """An app's container is gone, as after its removal from the release
+        and its return. Its volume still has the old entries, so the deploy
+        leaves the app to the reset, which pulls a missing image first."""
+        new = f"{self.project}-app:gone"
+        self.addCleanup(sh, "docker", "image", "rm", "-f", new, check=False)
+        path = self.root / "apps/club/docker-compose.yml"
+        text = path.read_text()
+        self.addCleanup(path.write_text, text)
+        before, dataset = self.standard(), self.club()[0]
+        self.club("post")
+        self.compose("rm", "-sf", "club")
+        held = self.hold()
+        self.assertEqual(held, EVERYTHING)
+        self.deploy(held)
+        self.assertEqual((self.running(), self.record()["closed"]), ([], True))
+        path.write_text(text.replace(self.image, new))
+        (self.state / "order").unlink(missing_ok=True)
+        r = self.host("--scheduled", PULLED=f"{self.image} {new}")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.state / "order").read_text().split(), ["locked", "free", "pull", "locked", "free"])
+        self.fresh(dataset)
+        self.open()
+        # The recovery of an interrupted deploy started one while it is closed.
+        self.record(closed=True)
+        self.assertEqual(self.hold(), EVERYTHING)
+        self.closed()
+        path.write_text(text)
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.open()
+        self.assertEqual(self.standard(), before)
+
+    def test_an_app_that_fills_what_it_can(self):
+        """Folders nested deeper than a path can be long, and output without end."""
+        before, dataset = self.standard(), self.club()[0]
+        self.compose("exec", "-T", "club", "/usr/bin/python3", "-c", "import os\nos.chdir('/data')\n"
+                     "for _ in range(3000):\n os.mkdir('d' * 40, 0o700); os.chdir('d' * 40)\nos.symlink('/', 'x')")
+        self.argument("-demo-loud")
+        self.reset_was(9999, scheduled=60)
+        r = self.host("--scheduled", seconds="5")
+        self.assertIn("no answer in", r.stdout)
+        self.assertLess(len(r.stdout), 5000)
+        self.argument("-demo-data")
+        self.record(next=0)
+        r = self.host("--scheduled")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.fresh(dataset)
+        self.open()
         self.assertEqual(self.standard(), before)
 
     def test_a_first_start_that_was_killed_halfway(self):

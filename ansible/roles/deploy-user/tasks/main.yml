@@ -1154,8 +1154,8 @@
     group: root
     mode: "0750"
 
-# The reset of the demonstration (docs/07). The stack gate calls it to finish
-# an interrupted one, and backup.sh to leave its volumes out.
+# The reset of the demonstration (docs/07). vps-deploy-precheck asks it which
+# services a deploy leaves as they are.
 - name: Install the reset of the demonstration
   when: provision_demo_gateway | default('', true) | length > 0
   block:
