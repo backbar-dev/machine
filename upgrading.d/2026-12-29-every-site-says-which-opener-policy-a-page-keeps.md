@@ -23,7 +23,12 @@ it, and put these lines at the top of each such site:
 
 ```caddy
 @scaffold_opener_default not header_regexp Sec-CH-UA "\"Chromium\";v=\""
-header +Vary Sec-CH-UA
+header {
+	match {
+		header Cross-Origin-Opener-Policy *-*
+	}
+	+Vary Sec-CH-UA
+}
 header @scaffold_opener_default Cross-Origin-Opener-Policy unsafe-none
 header @scaffold_opener_default {
 	Cross-Origin-Opener-Policy unsafe-none

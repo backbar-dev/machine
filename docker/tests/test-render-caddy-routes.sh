@@ -2613,11 +2613,12 @@ if bash "$renderer" "$policy" "$policy-out" >/dev/null 2> "$policy.err"; then
   box="$(docker run -d --rm -e DOMAIN=example.test --add-host notes:127.0.0.1 --add-host open:127.0.0.1 \
     -v "$policy/Caddyfile:/etc/caddy/Caddyfile:ro" "$image")"
   # answer <host> <path> [Sec-CH-UA]: the header's values, or - for none.
+  # With field set, the values of that header.
   answer() {
-    local out
+    local out field="${field:-cross-origin-opener-policy}"
     out="$(docker exec "$box" curl -sk -m 5 -o /dev/null -D - ${3:+-H "Sec-CH-UA: $3"} --resolve "$1.example.test:443:127.0.0.1" "https://$1.example.test$2" | tr -d '\r' || true)"
     [[ -n "$out" ]] || { echo "no answer"; return; }
-    awk 'tolower($1) == "cross-origin-opener-policy:" { v = v (v == "" ? "" : ",") $2 } END { print (v == "" ? "-" : v) }' <<<"$out"
+    awk -v field="$field:" 'tolower($1) == field { v = v (v == "" ? "" : ",") $2 } END { print (v == "" ? "-" : v) }' <<<"$out"
   }
   for _ in $(seq 1 30); do [[ "$(answer notes /)" == "no answer" ]] || break; sleep 0.5; done
   chromium='"Chromium";v="147", "Google Chrome";v="147", "Not A(Brand";v="8"'
@@ -2638,6 +2639,14 @@ files /missing unsafe-none -
 files /broken unsafe-none unsafe-none
 files /old unsafe-none -
 EOF
+  # A service worker looks for a saved page by its request, so a page without
+  # the policy must not have Vary: Sec-CH-UA, or the worker never finds it.
+  got="$(field=vary answer files / "$chromium") $(field=vary answer files /) $(field=vary answer open / "$chromium") $(field=vary answer open /)"
+  if [[ "$got" == "- Sec-CH-UA Sec-CH-UA Sec-CH-UA" ]]; then
+    pass "opener policy: only an answer that has the policy varies by browser"
+  else
+    fail "opener policy: Vary is $got, not only where the answer has the policy"
+  fi
   answer files /next >/dev/null
   logged="$(docker exec "$box" grep -F '/next' /var/log/caddy/access.log || true)"
   if grep -qF '"Refresh":["0;url=https://notes.example.test/edit/REDACTED"]' <<<"$logged" && ! grep -qF 0123456789abcdef <<<"$logged"; then

@@ -548,11 +548,19 @@ if [[ -d "$repo_root/apps" ]]; then
           # sends, and in every other browser the default. The lines hold for
           # the whole site, a public or a static one included. They come before
           # every other header line, because Caddy lets the first deferred one
-          # decide. The sites of a gateway itself are left out: their pages
-          # name no such policy.
+          # decide. Vary goes only on an answer that has the policy: on every
+          # answer, it would keep the service worker of a static site from
+          # finding, and so from deleting, the pages that it saved.
+          # The sites of a gateway itself are left out: their pages name no
+          # such policy.
           if (!(FNR in gw_own)) {
             print "    @scaffold_opener_default not header_regexp Sec-CH-UA \"\\\"Chromium\\\";v=\\\"\"" >> target
-            print "    header +Vary Sec-CH-UA" >> target
+            print "    header {" >> target
+            print "        match {" >> target
+            print "            header Cross-Origin-Opener-Policy *-*" >> target
+            print "        }" >> target
+            print "        +Vary Sec-CH-UA" >> target
+            print "    }" >> target
             print "    header @scaffold_opener_default Cross-Origin-Opener-Policy unsafe-none" >> target
             print "    header @scaffold_opener_default {" >> target
             print "        Cross-Origin-Opener-Policy unsafe-none" >> target
