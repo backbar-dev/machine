@@ -102,6 +102,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(reset.hold(services, []), ["club", "club-uid-init"])
         self.assertEqual((reset.ours(), asked), ([], ["systemctl"]))  # it is stopped, and its reset asked for
 
+    def test_a_first_deploy_that_holds_an_app_back_is_remembered(self):
+        """Else the reset would start the image that the deploy refused."""
+        self.attempts()
+        reset.RECORD.unlink()
+        reset.ours, reset.run = lambda *_: [], lambda *words, **_: self.fail(words)
+        services = {n: {"image": n, "labels": {"vps-scaffold.side": "demonstration"}} for n in ("auth-demo", "club")}
+        for _ in range(2):  # and again, after a first deploy that brought nothing up
+            self.assertEqual(reset.hold(services, ["club"]), [])
+            self.assertEqual(reset.load(), {"refused": {"club": "club"}})
+        self.assertEqual(reset.hold(services, []), [])
+        self.assertEqual(reset.load(), {"refused": {}})
+
     def test_it_closes_as_soon_as_the_deploy_has_ended(self):
         self.slot = reset.time.time() - 2400
         busy = [reset.LOCKS[0]]

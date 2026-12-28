@@ -396,13 +396,19 @@ class Demo:
         self.refused = load().get("refused") or {}
         self.ours = {split.name} | {service for service, *_ in split.resets.values()}
         for name in sorted(self.ours):
+            missing = not containers("-a", "--filter", f"label=com.docker.compose.service={name}")
+            if missing and name in self.refused and name != split.name:
+                # Nobody can use it. The deploy that accepts it leaves it to a reset, which removes what its volume holds.
+                say(f"{name} is left out, because the last deploy held it back and it has no container")
+                self.ours.remove(name)
+                continue
             if absent(self.config, name):
                 raise NoImage(f"the image of {name} is not on the server")
-            if not containers("-a", "--filter", f"label=com.docker.compose.service={name}") and name not in self.refused:
+            if missing and name not in self.refused:
                 self.compose("up", "--no-start", "--no-deps", name)
         self.gateway = Service(self, split.name)
         self.apps = [Service(self, service, volume, folder, argument)
-                     for _, (service, argument, volume, folder) in sorted(split.resets.items())]
+                     for _, (service, argument, volume, folder) in sorted(split.resets.items()) if service in self.ours]
 
     def compose(self, *words):
         r = run(COMPOSE, "compose", *words, cwd=self.root, env=environment())
@@ -520,7 +526,9 @@ def hold(services, refused):
     for cid in ours("-a", "--filter", "label=com.docker.compose.oneoff=False"):
         c = inspect("container", cid)
         here[c["Config"]["Labels"]["com.docker.compose.service"]] = c
-    if not record and not here:
+    record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
+    if not set(record) - {"refused"} and not here:
+        keep(record)
         return []  # the first deploy, for which each app writes its data as it starts
     up = lambda n: n in here and here[n]["State"]["Running"]
     # One that is not here may find data of an earlier time in its volume.
@@ -531,7 +539,6 @@ def hold(services, refused):
     closed = not all(map(up, held))
     # The reset sets the owner of an app's new data. The gateway's volume keeps the deploy's own step for that.
     held |= {f"{n}-uid-init" for n in held if "vps-scaffold.demo.prepare" in mine[n]["labels"]} & set(services)
-    record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
     if held:
         record.update(renew=True, next=0)
         if closed:
