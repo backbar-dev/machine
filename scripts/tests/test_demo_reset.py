@@ -362,6 +362,27 @@ class Tests(unittest.TestCase):
         other.close()
         self.assertTrue(reset.take(path, 0))
 
+    def test_no_other_account_can_open_a_lock(self):
+        """Whoever can read a lock can hold it, and so stop deploys and resets."""
+        self.addCleanup(reset.HELD.clear)
+        self.addCleanup(os.umask, os.umask(0))  # so that only the script limits the mode
+        self.addCleanup(setattr, reset, "RECORD", reset.RECORD)
+        reset.RECORD = self.tmp / "record.json"
+
+        def alone():
+            with reset.alone() as mine:
+                self.assertTrue(mine)
+        for name, use in (("take", lambda: reset.take(reset.RECORD_LOCK, 0)), ("alone", alone),
+                          ("deploy", lambda: self.assertEqual(self.refusing().wait(20), 0))):
+            for before in (None, 0o644):  # made here, and there already, as a shell makes one
+                with self.subTest(name, before=before):
+                    reset.RECORD_LOCK = str(self.tmp / f"{name}-{before}")
+                    if before:
+                        Path(reset.RECORD_LOCK).touch()
+                        os.chmod(reset.RECORD_LOCK, before)
+                    use()
+                    self.assertEqual(os.stat(reset.RECORD_LOCK).st_mode & 0o777, 0o600)
+
     def test_only_the_engines_copies_of_these_apps_go(self):
         folder = self.tmp / "backbar-snapshots"
         ours = ["20261228T000000Z-abc--club"]
