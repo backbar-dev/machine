@@ -72,7 +72,7 @@ and the web layer's counts cover only the requirements their maps list.
 |---|---|---|---|
 | V1 Encoding and Sanitization | 6 automated, 13 reviewed, 7 not-applicable, 1 unverified | 2 by construction, 3 tested, 1 app's duty | None mapped. |
 | V2 Validation and Business Logic | 7 automated, 4 reviewed | 2 app's duty | None mapped. |
-| V3 Web Frontend Security | 10 automated, 7 reviewed, 1 not-applicable, 1 fail | 10 by construction, 1 tested, 1 app's duty | 3 by construction, 2 app's duty |
+| V3 Web Frontend Security | 10 automated, 7 reviewed, 1 not-applicable, 1 fail | 10 by construction, 1 tested, 1 app's duty | 3 by construction, 2 app's duty, 1 excepted |
 | V4 API and Web Service | 2 automated, 1 reviewed, 7 not-applicable | 1 by construction | 1 tested |
 | V5 File Handling | 2 automated, 5 reviewed, 1 excepted, 1 not-applicable | 2 app's duty | None mapped. |
 | V6 Authentication | 11 automated, 10 reviewed, 3 excepted, 23 not-applicable | None mapped. | None mapped. |
@@ -110,7 +110,7 @@ and the web layer's counts cover only the requirements their maps list.
 | V3.4.4 | by construction | `kit secure.Headers, TestHeadersAndNonce` | Every response carries X-Content-Type-Options nosniff. |
 | V3.4.5 | by construction | `kit secure.Headers, TestHeadersAndNonce` | Every response carries Referrer-Policy same-origin. |
 | V3.4.6 | by construction | `kit secure.CSP` | The policy carries frame-ancestors 'none'. |
-| V3.4.8 | by construction | `kit secure.Headers, TestHeadersAndNonce` | Every response carries Cross-Origin-Opener-Policy same-origin, and Cross-Origin-Resource-Policy same-origin as well. |
+| V3.4.8 | by construction | `kit secure.Headers, TestHeadersAndNonce` | The app sends Cross-Origin-Opener-Policy same-origin on every response, and Cross-Origin-Resource-Policy same-origin as well. The web layer's entry says which browsers receive the first. |
 | V3.5.1 | by construction | `kit secure, TestSameOrigin`<br>`kit router, TestCrossSiteWrites` | The router refuses a write that comes from another site. |
 | V3.5.3 | app's duty | None yet. | The router enforces the method each route is registered with, but the author chooses the method. |
 | V3.6.1 | tested | `kit cmd/kitlint, the Markup rule` | kitlint refuses scripts and styles loaded from another site, so every asset is served by the app itself. |
@@ -154,6 +154,7 @@ and the web layer's counts cover only the requirements their maps list.
 | V3.4.4 | by construction | `file docker/render-caddy-routes.sh` | The renderer adds X-Content-Type-Options nosniff to every site, unless the app sets its own. |
 | V3.4.5 | by construction | `file docker/render-caddy-routes.sh` | The renderer adds Referrer-Policy strict-origin-when-cross-origin to every site, unless the app sets its own. |
 | V3.4.6 | app's duty | `file docker/render-caddy-routes.sh` | The renderer adds X-Frame-Options DENY to every site, which browsers still honour, but the requirement asks for the CSP directive, which comes from the app. |
+| V3.4.8 | excepted | `file docker/render-caddy-routes.sh`<br>`file docker/tests/test-render-caddy-routes.sh` | Caddy passes an app's Cross-Origin-Opener-Policy on to browsers built on Chromium, and sends the header's default, unsafe-none, to every other browser. The route renderer makes this choice for every site of an app. |
 | V4.1.3 | tested | `file scripts/server/ci-forward-auth-test.sh`<br>`file docker/render-caddy-routes.sh` | Caddy deletes every client copy of the identity headers before the gateway's answer is copied in, and never passes the session cookie to an app. The forward-auth test checks both against the real guard snippet, and the renderer refuses a proxy block without the strip. |
 | V8.2.1 | by construction | `file docker/render-caddy-routes.sh`<br>`file docker/tests/test-render-caddy-routes.sh` | The renderer refuses a site with no role guard unless the site or path is marked public with a reason, and every reason is listed in the generated route-access table. |
 | V12.1.1 | by construction | `file docker/Caddyfile.example` | Caddy's default, which the scaffold does not change, allows TLS 1.2 and 1.3 only. No test in this repository checks the protocol versions yet. |

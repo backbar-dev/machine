@@ -68,7 +68,12 @@
 #    of its own: its site is left out of apps.caddy and route-access.tsv, and
 #    its snippet definitions are kept for the other apps' guards.
 #
-# Go is needed for part 1 and Docker for part 6 (both are on every
+# 8. Cross-Origin-Opener-Policy. Every site but a gateway's own has the lines
+#    that settle it, once. The pinned Caddy then answers for a guarded, a
+#    public and a static site, a redirect and an error. A site that sets the
+#    header itself, in its own block or through a snippet, is refused.
+#
+# Go is needed for part 1 and Docker for parts 6 and 8 (both are on every
 # GitHub-hosted runner); the test fails plainly if either is missing rather
 # than pretending to pass.
 set -euo pipefail
@@ -79,7 +84,8 @@ renderer="$docker_dir/render-caddy-routes.sh"
 run_caddy="$docker_dir/run-caddy.sh"
 
 work="$(mktemp -d)"
-cleanup() { rm -rf "$work"; }
+box=""
+cleanup() { [[ -z "$box" ]] || docker rm -f "$box" >/dev/null 2>&1 || true; rm -rf "$work"; }
 trap cleanup EXIT
 
 failures=0
@@ -114,17 +120,17 @@ fi
 # Field lines look like:  <field> regexp <pattern> <replacement>
 # The pattern has no spaces, so the last two words are pattern and replacement.
 extract_filter() {
-  grep -E '^[[:space:]]*(request>uri|request>headers>Referer|request>headers>Hx-Current-Url|resp_headers>Location) regexp ' "$1" \
+  grep -E '^[[:space:]]*(request>uri|request>headers>Referer|request>headers>Hx-Current-Url|resp_headers>(Location|Refresh)) regexp ' "$1" \
     | sed -E 's/^[[:space:]]+//' | sort
 }
 extract_filter "$work/fixture-out/apps.caddy" > "$work/filter.renderer"
 extract_filter "$run_caddy" > "$work/filter.run-caddy"
 
-if [[ "$(wc -l < "$work/filter.renderer")" -ne 4 ]]; then
-  fail "renderer: expected four filtered fields, found $(wc -l < "$work/filter.renderer")"
+if [[ "$(wc -l < "$work/filter.renderer")" -ne 5 ]]; then
+  fail "renderer: expected five filtered fields, found $(wc -l < "$work/filter.renderer")"
 fi
 if cmp -s "$work/filter.renderer" "$work/filter.run-caddy"; then
-  pass "renderer and run-caddy.sh carry the same four log filter fields"
+  pass "renderer and run-caddy.sh carry the same five log filter fields"
 else
   fail "renderer and run-caddy.sh log filters differ:"
   diff "$work/filter.renderer" "$work/filter.run-caddy" >&2 || true
@@ -133,7 +139,7 @@ fi
 # Every field must use one and the same pattern and replacement.
 awk '{ print $(NF-1), $NF }' "$work/filter.renderer" | sort -u > "$work/filter.unique"
 if [[ "$(wc -l < "$work/filter.unique")" -ne 1 ]]; then
-  fail "the four fields do not share one regex and replacement"
+  fail "the five fields do not share one regex and replacement"
 fi
 pattern="$(awk '{ print $1 }' "$work/filter.unique")"
 replacement="$(awk '{ print $2 }' "$work/filter.unique")"
@@ -195,6 +201,10 @@ EOF
     printf 'https://auth.example/login?rd=https%%3A%%2F%%2Fdb.example%%2Fedit%%2F%s\thttps://auth.example/login?rd=https%%3A%%2F%%2Fdb.example%%2Fedit%%2FREDACTED\n' "$tok"
     # The post-sign-in redirect's Location, decoded.
     printf 'https://db.example/edit/%s\thttps://db.example/edit/REDACTED\n' "$tok"
+    # The same address in a Refresh header, and tokens in its query.
+    printf '0;url=https://db.example/edit/%s\t0;url=https://db.example/edit/REDACTED\n' "$tok"
+    printf '0;url=https://db.example/calendar/%s.ics?v=2\t0;url=https://db.example/calendar/REDACTED.ics?v=2\n' "$tok"
+    printf '0;url=https://db.example/list?a=%s&b=%s\t0;url=https://db.example/list?a=REDACTED&b=REDACTED\n' "$tok" "$tok"
     # A token carrying a file extension (the roster's per-consultant calendar
     # feed), plain and percent-encoded.
     printf '/on-call/calendar/12/%s.ics\t/on-call/calendar/12/REDACTED.ics\n' "$tok"
@@ -2499,6 +2509,232 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
 else
   fail "fixed proxy address: Docker is needed for the address test"
 fi
+
+# --- 8. Cross-Origin-Opener-Policy ----------------------------------------------
+policy="$work/policy"
+mkdir -p "$policy"/apps/{auth,auth-two,notes,open,files}
+cat > "$policy/apps/auth/auth.caddy" <<'EOF'
+# scaffold-lint: public -- the sign-in pages
+auth.{$DOMAIN} {
+	reverse_proxy auth:8080
+}
+# scaffold-lint: public -- a page in the gateway's folder that is not its sign-in host
+help.{$DOMAIN} {
+	respond "help"
+}
+# scaffold-lint: public -- the sign-in pages under another name
+door.{$DOMAIN} {
+	handle {
+		reverse_proxy auth:8080
+	}
+}
+(strip_public) {
+	header_up -X-Test
+}
+(auth_gate_role) {
+	reverse_proxy {vars.scaffold_gateway}
+}
+(role) {
+	route {
+		header +X-Guard yes
+		reverse_proxy {args[2]}
+	}
+}
+EOF
+cat > "$policy/apps/auth-two/auth-two.caddy" <<'EOF'
+# scaffold-gateway-domains: two.example.test
+# scaffold-lint: public -- the second gateway's sign-in pages
+auth.two.example.test {
+	reverse_proxy auth-two:8080
+}
+EOF
+printf 'include:\n' > "$policy/docker-compose.yml"
+for a in auth auth-two; do
+  printf 'services:\n  %s:\n    image: x\n' "$a" > "$policy/apps/$a/docker-compose.yml"
+  printf '  - apps/%s/docker-compose.yml\n' "$a" >> "$policy/docker-compose.yml"
+done
+cat > "$policy/apps/notes/notes.caddy" <<'EOF'
+notes.{$DOMAIN} {
+	import role "notes" "user" notes:8080
+}
+EOF
+cat > "$policy/apps/open/open.caddy" <<'EOF'
+# scaffold-lint: public -- a public app
+open.{$DOMAIN} {
+	reverse_proxy open:8080 {
+		import strip_public
+	}
+}
+EOF
+cat > "$policy/apps/files/files.caddy" <<'EOF'
+# scaffold-lint: public -- pages from a folder, with a header of their own
+files.{$DOMAIN} {
+	redir /old /
+	respond /missing 404
+	handle_errors {
+		header Cross-Origin-Opener-Policy unsafe-none
+		respond "error" {err.status_code}
+	}
+	error /broken 503
+	handle /own {
+		reverse_proxy open:8080 {
+			import strip_public
+			header_down Cross-Origin-Opener-Policy same-origin-allow-popups
+		}
+	}
+	handle /missing-file {
+		file_server {
+			root /nowhere
+		}
+	}
+	handle /next {
+		header Refresh "0;url=https://notes.example.test/edit/0123456789abcdef0123456789abcdef01234567"
+		respond "next"
+	}
+	respond "page"
+}
+EOF
+if bash "$renderer" "$policy" "$policy-out" >/dev/null 2> "$policy.err"; then
+  bundle="$policy-out/apps.caddy"
+  # policy_lines <site address>: how often a site holds the deferred header block.
+  policy_lines() { awk -v want="$1 {" '$0 == want { f = 1; next } f && /^}/ { f = 0 } f && $0 == "    header @scaffold_opener_default {" { n++ } END { print n + 0 }' "$bundle"; }
+  got=""
+  # shellcheck disable=SC2016  # the addresses hold literal placeholders
+  for s in 'auth.{$DOMAIN}' auth.two.example.test 'door.{$DOMAIN}' 'help.{$DOMAIN}' 'notes.{$DOMAIN}' 'open.{$DOMAIN}' 'files.{$DOMAIN}'; do got+="$(policy_lines "$s")"; done
+  if [[ "$got" == 0001111 ]]; then
+    pass "opener policy: every site has the lines once, and no site of a gateway has them"
+  else
+    fail "opener policy: the sites hold the lines $got times, not 0001111"
+  fi
+  image="$(sed -n 's/^ *image: *\(caddy:[^ ]*\).*/\1/p' "$docker_dir/caddy.base.yml" | head -n1)"
+  { printf '{\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n}\n'; cat "$bundle"
+    printf ':8080 {\n\theader Cross-Origin-Opener-Policy same-origin\n\trespond "app"\n}\n'; } > "$policy/Caddyfile"
+  chmod 0755 "$work"
+  box="$(docker run -d --rm -e DOMAIN=example.test --add-host notes:127.0.0.1 --add-host open:127.0.0.1 \
+    -v "$policy/Caddyfile:/etc/caddy/Caddyfile:ro" "$image")"
+  # answer <host> <path> [Sec-CH-UA]: the header's values, or - for none.
+  answer() {
+    local out
+    out="$(docker exec "$box" curl -sk -m 5 -o /dev/null -D - ${3:+-H "Sec-CH-UA: $3"} --resolve "$1.example.test:443:127.0.0.1" "https://$1.example.test$2" | tr -d '\r' || true)"
+    [[ -n "$out" ]] || { echo "no answer"; return; }
+    awk 'tolower($1) == "cross-origin-opener-policy:" { v = v (v == "" ? "" : ",") $2 } END { print (v == "" ? "-" : v) }' <<<"$out"
+  }
+  for _ in $(seq 1 30); do [[ "$(answer notes /)" == "no answer" ]] || break; sleep 0.5; done
+  chromium='"Chromium";v="147", "Google Chrome";v="147", "Not A(Brand";v="8"'
+  while read -r host path others in_chromium; do
+    a="$(answer "$host" "$path")"; b="$(answer "$host" "$path" "$chromium")"
+    if [[ "$a" == "$others" && "$b" == "$in_chromium" ]]; then
+      pass "opener policy: $host$path answers $others, and $in_chromium in Chromium"
+    else
+      fail "opener policy: $host$path answers $a, and $b in Chromium, not $others and $in_chromium"
+    fi
+  done <<'EOF'
+notes / unsafe-none same-origin
+open / unsafe-none same-origin
+files / unsafe-none -
+files /own unsafe-none same-origin-allow-popups
+files /missing-file unsafe-none unsafe-none
+files /missing unsafe-none -
+files /broken unsafe-none unsafe-none
+files /old unsafe-none -
+EOF
+  answer files /next >/dev/null
+  logged="$(docker exec "$box" grep -F '/next' /var/log/caddy/access.log || true)"
+  if grep -qF '"Refresh":["0;url=https://notes.example.test/edit/REDACTED"]' <<<"$logged" && ! grep -qF 0123456789abcdef <<<"$logged"; then
+    pass "the access log holds no token that a Refresh header carries"
+  else
+    fail "the access log's entry for a Refresh header: $logged"
+  fi
+  docker rm -f "$box" >/dev/null 2>&1 || true
+  box=""
+else
+  fail "opener policy: the sites do not render:"; cat "$policy.err" >&2
+fi
+# opener_case <name> <pass|fail>: a public site whose lines are on stdin, with
+# two snippets, one of which sets the header by way of the other.
+opener_case() {
+  # shellcheck disable=SC2016  # the snippet holds a literal placeholder
+  render_case "opener-$1" "$2" 'remove Cross-Origin-Opener-Policy from this line' < <(
+    printf '(outer) {\n\timport inner\n}\n# scaffold-lint: public -- a test\napp.{$DOMAIN} {\n'; cat
+    printf '}\n(inner) {\n\theader Cross-Origin-Opener-Policy same-origin\n}\n')
+}
+opener_case site pass <<'EOF'
+	# header Cross-Origin-Opener-Policy same-origin
+	header Cross-Origin-Opener-Policy-Report-Only same-origin
+	header Cross-Origin-Opener-Policy unsafe-none
+	reverse_proxy app:8080 {
+		import strip_public
+		header_down Cross-Origin-Opener-Policy same-origin
+	}
+	handle_errors {
+		header Cross-Origin-Opener-Policy unsafe-none
+		respond "x"
+	}
+EOF
+# A site of files with the header at its top: Caddy's 404 would carry it.
+opener_case top fail <<'EOF'
+	header Cross-Origin-Opener-Policy same-origin
+	root * /srv
+	file_server
+EOF
+opener_case top-block fail <<'EOF'
+	header {
+		X-Test a
+		cross-origin-opener-policy "same-origin"
+	}
+EOF
+opener_case top-default fail <<'EOF'
+	header ?Cross-Origin-Opener-Policy same-origin
+EOF
+opener_case top-deferred fail <<'EOF'
+	handle /x {
+		header /x >Cross-Origin-Opener-Policy same-origin
+	}
+EOF
+opener_case top-snippet fail <<'EOF'
+	import outer
+EOF
+opener_case error-proxy fail <<'EOF'
+	handle_errors {
+		reverse_proxy app:8080 {
+			import strip_public
+			header_down Cross-Origin-Opener-Policy same-origin
+		}
+	}
+EOF
+opener_case error-line fail <<'EOF'
+	handle_errors 502 503 {
+		header Cross-Origin-Opener-Policy same-origin
+	}
+EOF
+opener_case error-block fail <<'EOF'
+	handle_errors {
+		handle /x {
+			header {
+				>"cross-origin-opener-policy" same-origin-allow-popups # unsafe-none
+			}
+		}
+	}
+EOF
+opener_case error-replace fail <<'EOF'
+	handle_errors {
+		header Cross-Origin-Opener-Policy unsafe-none same-origin
+	}
+EOF
+opener_case error-snippet fail <<'EOF'
+	handle_errors {
+		import outer
+	}
+EOF
+opener_case intercept fail <<'EOF'
+	intercept {
+		@page status 200
+		handle_response @page {
+			header Cross-Origin-Opener-Policy same-origin
+			respond "x"
+		}
+	}
+EOF
 
 echo
 if [[ $failures -gt 0 ]]; then

@@ -66,7 +66,13 @@ def main():
                     out.extend(lines[i:j + 1])
                 i = j + 1
                 continue
-            if tok.startswith("header ") or tok.startswith("@scaffold_static_hashed "):
+            if tok.startswith("header ") and tok.endswith("{"):
+                j = block_end(i)
+                if keep_headers:
+                    out.extend(lines[i:j + 1])
+                i = j + 1
+                continue
+            if tok.startswith(("header ", "@scaffold_static_hashed ", "@scaffold_opener_default ")):
                 if keep_headers:
                     out.append(ln)
                 i += 1

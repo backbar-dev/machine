@@ -466,6 +466,9 @@ class Bundle(unittest.TestCase):
         other = bundle[bundle.index("handover-north.{$DOMAIN} {") if "handover-north.{$DOMAIN} {" in bundle else bundle.index("handover.{$DOMAIN} {"):]
         self.assertIn("header ?X-Frame-Options DENY", other[:other.index("\n}\n")])
         self.assertIn("vars scaffold_gateway auth:8080", site)
+        # The route renderer writes these for a copy as for any site, so the copy's own snippet must not.
+        self.assertEqual(site.count("header @scaffold_opener_default Cross-Origin-Opener-Policy unsafe-none\n"), 1)
+        self.assertNotIn("Opener-Policy", snippet.read_text())
         roles = (self.root / ".generated/caddy/app-roles.tsv").read_text()
         self.assertIn("requests\tadmin\tApprover\trequests-north.{$DOMAIN}\n", roles)
         self.assertIn("@card-page\thandover\t/admin/team\tTeam\n", roles)
