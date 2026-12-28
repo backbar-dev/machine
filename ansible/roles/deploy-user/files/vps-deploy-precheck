@@ -401,8 +401,10 @@ def demonstration(services, skip):
         log("the reset of the demonstration is not installed. Run sudo vps-host-apply once this deploy has ended.")
         send("The demonstration has no reset yet",
              "The server's host layer has not been applied since the inventory named the demonstration gateway, so "
-             "nothing removes what visitors enter. The server applies the host layer in its next nightly run.\n\n"
-             "To apply it now, run: sudo vps-host-apply")
+             "nothing removes what visitors enter.\n\n"
+             "To apply it now, run: sudo vps-host-apply\n\n"
+             "If automatic host applies are off, on hold or waiting for a person, that command applies nothing. "
+             "To see the reason, run: sudo vps-host-apply --status")
         refuse(services, skip, {})  # with no time of a reset, so one is due once it is installed
         return set()
     try:

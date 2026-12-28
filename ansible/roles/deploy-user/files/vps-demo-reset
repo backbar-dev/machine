@@ -66,7 +66,7 @@ TIMES = Path("/etc/vps-scaffold/demo-reset-times")  # "HH:MM" in UTC, one per li
 #   refused    {service: image} that a deploy held back for another reason.
 #              vps-deploy-precheck writes it too. Without it, nothing new starts.
 #   tried, tries, next   the last attempt, the failed ones, and when to try again
-#   told       what the one alert said, "open" or "closed"
+#   told       what the last alert said, one of TOLD
 RECORD = Path("/var/lib/vps-deploy/demo-reset.json")
 JOURNAL = Path("/var/lib/vps-deploy/journal/current")
 RESTORES = Path("/var/lib/vps-backup/restore-unfinished")
@@ -719,10 +719,14 @@ def alert(why, closed):
         + "The rest of the server is not affected.\n\nTo try again now, run: sudo vps-demo-reset", "high", "warning")
 
 
-def tell(why, closed, now=True):
-    """One alert, until a reset succeeds or an open demonstration closes."""
-    record, state = load(), "closed" if closed else "open"
-    if now and record.get("told") not in (state, "closed"):
+TOLD = (None, "open", "busy", "closed")  # "busy": closed, because another job had a lock
+
+
+def tell(why, closed, now=True, busy=False):
+    """One alert, until a reset succeeds, an open demonstration closes, or a
+    fault follows on a lock that was only busy."""
+    record, state = load(), "open" if not closed else "busy" if busy else "closed"
+    if now and TOLD.index(state) > TOLD.index(record.get("told")):
         alert(why, closed)
         keep(record, told=state)
 
@@ -756,7 +760,7 @@ def failed(why, busy=False):
             why, stopped = f"{why}. Its containers could not be stopped either ({reason(e)})", True
     say(f"{why}. The demonstration is {'closed' if close else 'open'}.")
     if kept or stopped:  # with no record, each run would send the alert again
-        tell(why, close, gives_up or tries > TRIES + 1)
+        tell(why, close, gives_up or tries > TRIES + 1, busy)
 
 
 def locked(*words, wait, more=()):
@@ -826,7 +830,7 @@ def main(argv):
             if closed:
                 shut()
             say(f"{why}. The demonstration is {'closed' if closed else 'open'}.")
-            tell(why, closed)
+            tell(why, closed, busy=isinstance(e, Busy))
         return 1
     return 0
 

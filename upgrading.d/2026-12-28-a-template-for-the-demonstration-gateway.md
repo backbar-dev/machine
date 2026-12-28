@@ -8,7 +8,8 @@ Auto-apply: yes
   with `DEMO_MODE`, because the demonstration build does not start with it.
 - A deploy sends an alert when the server has a demonstration gateway and its
   reset is not installed yet. The host layer installs the reset, so
-  `sudo vps-host-apply` ends this at once, and the nightly run does otherwise.
+  `sudo vps-host-apply` ends this at once. The nightly run does so too, unless
+  automatic host applies are off, on hold or waiting for a person.
 - The reset leaves out an app that the last deploy held back and that has no
   container. Before, such an app kept the whole demonstration from being reset.
 - Nothing changes on a server without a demonstration gateway.

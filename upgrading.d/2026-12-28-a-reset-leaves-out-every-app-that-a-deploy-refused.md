@@ -11,6 +11,11 @@ Auto-apply: yes
 - The log of a deploy has a warning when `AUTH_URL`, `GATEWAY_ASSERTION_ISSUER`
   or `DEMO_SWITCH_URL` of a demonstration's app names another host than its
   gateway.
+- When a busy lock closed the demonstration and a real fault follows, the server
+  sends one more alert, which names the fault.
+- The final check (`scripts/post-provision-smoke-test.sh`) leaves out the second
+  step and the backup of a demonstration gateway only when the timer of its
+  reset is running and the gateway has exactly one container.
 - Nothing changes on a server without a demonstration gateway.
 
 **Operator actions.** None.

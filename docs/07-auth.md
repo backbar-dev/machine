@@ -584,10 +584,11 @@ To set it up:
    `docker-compose.yml`, render the routes again, and commit all of it signed.
    `.generated` now holds `site-gateways.tsv`, the gateway of each site.
 7. After the deploy, run `sudo vps-host-apply` on the server. It installs the
-   reset ("The reset", below), which the inventory's new line asks for. Without
-   this step the server does so in its next nightly run, and until then nothing
-   removes what visitors enter. The deploy sends an alert while the reset is
-   missing.
+   reset ("The reset", below), which the inventory's new line asks for. Until
+   then nothing removes what visitors enter, and each deploy sends an alert. The
+   nightly run installs the reset too, unless automatic host applies are off, on
+   hold or waiting for a person (docs/12). In those cases the command applies
+   nothing either, and `sudo vps-host-apply --status` gives the reason.
 
 This needs the release tree (docs/15). A server that deploys from a checkout
 refuses the declaration, because its checkout has already moved when the check
@@ -730,6 +731,8 @@ stops the gateway, stops the apps, exchanges the data, and has the gateway end
 every session. When every app is healthy, the server opens the gateway again.
 This takes a few seconds, during which visitors see the page for a site that
 is being updated. They see the same page while the demonstration is closed.
+A site behind the demonstration gateway therefore does not show a page of its
+own when Caddy has an error 502, 503 or 504.
 
 Visitors are promised that what they enter is gone after the next scheduled
 reset, so the server closes the demonstration rather than break that promise:

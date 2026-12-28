@@ -16,9 +16,10 @@ case "$cmd" in
   *"apps/auth(-"*) [[ -z "${SIGN_IN_OFF:-}" ]] && echo auth; [[ -z "${SECOND:-}" ]] || echo auth-demo; true ;;
   # The real check of what the release declares runs, on a throwaway tree.
   *demogateway*) [[ -n "${SECOND:-}" ]] || exit 1
-    sudo() { "$@"; }; systemctl() { [[ -z "${RESET_OFF:-}" ]]; }; export -f sudo systemctl
+    sudo() { "$@"; }; systemctl() { [[ "$1" != "${RESET_OFF:-}" ]]; }; export -f sudo systemctl
     bash -c "$(sed "s|/opt/deploy|$SECOND|g; s|/usr/local/sbin|$SECOND|g; s|/usr/bin/python3|python3|" <<<"${cmd#bash-lc}")" ;;
-  *"docker ps"*vps-scaffold.side*) echo "${LABEL-demonstration}" ;;
+  *"docker ps"*vps-scaffold.side*) for l in "${LABEL-demonstration}" ${OLDER+"$OLDER"}; do
+    [[ "$cmd" != *side={{* ]] || l="side=$l"; echo "$l"; done ;;  # one line for each container, the newest first
   *"docker ps"*service=auth-demo*) echo ba9876543210 ;;
   *"docker inspect"*Mounts*ba9876543210*) echo "${data/auth/auth_demo}" ;;
   *TOTP_ENABLED*ba9876543210*|*ba9876543210*TOTP_ENABLED*) false ;;
@@ -99,7 +100,10 @@ second_is_checked() {  # NAME [VAR=VALUE...]: both checks fail
   check "$1: its second step is checked" "[FAIL] Administrators take a second step at the admin door $code" "" "${second[@]}" "${@:2}"
 }
 second_is_checked "a gateway without the label" LABEL=
-second_is_checked "a reset that is switched off" RESET_OFF=1
+second_is_checked "an older container without the label" OLDER=
+second_is_checked "a second container with the label" OLDER=demonstration
+second_is_checked "a reset that is switched off" RESET_OFF=is-enabled
+second_is_checked "a reset that is stopped" RESET_OFF=is-active
 mv "$d/vps-demo-reset" "$d/gone"
 second_is_checked "no reset on the server"
 mv "$d/gone" "$d/vps-demo-reset"
