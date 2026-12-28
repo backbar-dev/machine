@@ -598,11 +598,16 @@ Its `scaffold-signed-identity` marker also needs the demonstration gateway's
 own `apps/auth-demo/signing-keys.pub`. The image must carry its declaration
 in the label that the app's published workflow writes.
 
-Two settings of an app such as Requests must name the demonstration gateway,
-for example `https://auth.demo.example.org`: `AUTH_URL`, where the sign-out
-link leads, and `GATEWAY_ASSERTION_ISSUER`, the one gateway whose signed
-identity the app accepts. Set them with `scripts/set-app-secret.sh`, as for
-the app's other settings.
+Three settings of an app such as Requests must name the demonstration gateway.
+Set them with `scripts/set-app-secret.sh`, as for the app's other settings:
+
+- `AUTH_URL`, for example `https://auth.demo.example.org`, is where the
+  sign-out link leads.
+- `GATEWAY_ASSERTION_ISSUER`, with the same value, is the one gateway whose
+  signed identity the app accepts.
+- `DEMO_SWITCH_URL`, for example `https://auth.demo.example.org/demo/switch`,
+  puts a link in the app's header with which a visitor changes between the
+  member and the administrator.
 
 An app or a gateway never changes sides under the same name. To move one,
 give the copy on the other side an app folder, services and volumes with
