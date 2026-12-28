@@ -262,7 +262,6 @@ class Live(unittest.TestCase):
         """A visitor is let in as the member, and the app's link makes them the administrator."""
         status, at, page, _ = b.open(f"https://{CLUB}/")
         self.assertEqual((status, at), (200, f"https://{CLUB}/"), page[:300])
-        self.assertRegex(page, r"(?m)^Remote-Roles: user\r?$")
         switch = urllib.parse.urlencode({"as": "admin", "rd": f"https://{CLUB}/"})
         return b.open(f"https://{DEMO}/demo/switch?{switch}", site="same-site")
 
@@ -284,6 +283,7 @@ class Live(unittest.TestCase):
 
     def test_the_two_stand_apart(self):
         b = Browser(self.port)  # one browser, signed in at both
+        self.assertRegex(b.open(f"https://{CLUB}/")[2], r"(?m)^Remote-Roles: user\r?$")
         status, at, page, _ = self.demo_sign_in(b)
         self.assertEqual((status, at), (200, f"https://{CLUB}/"), page[:300])
         self.assertRegex(page, r"(?m)^Remote-Roles: .*admin")
