@@ -265,7 +265,14 @@ class Live(unittest.TestCase):
         status, at, page, _ = b.open(f"https://{CLUB}/")
         self.assertEqual((status, at), (200, f"https://{CLUB}/"), page[:300])
         switch = urllib.parse.urlencode({"as": "admin", "rd": f"https://{CLUB}/"})
-        return b.open(f"https://{DEMO}/demo/switch?{switch}", site="same-site")
+        status, at, page, seen = b.open(f"https://{DEMO}/demo/switch?{switch}", site="same-site")
+        # When the switch asks for a code, the same page shows it.
+        if at.split("?")[0] == f"https://{DEMO}/demo/code":
+            code = re.search(r'class="cm-code">(\d{6,10})<', page)[1]
+            status, to, page = b.ask("POST", f"https://{DEMO}/verify-code", {**fields(page), "code": code})
+            self.assertTrue(to, f"{status}: {page[:300]}")
+            return b.open(urllib.parse.urljoin(at, to))
+        return status, at, page, seen
 
     def standard_sign_in(self, b):
         status, at, page, _ = b.open(f"https://{STAFF}/")
