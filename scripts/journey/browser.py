@@ -68,13 +68,19 @@ def ask(url, form=None, origin="null"):
         r = e
     body = r.read().decode("utf-8", "replace")
     jar.save(ignore_discard=True)
-    return r.status, r.headers.get("Location") or "", body
+    return r.status, r.headers.get("Location") or onward(url, r.headers.get("Refresh")), body
+
+
+def onward(url, refresh):
+    """Also reads a page that goes on at once: its address, or ""."""
+    wait, _, to = (refresh or "").partition(";url=")
+    return to if wait == "0" and url.startswith(AUTH + "/") else ""
 
 
 def follow(url):
     for _ in range(8):  # the hand-off goes through /_backbar on both hosts
         status, to, body = ask(url)
-        if status not in (302, 303) or not to:
+        if not to:
             break
         url = urllib.parse.urljoin(url, to)
     return status, url, body
@@ -124,8 +130,8 @@ def by_email(email):
     code = re.search(r"(?<!\d)\d{6}(?!\d)", mailbox("message/" + new[0])["Text"])
     if not code:
         die("the email has no six-digit code")
-    status, _, _ = ask(AUTH + "/verify-code", {**hidden(body), "code": code[0]})
-    if status != 302:
+    status, to, _ = ask(AUTH + "/verify-code", {**hidden(body), "code": code[0]})
+    if status not in (200, 302) or not to:
         die(f"the code from the email answered {status}")
     status, door, _ = ask(AUTH + "/admin/")
     if status != 302 or not urllib.parse.urljoin(AUTH, door).startswith(AUTH + "/totp"):

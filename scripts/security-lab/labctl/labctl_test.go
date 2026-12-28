@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base32"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,18 @@ func TestCodeSubject(t *testing.T) {
 	}
 	if reCode.MatchString("Your authenticator was set up") {
 		t.Error("a subject without a code was read as one")
+	}
+}
+
+func TestOnward(t *testing.T) {
+	for refresh, want := range map[string]string{
+		"0;url=https://drafts.lab.example.invalid:8443/list?a=x": "https://drafts.lab.example.invalid:8443/list?a=x",
+		"5;url=https://drafts.lab.example.invalid:8443/":         "",
+		"": "",
+	} {
+		if got := onward(http.Header{"Refresh": {refresh}}); got != want {
+			t.Errorf("onward(%q) = %q, want %q", refresh, got, want)
+		}
 	}
 }
 

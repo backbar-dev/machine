@@ -119,7 +119,9 @@ class Browser:
         if cookies is None:
             for line in r.headers.get_all("Set-Cookie") or []:
                 self.keep(u.hostname, line)
-        return r.status, r.headers.get("Location") or "", body
+        # Also reads a page that goes on at once.
+        wait, _, onward = (r.headers.get("Refresh") or "").partition(";url=")
+        return r.status, r.headers.get("Location") or (onward if wait == "0" and u.hostname in (AUTH, DEMO) else ""), body
 
     def keep(self, host, line):
         first, *rest = [x.strip() for x in line.split(";")]
@@ -136,12 +138,12 @@ class Browser:
             self.jar[key] = value
 
     def open(self, url, cookies=None, site="none"):
-        """GET, following redirects: (status, last address, page, addresses)."""
+        """GET, going on as a browser does: (status, last address, page, addresses)."""
         seen = []
         for _ in range(12):
             status, location, body = self.ask("GET", url, cookies=cookies, site=site)
             seen.append(url)
-            if status // 100 != 3:
+            if not location:
                 return status, url, body, seen
             url = urllib.parse.urljoin(url, location)
         raise AssertionError(f"more than 12 redirects: {seen}")
@@ -278,7 +280,7 @@ class Live(unittest.TestCase):
                 break
             time.sleep(0.5)
         status, to, body = b.ask("POST", f"https://{AUTH}/verify-code", {**fields(page), "code": codes[0]})
-        self.assertEqual(status // 100, 3, body[:300])
+        self.assertTrue(to, f"{status}: {body[:300]}")
         return b.open(urllib.parse.urljoin(f"https://{AUTH}/", to))
 
     def test_the_two_stand_apart(self):

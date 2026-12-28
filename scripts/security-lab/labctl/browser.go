@@ -107,7 +107,21 @@ func (b *browser) do(method, target string, form url.Values, hdr map[string]stri
 	}
 	defer res.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
-	return reply{status: res.StatusCode, location: res.Header.Get("Location"), body: string(data)}, nil
+	r := reply{status: res.StatusCode, location: res.Header.Get("Location"), body: string(data)}
+	if r.location == "" && strings.HasPrefix(target, b.lab.url("auth", "/")) {
+		r.location = onward(res.Header)
+	}
+	return r, nil
+}
+
+// onward also reads a page that goes on at once. It returns the address, or
+// "" when the page stays.
+func onward(h http.Header) string {
+	to, ok := strings.CutPrefix(h.Get("Refresh"), "0;url=")
+	if !ok {
+		return ""
+	}
+	return to
 }
 
 func (b *browser) get(target string) (reply, error) { return b.do(http.MethodGet, target, nil, nil) }
@@ -177,14 +191,13 @@ const (
 // person's browser is on first opening each app.
 var appHosts = []string{"drafts", "noticeboard", "handbook"}
 
-// follow takes the redirects from r, the answer to a GET of from, as a
-// browser does, and returns the last answer, the address that gave it and
-// every address visited after from. The browser's jar keeps each host's
-// cookies to that host.
+// follow goes on from r, the answer to a GET of from, as a browser does, and
+// returns the last answer, the address that gave it and every address visited
+// after from. The browser's jar keeps each host's cookies to that host.
 func (b *browser) follow(from string, r reply) (reply, string, []string, error) {
 	at := from
 	var hops []string
-	for i := 0; r.status/100 == 3 && r.location != ""; i++ {
+	for i := 0; r.location != ""; i++ {
 		if i == 12 {
 			return r, at, hops, fmt.Errorf("more than 12 redirects from %s; last at %s", from, at)
 		}
@@ -360,7 +373,7 @@ func (b *browser) signIn(sub, path, email string) error {
 	if err != nil {
 		return err
 	}
-	if done.status != http.StatusFound {
+	if done.location == "" {
 		return fmt.Errorf("entering the code for %s answered %s", email, done)
 	}
 	final, at, hops, err := b.follow(b.lab.url("auth", "/verify-code"), done)
