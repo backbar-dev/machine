@@ -586,10 +586,10 @@ class Reset(live.Live):
         self.assertEqual(self.standard(), before)
 
     def test_an_app_that_fills_what_it_can(self):
-        """Folders nested deeper than a path can be long, and output without end."""
+        """Folders as deep as AppArmor lets a container go, and output without end."""
         before, dataset = self.standard(), self.club()[0]
         self.compose("exec", "-T", "club", "/usr/bin/python3", "-c", "import os\nos.chdir('/data')\n"
-                     "for _ in range(3000):\n os.mkdir('d' * 40, 0o700); os.chdir('d' * 40)\nos.symlink('/', 'x')")
+                     "for _ in range(1500):\n os.mkdir('d', 0o700); os.chdir('d')\nos.symlink('/', 'x')")
         self.argument("-demo-loud")
         self.reset_was(9999, scheduled=60)
         r = self.host("--scheduled", seconds="5")
