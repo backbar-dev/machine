@@ -719,7 +719,7 @@ The new data is prepared while visitors are still there. The server then
 stops the gateway, stops the apps, exchanges the data, and has the gateway end
 every session. When every app is healthy, the server opens the gateway again.
 This takes a few seconds, during which visitors see the page for a site that
-is being updated.
+is being updated. They see the same page while the demonstration is closed.
 
 Visitors are promised that what they enter is gone after the next scheduled
 reset, so the server closes the demonstration rather than break that promise:
@@ -728,7 +728,9 @@ reset, so the server closes the demonstration rather than break that promise:
   about half an hour, while the demonstration still runs. If that fails too,
   the server stops the gateway and its apps, sends one alert, and tries again
   every hour. While a deploy is under way, the server waits for the deploy to
-  end and then closes the demonstration.
+  end and then closes the demonstration. When a reset could not begin because
+  another job, such as a backup, had the server's lock, the server tries again
+  within five minutes, not after an hour.
 - Once a scheduled reset has begun to exchange the data, the old data is never
   used again. If an app is not healthy with its new data, or the gateway cannot
   end the old sessions, the demonstration is closed in the same way.

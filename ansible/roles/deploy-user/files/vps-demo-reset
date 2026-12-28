@@ -87,6 +87,10 @@ class Stop(Exception):
     """The run ends here, and the message says why."""
 
 
+class Busy(Stop):
+    """Another job has a lock."""
+
+
 class NoImage(Stop):
     """An image is not here. It is pulled without the server's lock."""
 
@@ -684,7 +688,7 @@ def take(path, seconds):
 def begin():
     for path in LOCKS:
         if not take(path, OTHER_LOCK_SECONDS):
-            raise Stop(f"another job held {path} for {OTHER_LOCK_SECONDS // 60} minutes")
+            raise Busy(f"another job held {path} for {OTHER_LOCK_SECONDS // 60} minutes")
     if JOURNAL.exists():
         raise Stop("a deploy did not finish, and a reset waits until it has")
     if RESTORES.is_dir() and any(RESTORES.iterdir()):
@@ -698,7 +702,7 @@ def reason(e):
 def alert(why, closed):
     run(NOTIFY, "The demonstration is closed" if closed else "The demonstration was not reset",
         f"The reset of the demonstration did not succeed: {why}.\n\n"
-        + ("The demonstration is closed, and the server tries the reset again every hour. " if closed else
+        + ("The demonstration is closed, and the server keeps trying the reset. " if closed else
            "The demonstration is open, with visitors' entries still in it. ")
         + "The rest of the server is not affected.\n\nTo try again now, run: sudo vps-demo-reset", "high", "warning")
 
@@ -717,9 +721,11 @@ def due(record, now):
     return now >= past(record, "next", now, CLOSED_SECONDS + 60) or scheduled(now) > past(record, "tried", now)
 
 
-def failed(why):
+def failed(why, busy=False):
     """After an attempt of the timer: when to try again, and whether the
-    demonstration may stay open until then."""
+    demonstration may stay open until then. An attempt that only found a lock
+    busy says nothing of the next one, so a closed demonstration does not wait
+    the hour for it."""
     record, now = load(), time.time()
     slot = scheduled(now)
     tries = 1 if slot > past(record, "tried", now) else (record.get("tries") or 0) + 1
@@ -727,7 +733,7 @@ def failed(why):
     # Never while a deploy is waiting for these containers: the next run, in five minutes, closes it then.
     close = bool(record.get("closed")) or (late and take(LOCKS[0], 0))
     gives_up = close or (tries >= TRIES and not late)
-    wait = CLOSED_SECONDS if gives_up else 0 if late else AGAIN_SECONDS
+    wait = CLOSED_SECONDS if gives_up and not busy else 0 if late or close else AGAIN_SECONDS
     kept = keep(record, closed=close, tried=now, tries=tries, next=now + wait)
     step("giving up" if close else "to be tried again")
     stopped = False
@@ -776,7 +782,7 @@ def main(argv):
                 say(f"{reason(e)}. The demonstration was not started again.")
             return 1
         if code == 75 and due(load(), time.time()):
-            failed("another job held the server's lock")
+            failed("another job held the server's lock", busy=True)
         return code
     if argv not in (["--locked"], ["--locked", "--scheduled"]):
         print(__doc__, file=sys.stderr)
@@ -800,7 +806,7 @@ def main(argv):
     except Exception as e:
         why = reason(e)
         if argv != ["--locked"] and due(record, now):
-            failed(why)
+            failed(why, busy=isinstance(e, Busy))
         elif argv != ["--locked"]:
             say(f"{why}. The demonstration was not started again.")
         else:

@@ -106,6 +106,16 @@ class Tests(unittest.TestCase):
     def inventory(self, line):
         self.edit("ansible/inventory.yml", "      provision_demo_gateway: auth-demo\n", line)
 
+    def test_only_a_demonstrations_sites_have_its_page(self):
+        text = (self.root / ".generated/caddy/apps.caddy").read_text()
+        for site in text.split("\n}\n"):
+            if "vars scaffold_gateway" in site:
+                self.assertEqual("import demonstration_updating" in site, "scaffold_gateway auth-demo:8080" in site, site[:200])
+        self.assertEqual(text.count("(demonstration_updating) {"), 1)
+        self.inventory("")
+        self.assertEqual(render(self.root).returncode, 0)
+        self.assertNotIn("demonstration_updating", (self.root / ".generated/caddy/apps.caddy").read_text())
+
     def rendered(self):
         self.caddy = []
         r = render(self.root)
