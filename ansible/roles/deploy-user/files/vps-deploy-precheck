@@ -76,7 +76,10 @@
 #   VPS_DEPLOY_PRECHECK_DEMO     the demonstration's reset (default
 #                                /usr/local/sbin/vps-demo-reset). Its record,
 #                                demo-reset.json, is beside prechecks.jsonl.
+#   VPS_DEPLOY_PRECHECK_DEMO_LOCK  the lock of that record (default
+#                                /run/vps-demo-reset.lock)
 #   VPS_DEPLOY_PRECHECK_TIMEOUT  seconds a check may run (default 60)
+import fcntl
 import glob
 import json
 import os
@@ -354,13 +357,33 @@ def send(title, body):
 
 DEMO_RESET = os.environ.get("VPS_DEPLOY_PRECHECK_DEMO", "/usr/local/sbin/vps-demo-reset")
 DEMO_RECORD = os.path.join(os.path.dirname(RECORD), "demo-reset.json")
+DEMO_LOCK = os.environ.get("VPS_DEPLOY_PRECHECK_DEMO_LOCK", "/run/vps-demo-reset.lock")
+DEMO_LOCK_SECONDS = 20
 
 
 def refuse(services, names, record=None):
     """Tells the reset which services of the demonstration this deploy does not
-    start, since the reset starts what has no container. When that cannot be
-    written, the old record goes, and a reset without a record starts nothing
-    new. When that fails too, this check does, and with it the deploy."""
+    start, since the reset starts what has no container. This holds the
+    record's lock from reading to replacing it, as the reset does (its alone()).
+    Without the lock another job could write the old record over this one, so
+    then this check fails, and with it the deploy."""
+    with open(DEMO_LOCK, "a") as lock:
+        end = time.monotonic() + DEMO_LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise SystemExit(f"vps-deploy-precheck: another job held {DEMO_LOCK}, so the reset of the demonstration "
+                                     "could not be told what this deploy refuses.")
+                time.sleep(0.05)
+        write_refused(services, names, record)
+
+
+def write_refused(services, names, record):
+    """When this cannot be written, the old record goes, and a reset without a
+    record starts nothing new. When that fails too, this check does."""
     if record is None:
         try:
             with open(DEMO_RECORD, encoding="utf-8") as f:
