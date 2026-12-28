@@ -143,7 +143,12 @@ class Tests(unittest.TestCase):
             running, alerts, record = attempt(busy=True)
             self.assertEqual((running, alerts, record["closed"]), ([], ["The demonstration is closed"], True))
             self.assertTrue(reset.due(record, reset.time.time()))
-        self.assertGreater(attempt()[2]["next"], reset.time.time() + 3000)  # a fault of its own
+        for _ in range(2):  # a fault of its own, which one more alert names
+            running, alerts, record = attempt()
+            self.assertGreater(record["next"], reset.time.time() + 3000)
+            self.assertEqual(alerts, ["The demonstration is closed"] * 2)
+            reset.save(record, next=0)
+        self.assertEqual(len(attempt(busy=True)[1]), 2)
         for argv, code in ((["--scheduled"], 75), (["--locked", "--scheduled"], 1)):  # the server's lock, and another
             with self.subTest(argv):
                 self.addCleanup(setattr, reset, "locked", reset.locked)

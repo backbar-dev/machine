@@ -410,10 +410,11 @@ header "Auth"
 # included is checked the same way.
 # The demonstration gateway (docs/07, "The reset") has no administrator to
 # protect and no data to back up, provided that the reset covers it: the live
-# release declares it, its container has the label that the reset goes by, and
-# the reset is installed and switched on. A label alone counts for nothing.
-demo_gateway="$(remote "sudo test -x /usr/local/sbin/vps-demo-reset && systemctl is-enabled --quiet vps-demo-reset.timer && cd /opt/deploy && sudo /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0, \"scaffold/scripts/server\"); import demogateway; print(demogateway.Split(\".\").name or \"\")'" 2>/dev/null || true)"
-if [[ ! "$demo_gateway" =~ ^auth-[a-z0-9][a-z0-9-]*$ ]] || [[ "$(remote "sudo docker ps -a --filter label=com.docker.compose.service=$demo_gateway --filter label=com.docker.compose.oneoff=False --format '{{.Label \"vps-scaffold.side\"}}'" 2>/dev/null || true)" != demonstration ]]; then
+# release declares it, its one container has the label that the reset goes by,
+# and the reset is installed, with its timer enabled and running. A label alone
+# counts for nothing.
+demo_gateway="$(remote "sudo test -x /usr/local/sbin/vps-demo-reset && systemctl is-enabled --quiet vps-demo-reset.timer && systemctl is-active --quiet vps-demo-reset.timer && cd /opt/deploy && sudo /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0, \"scaffold/scripts/server\"); import demogateway; print(demogateway.Split(\".\").name or \"\")'" 2>/dev/null || true)"
+if [[ ! "$demo_gateway" =~ ^auth-[a-z0-9][a-z0-9-]*$ ]] || [[ "$(remote "sudo docker ps -a --filter label=com.docker.compose.service=$demo_gateway --filter label=com.docker.compose.oneoff=False --format 'side={{.Label \"vps-scaffold.side\"}}'" 2>/dev/null || true)" != side=demonstration ]]; then
   demo_gateway=""
 fi
 gateways="$(remote "grep -oE '^[[:space:]]*-[[:space:]]*apps/auth(-[a-z0-9][a-z0-9-]*)?/docker-compose\\.ya?ml[[:space:]]*\$' /opt/deploy/docker-compose.yml | sed -E 's|.*apps/([^/]+)/.*|\\1|'" 2>/dev/null || true)"

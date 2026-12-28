@@ -494,6 +494,8 @@ class PrecheckTest(unittest.TestCase):
         self.assertEqual(self.run_helper("--all-due"), (0, []))  # the host layer has not installed the reset yet
         self.assertIn("Run sudo vps-host-apply", self.stderr)
         self.assertEqual(self.notify_log().count("The demonstration has no reset yet"), 1)
+        self.assertIn("run: sudo vps-host-apply --status", self.notify_log())
+        self.assertNotIn("nightly", self.notify_log())  # which some servers never make
         self.write("notify.log", "")
         demo('cat > "$FAKE/given"; echo "$@" > "$FAKE/args"; echo auth-demo; echo club; echo club-uid-init; echo unknown\n')
         self.write("docker.log", "")
