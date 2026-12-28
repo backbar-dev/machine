@@ -179,7 +179,10 @@ class Reset(live.Live):
         """Closed for visitors, and nothing but a successful reset opens it."""
         self.assertTrue(self.record()["closed"])
         self.assertEqual(self.running(), [])
-        self.assertGreaterEqual(live.Browser(self.port).ask("GET", f"https://{DEMO}/login", cookies={})[0], 500)
+        for host in (DEMO, CLUB):
+            answer = live.Browser(self.port).ask("GET", f"https://{host}/", cookies={})
+            self.assertEqual(answer[0], 503)
+            self.assertIn("This site is being updated", str(answer))
         for name in ("auth-demo", "club"):  # not with the server either
             self.assertEqual(sh("docker", "inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}",
                                 self.compose("ps", "-aq", name)).stdout.strip(), "no")
@@ -389,9 +392,10 @@ class Reset(live.Live):
         self.reset_was(9999, scheduled=2400)
         self.host("--scheduled", BUSY="deploy")
         self.assertEqual((self.running(), self.alerts()), (["auth-demo", "club"], []))
-        self.host("--scheduled", BUSY="backup")  # five minutes later, and it is due
-        self.closed()
-        self.record(next=0)
+        for _ in range(2):  # five minutes later, and again, because only the lock was busy
+            self.host("--scheduled", BUSY="backup")
+            self.closed()
+            self.assertEqual(len(self.alerts()), 1)
         self.assertEqual(self.host("--scheduled").returncode, 0)
         self.fresh(dataset)
         self.open()

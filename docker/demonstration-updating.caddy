@@ -1,0 +1,15 @@
+# What a visitor sees while the demonstration gateway or an app behind it does
+# not run (docs/07-auth.md, "The reset"). render-caddy-routes.sh imports this
+# on each site of that gateway. The page is the deploy engine's own
+# (deployd/internal/system/caddy.go), and a test there keeps the two the same.
+(demonstration_updating) {
+	handle_errors 502 503 504 {
+		header Content-Type "text/html; charset=utf-8"
+		header Content-Security-Policy "default-src 'none'; style-src 'sha256-8jwy12VkDI8ErQlqRQ0BnqXm0Dxs135gtboZ2p9QPR4='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		header Cache-Control no-store
+		header Retry-After 60
+		respond <<PAGE
+<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="robots" content="noindex"><title>Being updated</title><style>:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--edge:transparent;--text:#1c1e21;--soft:#eef1f5;--link:#2563eb}@media (prefers-color-scheme:dark){:root{--bg:#16181c;--card:#1f2228;--edge:#2c2f36;--text:#e7e9ea;--soft:#262b33;--link:#8bb0ff}main{box-shadow:none!important}}*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:max(24px,8vh) 16px 32px;background:var(--bg);color:var(--text);font:1rem/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}main{max-width:25rem;margin:0 auto;padding:1.5rem;background:var(--card);border:1px solid var(--edge);border-radius:14px;box-shadow:0 1px 3px rgba(0,0,0,.08),0 8px 24px rgba(0,0,0,.06);overflow-wrap:break-word}svg{display:block;width:52px;height:52px;padding:14px;border-radius:26px;background:var(--soft);color:var(--link)}h1{margin:1rem 0 .5rem;font-size:1.3125rem;line-height:1.75rem;font-weight:650;text-wrap:balance}p{margin:0;font-size:.9375rem;line-height:1.375rem}@media (max-width:420px){body{padding-top:16px}main{padding:1.25rem}}@media print{body{padding:0}main{border:0;box-shadow:none}svg{display:none}}</style></head><body><main><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4L4 9m0-5v5h5M4 13a8 8 0 0 0 14.3 4L20 15m0 5v-5h-5"/></svg><h1>This site is being updated</h1><p>Please try again in a few minutes. If you sent a form, check whether the form was saved before you send it again.</p></main></body></html>
+PAGE 503
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -247,6 +248,18 @@ func TestNoPageSaysWhetherAFormWasSaved(t *testing.T) {
 	}
 	if strings.Contains(stoppedPage(false), "alert") || !strings.Contains(stoppedPage(true), "sent an alert. "+checkForm) {
 		t.Fatal("an alert is named only when one was sent")
+	}
+}
+
+// A closed demonstration has no engine to put the page up, so Caddy's routes
+// carry it (docker/demonstration-updating.caddy). It is one page.
+func TestADemonstrationHasTheSamePage(t *testing.T) {
+	b, err := os.ReadFile("../../../docker/demonstration-updating.caddy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "<<PAGE\n"+pausedPage+"PAGE 503\n") || !strings.Contains(string(b), `Content-Security-Policy "`+pagePolicy+`"`) {
+		t.Fatal("docker/demonstration-updating.caddy has another page or policy than pausedPage")
 	}
 }
 

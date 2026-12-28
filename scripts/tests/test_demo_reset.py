@@ -78,9 +78,9 @@ class Tests(unittest.TestCase):
         reset.ours, reset.docker, reset.say = lambda *_: list(running), lambda *_: running.clear(), lambda *_: None
         reset.run = lambda *words, **_: alerts.append(words[1])
 
-        def attempt():
+        def attempt(**why):
             if reset.due(reset.load(), reset.time.time()):
-                reset.failed("it could not be prepared")
+                reset.failed("it could not be prepared", **why)
             return running, alerts, reset.load()
         return attempt
 
@@ -123,6 +123,25 @@ class Tests(unittest.TestCase):
         busy.clear()
         running, alerts, record = attempt()  # at once: nothing puts it off
         self.assertEqual((running, alerts, record["closed"]), ([], ["The demonstration is closed"], True))
+
+    def test_a_busy_lock_does_not_cost_an_hour(self):
+        """It closes, because the old entries must go, and then tries at each run."""
+        self.slot = reset.time.time() - 2400
+        attempt = self.attempts(at=self.slot - 43200)
+        for _ in range(3):  # with one alert
+            running, alerts, record = attempt(busy=True)
+            self.assertEqual((running, alerts, record["closed"]), ([], ["The demonstration is closed"], True))
+            self.assertTrue(reset.due(record, reset.time.time()))
+        self.assertGreater(attempt()[2]["next"], reset.time.time() + 3000)  # a fault of its own
+        for argv, code in ((["--scheduled"], 75), (["--locked", "--scheduled"], 1)):  # the server's lock, and another
+            with self.subTest(argv):
+                self.addCleanup(setattr, reset, "locked", reset.locked)
+                self.addCleanup(setattr, reset, "failed", reset.failed)
+                reset.save({"at": self.slot - 43200})
+                asked, reset.locked = [], lambda *_, **__: 75
+                reset.failed = lambda why, busy=False: asked.append(busy)
+                reset.take = lambda *_: False
+                self.assertEqual((reset.main(argv), asked), (code, [True]))
 
     def test_times_that_only_a_wrong_clock_can_have_written(self):
         now = reset.time.time()
