@@ -396,7 +396,7 @@ func (e *Engine) routeRows(dir string) []string {
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
 
 // sites lists the hosts in the access table, as vps-deploy-probes does, less
-// those in deploy-probes.skip.
+// those in deploy-probes.skip and those of a closed demonstration.
 func (e *Engine) sites(dir string) []site {
 	b, err := e.W.Releases.ReadFile(dir, ".generated/caddy/route-access.tsv")
 	if err != nil {
@@ -411,6 +411,11 @@ func (e *Engine) sites(dir string) []site {
 		}
 	}
 	env := e.envValues(dir)
+	if e.W.Releases.DemoClosed() {
+		for host := range e.demoSites(dir, env) {
+			skip[host] = true
+		}
+	}
 	gate, open, order := map[string]bool{}, map[string]bool{}, []string{}
 	for _, l := range strings.Split(string(b), "\n") {
 		f := strings.Split(l, "\t")

@@ -63,6 +63,99 @@ class Tests(unittest.TestCase):
         self.assertEqual(reset.load(), {"at": 5, "closed": True})
         self.assertIn('"closed": true', reset.RECORD.read_text())  # as vps-deploy-probes and vps-container-watch look for it
 
+    def attempts(self, busy=(), unwritable=False, **record):
+        """The record, and a run of the timer whose reset fails: (running, alerts, record)."""
+        for name in ("RECORD", "save", "take", "ours", "docker", "run", "say", "scheduled"):
+            self.addCleanup(setattr, reset, name, getattr(reset, name))
+        reset.RECORD, reset.scheduled = self.tmp / "record.json", lambda now: self.slot
+        reset.RECORD.write_text(json.dumps(record))
+        running, alerts, save = ["club"], [], reset.save
+
+        def no_room(record, **changes):
+            raise OSError(28, "No space left on device")
+        reset.save = no_room if unwritable else save
+        reset.take = lambda path, seconds: path not in busy
+        reset.ours, reset.docker, reset.say = lambda *_: list(running), lambda *_: running.clear(), lambda *_: None
+        reset.run = lambda *words, **_: alerts.append(words[1])
+
+        def attempt():
+            if reset.due(reset.load(), reset.time.time()):
+                reset.failed("it could not be prepared")
+            return running, alerts, reset.load()
+        return attempt
+
+    def test_a_record_that_cannot_be_written_keeps_nothing_open(self):
+        self.slot = reset.time.time() - 7200
+        attempt = self.attempts(unwritable=True, at=self.slot - 43200)
+        for _ in range(3):  # and only the first of them sends an alert
+            self.assertEqual(attempt()[:2], ([], ["The demonstration is closed"]))
+
+    def test_a_deploy_goes_on_without_a_record_that_can_be_written(self):
+        self.slot = reset.time.time() - 7200
+        self.attempts(unwritable=True, at=self.slot - 43200, closed=True)
+        asked, reset.run = [], lambda *words, **_: asked.append(words[0])
+        self.addCleanup(setattr, reset, "inspect", reset.inspect)
+        labels = {"vps-scaffold.side": "demonstration", "vps-scaffold.demo.prepare": "-demo-data"}
+        reset.inspect = lambda *_: {"Config": {"Labels": {"com.docker.compose.service": "club"}}, "Image": "a", "Id": "a",
+                                    "State": {"Running": True}}
+        services = {"club": {"image": "x", "labels": labels}, "club-uid-init": {"image": "x"}, "staff": {"image": "x"}}
+        self.assertEqual(reset.hold(services, []), ["club", "club-uid-init"])
+        self.assertEqual((reset.ours(), asked), ([], ["systemctl"]))  # it is stopped, and its reset asked for
+
+    def test_it_closes_as_soon_as_the_deploy_has_ended(self):
+        self.slot = reset.time.time() - 2400
+        busy = [reset.LOCKS[0]]
+        attempt = self.attempts(busy=busy, at=self.slot - 43200, tried=self.slot + 1200, tries=2)
+        running, alerts, record = attempt()
+        self.assertEqual((running, alerts, record["closed"]), (["club"], [], False))
+        busy.clear()
+        running, alerts, record = attempt()  # at once: nothing puts it off
+        self.assertEqual((running, alerts, record["closed"]), ([], ["The demonstration is closed"], True))
+
+    def test_times_that_only_a_wrong_clock_can_have_written(self):
+        now = reset.time.time()
+        self.slot = now - 60
+        year = now + 365 * 86400
+        for record in ({"at": year}, {"at": 5, "tried": year, "next": year, "tries": 1}, {"at": "x", "next": None}):
+            with self.subTest(record):
+                self.assertTrue(reset.missed(record, now))
+                self.assertTrue(reset.due(record, now))
+        attempt = self.attempts(at=5, tried=year, next=year, tries=1)
+        self.assertLess(attempt()[2]["next"], now + 600)
+
+    def test_an_app_cannot_keep_its_folder(self):
+        top, away = self.tmp / "deploy_club_data", self.tmp / "staff"
+        for folder in (top, away):
+            folder.mkdir()
+        (away / "kept").write_text("x")
+        (top / "link").symlink_to(away)
+        (top / "file").write_text("x")
+        here = os.getcwd()
+        try:
+            os.chdir(top)
+            for _ in range(1500):
+                os.mkdir("d" * 40)
+                os.chdir("d" * 40)
+            os.symlink(away, "link")
+        finally:
+            os.chdir(here)
+        self.addCleanup(reset.DELETING.__setitem__, 0, reset.DELETE_SECONDS)
+        reset.DELETING[0] = 0  # all of the time that a run has for this is spent
+        with self.assertRaisesRegex(reset.Stop, "took more than"):
+            reset.delete(top)
+        reset.DELETING[0] = 60
+        reset.delete(top)
+        self.assertFalse(top.exists())
+        self.assertEqual([p.name for p in away.iterdir()], ["kept"])
+        self.assertLess(reset.DELETING[0], 60)
+
+    def test_only_the_end_of_an_apps_output_is_kept(self):
+        r = reset.Brief("/bin/sh", "-c", "yes | head -c 50000000; echo the reason; exit 3").end(60)
+        self.assertEqual((r.returncode, reset.last_line(r)), (3, "the reason"))
+        self.assertLessEqual(len(r.stdout), 2000)
+        r = reset.Brief("/bin/sh", "-c", "yes").end(1)
+        self.assertEqual((r.returncode, r.stdout), (124, ""))
+
     def test_one_wrong_fact_about_a_container_or_its_volume_ends_the_run(self):
         base = self.tmp / "deploy_club_data"
         (base / "_data").mkdir(parents=True)
@@ -151,19 +244,51 @@ class Tests(unittest.TestCase):
     def test_only_the_engines_copies_of_these_apps_go(self):
         folder = self.tmp / "backbar-snapshots"
         ours = ["20261228T000000Z-abc--club"]
-        kept = ["20261228T000000Z-abc--staff", "20261228T000000Z-abc--other-club", "20261228T000000Z-abc--club--db", "club"]
+        ours.append("20261228T000000Z-abc--auth-demo")
+        kept = ["20261228T000000Z-abc--auth", "20261228T000000Z-abc--staff", "20261228T000000Z-abc--other-club", "20261228T000000Z-abc--club--db", "club"]
         for name in ours + kept:
             (folder / name).mkdir(parents=True)
         self.addCleanup(setattr, reset, "docker", reset.docker)
         self.addCleanup(setattr, reset, "JOURNAL", reset.JOURNAL)
         reset.docker, reset.JOURNAL = lambda *_: f"{self.tmp}\n", self.tmp / "current"
-        demo = types.SimpleNamespace(apps=[types.SimpleNamespace(name="club")])
+        demo = types.SimpleNamespace(apps=[types.SimpleNamespace(name="club")], gateway=types.SimpleNamespace(name="auth-demo"))
         reset.JOURNAL.write_text("")  # an unfinished deploy may still need one
         reset.forget_snapshots(demo)
         self.assertEqual({p.name for p in folder.iterdir()}, set(ours + kept))
         reset.JOURNAL.unlink()
         reset.forget_snapshots(demo)
         self.assertEqual({p.name for p in folder.iterdir()}, set(kept))
+
+    def test_the_shell_engine_asks_nothing_about_this_data(self):
+        """Only where both releases have the service on the demonstration side."""
+        text = (REPO / "ansible/roles/deploy-user/templates/vps-deploy.j2").read_text()
+        scan = text[text.index("migration_scan() {"):].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        compose = self.tmp / "compose"
+        compose.write_text('#!/bin/sh\ncat "$1/config.json"\n')
+        compose.chmod(0o755)
+
+        def ask(change=lambda old, new: None):
+            for n, name in enumerate(("old", "new")):
+                root = self.tmp / name
+                for f, content in {"scaffold/scripts/server/demogateway.py": "", ".generated/caddy/demo-side.yml":
+                                   "# Generated\nservices:\n  club:\n    labels:\n      a: b\nvolumes:\n  staff:\n    labels: {}\n",
+                                   "config.json": json.dumps({"services": {
+                                       "club": {"image": f"club:{n}", "labels": {"vps-scaffold.side": "demonstration",
+                                                                                "vps-scaffold.deploy.migration": "incompatible"}},
+                                       "staff": {"image": f"staff:{n}", "labels": {"vps-scaffold.side": "demonstration"}}}})}.items():
+                    (root / f).parent.mkdir(parents=True, exist_ok=True)
+                    (root / f).write_text(content)
+            change(self.tmp / "old", self.tmp / "new")
+            return subprocess.run([sys.executable, "-I", "-", str(self.tmp / "old"), str(self.tmp / "new"), str(compose)],
+                                  input=scan, capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(ask(), "|staff")  # a label alone says nothing
+        for name, change in {
+                "until now on the standard side": lambda old, new: (old / ".generated/caddy/demo-side.yml").unlink(),
+                "a release that checks nothing": lambda old, new: (new / "scaffold/scripts/server/demogateway.py").unlink(),
+                "a list without the label": lambda old, new: (new / "config.json").write_text(
+                    (new / "config.json").read_text().replace("demonstration", "other"))}.items():
+            with self.subTest(name):
+                self.assertEqual(ask(change), "club|staff")
 
     def test_the_backup_leaves_the_volumes_out(self):
         text = (REPO / "ansible/roles/backup/files/backup.sh").read_text()

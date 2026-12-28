@@ -18,9 +18,10 @@ again. After that it is closed until a reset succeeds:
 
 - Docker starts none of these containers by itself (restart: "no", from
   render-demo-side.py). Only this script does, and it looks at RECORD first.
-- A deploy leaves them as they are while a reset is due, and while a release
-  brings one of these apps another image. The reset then follows the deploy,
-  has the live release's image write the data, and replaces the containers.
+- A deploy leaves them as they are while a reset is due or one of them is not
+  here, and leaves each one that a release gives another image. The reset then
+  follows the deploy, has the live release's images write the data, and makes
+  the containers.
 
 Each app's own image writes the new data beside the old, while visitors are
 still there. Only when every app has done so does the gateway stop. The swap is
@@ -45,7 +46,8 @@ import fcntl
 import json
 import os
 import re
-import shutil
+import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -75,12 +77,18 @@ COMPOSE = "/usr/local/lib/vps-scaffold/compose-bin/docker"  # as a deploy runs C
 PROJECT = "deploy"
 SIDE = ("vps-scaffold.side", "demonstration")  # what render-demo-side.py gives each of them
 PREPARE = "vps-demo-prepare"  # the project of the containers that write new data
-PREPARE_SECONDS, HEALTHY_SECONDS, LOCK_SECONDS = 60, 60, 900
+LOCK_SECONDS = 900  # for the server's lock. All that follows runs with it, and the hourly backup waits 25 minutes for it.
+OTHER_LOCK_SECONDS, PREPARE_SECONDS, HEALTHY_SECONDS, DELETE_SECONDS = 120, 60, 60, 120
+NO_IMAGE = 76  # what a run with the server's lock ends with when an image has to be pulled first
 TRIES, AGAIN_SECONDS, GRACE_SECONDS, CLOSED_SECONDS = 3, 9 * 60, 30 * 60, 58 * 60
 
 
 class Stop(Exception):
     """The run ends here, and the message says why."""
+
+
+class NoImage(Stop):
+    """An image is not here. It is pulled without the server's lock."""
 
 
 def step(name):
@@ -97,6 +105,80 @@ def run(*words, timeout=120, **more):
                               stdin=subprocess.DEVNULL, **more)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(words, 124, "", f"no answer in {timeout} seconds")
+
+
+class Brief:
+    """A command that runs what an app wrote. Only the end of its output is
+    kept, because the app decides how much there is."""
+
+    def __init__(self, *words, **more):
+        self.words = words
+        self.process = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        start_new_session=True, **more)
+        self.tail = subprocess.Popen(["/usr/bin/tail", "-c", "2000"], stdin=self.process.stdout, stdout=subprocess.PIPE)
+        self.process.stdout.close()
+
+    def end(self, timeout):
+        try:
+            code = self.process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.process.pid, signal.SIGKILL)
+            self.process.wait()
+            code = 124
+        try:
+            out = self.tail.communicate(timeout=10)[0].decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            self.tail.kill()
+            out = ""
+        return subprocess.CompletedProcess(self.words, code, out if code != 124 else "", "" if code != 124 else
+                                           f"no answer in {timeout} seconds")
+
+
+DELETING = [DELETE_SECONDS]  # what is left of it in this run
+
+
+def delete(top):
+    """Removes a folder that an app wrote in. It can hold folders nested deeper
+    than Python's recursion or a path's length goes, so each folder's own
+    folders are moved up instead. This follows no link, stays on one file
+    system, and gives up when the run has spent DELETE_SECONDS on this, since
+    the server's locks are held. The next run goes on from there."""
+    end = time.monotonic() + DELETING[0]
+    folder = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def empty(fd):
+        """Whether there was anything in it."""
+        found = False
+        with os.scandir(fd) as entries:
+            for e in entries:
+                found = True
+                if time.monotonic() > end:
+                    raise Stop(f"removing old data took more than {DELETE_SECONDS} seconds")
+                if not e.is_dir(follow_symlinks=False):
+                    os.unlink(e.name, dir_fd=fd)
+                elif fd != root:
+                    os.rename(e.name, secrets.token_hex(16), src_dir_fd=fd, dst_dir_fd=root)
+                else:
+                    inner = os.open(e.name, folder, dir_fd=root)
+                    try:
+                        if os.fstat(inner).st_dev != os.fstat(root).st_dev:
+                            raise Stop(f"{top} holds another file system")
+                        while empty(inner):  # a folder that changes while it is read may skip entries
+                            pass
+                    finally:
+                        os.close(inner)
+                    os.rmdir(e.name, dir_fd=root)
+        return found
+    root = os.open(top, folder)
+    try:
+        while empty(root):
+            pass
+    finally:
+        os.close(root)
+        DELETING[0] = end - time.monotonic()
+    os.rmdir(top)
+    if os.path.lexists(top):
+        raise Stop(f"{top} is still there")
 
 
 def resolve(root):
@@ -210,7 +292,7 @@ class Service:
         Docker first asks after a whole interval."""
         end = time.monotonic() + HEALTHY_SECONDS
         while time.monotonic() < end:
-            if run(DOCKER, "exec", self.id, *self.probe, timeout=10).returncode == 0:
+            if Brief(DOCKER, "exec", self.id, *self.probe).end(10).returncode == 0:
                 return True
             time.sleep(0.2)
         return False
@@ -237,12 +319,21 @@ class Service:
     def drop(self, name):
         if self.has(name):
             self.check()
-            shutil.rmtree(self.path(name))  # follows no link
+            delete(self.path(name))
+
+    def clear(self, data):
+        """Removes what an earlier run left and, with data, the old data too:
+        a closed demonstration never uses it again, and the new needs room."""
+        for left in ("_demo-new", "_demo-old", "_demo-bad"):
+            self.drop(left)
+        if data and self.has("_data"):
+            self.move("_data", "_demo-old")
+            self.path("_data").mkdir(mode=0o700)  # Docker makes no container for a volume without it
+            os.chown(self.path("_data"), self.uid, self.gid)
+            self.drop("_demo-old")
 
     def prepare(self):
         """The app's image writes the new data into an empty folder."""
-        for left in ("_demo-new", "_demo-old", "_demo-bad"):
-            self.drop(left)
         new = self.path("_demo-new")
         new.mkdir(mode=0o700)
         os.chown(new, self.uid, self.gid)
@@ -250,12 +341,13 @@ class Service:
                 if k not in ("build", "container_name", "depends_on", "dns", "expose", "extra_hosts", "links", "networks",
                              "ports", "profiles", "restart", "secrets", "configs")}
         spec.update(network_mode="none", read_only=True, pull_policy="never", healthcheck={"disable": True}, labels={},
+                    logging={"driver": "none"},
                     volumes=[{"type": "bind", "source": str(new), "target": self.folder}])
         with tempfile.TemporaryDirectory(dir="/run") as tmp:  # private: the settings can hold secrets
             (Path(tmp) / "compose.json").write_text(json.dumps({"services": {self.name: spec}}))
             name = f"{PREPARE}-{self.name}"
-            r = run(DOCKER, "compose", "-p", PREPARE, "-f", f"{tmp}/compose.json", "run", "--rm", "-T", "--name", name,
-                    self.name, self.argument, timeout=PREPARE_SECONDS, cwd=tmp)
+            r = Brief(DOCKER, "compose", "-p", PREPARE, "-f", f"{tmp}/compose.json", "run", "--rm", "-T", "--name", name,
+                      self.name, self.argument, cwd=tmp).end(PREPARE_SECONDS)
             if r.returncode == 124:
                 run(DOCKER, "rm", "-f", name)
         if r.returncode:
@@ -304,23 +396,38 @@ class Demo:
         self.refused = load().get("refused") or {}
         self.ours = {split.name} | {service for service, *_ in split.resets.values()}
         for name in sorted(self.ours):
-            image = self.config["services"][name]["image"]
-            if run(DOCKER, "image", "inspect", image).returncode:  # a deploy removes what no container uses yet
-                self.compose("pull", "--quiet", name, timeout=600)
+            if absent(self.config, name):
+                raise NoImage(f"the image of {name} is not on the server")
             if not containers("-a", "--filter", f"label=com.docker.compose.service={name}") and name not in self.refused:
                 self.compose("up", "--no-start", "--no-deps", name)
         self.gateway = Service(self, split.name)
         self.apps = [Service(self, service, volume, folder, argument)
                      for _, (service, argument, volume, folder) in sorted(split.resets.items())]
 
-    def compose(self, *words, timeout=120):
-        r = run(COMPOSE, "compose", *words, cwd=self.root, env=environment(), timeout=timeout)
+    def compose(self, *words):
+        r = run(COMPOSE, "compose", *words, cwd=self.root, env=environment())
         if r.returncode:
             raise Stop(f"docker compose {words[0]} failed: {last_line(r)}")
 
     def still_live(self):
         if LIVE.resolve() != self.root:
             raise Stop("the live release changed during the reset")
+
+
+def absent(config, name):
+    return run(DOCKER, "image", "inspect", config["services"][name]["image"]).returncode != 0
+
+
+def pull():
+    """Brings the images that are missing, since a deploy removes each one that
+    no container uses yet. This takes no lock, so no other job waits for it."""
+    root = LIVE.resolve()
+    config = resolve(root)
+    for name, service in sorted(config["services"].items()):
+        if (service.get("labels") or {}).get(SIDE[0]) == SIDE[1] and absent(config, name):
+            r = run(COMPOSE, "compose", "pull", "--quiet", name, cwd=root, env=environment(), timeout=600)
+            if r.returncode:
+                raise Stop(f"the image of {name} could not be pulled: {last_line(r)}")
 
 
 def environment():
@@ -363,6 +470,23 @@ def save(record, **changes):
         os.close(fd)
 
 
+def keep(record, **changes):
+    """Saves the record where that can be done. A full disk must not stop the
+    demonstration from being closed."""
+    try:
+        save(record, **changes)
+        return True
+    except OSError as e:
+        print(f"vps-demo-reset: {RECORD} could not be written: {e}", file=sys.stderr)  # not in the list of --hold
+        return False
+
+
+def past(record, key, now, ahead=60):
+    """A time in the record, or 0 for one that only a wrong clock can have written."""
+    at = record.get(key)
+    return at if isinstance(at, (int, float)) and at <= now + ahead else 0
+
+
 def scheduled(now):
     """The last scheduled time."""
     try:
@@ -376,16 +500,16 @@ def scheduled(now):
 
 def missed(record, now):
     """No reset has succeeded since the last scheduled time."""
-    at = record.get("at") or 0
-    return at < scheduled(now) or at > now + 60
+    return past(record, "at", now) < scheduled(now)
 
 
 def shut():
     """Stops the demonstration. This asks nothing of the live release, because
-    it must also work when that is in doubt."""
+    it must also work when that is in doubt. Says whether any was running."""
     ids = ours()
     if ids:
         docker("stop", "-t", "10", *ids)
+    return bool(ids)
 
 
 def hold(services, refused):
@@ -398,22 +522,23 @@ def hold(services, refused):
         here[c["Config"]["Labels"]["com.docker.compose.service"]] = c
     if not record and not here:
         return []  # the first deploy, for which each app writes its data as it starts
-    due = bool(record.get("closed")) or missed(record, now)
-    held = set()
-    for name, service in mine.items():
-        app = "vps-scaffold.demo.prepare" in service["labels"]
-        new = app and name in here and name not in refused \
-            and inspect("image", service["image"])["Id"] != here[name]["Image"]
-        if due or new:
-            held.add(name)
-            if app and f"{name}-uid-init" in services:
-                held.add(f"{name}-uid-init")
+    up = lambda n: n in here and here[n]["State"]["Running"]
+    # One that is not here may find data of an earlier time in its volume.
+    held = {n for n, s in mine.items() if n not in refused
+            and (n not in here or inspect("image", s["image"])["Id"] != here[n]["Image"])}
+    if record.get("closed") or missed(record, now) or not all(map(up, held)):
+        held = set(mine)  # it stays closed, or closes now, as a whole
+    closed = not all(map(up, held))
+    # The reset sets the owner of an app's new data. The gateway's volume keeps the deploy's own step for that.
+    held |= {f"{n}-uid-init" for n in held if "vps-scaffold.demo.prepare" in mine[n]["labels"]} & set(services)
     record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
     if held:
         record.update(renew=True, next=0)
-        if due and not all(c["State"]["Running"] for c in here.values()):
+        if closed:
             record["closed"] = True
-    save(record)
+    keep(record)
+    if record.get("closed"):
+        shut()  # the recovery of an interrupted deploy may have started some
     if held:  # it waits for the lock that this deploy holds
         run("systemctl", "start", "--no-block", "vps-demo-reset.service")
     return sorted(held)
@@ -431,6 +556,8 @@ def renew(back):
     if record.get("closed"):
         shut()
     demo = Demo()
+    for app in demo.apps:
+        app.clear(data=bool(record.get("closed")))
     try:
         for app in demo.apps:
             app.prepare()
@@ -480,14 +607,10 @@ def renew(back):
         for app in demo.apps:
             app.drop("_demo-old")
     step("old data gone")
-    try:
-        out, _ = mark.communicate(timeout=60)
-    except subprocess.TimeoutExpired:
-        mark.kill()
-        out, _ = mark.communicate()
+    marked = mark.end(60)
     names = ", ".join(app.name for app in sick)
-    if mark.returncode:
-        raise Stop(f"{demo.gateway.name} could not end the old sessions: {(out.strip().splitlines() or ['no message'])[-1][-200:]}")
+    if marked.returncode:
+        raise Stop(f"{demo.gateway.name} could not end the old sessions: {last_line(marked)}")
     if sick and not back:
         raise Stop(f"not healthy with new data: {names}")
     record = {"at": began, "refused": record.get("refused") or {}}
@@ -495,7 +618,7 @@ def renew(back):
     step("open")
     demo.gateway.start()
     if not demo.gateway.healthy():
-        save(record, closed=True)
+        keep(record, closed=True)
         raise Stop("the demonstration gateway did not become healthy")
     say(f"the demonstration was away for {time.monotonic() - clock:.1f} seconds")
     forget_snapshots(demo)
@@ -504,9 +627,8 @@ def renew(back):
 
 
 def marking(demo):
-    return subprocess.Popen([COMPOSE, "compose", "run", "--rm", "--no-deps", "-T", demo.gateway.name, "-after-restore"],
-                            cwd=demo.root, env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True)
+    return Brief(COMPOSE, "compose", "run", "--rm", "--no-deps", "-T", demo.gateway.name, "-after-restore",
+                 cwd=demo.root, env=environment())
 
 
 def reopen():
@@ -521,15 +643,15 @@ def reopen():
 
 
 def forget_snapshots(demo):
-    """The deploy engine copies an app's data before an update that changes it.
-    For these apps such a copy holds visitors' entries, so it ends here too."""
+    """The deploy engine makes no copy of this data before an update. One of
+    before it knew of demonstrations holds visitors' entries, so it goes."""
     if JOURNAL.exists():
         return
     folder = Path(docker("info", "--format", "{{.DockerRootDir}}").strip()) / "backbar-snapshots"
-    for app in demo.apps:
+    for app in (*demo.apps, demo.gateway):
         for copy in folder.glob("[0-9]*") if folder.is_dir() else ():
             if re.fullmatch(rf"\d{{8}}T\d{{6}}Z(?:(?!--).)*--{re.escape(app.name)}", copy.name) and not copy.is_symlink():
-                shutil.rmtree(copy)
+                delete(copy)
 
 
 HELD = {}
@@ -554,8 +676,8 @@ def take(path, seconds):
 
 def begin():
     for path in LOCKS:
-        if not take(path, LOCK_SECONDS):
-            raise Stop(f"another job held {path} for {LOCK_SECONDS // 60} minutes")
+        if not take(path, OTHER_LOCK_SECONDS):
+            raise Stop(f"another job held {path} for {OTHER_LOCK_SECONDS // 60} minutes")
     if JOURNAL.exists():
         raise Stop("a deploy did not finish, and a reset waits until it has")
     if RESTORES.is_dir() and any(RESTORES.iterdir()):
@@ -579,13 +701,13 @@ def tell(why, closed, now=True):
     record, state = load(), "closed" if closed else "open"
     if now and record.get("told") not in (state, "closed"):
         alert(why, closed)
-        save(record, told=state)
+        keep(record, told=state)
 
 
 def due(record, now):
     if not (record.get("closed") or record.get("renew") or missed(record, now)):
         return False
-    return now >= (record.get("next") or 0) or scheduled(now) > (record.get("tried") or 0)
+    return now >= past(record, "next", now, CLOSED_SECONDS + 60) or scheduled(now) > past(record, "tried", now)
 
 
 def failed(why):
@@ -593,33 +715,59 @@ def failed(why):
     demonstration may stay open until then."""
     record, now = load(), time.time()
     slot = scheduled(now)
-    tries = 1 if slot > (record.get("tried") or 0) else (record.get("tries") or 0) + 1
+    tries = 1 if slot > past(record, "tried", now) else (record.get("tries") or 0) + 1
     late = missed(record, now) and (tries >= TRIES or now >= slot + GRACE_SECONDS)
-    # Never while a deploy is waiting for these containers: the next run closes it then.
+    # Never while a deploy is waiting for these containers: the next run, in five minutes, closes it then.
     close = bool(record.get("closed")) or (late and take(LOCKS[0], 0))
-    gives_up = close or tries >= TRIES
-    save(record, closed=close, tried=now, tries=tries, next=now + (CLOSED_SECONDS if gives_up else AGAIN_SECONDS))
+    gives_up = close or (tries >= TRIES and not late)
+    wait = CLOSED_SECONDS if gives_up else 0 if late else AGAIN_SECONDS
+    kept = keep(record, closed=close, tried=now, tries=tries, next=now + wait)
     step("giving up" if close else "to be tried again")
+    stopped = False
     if close:
-        shut()
+        try:
+            stopped = shut()
+        except Exception as e:
+            why, stopped = f"{why}. Its containers could not be stopped either ({reason(e)})", True
     say(f"{why}. The demonstration is {'closed' if close else 'open'}.")
-    tell(why, close, gives_up)
+    if kept or stopped:  # with no record, each run would send the alert again
+        tell(why, close, gives_up or tries > TRIES + 1)
+
+
+def locked(*words, wait, more=()):
+    """This script again, with the lock that deploys, backups and plays take."""
+    for _ in range(3):
+        code = subprocess.run([HEAVY, "run", "--owner", "the demonstration's reset", "--wait", str(wait), *more, "--",
+                               "/usr/local/sbin/vps-demo-reset", "--locked", *words]).returncode
+        if code != NO_IMAGE:
+            return code
+        pull()
+    raise Stop("an image was removed each time before the reset could use it")
 
 
 def main(argv):
     if argv[:1] == ["--hold"]:
         print("\n".join(hold(json.load(sys.stdin), argv[1:])))
         return 0
-    if argv == []:  # Deploys, backups and plays take this lock, and this passes it on.
-        os.execv(HEAVY, [HEAVY, "run", "--owner", "the demonstration's reset", "--wait", "1800", "--notify", "--",
-                         "/usr/local/sbin/vps-demo-reset", "--locked"])
+    if argv == []:
+        try:
+            return locked(wait=1800, more=["--notify"])
+        except Stop as e:
+            say(f"{e}. Nothing has changed.")
+            return 1
     if argv == ["--scheduled"]:
         record = load()
         up, all_of_them = (set(ours(*a, "--filter", "label=com.docker.compose.oneoff=False")) for a in ((), ("-a",)))
         if not due(record, time.time()) and up == (set() if record.get("closed") else all_of_them):
             return 0
-        code = subprocess.run([HEAVY, "run", "--owner", "the demonstration's reset", "--wait", str(LOCK_SECONDS), "--",
-                               "/usr/local/sbin/vps-demo-reset", "--locked", "--scheduled"]).returncode
+        try:
+            code = locked("--scheduled", wait=LOCK_SECONDS)
+        except Exception as e:
+            if due(load(), time.time()):
+                failed(reason(e))
+            else:
+                say(f"{reason(e)}. The demonstration was not started again.")
+            return 1
         if code == 75 and due(load(), time.time()):
             failed("another job held the server's lock")
         return code
@@ -639,6 +787,9 @@ def main(argv):
         else:
             begin()
             reopen()
+    except NoImage as e:
+        say(f"{e}, so it is pulled first.")
+        return NO_IMAGE
     except Exception as e:
         why = reason(e)
         if argv != ["--locked"] and due(record, now):

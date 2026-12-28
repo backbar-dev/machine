@@ -17,6 +17,9 @@ ExecStart=/usr/local/sbin/vps-demo-reset --scheduled
 Restart=on-abnormal
 RestartSec=2
 TimeoutStartSec=90min
+Slice=background.slice
+# The script, the lock and a few Docker commands. The apps' containers have limits of their own.
+MemoryMax=384M
 
 [Install]
 WantedBy=docker.service

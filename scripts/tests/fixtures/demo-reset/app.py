@@ -92,6 +92,9 @@ def main():
     elif argument == "-demo-open":
         make(secrets.token_hex(16))
         open(PATH + "-wal", "w").close()
+    elif argument == "-demo-loud":
+        while True:
+            print("x" * 1_000_000)
     elif argument == "-demo-slow":
         time.sleep(300)
     elif argument == "-break":

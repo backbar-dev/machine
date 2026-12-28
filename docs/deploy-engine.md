@@ -499,6 +499,12 @@ out from the images and the data, in this order.
    safe path below, whether or not it has a fingerprint.
 4. **Anything else.** An unattended deploy waits for a person.
 
+A service on the demonstration side (`docs/07-auth.md`, "The reset") goes
+through none of this, because its reset renews its data. The release has to
+place it there: `.generated/caddy/demo-side.yml` lists it, Compose gives it the
+label, and the release has the check that compares the two with the routes. A
+service that the live release has on the standard side is still protected.
+
 A one-shot service is one that another service waits for, and that ran to its
 end without an error. It can change the data that the other service uses, and
 the engine cannot try it first. An unattended deploy therefore waits for a

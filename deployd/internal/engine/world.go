@@ -38,6 +38,9 @@ type Releases interface {
 	// they could not be compared.
 	ChangedPaths(a, b string) ([]string, error)
 	LastDeployed() string
+	// DemoClosed reports a demonstration that is closed until its reset
+	// succeeds (vps-demo-reset's record).
+	DemoClosed() bool
 	// MountsRead records whether StaleMounts gave a complete answer, and
 	// reports whether to send an alert: once until it succeeds again.
 	MountsRead(ok bool) (alert bool)

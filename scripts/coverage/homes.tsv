@@ -118,6 +118,8 @@ generated-reference	ansible/roles/deploy-user/templates/vps-deploy.j2
 generated-reference	ansible/roles/notify/files/vps-disk-reclaim	
 generated-reference	deployd/e2e/setup.sh	
 generated-reference	deployd/internal/engine/answers_test.go	
+generated-reference	deployd/internal/engine/demo.go	Reads what is on the demonstration side, as vps-deploy-probes does
+generated-reference	deployd/internal/engine/demo_test.go	Its tests
 generated-reference	deployd/internal/engine/engine_test.go	
 generated-reference	deployd/internal/engine/relay.go	
 generated-reference	deployd/internal/engine/stack_gate_test.go	

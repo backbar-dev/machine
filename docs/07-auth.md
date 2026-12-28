@@ -692,7 +692,8 @@ reset, so the server closes the demonstration rather than break that promise:
 - When the new data cannot be prepared, the server tries twice more within
   about half an hour, while the demonstration still runs. If that fails too,
   the server stops the gateway and its apps, sends one alert, and tries again
-  every hour.
+  every hour. While a deploy is under way, the server waits for the deploy to
+  end and then closes the demonstration.
 - Once a scheduled reset has begun to exchange the data, the old data is never
   used again. If an app is not healthy with its new data, or the gateway cannot
   end the old sessions, the demonstration is closed in the same way.
@@ -700,18 +701,32 @@ reset, so the server closes the demonstration rather than break that promise:
   these containers with the server, and a deploy leaves them as they are while
   a reset is due. `/var/lib/vps-deploy/demo-reset.json` holds the time of the
   last successful reset.
+- While the demonstration is closed, the server removes the old data before it
+  prepares the new, so that a full volume cannot keep it closed. If the record
+  itself cannot be written, the demonstration is closed all the same.
 
 The rest of the server does not wait for any of this. A deploy brings up
-everything else, and its probes leave out the sites of a closed demonstration.
+everything else, and its checks leave out the sites of a closed demonstration.
+The deploy engine treats these services as having no data to protect. It makes
+no copy of their data, asks for no person to apply their updates, and rolls a
+broken release back whatever became of them. The release decides which services
+these are, so an app or an image that only carries the label
+`vps-scaffold.side` keeps its protection, and so does an app that moves to the
+demonstration from the standard gateway in that release.
+
 If one of these containers stops by itself, the server starts it again within
 five minutes.
 
 A deploy that changes the image of one of these apps leaves that app as it is.
 A reset follows the deploy at once: the new image writes the data, and the
 server replaces the container together with it. A new version therefore need
-not accept data that an older one prepared.
+not accept data that an older one prepared. When the container of an app is not
+there, the deploy closes the demonstration until that reset has succeeded, so
+an app that was removed and added again starts with new data.
 
-A reset waits for a deploy, a backup or a restore to end. Before each step it
+A reset waits for a deploy, a backup or a restore to end. It pulls a missing
+image before it takes the lock that they share, and limits the time that it
+spends on each step, so that the hourly backup is not skipped. Before each step it
 checks that the app, the container and the volume belong to the
 demonstration, and it stops if it cannot be sure.
 
@@ -726,9 +741,7 @@ scheduled reset is not yet due, the server puts the earlier data back and
 sends an alert.
 
 The hourly backup leaves out the volumes of the demonstration, its gateway's
-included, even when a file in `backup/services/` names one. A deploy can
-still copy an app's data before an update that changes the database, and the
-next reset deletes that copy.
+included, even when a file in `backup/services/` names one.
 
 ## Signed identity
 
