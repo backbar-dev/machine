@@ -114,6 +114,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(reset.hold(services, []), [])
         self.assertEqual(reset.load(), {"refused": {}})
 
+    def test_a_refusal_that_cannot_be_written_leaves_no_record(self):
+        """Else the reset would go by the old one and start what was refused."""
+        services = {n: {"image": n, "labels": {"vps-scaffold.side": "demonstration"}} for n in ("auth-demo", "club")}
+        self.slot = 0
+        for old, left in (({}, False), ({"club": "older"}, False), ({"club": "club"}, True)):
+            with self.subTest(old):
+                self.attempts(unwritable=True, refused=old)
+                reset.ours = lambda *_: []
+                self.assertEqual(reset.hold(services, ["club"]), [])
+                self.assertEqual(reset.RECORD.exists(), left)
+
     def test_it_closes_as_soon_as_the_deploy_has_ended(self):
         self.slot = reset.time.time() - 2400
         busy = [reset.LOCKS[0]]

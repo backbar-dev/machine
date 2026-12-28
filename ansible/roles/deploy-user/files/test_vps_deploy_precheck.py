@@ -509,5 +509,46 @@ class PrecheckTest(unittest.TestCase):
             demo(broken)
             self.assertEqual(self.run_helper("--all-due", timeout="1"), (0, ["auth-demo", "club"]))
 
+    def test_the_reset_learns_what_a_deploy_refused(self):
+        """Whether the reset is installed or not, since it starts what has no container."""
+        side = {"vps-scaffold.side": "demonstration"}
+        self.config({"auth-demo": service(labels=side), "staff": service(),
+                     "club": service("club@sha256:1", {**side, "vps-scaffold.deploy.precheck": "-check-config"})})
+        state = os.path.dirname(self.record)
+        path = os.path.join(state, "demo-reset.json")
+        refused = lambda: json.loads(slurp(path))["refused"]
+        self.assertEqual(self.run_helper("--skip", "club", "--skip", "staff"), (0, []))
+        self.assertEqual(json.loads(slurp(path)), {"refused": {"club": "club@sha256:1"}})
+        info = os.stat(path)
+        self.assertEqual((stat.S_IMODE(info.st_mode), info.st_uid), (0o600, os.geteuid()))
+        self.assertEqual(stat.S_IMODE(os.stat(state).st_mode) & 0o022, 0)
+        self.assertEqual(self.run_helper(), (0, []))  # a later deploy accepts it
+        self.assertEqual(refused(), {})
+        self.check("club", rc=1)
+        self.assertEqual(self.run_helper(), (0, ["club"]))  # its own check fails
+        self.assertEqual(refused(), {"club": "club@sha256:1"})
+
+        def demo(body):
+            self.write("demo-reset", "#!/bin/sh\ncat > /dev/null; " + body)
+            os.chmod(os.path.join(self.fake, "demo-reset"), stat.S_IRWXU)
+
+        def known():
+            with open(path, "w") as f:
+                json.dump({"at": 5, "refused": {}}, f)
+        for body, args, held in (("exit 0", (), ["club"]), ("exit 1", ("--skip", "club"), ["auth-demo"])):
+            with self.subTest(body):
+                demo(body)
+                known()
+                self.assertEqual(self.run_helper(*args), (0, held))
+                self.assertEqual(json.loads(slurp(path)), {"at": 5, "refused": {"club": "club@sha256:1"}})
+        os.unlink(os.path.join(self.fake, "demo-reset"))
+        known()
+        os.mkdir(path + ".new")  # nothing can be written: no record, with which the reset starts nothing new
+        self.assertEqual(self.run_helper("--skip", "club"), (0, []))
+        self.assertFalse(os.path.exists(path))
+        os.makedirs(path + "/x")  # nor can the old one be removed: the deploy stops
+        self.assertNotEqual(self.run_helper("--skip", "club")[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

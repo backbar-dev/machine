@@ -74,7 +74,8 @@
 #                                empty sends nothing)
 #   VPS_DEPLOY_PRECHECK_RECORD   the record (default /var/lib/vps-deploy/prechecks.jsonl)
 #   VPS_DEPLOY_PRECHECK_DEMO     the demonstration's reset (default
-#                                /usr/local/sbin/vps-demo-reset)
+#                                /usr/local/sbin/vps-demo-reset). Its record,
+#                                demo-reset.json, is beside prechecks.jsonl.
 #   VPS_DEPLOY_PRECHECK_TIMEOUT  seconds a check may run (default 60)
 import glob
 import json
@@ -352,13 +353,47 @@ def send(title, body):
 
 
 DEMO_RESET = os.environ.get("VPS_DEPLOY_PRECHECK_DEMO", "/usr/local/sbin/vps-demo-reset")
+DEMO_RECORD = os.path.join(os.path.dirname(RECORD), "demo-reset.json")
+
+
+def refuse(services, names, record=None):
+    """Tells the reset which services of the demonstration this deploy does not
+    start, since the reset starts what has no container. When that cannot be
+    written, the old record goes, and a reset without a record starts nothing
+    new. When that fails too, this check does, and with it the deploy."""
+    if record is None:
+        try:
+            with open(DEMO_RECORD, encoding="utf-8") as f:
+                record = json.load(f)
+        except (OSError, ValueError):
+            record = {}
+        record = record if isinstance(record, dict) else {}
+    record["refused"] = {n: services[n].get("image") for n in sorted(names) if n in on_demo_side(services)}
+    tmp = DEMO_RECORD + ".new"
+    try:
+        os.makedirs(os.path.dirname(DEMO_RECORD), mode=0o700, exist_ok=True)
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as f:
+            json.dump(record, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, DEMO_RECORD)
+    except OSError as e:
+        log(f"{DEMO_RECORD} could not be written, so it is removed: {e}")
+        if os.path.lexists(DEMO_RECORD):
+            os.unlink(DEMO_RECORD)
+
+
+def on_demo_side(services):
+    return {n for n, s in services.items() if isinstance(s, dict)
+            and (s.get("labels") or {}).get("vps-scaffold.side") == "demonstration"}
 
 
 def demonstration(services, skip):
     """The services that vps-demo-reset will see to after this deploy. If it
     gives no answer, that is everything of the demonstration."""
-    ours = {n for n, s in services.items() if isinstance(s, dict)
-            and (s.get("labels") or {}).get("vps-scaffold.side") == "demonstration"}
+    ours = on_demo_side(services)
     if not ours:
         return set()
     if not os.path.exists(DEMO_RESET):
@@ -368,6 +403,7 @@ def demonstration(services, skip):
              "The server's host layer has not been applied since the inventory named the demonstration gateway, so "
              "nothing removes what visitors enter. The server applies the host layer in its next nightly run.\n\n"
              "To apply it now, run: sudo vps-host-apply")
+        refuse(services, skip, {})  # with no time of a reset, so one is due once it is installed
         return set()
     try:
         r = subprocess.run([DEMO_RESET, "--hold", *sorted(skip)], input=json.dumps(services), capture_output=True,
@@ -378,6 +414,7 @@ def demonstration(services, skip):
             + (r.stderr.strip().splitlines() or ["no message"])[-1])
     except (OSError, subprocess.SubprocessError) as e:
         log(f"vps-demo-reset gave no answer, so this deploy leaves the demonstration as it is: {e}")
+    refuse(services, skip)
     return ours
 
 
@@ -414,7 +451,8 @@ def main(argv):
                 return 1
         marked = {k: v for k, v in marked.items() if k == name or k in deps}
         required = {k: v for k, v in required.items() if k == copy}
-    demo = demonstration(services, opts["skip"]) - set(opts["skip"]) if "restore" not in opts else set()
+    refused = set(opts["skip"])
+    demo = demonstration(services, refused) - refused if "restore" not in opts else set()
     if demo:
         log(f"the demonstration's reset follows this deploy, which leaves these as they are: {' '.join(sorted(demo))}")
         opts["skip"] = set(opts["skip"]) | demo
@@ -542,6 +580,8 @@ def main(argv):
             held.add(helper)
     held -= opts["skip"]
     record(entries)
+    if held & on_demo_side(services) and "restore" not in opts:
+        refuse(services, refused | held)
     if held_apps:
         notify(opts["commit"], held_apps)
     for name in sorted(held):

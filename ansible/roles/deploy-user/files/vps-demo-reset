@@ -63,7 +63,8 @@ TIMES = Path("/etc/vps-scaffold/demo-reset-times")  # "HH:MM" in UTC, one per li
 #   at         when the last successful reset closed the demonstration
 #   closed     a reset has begun to replace the data, or could not in time
 #   renew      a deploy brought new images or settings, which the reset applies
-#   refused    {service: image} that a deploy held back for another reason
+#   refused    {service: image} that a deploy held back for another reason.
+#              vps-deploy-precheck writes it too. Without it, nothing new starts.
 #   tried, tries, next   the last attempt, the failed ones, and when to try again
 #   told       what the one alert said, "open" or "closed"
 RECORD = Path("/var/lib/vps-deploy/demo-reset.json")
@@ -240,8 +241,9 @@ class Service:
         self.check()
         c = inspect("container", self.id)
         image = inspect("image", self.spec["image"])
-        if c["Image"] != image["Id"] and demo.refused.get(name) == self.spec["image"]:
-            raise Stop(f"a deploy held back the live release's image of {name}")
+        if c["Image"] != image["Id"] and (demo.unknown or demo.refused.get(name) == self.spec["image"]):
+            raise Stop(f"a deploy held back the live release's image of {name}" if not demo.unknown else
+                       f"it is not known whether a deploy refused the live release's image of {name}. The next deploy settles that")
         test = (c["Config"].get("Healthcheck") or {}).get("Test") or []
         self.probe = test[1:] if test[:1] == ["CMD"] else ["/bin/sh", "-c", *test[1:]] if test[:1] == ["CMD-SHELL"] else None
         if not self.probe:
@@ -397,7 +399,9 @@ class Demo:
         faults = split.refusals + split.faults
         if faults or self.config.get("name") != PROJECT:
             raise Stop(f"the live release does not keep its demonstration apart: {(faults or [('', 'another project')])[0][1]}")
-        self.refused = load().get("refused") or {}
+        known = load().get("refused")
+        self.refused = known or {}
+        self.unknown = known is None  # the record is lost, or could not be written
         self.ours = {split.name} | {service for service, *_ in split.resets.values()}
         for name in sorted(self.ours):
             missing = not containers("-a", "--filter", f"label=com.docker.compose.service={name}")
@@ -406,6 +410,8 @@ class Demo:
                 say(f"{name} is left out, because the last deploy held it back and it has no container")
                 self.ours.remove(name)
                 continue
+            if missing and self.unknown:
+                raise Stop(f"{name} has no container, and it is not known whether a deploy refused it. The next deploy settles that")
             if absent(self.config, name):
                 raise NoImage(f"the image of {name} is not on the server")
             if missing and name not in self.refused:
@@ -530,9 +536,15 @@ def hold(services, refused):
     for cid in ours("-a", "--filter", "label=com.docker.compose.oneoff=False"):
         c = inspect("container", cid)
         here[c["Config"]["Labels"]["com.docker.compose.service"]] = c
+    before = record.get("refused") or {}
     record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
+
+    def write():
+        # The old record would let the reset start what this deploy refuses.
+        if not keep(record) and any(before.get(n) != image for n, image in record["refused"].items()):
+            RECORD.unlink(missing_ok=True)
     if not set(record) - {"refused"} and not here:
-        keep(record)
+        write()
         return []  # the first deploy, for which each app writes its data as it starts
     up = lambda n: n in here and here[n]["State"]["Running"]
     # One that is not here may find data of an earlier time in its volume.
@@ -547,7 +559,7 @@ def hold(services, refused):
         record.update(renew=True, next=0)
         if closed:
             record["closed"] = True
-    keep(record)
+    write()
     if record.get("closed"):
         shut()  # the recovery of an interrupted deploy may have started some
     if held:  # it waits for the lock that this deploy holds

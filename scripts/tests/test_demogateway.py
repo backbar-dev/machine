@@ -727,6 +727,16 @@ class Tests(unittest.TestCase):
                 self.assertEqual(set(self.run_check()), {"auth-demo"} if held else set(), self.out)
                 self.services[service]["environment"] = before
 
+    def test_an_apps_settings_that_name_another_gateway_are_reported(self):
+        env = self.services["club"]["environment"]
+        for key in ("AUTH_URL", "GATEWAY_ASSERTION_ISSUER", "DEMO_SWITCH_URL"):
+            for value, said in (("https://auth.demo.test", True), ("https://auth.show.demo.test/demo/switch", False), ("", False)):
+                with self.subTest(key=key, value=value):
+                    env[key] = value
+                    self.assertEqual(self.run_check(), {}, self.out)
+                    self.assertEqual(f"warning: {key} of club does not name the demonstration gateway" in self.out, said, self.out)
+                    del env[key]
+
     # --- what the two share ------------------------------------------------------------
 
     def test_nothing_is_shared(self):
