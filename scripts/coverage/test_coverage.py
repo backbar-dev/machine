@@ -361,6 +361,8 @@ PLANTS = [
         go("roles", '"strings"', 'func pl(s string) bool { return strings.HasPrefix(s, "@plantsp ") }'))], '"@plantsp"'),
     ("F1 a snippet in the catalogue", [("+il/deploy/auth.caddy", "\n(planted_snip) {\n\theader -X-Foo\n}\n")],
      '"planted_snip"'),
+    ("F2 a header in a block of the catalogue", [("+il/deploy/auth.caddy",
+        "\n(role) {\n\theader @all {\n\t\tX-Planted-Block yes\n\t\tdefer\n\t}\n}\n")], '"X-Planted-Block"'),
     # Machine markers.
     ("E1 a marker in an awk test", [("^m/docker/render-caddy-routes.sh",
         (f"{SC}framable[[:space:]]*$/) {{ framable = 1 }}",

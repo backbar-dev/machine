@@ -244,13 +244,22 @@ gateway alone, then the same-host restore, then the log export, and then a
 rebuild with the exported ledger. After each restore, `-check-revocations`
 must pass, and the stage's report gives how far the ledger reaches.
 
-## The guard contract (dormant)
+## The guard contract
 
-The gateway's catalogue, `deploy/auth.caddy`, now declares on its first line
-the version of its guard snippets (`# guard-contract: N`). When a server's
-`apps/auth/auth.caddy` carries that line, the renderer writes `@contract N`
-into each gateway's app-roles manifest, and server CI runs the pinned image's
-`-check-guards` on the catalogue (`check-guard-contract.sh`). Neither does
-anything until a server copies a catalogue with the marker. A server must not
-do so before version 2 of the contract, which adds the ML-DSA strips, is
-released with a gateway pin that knows it.
+The gateway's catalogue, `deploy/auth.caddy`, declares on its first line the
+version of its guard snippets (`# guard-contract: N`). A server's
+`apps/auth/auth.caddy` is a copy of it. The renderer writes `@contract N` into
+each gateway's app-roles manifest, and server CI runs the pinned image's
+`-check-guards` on the catalogue (`check-guard-contract.sh`).
+
+An image checks the snippets of the versions it knows, and refuses a catalogue
+with a newer one in CI. So change the image and `auth.caddy` in one
+commit, and never copy `auth.caddy` before the image. Deploy the Machine
+version that was tested with the image first, in a push of its own. On the
+server, a gateway starts with an older or a newer version in its manifest,
+so neither an update nor a rollback of the image stops the sign-in.
+
+| Version | What it adds |
+|---|---|
+| 6 | Each address holds a session of its own. |
+| 7 | The guards and `public_route` settle which `Cross-Origin-Opener-Policy` a page keeps, as the route renderer does for every site. |

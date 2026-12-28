@@ -349,7 +349,7 @@ scaffold:
     evidence:
       - file docker/render-caddy-routes.sh
       - file docker/tests/test-render-caddy-routes.sh
-    note: Caddy passes an app's Cross-Origin-Opener-Policy on to browsers built on Chromium, and sends the header's default, unsafe-none, to every other browser. The route renderer makes this choice for every site of an app.
+    note: Caddy passes an app's Cross-Origin-Opener-Policy on to browsers built on Chromium, and sends the header's default, unsafe-none, to every other browser. A public route sends the default to every browser. The route renderer and the gateway's auth.caddy make this choice.
   - id: V4.1.3
     status: tested
     evidence:
