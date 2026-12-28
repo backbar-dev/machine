@@ -561,11 +561,19 @@ To set it up:
 
 2. Replace `show.demo.test` in `apps/auth-demo/docker-compose.yml` and
    `apps/auth-demo/auth-demo.caddy` with the demonstration's domain, and set
-   `DEMO_DOMAIN`. The demonstration build accepts `backbar.run` and
+   `DEMO_DOMAIN`. The published demonstration build accepts `backbar.run` and
    `demo.test` there and nothing else, and every address of the gateway must
-   lie under it. The examples below use `demo.example.org`.
+   lie under it. The examples below use `show.demo.test`, which works only on
+   computers that you have told where to find it, because no public DNS answers
+   for `.test`. To use a domain of your own, you first need a demonstration
+   build that accepts it: add the domain to `Domains` in Interlock's
+   `internal/demo/demo.go`, have that change reviewed, build the demonstration
+   image from it, and pin that image in `apps/auth-demo/docker-compose.yml`.
 3. List the roles of the two shared accounts, `admin` and `member`, for each
-   app in `apps/auth-demo/account-roles.tsv`.
+   app in `apps/auth-demo/account-roles.tsv`. The template's lines for `club`
+   and `requests` are examples. Remove the lines of each app that you do not
+   have, because the gateway does not start with a role that no app declares,
+   and its check before a deploy does not find this.
 4. Put `# scaffold-data-fictional: personal -- <why>` in the snippet of each
    app behind the gateway (docs/04, "What an app may declare"). A copy declared
    in `backbar.yaml` cannot carry the marker, so it cannot stand behind this
@@ -588,7 +596,7 @@ runs.
 An app such as Requests is added as a hand-written `apps/requests/`. Copy
 `deploy/apps/requests/` from the app's repository, pin its image by digest,
 write its host under the demonstration's domain
-(`requests.demo.example.org`), and add this line above its other markers:
+(`requests.show.demo.test`), and add this line above its other markers:
 
 ```
 # scaffold-data-fictional: personal -- <why the records are fictional>
@@ -601,13 +609,15 @@ in the label that the app's published workflow writes.
 Three settings of an app such as Requests must name the demonstration gateway.
 Set them with `scripts/set-app-secret.sh`, as for the app's other settings:
 
-- `AUTH_URL`, for example `https://auth.demo.example.org`, is where the
+- `AUTH_URL`, for example `https://auth.show.demo.test`, is where the
   sign-out link leads.
 - `GATEWAY_ASSERTION_ISSUER`, with the same value, is the one gateway whose
   signed identity the app accepts.
-- `DEMO_SWITCH_URL`, for example `https://auth.demo.example.org/demo/switch`,
+- `DEMO_SWITCH_URL`, for example `https://auth.show.demo.test/demo/switch`,
   puts a link in the app's header with which a visitor changes between the
   member and the administrator.
+
+The log of a deploy has a warning when one of them names another host.
 
 An app or a gateway never changes sides under the same name. To move one,
 give the copy on the other side an app folder, services and volumes with
@@ -761,7 +771,10 @@ not accept data that an older one prepared. When the container of an app is not
 there, the deploy closes the demonstration until that reset has succeeded, so
 an app that was removed and added again starts with new data.
 An app that the deploy held back and that has no container is left out of the
-reset until a deploy accepts it.
+reset until a deploy accepts it. This also holds for a deploy that ran before
+the reset was installed. The record names these apps. If the record is lost or
+could not be written, a reset starts no app that has no container, and it
+stops until the next deploy has written the record again.
 
 A reset waits for a deploy, a backup or a restore to end. It pulls a missing
 image before it takes the lock that they share, and limits the time that it
