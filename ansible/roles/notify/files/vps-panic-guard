@@ -184,7 +184,7 @@ cmd_reapply() {
 # orderly shutdown; in the boot it was installed in it has not run, so the
 # reboot that ends this boot found no record and was counted as a crash. The
 # guard then disarmed itself and sent a high alert after the first deliberate
-# reboot of every new server (the trial of 2026-12-14). The previous boot
+# reboot of every new server. The previous boot
 # ended before the guard was running, so it is not judged: the clean flag is
 # written and the service started, and arm applies the settings as on any
 # clean boot. A boot in which the service already ran is left alone.

@@ -58,7 +58,5 @@ the scaffold it last applied, and stops with one alert when any says `no`.
 CI refuses a note without the line, a dated entry added to this file, and a
 pull request that changes the host layer (`ansible/`) without adding a note.
 
-Until December 2026 the notes were entries in this file. They moved into
-`upgrading.d/` unchanged, with the same headings, and the notes from a day
-with several entries carry a number (`2026-12-06-01-…`) that keeps their
-order.
+The notes from a day with several entries carry a number (`2026-12-06-01-…`)
+that keeps their order.

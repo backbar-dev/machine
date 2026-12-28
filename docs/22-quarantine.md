@@ -6,11 +6,11 @@ out of service, its evidence is kept intact, and its return is deliberate.
 This page sets out that quarantine, step by step, and separates the drift a
 server may correct by itself from the drift it must never overwrite.
 
-**Status (December 2026): design.** The steps are carried out by a person,
-following this page. `scripts/server/quarantine-plan.sh` prints the exact
-commands for a named app and changes nothing. A command that carries the plan
-out will come later, as a reviewed feature, once each step has been run on the
-test server.
+**Status: design.** The steps have not yet been run on a test server. A person
+carries them out by following this page. `scripts/server/quarantine-plan.sh`
+prints the exact commands for a named app and changes nothing. A command that
+carries the plan out will come later, as a reviewed feature, once each step has
+been run on a test server.
 
 Companion pages: docs/11 (incident response for the whole server), docs/15
 (the release tree), docs/05 (the access model), docs/07 (the gateway) and

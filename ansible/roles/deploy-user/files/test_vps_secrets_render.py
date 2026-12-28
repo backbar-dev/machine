@@ -639,8 +639,8 @@ class ResticInstallTests(Base):
                 good + "BACKUP_STOPPED=deploy-audits--db-1:/var/lib/docker/volumes/deploy_audits_db_data/_data\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,postgres:deploy-audits--db-1:postgres:b\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,\n",
-                # #34 review: a database name over 34 characters (H1), a
-                # service with -- (M1), and the service files (M2).
+                # A database name over 34 characters, a service with --,
+                # and the service files.
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 35 + "\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 63 + "\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--x--db-1:postgres:audits\n",
@@ -658,8 +658,7 @@ class ResticInstallTests(Base):
                 self.assertIsNone(self.installed())
 
     def test_a_plan_of_a_copy_named_deploy_something_is_refused(self):
-        # deploy-<copy>--<service>-1 would read as another copy's container
-        # (#34 review, H2).
+        # deploy-<copy>--<service>-1 would read as another copy's container.
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
         self.plan("deploy-audits", "SERVICE_NAME=deploy-audits\nBACKUP_EXCLUDE=\nOPTIONAL=false\n"
                   "BACKUP_DUMPS=postgres:deploy-deploy-audits--db-1:postgres:audits\n")
@@ -1279,10 +1278,22 @@ class RegistryLoginTests(Base):
             self.assertEqual(self.run_docker(), 1)
         self.assertNotIn("github_pat_SECRET", out.getvalue() + err.getvalue())
 
-    def test_check_mode_writes_no_config(self):
-        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
-        self.assertEqual(self.run_docker("--check"), 0)
-        self.assertFalse(os.path.exists(self.config))
+    def test_check_mode_reads_the_logins_and_writes_nothing(self):
+        def files():
+            return {os.path.join(d, n): os.stat(os.path.join(d, n)).st_mtime_ns for d, dirs, names in os.walk(self.tmp) for n in dirs + names}
+        self.secret(".env.sops", "DOMAIN=example.org\n")
+        for login, code in (("USERNAME=bot\nTOKEN=t\n", 0), ("USERNAME=bot\nTOKEN=FAIL\n", 1)):
+            for made_by_hand in (False, True):
+                with self.subTest(login=login, made_by_hand=made_by_hand):
+                    shutil.rmtree(self.docker_dir, ignore_errors=True)
+                    if made_by_hand:
+                        os.makedirs(self.docker_dir)
+                        with open(self.config, "w") as f:
+                            f.write("{}")
+                    self.secret("registry/ghcr.io.env.sops", login)
+                    before = files()
+                    self.assertEqual(self.run_docker("--check"), code)
+                    self.assertEqual(files(), before)
 
 
 def age_keygen_has_pq():
@@ -1504,6 +1515,25 @@ class GatewayAlertsTests(Base):
         self.assertTrue(self.exists("apps/auth-example/.env"))
         self.assertFalse(self.exists("apps/auth-notes/.env"))
         self.assertFalse(self.exists("apps/planka/.env"))
+
+    def test_a_declared_demonstration_gateway_gets_no_alert_token(self):
+        self.gateway("auth")
+        self.gateway("auth-demo")
+        inventory = os.path.join(self.repo, "ansible", "inventory.yml")
+        os.makedirs(os.path.dirname(inventory), exist_ok=True)
+        for line, given in (("provision_demo_gateway: auth-demo", False), ('provision_demo_gateway: "auth-demo"  # note', False),
+                            ("# provision_demo_gateway: auth-demo", True), ("provision_demo_gateway: auth-other", True)):
+            with self.subTest(line):
+                with open(inventory, "w") as f:
+                    f.write(f"all:\n  hosts:\n    box:\n      {line}\n")
+                self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+                self.assertTrue(self.exists("apps/auth/.env"))
+                self.assertEqual(self.exists("apps/auth-demo/.env"), given)
+        # The token goes from a gateway that is declared after it was given one.
+        with open(inventory, "w") as f:
+            f.write("provision_demo_gateway: auth-demo\n")
+        self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+        self.assertFalse(self.exists("apps/auth-demo/.env"))
 
     def test_a_gateway_that_sets_either_setting_gets_neither(self):
         for own in ("NTFY_URL=https://other.example.org/x\n", "NTFY_TOKEN=tk_ownownownownown\n"):

@@ -462,7 +462,7 @@ def verify(cfg, root=None, images=False):
                 refusals.append(f"{name}: the volume \"{key}\" sets {', '.join(bad)}, so the owner change could reach "
                                 "another app's volume or a host directory")
             # Compared by the names Docker uses: a key in another file with a
-            # name: of this volume's is the same volume (review N1).
+            # name: of this volume's is the same volume.
             eff = v.get("name") or f"{project}_{key}"
             def same(k):
                 return ((vols.get(k) or {}).get("name") or f"{project}_{k}") == eff

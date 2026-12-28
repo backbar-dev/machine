@@ -133,7 +133,7 @@ rc=0
   timings_init; stage "6/11 x"; stage "7/11 y"; ans nothing.yml' _ "$here" >/dev/null 2>&1) || rc=$?
 [[ $rc -eq 0 ]] && ok_ "an unwritable timings folder does not stop a stage change or a play" || bad "an unwritable timings folder does not stop a stage change or a play (got $rc)"
 # Root is the server's user alone, set in a second inventory: an extra var
-# also reached the tasks delegated to localhost (the trial of 2026-12-14).
+# also reached the tasks delegated to localhost.
 [[ "$out" != *"ansible_user=root"* ]] \
   && ok_ "--dry-run passes no -e ansible_user=root" || bad "--dry-run passes no -e ansible_user=root"
 rc=0
@@ -281,7 +281,7 @@ done
 [[ "$out" == *"would run image-verify.yml (full) and bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
 [[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"
 # Before bootstrap the deploy account does not exist, so every sign-in would
-# be a failure that fail2ban counts once bootstrap starts it (drill 2). A
+# be a failure that fail2ban counts once bootstrap starts it. A
 # dry run before bootstrap signs in to nothing.
 if [[ -f "$work/ssh.log" ]] && grep -qv '^-G ' "$work/ssh.log"; then bad "a dry run before bootstrap signs in to nothing: $(cat "$work/ssh.log")"; else ok_ "a dry run before bootstrap signs in to nothing"; fi
 [[ "$out" == *"spends none of fail2ban's 5 failed sign-ins"* ]] && ok_ "the dry run says it spent no failed sign-ins" || bad "the dry run says it spent no failed sign-ins"
@@ -471,9 +471,8 @@ alert_case() {  # alert_case <inventory token> <box token> -> wired|not
 grep -q 'deploy_reachable && alerts_wired' "$here/scripts/server/provision.sh" \
   && ok_ "provision.sh skips the alert stage only when the box carries the token" || bad "provision.sh skips the alert stage only when the box carries the token"
 
-# --- the preflight: trial 5's faults, found in seconds, all in one run -------
-# The 14 December 2026 trial found a quoted inventory list after 14 minutes
-# and the laptop's temporary folder after 43. Each case runs provision.sh
+# --- the preflight: every fault found in seconds, all in one run -------------
+# Each case runs provision.sh
 # --dry-run in a scratch repo with the real Ansible tools, expects the one
 # sentence that says what to fix, the exit status 1 and an unchanged
 # repository, and a finish in well under a minute.
@@ -728,7 +727,7 @@ out="$(tools_out)"
   && ok_ "an old sops is refused when .sops.yaml names a hybrid key" || bad "an old sops is refused with a hybrid key: $out"
 rm -f .sops.yaml
 
-# --- the plays' own assertions: trial 6's missing deploy_admin_public_key ----------
+# --- the plays' own assertions: a missing deploy_admin_public_key ----------
 # Bootstrap refused an inventory with no deploy_admin_public_key nine minutes
 # into image verification. The preflight now runs the plays' assert and fail
 # tasks on the laptop, collected from the plays and roles themselves.

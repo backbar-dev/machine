@@ -5,8 +5,7 @@ vps-host-apply runs site-quick.yml with --check before every real run, and a
 failed dry run stops the apply. In --check, Ansible skips command, shell,
 script, raw and expect tasks unless they carry check_mode: false, and a
 skipped task registers rc 0 with an empty stdout. An assert or fail that reads
-such a result then tests nothing real: it fails on output that never came (the
-2026-12-07 web-flow key check on one production server), or passes on it.
+such a result then tests nothing real: it fails on output that never came, or passes on it.
 
 This check fails when an assert, a fail, or another task's failed_when reads a
 variable registered by one of those tasks without check_mode: false, unless

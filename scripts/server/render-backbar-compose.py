@@ -378,7 +378,6 @@ def render(lib, root, copy, d, x):
     port = site.get("port", lib.DEFAULT_PORT)
     services = d.get("services", [])
     shared = [s for s in services if s["image"] == "app"]
-    own = [s for s in services if s["image"] != "app"]
     storage = d.get("storage", [])
     app_vols = volumes_for(f"{copy}_app", storage)
     app_temps = temps_for(storage)

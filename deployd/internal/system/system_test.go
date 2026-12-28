@@ -100,6 +100,20 @@ func TestRetargetRewritesOnlyThatServiceAndKeepsNumbers(t *testing.T) {
 	}
 }
 
+func TestDemoClosedReadsTheResetsRecord(t *testing.T) {
+	for text, want := range map[string]bool{"": false, "{": false, `{"at": 5}`: false, `{"at": 5, "closed": false}`: false, `{"closed": true, "at": 5.5}`: true} {
+		r := &Releases{State: t.TempDir()}
+		if text != "" {
+			if err := os.WriteFile(filepath.Join(r.State, "demo-reset.json"), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := r.DemoClosed(); got != want {
+			t.Errorf("%q: closed %v", text, got)
+		}
+	}
+}
+
 func TestReleasesReadFileStaysInside(t *testing.T) {
 	x := NewReleases(&Runner{})
 	for _, rel := range []string{"../../etc/shadow", "/etc/shadow"} {

@@ -1,0 +1,173 @@
+{
+ "runs": {
+  "total_count": 2,
+  "workflow_runs": [
+   {
+    "id": 50624012547,
+    "name": "Ordinary CI",
+    "path": ".github/workflows/ordinary.yml",
+    "head_branch": "main",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "event": "push",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "check_suite_id": 136795065864,
+    "created_at": "2026-12-20T12:17:18Z"
+   },
+   {
+    "id": 50624012556,
+    "name": "Scorecard",
+    "path": ".github/workflows/scorecard.yml",
+    "head_branch": "main",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "event": "push",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "check_suite_id": 136795065893,
+    "created_at": "2026-12-20T12:17:18Z"
+   }
+  ]
+ },
+ "checks": {
+  "total_count": 9,
+  "check_runs": [
+   {
+    "id": 156210070226,
+    "name": "Publish verified demonstration image",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "skipped",
+    "started_at": "2026-12-20T12:24:20Z",
+    "completed_at": "2026-12-20T12:24:19Z",
+    "check_suite": {
+     "id": 136795065864
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   },
+   {
+    "id": 156209291366,
+    "name": "Publish verified standard image",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "failure",
+    "started_at": "2026-12-20T12:22:02Z",
+    "completed_at": "2026-12-20T12:24:19Z",
+    "check_suite": {
+     "id": 136795065864
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   },
+   {
+    "id": 156207789862,
+    "name": "retired-terms",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-20T12:17:25Z",
+    "completed_at": "2026-12-20T12:17:31Z",
+    "check_suite": {
+     "id": 136795065864
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   },
+   {
+    "id": 156207789860,
+    "name": "Build standard container",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-20T12:17:24Z",
+    "completed_at": "2026-12-20T12:18:12Z",
+    "check_suite": {
+     "id": 136795065864
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   },
+   {
+    "id": 156207789815,
+    "name": "Demonstration end to end",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-20T12:17:24Z",
+    "completed_at": "2026-12-20T12:18:51Z",
+    "check_suite": {
+     "id": 136795065864
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   },
+   {
+    "id": 156207789802,
+    "name": "Compile and run selected unit tests",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-20T12:17:24Z",
+    "completed_at": "2026-12-20T12:21:55Z",
+    "check_suite": {
+     "id": 136795065864
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   },
+   {
+    "id": 156207789793,
+    "name": "estate-terms",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-20T12:17:26Z",
+    "completed_at": "2026-12-20T12:17:34Z",
+    "check_suite": {
+     "id": 136795065864
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   },
+   {
+    "id": 156207789644,
+    "name": "analysis",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-20T12:17:25Z",
+    "completed_at": "2026-12-20T12:17:58Z",
+    "check_suite": {
+     "id": 136795065893
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   },
+   {
+    "id": 156207789570,
+    "name": "Build demo container",
+    "head_sha": "8ef8d257084962f8e4292ac89f62569a817c8971",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-20T12:17:24Z",
+    "completed_at": "2026-12-20T12:18:15Z",
+    "check_suite": {
+     "id": 136795065864
+    },
+    "app": {
+     "slug": "github-actions"
+    }
+   }
+  ]
+ }
+}

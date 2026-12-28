@@ -253,6 +253,10 @@ ssh myserver-admin 'sudo docker exec deploy-<app>-1 <command>'
   name the project after the release's commit and start a second stack. In
   either mode a compose run from there starts containers outside the
   wrapper's checks.
+- Never open an app's live SQLite database as root, even to read it, because
+  the app may then be unable to save until it is restarted: make a copy with
+  `sudo vps-sqlite-snapshot <empty folder> <folder of the database>`, and open
+  the copy.
 - Running the deploy again by hand (`sudo vps-deploy`, or `./deploy` in the
   default mode) recreates every container on the box, not one app's. Ask the
   person responsible for the server before doing it.

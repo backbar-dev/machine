@@ -690,7 +690,7 @@ def manifest(copy, d, sub, source, x=None) -> str:
     # hold (A3): the administrator gives it to people, and a route for it
     # admits only its holders. The gateway's @card-role line means a role that
     # only a card holds, whose routes admit every member of the copy, so it is
-    # never written for a copy (round 24, T1).
+    # never written for a copy.
     rows += [f"@card-may-hold\t{copy}\t{r['name']}" for r in roles if r.get("card")]
     # A10.5: one @network-grant line for every copy, empty for none, so the
     # sign-in service admits a network reader only from the owner's networks.

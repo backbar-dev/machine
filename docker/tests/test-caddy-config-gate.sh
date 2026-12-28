@@ -10,8 +10,8 @@
 # probes and the notifier are stand-ins. The server is made up. Its bundle
 # holds the sign-in gateway's catalogue at Interlock 7e29c60 and a site that
 # an older renderer wrote (fixtures/caddy-config-gate, from Machine 4f03162,
-# which defines a matcher that the catalogue also defines), which together stopped
-# Caddy on 2026-12-22.
+# which defines a matcher that the catalogue also defines), which together stop
+# Caddy.
 #
 # Needs Docker and the network, or INTERLOCK_DIR naming a clone that holds the
 # commit. GATE_REPO names another checkout to test, for a mutated check.

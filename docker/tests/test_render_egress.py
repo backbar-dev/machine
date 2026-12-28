@@ -159,7 +159,7 @@ class RenderEgress(unittest.TestCase):
                 self.assertEqual(rc, 0, f"{pool}: {err}")
 
     def test_the_proxy_networks_pool_is_kept_apart(self):
-        # backbar.yaml copies' proxy networks are 10.232.N.0/24 (review M3):
+        # backbar.yaml copies' proxy networks are 10.232.N.0/24:
         # an egress pool there is refused at render time, and seventeen
         # enforced apps take their /28s from 10.231.0.0/16 without reaching it.
         for pool in ("10.232.0.0/16", "10.232.8.0/24", "10.0.0.0/8"):
@@ -295,7 +295,7 @@ def config(services, networks, name="deploy"):
 
 class Verify(unittest.TestCase):
     """render-egress.py --verify, the check of the resolved stack that the
-    line-by-line reading of compose files cannot be (review 2026-12-07, F1)."""
+    line-by-line reading of compose files cannot be."""
 
     def setUp(self):
         self.r = Repo()
@@ -366,14 +366,13 @@ class Verify(unittest.TestCase):
         self.assertIn("a name the scaffold keeps", err)
 
     def test_a_service_in_two_apps_files_is_refused_by_the_renderer(self):
-        """Review 2026-12-07, L1."""
         self.r.app("ntfy", compose=COMPOSE.format(app="ntfy").replace("  ntfy-worker:", "  notes-worker:"))
         rc, _, err = self.r.run("notes", "ntfy")
         self.assertEqual(rc, 1)
         self.assertIn('"notes-worker" is defined by both apps/notes/docker-compose.yml', err)
 
     def test_only_a_detected_gateway_may_join_members_networks(self):
-        """Review 2026-12-07, L2: a folder named auth-<x> is a gateway only
+        """A folder named auth-<x> is a gateway only
         when its snippet names its domains, as the renderer detects it."""
         self.r.app("auth-fake")
         with open(os.path.join(self.r.dir, "docker-compose.yml"), "a") as f:
@@ -386,7 +385,7 @@ class Verify(unittest.TestCase):
         self.assertIn("notes_members", err)
 
     def test_foreign_networks_are_refused(self):
-        """Review 2026-12-07, R1: an app may not join another app's networks,
+        """An app may not join another app's networks,
         internal and correctly named though they are."""
         for name, change in {
             "another app's proxy network": lambda c: c["services"]["notes-worker"]["networks"].update(ntfy_proxy={}),
@@ -431,7 +430,7 @@ class Verify(unittest.TestCase):
         self.assertEqual(rc, 0, err)
 
     def test_separation_holds_with_nothing_enforced(self):
-        """Review 2026-12-07, M2 and M3: another app's network or namespace is
+        """Another app's network or namespace is
         refused in the default state too."""
         self.r.setting("egress_enforced: false\n")
         for name, change in {
@@ -888,7 +887,7 @@ class LocalPublishers(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class ProxyExact(unittest.TestCase):
-    """Review 2026-12-07 (R2, H2): an egress proxy must equal the rendered one
+    """An egress proxy must equal the rendered one
     exactly; whatever another file adds or changes is refused."""
 
     def setUp(self):
@@ -992,7 +991,7 @@ class VerifyWithCompose(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class CaddyExtension(unittest.TestCase):
-    """Review 2026-12-07, H1: server repos extend Caddy from an app's file
+    """Server repos extend Caddy from an app's file
     with a mount and a setting (the static-site and board apps do). That is
     allowed, in every state; anything else an app adds to Caddy is refused."""
 
@@ -1027,7 +1026,6 @@ class CaddyExtension(unittest.TestCase):
             self.assertEqual(rc, 0, err)
 
     def test_caddy_mounts_must_be_the_apps_own_and_read_only(self):
-        """Review 2026-12-07, N2."""
         for name, caddy, ok in [
             ("its own volume, read-only", "  caddy:\n    volumes:\n      - sites_www:/srv/www:ro\n", True),
             ("its own path, read-only", "  caddy:\n    volumes:\n      - ./www:/srv/www:ro\n", True),
@@ -1098,7 +1096,7 @@ class GatewayAlertsReachTheGateway(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class PathsStayInTheApp(unittest.TestCase):
-    """Review 2026-12-07, N2: an app's files reach no file outside
+    """An app's files reach no file outside
     apps/<app>/, by env_file, a bind mount, configs or secrets, or extends."""
 
     def run_with(self, extra_service, extra_top=""):
@@ -1138,7 +1136,7 @@ class PathsStayInTheApp(unittest.TestCase):
                 self.assertIn("outside apps/probe/", err)
 
     def test_variables_in_paths_are_refused(self):
-        """Review 2026-12-07, P1: the app's files are read unfilled, so a
+        """The app's files are read unfilled, so a
         ${VARIABLE} in a path is refused, and the filled-in stack is checked
         as well."""
         up = "/".join(["${X:-..}"] * 12)
@@ -1167,7 +1165,6 @@ class PathsStayInTheApp(unittest.TestCase):
         self.assertIn("include path carries a variable", p.stderr)
 
     def test_volumes_from_another_app_is_refused_in_every_state(self):
-        """Review 2026-12-07, P2."""
         for name, svc in [
             ("another app's service", "    volumes_from:\n      - witness\n"),
             ("a container", "    volumes_from:\n      - container:deploy-witness-1\n"),

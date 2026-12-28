@@ -6,14 +6,13 @@
 # Runs ansible/tasks/image-verify-pin-host-keys.yml (and the check it
 # includes) against throwaway keys and a throwaway known_hosts, for an
 # inventory host that does not set ansible_connection. Nothing connects to
-# the host: every task is delegated to localhost. Before 2026-12-07 the pin's
-# condition read ansible_connection under delegation, saw "local" and skipped
-# every key, which on a new address meant trust on first use.
+# the host: every task is delegated to localhost. A condition that
+# reads ansible_connection under delegation sees "local" and skips every
+# key, which on a new address means trust on first use.
 # Cases 6 to 8 leave image_verify_known_hosts unset, as provision.sh does, and
-# check that the pin goes to the file the laptop's SSH settings name: on
-# 15 December 2026 a trial's ssh_config named its own UserKnownHostsFile, the
-# pin went to ~/.ssh/known_hosts, and the play lost the server when it
-# switched keys. Those cases run with HOME in the scratch directory, so no
+# check that the pin goes to the file the laptop's SSH settings name.
+# With an ssh_config that names its own UserKnownHostsFile, a pin in
+# ~/.ssh/known_hosts loses the server when the play switches keys. Those cases run with HOME in the scratch directory, so no
 # run can touch the real ~/.ssh/known_hosts.
 # Needs ansible-playbook, ssh and ssh-keygen.
 set -euo pipefail
@@ -54,7 +53,7 @@ Host ownname
   UserKnownHostsFile $work/address_known_hosts
   HostKeyAlias its-own-name
 CFG
-# The trial's form: an ssh on PATH that adds -F.
+# An ssh on PATH that adds -F.
 printf '#!/bin/sh\nexec %s -F %s "$@"\n' "$(command -v ssh)" "$work/ssh_config" > "$work/bin/ssh"
 chmod +x "$work/bin/ssh"
 
@@ -165,7 +164,7 @@ else
   bad "retire drops hashed entries and keeps the key for other hosts"; cat "$work/out" "$kh" >&2
 fi
 
-# 2c. The trial of 2026-12-14: root reached the task delegated to this
+# 2c. Root once reached the task delegated to this
 #     laptop, and where Python could not name the local user the local
 #     connection made its temporary directory in root's home. The tasks set
 #     an absolute temporary directory, so root, as a play variable or an
@@ -216,7 +215,7 @@ else
   bad "the pin goes to the known_hosts named by the ssh_config in the SSH options"; cat "$work/out" >&2
 fi
 
-# 7. The same through an ssh on PATH that adds -F, as in the trial.
+# 7. The same through an ssh on PATH that adds -F.
 printf '192.0.2.13 %s\n' "$(key old_ed25519)" > "$work/configured_known_hosts"
 if PATH="$work/bin:$PATH" HOME="$work/home" play viapath image-verify-pin-host-keys.yml - trust \
    && pinned "$work/configured_known_hosts" 192.0.2.13 new_ed25519 \

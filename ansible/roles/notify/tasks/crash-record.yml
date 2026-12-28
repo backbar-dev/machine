@@ -9,7 +9,7 @@
 
 # memmap= is an x86 kernel parameter. On another architecture the region is
 # never reserved, and ramoops then writes into live RAM at boot: an arm64
-# test VM hung (2026-12-06 bake-off). There the crash record is left off,
+# test VM hung. There the crash record is left off,
 # and the removal below runs instead.
 - name: Decide whether this host keeps a crash record
   ansible.builtin.set_fact:

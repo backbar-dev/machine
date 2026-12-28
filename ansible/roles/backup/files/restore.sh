@@ -177,7 +177,7 @@ while [[ $# -gt 0 ]]; do
     --snapshot) SNAPSHOT="$2";     shift 2 ;;
     --target)   # A plain name of at most 34 characters, so that the names the
                 # restore makes from it stay within PostgreSQL's 63, and not a
-                # database the server keeps for itself (#34 review, H1).
+                # database the server keeps for itself.
                 [[ "${2:-}" =~ ^[a-z_][a-z0-9_]{0,33}$ ]] && [[ ! "$2" =~ ^(postgres|template0|template1)$ ]] \
                   || { echo "--target requires a plain lower-case database name of at most 34 characters, not postgres, template0 or template1" >&2; exit 1; }
                 TARGET_DB_ARG="$2"; shift 2 ;;
@@ -320,7 +320,9 @@ need_launcher() {
 }
 
 # gateways: one line per compose service that sets RESTORE_GUARD_DIR,
-# "service TAB guard-volume TAB data-volume..." with Docker's volume names.
+# "service TAB guard-volume TAB data-volume..." with Docker's volume names. A
+# demonstration gateway is not one of them, because no backup holds its data
+# (docs/07-auth.md, "The reset"). The deploy lets only that gateway have the label.
 # Only names are printed: the configuration holds the gateway's secrets.
 gateways() {
   compose config --format json 2>/dev/null | python3 -c '
@@ -338,7 +340,7 @@ for svc, s in sorted((cfg.get("services") or {}).items()):
     if isinstance(env, list):
         env = dict(e.split("=", 1) if "=" in e else (e, None) for e in env)
     guard = env.get("RESTORE_GUARD_DIR")
-    if not guard:
+    if not guard or (s.get("labels") or {}).get("vps-scaffold.side") == "demonstration":
         continue
     guard = guard.rstrip("/") or "/"
     gvol, data = "", []
@@ -2312,7 +2314,7 @@ _psql() {
 
 db_exists() {
   # PostgreSQL keeps only a name's first 63 bytes, so the name is compared as
-  # PostgreSQL will store it (#34 review, H1). The answer is read whole, never
+  # PostgreSQL will store it. The answer is read whole, never
   # piped into grep -q: under pipefail, grep leaving early can end the docker
   # client by SIGPIPE, and a database that exists then reads as missing. The
   # rollback judges each rename by this answer, so a false "missing" made a
@@ -2519,7 +2521,7 @@ log_live_restore_prereqs() {
 }
 
 # resolve_snapshot TAG: the full id of the snapshot to restore from TAG's
-# family: --snapshot's, which must belong to that family (#34 review, L1), or
+# family: --snapshot's, which must belong to that family, or
 # the latest. When the family holds snapshots from more than one host and
 # --host is not given, it refuses rather than take another server's (L7).
 resolve_snapshot() {
@@ -2549,8 +2551,8 @@ else:
 # own, check it, then rename it into place as TARGET_DB, keeping an existing
 # TARGET_DB renamed for rollback. psql stops at the first error and loads the
 # dump in one transaction, and the dump must end with pg_dump's completion
-# line, so a truncated or failed load is never taken for a restore (#34
-# review, M4). Uses the globals restore_service sets. Called only where
+# line, so a truncated or failed load is never taken for a restore.
+# Uses the globals restore_service sets. Called only where
 # errexit holds, never in a condition.
 pg_restore_into() {
   local tag="$1" snap tmp tail_pid table_count rollback_db="" kept
@@ -2647,7 +2649,7 @@ pg_restore_done() {
     echo "  Pre-restore database preserved as: '${KEPT_BEFORE[0]:-$_preserved}'"
     [[ ${#KEPT_BEFORE[@]} -eq 0 ]] || say_kept "$TARGET_DB" "${KEPT_BEFORE[@]}" "$_preserved"
     echo "  Verify the restore, then drop it. psql reads the password inside the"
-    echo "  container, so it is never on a command line (#34 review, L4):"
+    echo "  container, so it is never on a command line:"
     printf '    %s\n' "$(psql_command)"
     printf '    DROP DATABASE "%s";\n' ${KEPT_BEFORE[@]+"${KEPT_BEFORE[@]}"} "$_preserved"
     echo ""
@@ -2677,7 +2679,7 @@ pg_restore_done() {
 
 # plan_component COPY CONTAINER: the compose service's own name, from
 # CONTAINER less the known deploy-<copy>-- prefix and -1 suffix; it fails for
-# a container that is not the copy's (#34 review, M1).
+# a container that is not the copy's.
 plan_component() {
   local copy="$1" c="$2" n
   [[ "$c" == "deploy-$copy--"*-1 ]] || return 1
@@ -2689,7 +2691,7 @@ plan_component() {
 # plan_container COPY SERVICE CONTAINER: CONTAINER, by its exact name, is the
 # one Compose made for the copy's service: project deploy, service
 # <copy>--<service>. A declared copy's restore never falls back to a looser
-# name, which could reach another copy's container (#34 review, H2).
+# name, which could reach another copy's container.
 plan_container() {
   local labels
   labels="$(docker inspect --type container -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' -- "$3" 2>/dev/null)" || return 1
@@ -3083,7 +3085,7 @@ main() {
       exit 0
     fi
     if [[ -n "${BACKUP_DUMPS:-}" ]]; then
-      # A declared copy: each dump's family, then the files (#34 review, L2).
+      # A declared copy: each dump's family, then the files.
       local entry part
       for entry in ${BACKUP_DUMPS//,/ }; do
         part="$(plan_component "$SERVICE_NAME" "$(cut -d: -f2 <<< "$entry")")" || continue

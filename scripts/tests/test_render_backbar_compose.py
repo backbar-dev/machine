@@ -621,7 +621,7 @@ class Render(unittest.TestCase):
                 self.add("services", lambda s: s.replace('POSTGRES_DB: audits', f'POSTGRES_DB: {name}'))
                 r = self.run_render()
                 self.assertEqual(r.returncode, 1)
-                # #30's schema refuses these names before the tool check does.
+                # The schema refuses these names before the tool check does.
                 self.assertIn("POSTGRES_DB", r.stderr)
                 self.assertFalse((self.root / "apps" / "services" / "backup.plan").exists())
 
@@ -632,7 +632,7 @@ class Render(unittest.TestCase):
                 self.assertEqual(self.run_render().returncode, 1)
 
     # The valid examples with a database, each rendered alone, because two of
-    # them share a subdomain. Version 1 has four methods (owner, 2026-12-16):
+    # them share a subdomain. Version 1 has four methods:
     # each PostgreSQL service is one dump of the plan, and a volume whose
     # method is none, mariadb or stopped is listed as not backed up.
     DATABASE_PLANS = {
@@ -713,7 +713,7 @@ class Render(unittest.TestCase):
     def test_postgres_db_is_at_most_34_characters(self):
         # The restore's names, <db>_pre_restore_<UTC time>, must fit in
         # PostgreSQL's 63, which would otherwise cut them back to the live
-        # name (#34 review, H1).
+        # name.
         for value, ok in (("a" * 34, True), ("a" * 35, False), ("a" * 63, False)):
             with self.subTest(length=len(value)):
                 shutil.rmtree(self.root / "apps", ignore_errors=True)
@@ -850,7 +850,7 @@ class Render(unittest.TestCase):
         self.assertEqual(db["POSTGRES_PASSWORD"], "pw$$HOME")
 
     def test_a_setting_the_copy_leaves_unset_never_falls_back_to_the_server(self):
-        # The review's acceptance test for G8: the server's .env holds a canary
+        # The server's .env holds a canary
         # under names the app declares, and the copy's .env sets neither.
         def edit(text):
             text = text.replace("  - { name: REPORT_FOOTER, secret: false, required: false }",

@@ -543,7 +543,7 @@ A widening change is accepted only when a commit at or after it carries a good S
 3. When it is widening, root looks for the newest commit in the range that verifies against `/etc/ssh/allowed_signers` alone and leaves only routine differences, or a platform update, between itself and the tip. If there is one, the deploy proceeds. If there is none, nothing from the range is deployed, the running release stays, and the administrator is told once through ntfy, with the change's summary from the report.
 4. The commit accepted becomes the comparison point for the next change.
 
-**What the administrator does.** When a change waits, the agent on the administrator's Mac runs `backbar approve`. The command shows the change in the report's words, then makes and pushes an empty approval commit signed with the administrator's SSH signing key, which macOS holds in the Keychain. No touch is needed.
+**What the administrator does.** When a change waits, the administrator reads the change, then makes and pushes a commit signed with their SSH signing key, which may be empty. An agent on the administrator's computer can do the same with that key, because no touch is needed.
 
 **The key.** The key is the signing key that Machine's setup already makes on the Mac (`scripts/setup.sh signing`). It is listed, enrolled and replaced as Machine does today: the agent sets `deploy_allowed_signers` in the server's inventory and applies the deploy-user role through the admin account. A server whose `allowed_signers` is empty accepts no widening change.
 
@@ -908,7 +908,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Nothing kept | "Container cache keeps nothing between restarts.", for a container on the list of database engines with no `data` folder | E |
 | Data not backed up | "The platform does not back up /data/db of container mongo. Reason: …", shown at the top of the app's section | E |
 | A product that trusts headers from every container | "Every container of this copy can sign in to the product as any person.", shown at the top of the app's section | A |
-| Data class | "Holds personal information." On a demonstration server whose class is public, the server owner may state that one copy holds only fictional records, which a hand-written app's snippet does with `# scaffold-data-fictional: personal -- <reason>`; the copy is then admitted, and the image's own class is still reported as it is (`scripts/server/check-app-declarations.py`). The statement never admits health information. <!-- CV-281 --> | E |
+| Data class | "Holds personal information." On a demonstration server whose class is public, or behind the one demonstration gateway that a server of that class names, the server owner may state that one copy holds only fictional records, which a hand-written app's snippet does with `# scaffold-data-fictional: personal -- <reason>`; the copy is then admitted, and the image's own class is still reported as it is (`scripts/server/check-app-declarations.py`). The statement never admits health information. <!-- CV-281 --> | E |
 | Who may reach it | Each route with its role and methods, or the whole-site rule for a third-party product | E |
 | Where identity comes from | "The app accepts the sign-in only from the proxy at 10.232.1.2." | E for a verified app; A for a connected app and a product, whose own code or setting makes the check |
 | Within the site | "Decides its own access within the site." (third-party products); "Who may read each record is not checked." (connected apps) | A |

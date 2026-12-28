@@ -1,0 +1,117 @@
+# Generated from the app's route list by Circuit. Do not edit:
+# change the routes in the app, then run make generate.
+# Keep comments free of braces: the server's route renderer counts them.
+# scaffold-data-fictional: personal -- invented members and requests of an invented club
+# scaffold-signed-identity -- checks the gateway's signed identity on gated requests
+# scaffold-app-label: "Requests"
+# scaffold-roles: admin "Administrator" volunteer "Volunteer"
+requests.show.demo.test {
+	# GET /admin/history: role admin
+	@r1 path /admin/history
+	handle @r1 {
+		import role "requests" "admin" requests:8080
+	}
+	# GET /admin/report: role admin
+	@r2 path /admin/report
+	handle @r2 {
+		import role "requests" "admin" requests:8080
+	}
+	# GET /requests/new: role user
+	@r3 path /requests/new
+	handle @r3 {
+		import role "requests" "user" requests:8080
+	}
+	# GET /requests, POST /requests: role user
+	@r4 path /requests
+	handle @r4 {
+		import role "requests" "user" requests:8080
+	}
+	# GET /healthz: public (container health check)
+	@r5 path /healthz
+	handle @r5 {
+		# scaffold-lint: open-path -- /healthz: container health check
+		@r5_other not method GET HEAD
+		header @r5_other Allow "GET, HEAD"
+		respond @r5_other 405
+		reverse_proxy requests:8080 {
+			import strip_public
+		}
+	}
+	# GET /privacy: public (the privacy policy)
+	@r6 path /privacy
+	handle @r6 {
+		# scaffold-lint: open-path -- /privacy: the privacy policy
+		@r6_other not method GET HEAD
+		header @r6_other Allow "GET, HEAD"
+		respond @r6_other 405
+		reverse_proxy requests:8080 {
+			import strip_public
+		}
+	}
+	# GET /access: public (the access matrix contains policy without club records)
+	@r7 path /access
+	handle @r7 {
+		# scaffold-lint: open-path -- /access: the access matrix contains policy without club records
+		@r7_other not method GET HEAD
+		header @r7_other Allow "GET, HEAD"
+		respond @r7_other 405
+		reverse_proxy requests:8080 {
+			import strip_public
+		}
+	}
+	# GET /admin: role admin
+	@r8 path /admin
+	handle @r8 {
+		import role "requests" "admin" requests:8080
+	}
+	# GET /<$>: public (the landing page)
+	@r9 path /
+	handle @r9 {
+		# scaffold-lint: open-path -- /: the landing page
+		@r9_other not method GET HEAD
+		header @r9_other Allow "GET, HEAD"
+		respond @r9_other 405
+		reverse_proxy requests:8080 {
+			import strip_public
+		}
+	}
+	# GET /admin/requests/<id>/notes, POST /admin/requests/<id>/notes, POST /admin/requests/<id>/triage: role admin
+	@r10 path /admin/requests/*
+	handle @r10 {
+		import role "requests" "admin" requests:8080
+	}
+	# GET /requests/<id>, POST /requests/<id>/comments, POST /requests/<id>/confirm, POST /requests/<id>/progress: role user
+	@r11 path /requests/*
+	handle @r11 {
+		import role "requests" "user" requests:8080
+	}
+	# GET /static/: public (stylesheets, scripts and fonts)
+	@r12 path /static /static/*
+	handle @r12 {
+		# scaffold-lint: open-path -- /static /static/*: stylesheets, scripts and fonts
+		@r12_other not method GET HEAD
+		header @r12_other Allow "GET, HEAD"
+		respond @r12_other 405
+		reverse_proxy requests:8080 {
+			import strip_public
+		}
+	}
+	# GET /brand/: public (logo and icons)
+	@r13 path /brand /brand/*
+	handle @r13 {
+		# scaffold-lint: open-path -- /brand /brand/*: logo and icons
+		@r13_other not method GET HEAD
+		header @r13_other Allow "GET, HEAD"
+		respond @r13_other 405
+		reverse_proxy requests:8080 {
+			import strip_public
+		}
+	}
+	# Any path the app did not register: answered 404 by Caddy, so nothing
+	# undeclared reaches the app. On a site with roles it is answered only
+	# to a holder of the user role, as the renderer requires of a catch-all.
+	handle {
+		import role_gate "requests" "user"
+		respond 404
+	}
+}

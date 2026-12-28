@@ -142,7 +142,7 @@ ensure_galaxy() {
 # A failed play returns 1, never ansible-playbook's own status: its 2 ("a
 # host failed") would otherwise reach the orchestrators' exit trap, which
 # reads 2 as a checkpoint for a person, and send the operator looking for a
-# manual step that does not exist (seen on the drill box, 2026-12-06).
+# manual step that does not exist.
 # When SITE_LOCK_HOLDER is set (site_lock_holder_new), each play is told it,
 # and a site play adds it to the site-play lock's owner text.
 ans() {
@@ -165,11 +165,10 @@ ans() {
 # ans, connecting to HOST_ALIAS as root: image-verify.yml and bootstrap.yml
 # on a new server, before the admin and deploy accounts exist. Root is set
 # for HOST_ALIAS alone, in a second inventory whose host_vars outrank the
-# inventory's own. -e ansible_user=root, used until 2026-12-14, also reached
-# the tasks delegated to localhost; where Python cannot name the local user
-# (an assistant's sandbox), the local connection fell back to it, and the
-# known_hosts pin tried to make its temporary directory in root's home on
-# the laptop and failed.
+# inventory's own. -e ansible_user=root would also reach the tasks delegated
+# to localhost; where Python cannot name the local user (an assistant's
+# sandbox), the local connection falls back to it, and the known_hosts pin
+# tries to make its temporary directory in root's home on the laptop.
 ans_as_root() {
   local inv rc=0
   inv="$(umask 077 && mktemp -d)"
@@ -531,7 +530,7 @@ run_box() {
 # A "no" is remembered for the rest of the run (deploy_reachable_reset clears
 # it after bootstrap): every failed sign-in counts towards fail2ban's ban,
 # and before bootstrap the account does not exist, so asking again only adds
-# failures. Drill 2 (2026-12-06) banned the laptop with six of them.
+# failures, and six ban the laptop.
 _DEPLOY_REACHABLE=""
 deploy_reachable() {
   [[ "$_DEPLOY_REACHABLE" == no ]] && return 1
@@ -908,7 +907,7 @@ def addrs(fam):
 a = addrs(socket.AF_INET)
 # macOS answers an AF_INET6 lookup of a name with only an A record with the
 # IPv4-mapped form (::ffff:a.b.c.d). That is not an AAAA record, and counting
-# it refused every A-only host (backbar.run, 2026-12-07).
+# it refused every A-only host.
 aaaa = [x for x in addrs(socket.AF_INET6) if not x.lower().startswith("::ffff:")]
 probs = []
 if not a:

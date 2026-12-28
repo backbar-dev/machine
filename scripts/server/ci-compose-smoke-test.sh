@@ -196,8 +196,7 @@ bash scaffold/docker/render-caddy-routes.sh
 # Compose interpolates ${VARS} from the project .env; the real values are
 # gitignored secrets. Any var referenced by the compose files gets a dummy so
 # the db/cache tier can actually BOOT in CI — the point is catching
-# image-level breaking changes (e.g. postgres:18 relocating PGDATA, seen live
-# 2026-07-10 after CI green-lit the bump), which need no real credentials.
+# image-level breaking changes (e.g. postgres:18 relocating PGDATA), which need no real credentials.
 grep -rhoE '\$\{[A-Za-z_][A-Za-z0-9_]*' docker-compose.yml apps/*/docker-compose.yml 2>/dev/null \
   | sed 's/^..//' | sort -u | while read -r var; do
     grep -q "^${var}=" .env || echo "${var}=cidummy0" >> .env
@@ -229,6 +228,10 @@ echo "Checking outbound access against the resolved stack"
 # app's plain named volumes.
 echo "Checking the volume-owner inits against the resolved stack"
 "${BASE_COMPOSE[@]}" config --format json | python3 -I scaffold/docker/render-app-uids.py --verify .
+# One demonstration gateway beside the standard one (docs/07): what the two
+# sides share shows only in the resolved stack.
+echo "Checking a declared demonstration gateway against the resolved stack"
+"${BASE_COMPOSE[@]}" config --format json | python3 -I scaffold/scripts/server/demogateway.py --verify .
 
 echo "Starting caddy with production config"
 started=yes
@@ -286,8 +289,7 @@ python3 scaffold/ansible/files/compose-audit/check-compose-hardening.py \
 
 # --- Database upgrade rehearsal (state-transition rigour) --------------------
 # A db-image bump must prove the NEW image starts on data the OLD image wrote
-# — booting fresh volumes proves only "vN+1 starts", which is how the pg18
-# bump reached prod (2026-07-10). A red result on a database MAJOR is the
+# — booting fresh volumes proves only "vN+1 starts". A red result on a database MAJOR is the
 # honest signal (in-place major upgrades are typically impossible): plan the
 # migration (dump -> new volume -> restore) before merging.
 echo "Rehearsing database image upgrades against ${REHEARSAL_BASE_REF:-origin/main}"
@@ -391,8 +393,7 @@ if [[ -n "$data_services" ]]; then
     exit 1
   fi
 
-  # A healthy database is not enough: postgres:18 taught us (live,
-  # 2026-07-10) that an image relocating its data directory can boot fine
+  # A healthy database is not enough: postgres:18 showed that an image relocating its data directory can boot fine
   # while writing the data somewhere that does not survive a container
   # recreate (an anonymous volume, or — with newer builds that drop the
   # image VOLUME — the container layer itself). Resolve each database's real

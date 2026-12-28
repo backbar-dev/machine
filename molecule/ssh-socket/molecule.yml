@@ -2,8 +2,8 @@
 # Molecule scenario: sshd under socket activation (fresh Ubuntu 24.04).
 #
 # A fresh 24.04 box runs sshd through ssh.socket. devsec's ssh_hardening
-# switches it to ssh.service in a way that left the 2026-12-06 rebuild drill
-# with nothing listening on port 22. This scenario starts one container in
+# switches it to ssh.service in a way that leaves nothing
+# listening on port 22. This scenario starts one container in
 # that fresh state and one in the state the running servers are in (socket
 # already masked), applies ssh-hardening to both, and checks that sshd still
 # answers on port 22, that the switch never restarts the listening sshd, and

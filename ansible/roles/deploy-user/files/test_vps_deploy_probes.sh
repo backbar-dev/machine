@@ -266,6 +266,27 @@ for bad in 'https://docs.example.org/_backbar/start?rd=%2F' 'https://cases.examp
 done
 ok "a gated site starts the sign-in on its own address, or on the gateway's /login page, and nowhere else"
 
+# The sites of a demonstration that is closed are left out, and only those.
+cat >"$table" <<'EOF'
+auth.demo.example.org	public	the demonstration's sign-in pages
+club.demo.example.org	roles	club user
+staff.{$DOMAIN}	public	an app of the standard side
+EOF
+printf '# x\nauth\tauth\tauth.{$DOMAIN}\nauth-demo\tauth-demo\tauth.demo.example.org\nclub\tauth-demo\tclub.demo.example.org\nstaff\tauth\tstaff.{$DOMAIN}\n' \
+  >"$stack/.generated/caddy/site-gateways.tsv"
+printf 'services:\n  auth-demo:\n    labels:\n  club:\n    labels:\n' >"$stack/.generated/caddy/demo-side.yml"
+export VPS_DEPLOY_PROBES_DEMO_RECORD="$work/demo.json"
+answers 'auth.demo.example.org|-|503|' 'club.demo.example.org|-|503|' 'staff.example.org|-|200|'
+echo '{"at": 1, "closed": true}' >"$work/demo.json"
+run || fail "a closed demonstration failed the deploy: $(cat "$work/out.log")"
+[[ "$(grep -c 'the demonstration is closed' "$work/out.log")" == 2 ]] || fail "the closed sites were not named: $(cat "$work/out.log")"
+answers 'staff.example.org|-|503|'
+if run; then fail "a closed demonstration hid a fault of the standard side"; fi
+answers 'auth.demo.example.org|-|503|' 'club.demo.example.org|-|503|' 'staff.example.org|-|200|'
+echo '{"at": 1, "closed": false}' >"$work/demo.json"
+if run; then fail "an open demonstration that did not answer passed"; fi
+ok "a closed demonstration's sites are left out, and only those"
+
 # 8. No access table means nothing to probe, and a clean exit.
 rm -f "$table"
 run || fail "a stack without an access table failed: $(cat "$work/out.log")"

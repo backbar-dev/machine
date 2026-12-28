@@ -948,7 +948,9 @@ image declares personal information:
 The marker goes in the app's `.caddy` snippet; in a compose file it is refused,
 because a compose file can hold the same text inside a value. The check
 honours the statement only when `ansible/inventory.yml` records the
-class `public` and sets `provision_demo_server: true`. The marker takes
+class `public` and sets `provision_demo_server: true`, or when the app stands
+behind the one gateway that `provision_demo_gateway` names (docs/07, "A
+demonstration gateway beside the standard one"). The marker takes
 `personal` alone and needs the text after ` -- `, so it never admits health
 information. The check prints the statement as an A line, "Data class: The
 server owner states that this copy holds only fictional records: <why>",
@@ -993,7 +995,8 @@ vps-deploy holds an image back in these cases:
 - The image is the sign-in gateway's demonstration build (the label
   `org.backbar.gateway.build=demo`), and `ansible/inventory.yml` does not
   mark the server as a demonstration server with
-  `provision_demo_server: true`. The same applies the other way round: the
+  `provision_demo_server: true` or name that gateway in
+  `provision_demo_gateway`. The same applies the other way round: the
   standard build (`standard`) is held back on a server that is marked. The
   demonstration build is also held back on a server whose
   `provision_data_class` lines name anything but `public`, including lines
@@ -1326,10 +1329,8 @@ priority before it touches the other:
 The file is kept as overflow because zram's capacity is the uncompressed size
 and its RAM cost when full is a third to a half of that; a workload that
 genuinely exceeds RAM still needs somewhere to go, and a 4 GB file that is
-rarely reached is cheaper than an OOM kill. The 2026-11-01 stop on
-a production server followed thirty seconds of writing about 200 MiB to that file
-while the kernel was reclaiming hard; with zram in front, the same burst stays
-in RAM. Encryption at rest is unaffected: zram never writes anywhere, and the
+rarely reached is cheaper than an OOM kill. With zram in front, a
+burst of swapping stays in RAM. Encryption at rest is unaffected: zram never writes anywhere, and the
 file is still re-keyed every boot.
 
 `vm.swappiness` stays at 10. It decides how readily anonymous memory is
@@ -1470,8 +1471,7 @@ exception with its reason instead of leaving the omission silent:
 
 Check the enforcement, never the intent (see below), and check *every host
 running the app*: the compose files are per-repo, so fixing one sibling leaves
-the other slow. That is exactly how an app stayed slow on one host for a
-fortnight after being fixed on the other.
+the other slow.
 
 Not `memswap_limit`. Docker records that field and the systemd cgroup driver
 does not apply it (seen on 29.8.1): the scope ends up `MemorySwapMax=infinity`

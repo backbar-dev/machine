@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -200,6 +201,15 @@ func (x *Releases) LastDeployed() string {
 		return s
 	}
 	return ""
+}
+
+// DemoClosed reads the record that vps-demo-reset keeps, as vps-deploy-probes does.
+func (x *Releases) DemoClosed() bool {
+	b, _ := os.ReadFile(filepath.Join(x.State, "demo-reset.json"))
+	var r struct {
+		Closed bool `json:"closed"`
+	}
+	return json.Unmarshal(b, &r) == nil && r.Closed
 }
 
 // RecordDeployed writes root's record of the last deployed commit, which the

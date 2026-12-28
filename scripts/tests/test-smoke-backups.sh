@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The final check's backup section, against a stub ssh that answers as a
-# server would: sign-in data that no backup service names is a failure.
+# The final check's backup and secrets sections, against a stub ssh that
+# answers as a server would: sign-in data that no backup service names is a
+# failure, and so is a secret that the server cannot read.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
@@ -22,6 +23,11 @@ case "$cmd" in
   *vps-backup/success*)
     sudo() { "$@"; }; export -f sudo
     bash -c "$(sed "s|/etc/restic/services|$TREE/services|g; s|/var/lib/vps-backup|$TREE|g" <<<"$cmd")" ;;
+  *"'*.sops'"*|*"age/key.txt"*|*"secrets-render"*--check*|*"env.bak"*)
+    [[ -n "${SECRETS:-}" ]] || exit 1
+    sudo() { "$@"; }; export -f sudo
+    bash -c "$(sed "s|/opt/deploy|$SECRETS/deploy|g; s|/etc/vps-scaffold|$SECRETS|g; s|/usr/local/sbin|$SECRETS|g
+      s|-user root|-user $(id -un)|; s|in /root /home /opt /etc/restic|in $SECRETS/root $SECRETS/none $SECRETS/home|" <<<"${cmd#bash-lc}")" ;;
   *"start backup.service"*) echo start >> "$TREE/starts"
     [[ -z "${STORAGE_OK:-}" ]] || for s in ntfy auth; do date -u +%s > "$TREE/success/$s"; done
     [[ -n "${STORAGE_OK:-}" ]] ;;
@@ -91,6 +97,57 @@ check "the final check says that it waits for DNS" "[WAIT] waiting for DNS" "the
 grep -qF "[WAIT] the public endpoint is not tested" "$work/out" || { echo "FAIL: the public endpoint is tested while names wait"; fails=$((fails + 1)); }
 check "the final check says that it waits for certificates" "[WAIT] waiting for certificates" "" "PATHS=$v/" NAMES=certificates
 check "a finished server waits for nothing" "Summary" "[WAIT]" "PATHS=$v/"
+
+# Secrets: the server's key, a check that they decrypt, and no plaintext copy.
+s="$work/secrets"
+mkdir -p "$s/age" "$s/root" "$s/home" "$s/deploy/secrets/apps/x" "$s/deploy/secrets/registry"; touch "$s/deploy/secrets/apps/x/.env.sops"
+echo AGE-SECRET-never-shown > "$s/age/key.txt"; chmod 0400 "$s/age/key.txt"
+# Like the real program, it reads secrets/registry/ only with --docker-config.
+cat > "$s/vps-secrets-render" <<'EOF'
+#!/bin/sh
+case " $* " in *" --check "*) ;; *) echo "this would write" >&2; exit 1 ;; esac
+broken="$2/secrets/apps/x/.env.sops"
+case "$*" in *"--docker-config /root/.docker/config.json"*) broken="$broken $2/secrets/registry/ghcr.io.env.sops" ;; esac
+for f in $broken; do
+  if grep -qs broken "$f"; then echo "could not decrypt secrets/${f##*/secrets/}" >&2; exit 1; fi
+done
+EOF
+chmod +x "$s/vps-secrets-render"
+key="The server's age key exists, and only root can read it"
+opens="Every secret that a deploy uses decrypts and is valid (vps-secrets-render --check; secrets/host/ is not covered)"
+stray="No plaintext copy of a settings file is left on the server"
+check "a repo with no secrets has no check of them" "Summary" "$key" "PATHS=$v/"
+check "the server's key passes" "[PASS] $key" "[FAIL] $key" "SECRETS=$s"
+check "secrets that decrypt pass" "[PASS] $opens" "[FAIL] $opens" "SECRETS=$s"
+check "no plaintext copy passes" "[PASS] $stray" "[WARN] $stray" "SECRETS=$s"
+for f in apps/x/.env.sops registry/ghcr.io.env.sops; do
+  echo broken > "$s/deploy/secrets/$f"
+  check "secrets/$f that does not decrypt fails" "[FAIL] $opens" "[PASS] $opens" "SECRETS=$s"
+  check "secrets/$f is named" "  could not decrypt secrets/$f" "" "SECRETS=$s"
+  : > "$s/deploy/secrets/$f"
+done
+missing="The server's secrets were not checked"
+check "secrets that the server lacks are a warning" "[WARN] $missing" "$key" "SERVER_ROOT=$s/deploy"
+check "a repository with no secrets has no such warning" "Summary" "$missing" "SERVER_ROOT=$s/none"
+chmod 0440 "$s/age/key.txt"
+check "a key that others can read fails" "[FAIL] $key" "[PASS] $key" "SECRETS=$s"
+rm -f "$s/age/key.txt"
+check "a missing key fails" "[FAIL] $key" "[PASS] $key" "SECRETS=$s"
+for f in .env.bak planka.env.bak planka-env.bak-20260101; do
+  echo PASSWORD=never-shown > "$s/root/$f"
+  check "a copy called $f is a warning" "[WARN] $stray" "[PASS] $stray" "SECRETS=$s"
+  env PATH="$work:$PATH" SECRETS="$s" bash "$here/scripts/server/post-provision-smoke-test.sh" clinic --strict > "$work/strict" 2>&1 || true
+  if grep -qF "[FAIL] $stray" "$work/strict" && grep -qF "/root/$f" "$work/strict" && ! grep -q never-shown "$work/strict"; then
+    echo "ok: --strict fails and names $f, without its contents"
+  else echo "FAIL: --strict on $f"; fails=$((fails + 1)); fi
+  rm "$s/root/$f"
+done
+touch "$s/root/.env.bak" "$s/home/.env.bak"
+env PATH="$work:$PATH" SECRETS="$s" bash "$here/scripts/server/post-provision-smoke-test.sh" clinic --strict > "$work/strict" 2>&1 || true
+if grep -qx "  $s/root/.env.bak" "$work/strict" && grep -qx "  $s/home/.env.bak" "$work/strict"; then
+  echo "ok: copies in two folders are listed on a line each"
+else echo "FAIL: copies in two folders"; fails=$((fails + 1)); fi
+rm "$s/root/.env.bak" "$s/home/.env.bak"
 
 # A computer that cannot offer the hybrid key exchange says nothing about the server.
 printf '#!/bin/sh\necho "OpenSSL 3.0.13 30 Jan 2024"\n' > "$work/old-openssl"; chmod +x "$work/old-openssl"

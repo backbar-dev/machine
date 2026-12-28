@@ -137,7 +137,7 @@ gateway before it stops anything, and the server's own record is left as it is.
 If `-check-revocations` fails, the gateway keeps serving with everyone
 signed out, the restore exits non-zero, and `restore.sh` sends an urgent
 alert. The alert names the failure and gives the commands that finish the
-job. The owner decided this on 7 December 2026 (decision inbox, item 22).
+job.
 Stopping the gateway would close every app's sign-in, while a removed
 passkey or authenticator that works again can be removed by an
 administrator from the admin pages. The same alert is sent when the

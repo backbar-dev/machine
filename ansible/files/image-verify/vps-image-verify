@@ -514,7 +514,7 @@ case $MODE in
     ;;
   identity)
     # Done first: a successful run removes the staged keys, so a re-run
-    # would otherwise stop at "nothing staged" (backbar.run, 2026-12-07).
+    # would otherwise stop at "nothing staged".
     [[ ! -f $OUT/identity-done ]] || { echo "vps-image-verify: identity already replaced"; exit 0; }
     [[ -d $OUT/identity/etc/ssh ]] || { echo "vps-image-verify: nothing staged in $OUT/identity; run prepare first" >&2; exit 2; }
     # Every host key the image brought goes, including types the new set

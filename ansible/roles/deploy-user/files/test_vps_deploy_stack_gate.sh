@@ -142,7 +142,7 @@ grant() {
   fi >"$rel/apps/cat/backbar-decisions.yaml"
 }
 # A copy's container as Machine's renderer writes it: root's checker allows
-# a copy nothing else (review of #32, N1; round 17).
+# a copy nothing else.
 copy_hardened='{"restart":"unless-stopped","user":"10001:10001","cap_drop":["ALL"],"security_opt":["no-new-privileges:true"],"read_only":true,"cgroup_parent":"vps-noswap.slice","mem_limit":"268435456","pids_limit":128,"volumes":[{"type":"volume","source":"cat_db_data","target":"/data","volume":{"nocopy":true}}],"networks":{"cat_private":{"aliases":["db"]}}}'
 copy_top='{"networks":{"cat_private":{"name":"deploy_cat_private","internal":true,"ipam":{}}},"volumes":{"cat_db_data":{"name":"deploy_cat_db_data"},"victim_data":{"name":"deploy_victim_data"}}}'
 copy_svc() {  # copy_svc LABEL CAPS-JSON IMAGE
@@ -309,7 +309,7 @@ stack '{"privileged":true}'
 gate; [[ $rc -eq 1 ]] || fail "a release's own passing checkers excused a privileged service (exit $rc)"
 ok "a release's scaffold cannot excuse a privileged service"
 # A release whose scaffold has no stack gate is refused, even when every
-# service passes the privilege check (review of #32, H1).
+# service passes the privilege check.
 rm -rf "$rel/scaffold"
 stack '{}'; gate
 if [[ $rc -ne 1 ]] || ! grep -q "has no stack gate" <<<"$out"; then fail "a release with no scaffold gate was not refused (exit $rc): $out"; fi

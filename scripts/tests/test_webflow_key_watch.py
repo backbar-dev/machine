@@ -10,7 +10,6 @@ import datetime as dt
 import importlib.util
 import pathlib
 import shutil
-import sys
 import tempfile
 import unittest
 

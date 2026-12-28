@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# test-delegated-remote-tmp.sh -- two faults the 15 December 2026 provisioning
-# trial hit, kept from coming back.
+# test-delegated-remote-tmp.sh -- two faults of a
+# provisioning run, kept from coming back.
 #
 # 1. Every task in ansible/ delegated to localhost sets an absolute
 #    ansible_remote_tmp. Left as ~/.ansible/tmp, the local connection expands

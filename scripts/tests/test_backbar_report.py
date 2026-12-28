@@ -372,7 +372,7 @@ class EveryRow(unittest.TestCase):
                          ["Every container of this copy can sign in to the product as any person."])
 
     def test_row_7_a_product_whose_setting_names_the_proxy_but_restricts_nothing(self):
-        # Round 20, T1: a Gitea-like product names the proxy's address in a setting that governs only
+        # A Gitea-like product names the proxy's address in a setting that governs only
         # X-Forwarded-For. Only a setting the platform knows restricts the trusted headers counts.
         rt = {"proxy_address": "10.232.1.2", "rendered_from_backbar_yaml": True, "verified": True}
 
@@ -531,7 +531,7 @@ class EveryRow(unittest.TestCase):
         d, x = example("defaults") if (VALID / "defaults.backbar-decisions.yaml").exists() else example("minimal")
         self.assertEqual(lines(d, x, row="framing"),
                          ["Cannot be framed by another site in browsers that send fetch metadata."])
-        # Round 22, T1: a product keeps its own frame headers, and the proxy adds X-Frame-Options: DENY to
+        # A product keeps its own frame headers, and the proxy adds X-Frame-Options: DENY to
         # every answer that carries none, public parts included, so the product's policy decides wherever the
         # proxy lets a frame load through (A2.5, A9).
         def framing(d, x):
@@ -558,7 +558,7 @@ class EveryRow(unittest.TestCase):
         self.assertEqual(lines(d, x, row="outbound"), ["Container web reaches only: api.bom.gov.au."])
         d, x = example("two-postgres")
         d, x = edit(d, x, lambda d, x: d.update(outbound=[{"host": "a.example.org"}]))
-        # Round 21, L2: a service with its own image has no outbound access (A5).
+        # A service with its own image has no outbound access (A5).
         self.assertEqual(lines(d, x, row="outbound"), ["Container web reaches only: a.example.org."])
         d2, x2 = example("services")
         d2, x2 = edit(d2, x2, lambda d, x: d.update(outbound=[{"host": "a.example.org"}]))
@@ -614,7 +614,7 @@ class EveryRow(unittest.TestCase):
         self.assertEqual(lines(d, x, row="email"), ["Sends email: Tell a requester that the request was answered"])
 
     def test_row_22a_directory(self):
-        # Round 23, T1: a granted directory that the running server offers has a line of its own.
+        # A granted directory that the running server offers has a line of its own.
         d, x = example("complete")
         rows = [r for r in br.build_rows(d, x, {}) if r.row == "directory"]
         self.assertEqual([(r.line, r.mark) for r in rows],
@@ -677,7 +677,7 @@ class EveryRow(unittest.TestCase):
         self.assertEqual(lines(d, x, row="health"), ["Docker runs any health check built into the image for container db."])
 
     def test_row_26a_memory_is_printed_in_mb_whatever_the_declared_unit(self):
-        # Round 24, I1: each ceiling is converted to MiB and printed as MB.
+        # Each ceiling is converted to MiB and printed as MB.
         for size, phrase in (("256m", "256 MB"), ("16384k", "16 MB"), ("1g", "1024 MB"), ("2048m", "2048 MB"),
                              ("2g", "2048 MB"), ("16896k", "16.5 MB"), ("16385k", "16.01 MB"), ("16m", "16 MB")):
             with self.subTest(size=size):
@@ -689,7 +689,7 @@ class EveryRow(unittest.TestCase):
         self.assertEqual(rows[0].line, "Memory each container may use: web 256 MB, db 1024 MB, nightly 256 MB.")
 
     def test_row_26a_memory(self):
-        # Round 23, L4: every container's ceiling, those at the default included.
+        # Every container's ceiling, those at the default included.
         d, x = example("services")
         rows = [r for r in br.build_rows(d, x, {}) if r.row == "memory"]
         self.assertEqual([(r.line, r.mark) for r in rows],
@@ -1012,7 +1012,7 @@ class SummaryKinds(unittest.TestCase):
             (new / "README.md").write_text("two")
             self.assertEqual(br.tree_parts(old, new), ["a change to README.md"])
             (new / "README.md").write_text("one")
-            # Each other file is named by its path (round 20, L4); a path the line cannot carry plainly is not.
+            # Each other file is named by its path; a path the line cannot carry plainly is not.
             (new / ".generated" / "caddy").mkdir(parents=True)
             (new / ".generated" / "caddy" / "apps.caddy").write_text("x")
             (new / "odd; name.txt").write_text("x")

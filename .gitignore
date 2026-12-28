@@ -1,9 +1,7 @@
 # Ansible
 *.retry
-# gitignore does NOT support bash extglob — the old !(production.example)
-# pattern silently ignored nothing, leaving real inventories committable.
+# A real inventory is never committed.
 ansible/inventory/*
-!ansible/inventory/production.example
 !ansible/inventory/inventory.example.yml
 
 # Environment files

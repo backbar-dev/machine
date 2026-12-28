@@ -9,10 +9,7 @@ import (
 	"github.com/backbar-dev/machine/deployd/internal/journal"
 )
 
-// Regression tests for the independent review of 2026-12-07, one or more per
-// finding, named by its code.
-
-// H1: an image that declares more than the server allows is held back: its
+// An image that declares more than the server allows is held back: its
 // service keeps its container, no candidate starts, its hook does not run,
 // the rest of the deploy goes ahead, one alert is sent, and the exit is 0, as
 // the shell's (vps-deploy.j2 exits 4 for a pre-deploy check's hold only).
@@ -36,7 +33,7 @@ func TestH1DeclarationHoldsAnApp(t *testing.T) {
 	r.noViolations()
 }
 
-// H1: a failed pre-deploy check holds that app back in the same way.
+// A failed pre-deploy check holds that app back in the same way.
 func TestH1PrecheckHoldsAnApp(t *testing.T) {
 	r := newRig(t)
 	r.h.S.PrecheckHeld = []string{"api"}
@@ -57,7 +54,7 @@ func TestH1PrecheckHoldsAnApp(t *testing.T) {
 	}
 }
 
-// H1: a gate that cannot run refuses the deploy before anything changes.
+// A gate that cannot run refuses the deploy before anything changes.
 func TestH1GateThatCannotRunRefuses(t *testing.T) {
 	for _, f := range []string{"declarations", "precheck"} {
 		r := newRig(t)
@@ -69,7 +66,7 @@ func TestH1GateThatCannotRunRefuses(t *testing.T) {
 	}
 }
 
-// H1: the attention and app-held exits are distinct from each other and
+// The attention and app-held exits are distinct from each other and
 // from the held-commit exit.
 func TestH1ExitCodesAreDistinct(t *testing.T) {
 	codes := map[int]string{}
@@ -85,7 +82,7 @@ func TestH1ExitCodesAreDistinct(t *testing.T) {
 	}
 }
 
-// H2: a hold is replayed for an automatic rollback killed after its switch,
+// A hold is replayed for an automatic rollback killed after its switch,
 // and the held tip still brings the live release up.
 func TestH2HoldReplayAfterRollbackSwitch(t *testing.T) {
 	r := newRig(t)
@@ -117,7 +114,7 @@ func TestH2HoldReplayAfterRollbackSwitch(t *testing.T) {
 	}
 }
 
-// M2: names that could answer for another container are refused.
+// Names that could answer for another container are refused.
 func TestM2NamesThatCouldStandInAreRefused(t *testing.T) {
 	for name, mut := range map[string]func(s *fake.Svc){
 		"service name ends -candidate": nil,
@@ -133,7 +130,7 @@ func TestM2NamesThatCouldStandInAreRefused(t *testing.T) {
 	}
 }
 
-// M3: two blue/green candidates share the memory: the second that does not
+// Two blue/green candidates share the memory: the second that does not
 // fit is brought up stop-first.
 func TestM3CandidatesShareTheMemory(t *testing.T) {
 	r := newRig(t)
@@ -155,7 +152,7 @@ func TestM3CandidatesShareTheMemory(t *testing.T) {
 	}
 }
 
-// M4: an app with a deploy hook is not relayed: its hook runs after the
+// An app with a deploy hook is not relayed: its hook runs after the
 // switch, which would be after a candidate took traffic.
 func TestM4AppWithAHookIsStopFirst(t *testing.T) {
 	r := newRig(t)
@@ -169,7 +166,7 @@ func TestM4AppWithAHookIsStopFirst(t *testing.T) {
 	}
 }
 
-// M8: blue/green needs evidence that both versions can use the data.
+// Blue/green needs evidence that both versions can use the data.
 func TestM8UnknownDataIsStopFirst(t *testing.T) {
 	r := newRig(t)
 	x := r.h.S.Releases[fake.Dir(B)].Services["web"]
@@ -182,7 +179,7 @@ func TestM8UnknownDataIsStopFirst(t *testing.T) {
 	}
 }
 
-// M9: the containers' log lines are saved before compose replaces them.
+// The containers' log lines are saved before compose replaces them.
 func TestM9LogsSavedBeforeTheStackComesUp(t *testing.T) {
 	r := newRig(t)
 	r.run("deploy")
@@ -191,7 +188,7 @@ func TestM9LogsSavedBeforeTheStackComesUp(t *testing.T) {
 	}
 }
 
-// L6: Caddy unreadable after a candidate was ready is a case for a person:
+// Caddy unreadable after a candidate was ready is a case for a person:
 // the switch may have reached Caddy before the journal said so.
 func TestL6UnreadableCaddyAfterCandidateReady(t *testing.T) {
 	r := newRig(t)
@@ -209,7 +206,7 @@ func TestL6UnreadableCaddyAfterCandidateReady(t *testing.T) {
 	}
 }
 
-// L7: a candidate that sends no X-Release cannot be relayed.
+// A candidate that sends no X-Release cannot be relayed.
 func TestL7CandidateWithoutReleaseID(t *testing.T) {
 	r := newRig(t)
 	r.h.S.ImageRelease["web@sha256:02"] = ""
@@ -219,7 +216,7 @@ func TestL7CandidateWithoutReleaseID(t *testing.T) {
 	}
 }
 
-// L10: the gateway is shared: it takes no per-app strategy.
+// The gateway is shared: it takes no per-app strategy.
 func TestL10GatewayIsShared(t *testing.T) {
 	r := newRig(t)
 	for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
@@ -272,7 +269,7 @@ func TestBackupSetFailureStopsBeforeTheSwitch(t *testing.T) {
 	}
 }
 
-// N3: an automatic rollback installs the backup set of the release it goes
+// An automatic rollback installs the backup set of the release it goes
 // back to, after the switch back.
 func TestRollbackInstallsThePreviousBackupSet(t *testing.T) {
 	r := newRig(t)

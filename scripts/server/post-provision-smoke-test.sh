@@ -219,7 +219,7 @@ case "$REMOTE_USER" in
     check_soft "admin is not in the docker group (it uses sudo docker; docs/05)" "! id -nG admin | tr ' ' '\n' | grep -qx docker"
     check_remote "~deploy/deploy delegates to vps-deploy" "sudo grep -q 'sudo /usr/local/sbin/vps-deploy' /home/deploy/deploy"
     # Restricted mode keeps its promise only with the release tree and the
-    # signature gate (docs/05, 2026-11-03 review); the play accepts the weaker
+    # signature gate (docs/05); the play accepts the weaker
     # posture for a transition, so say so here rather than let it go quiet.
     check_soft "restricted mode runs on the release tree (/opt/deploy is a release link; docs/15)" "test -L /opt/deploy"
     check_soft "signed deploys are enforced (root-owned allowed_signers present)" "sudo test -s /etc/ssh/allowed_signers"
@@ -317,7 +317,7 @@ header "Kernel and memory"
 # Each check here guards a setting that once failed silently on a live box
 # while every unit reported healthy, so only the running kernel's value is
 # evidence. Docker routes published ports into its bridge networks, and the
-# CIS sysctl default of 0 dropped every inbound request (2026-07-06).
+# CIS sysctl default of 0 dropped every inbound request.
 check_remote "IPv4 forwarding is on, so Docker can route published ports (net.ipv4.ip_forward=1; if not, re-run site-quick.yml, whose os-hardening role pins it)" \
   "[[ \$(sysctl -n net.ipv4.ip_forward) == 1 ]]"
 # Every host sysctl the os-hardening role writes must be live: a value in the
@@ -334,7 +334,7 @@ check_soft "The encrypted swapfile is active beside zram (if host_swapfile_enabl
   "swapon --noheadings --show=NAME | grep -qv '^/dev/zram'"
 # hidepid hides every other process from earlyoom's DynamicUser unless it
 # holds CAP_SYS_PTRACE; without it earlyoom logs "Could not find a process to
-# kill" and the box thrashes into a wedge (2026-08-05). Bit 19 of CapEff is
+# kill" and the box thrashes into a wedge. Bit 19 of CapEff is
 # CAP_SYS_PTRACE. A host with host_earlyoom_enabled=false has no unit.
 check_remote "earlyoom can see other processes under hidepid (CAP_SYS_PTRACE in its effective set; if not, re-run site-quick.yml, whose common role installs earlyoom.service.d/10-hidepid.conf)" \
   "systemctl cat earlyoom.service >/dev/null 2>&1 || exit 0; pid=\$(systemctl show -p MainPID --value earlyoom); [[ \$pid =~ ^[1-9][0-9]*\$ ]] || { echo 'earlyoom is not running'; exit 1; }; cap=\$(sudo awk '/^CapEff:/ {print \$2}' /proc/\$pid/status); [[ \$cap =~ ^[0-9a-f]+\$ ]] && (( (16#\$cap >> 19) & 1 ))"
@@ -510,7 +510,7 @@ if ! "$SKIP_BACKUP"; then
     check_remote "restore.sh is installed" "sudo test -x /opt/backup/restore.sh"
     check_remote "restic is installed" "restic version >/dev/null"
     check_remote "/etc/restic/config.env is present and locked down" "sudo test -f /etc/restic/config.env && [[ \$(sudo stat -c '%U:%G:%a' /etc/restic/config.env) == 'root:root:600' ]]"
-    # Backup alerts are ntfy only (2026-12-06), and backup.sh ignores
+    # Backup alerts are ntfy only, and backup.sh ignores
     # ALERT_EMAIL and SMTP_*. Read only the key names, never the values.
     retired_mail_keys="$(remote "sudo grep -oE '^[[:space:]]*(export[[:space:]]+)?(ALERT_EMAIL|SMTP_[A-Za-z0-9_]*)=' /etc/restic/config.env 2>/dev/null | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/=\$//' | sort -u | paste -sd' ' -" 2>/dev/null || true)"
     if [[ -n "$retired_mail_keys" ]]; then
@@ -625,6 +625,19 @@ if remote 'test -f /opt/deploy/secrets/recovery.sops || test -f /opt/deploy/ansi
   fi
 else
   soft_note "No recovery set in the repo (neither ansible/inventory.yml nor secrets/recovery.sops): restore.sh cannot rebuild this box. Move the inventory and secrets into the repo (docs/13-secrets.md, UPGRADING.md 2026-12-05)"
+fi
+
+# Each check prints file names and reasons at most, never a value.
+if remote "[[ -n \$(sudo find /opt/deploy/secrets -name '*.sops' -print -quit) ]]" >/dev/null 2>&1; then
+  check_remote "The server's age key exists, and only root can read it (mode 0400)" \
+    "[[ -n \$(sudo find /etc/vps-scaffold/age/key.txt -maxdepth 0 -type f -user root -perm 0400 -size +0) ]]"
+  # With --check, --docker-config writes nothing: it adds secrets/registry/.
+  check_remote "Every secret that a deploy uses decrypts and is valid (vps-secrets-render --check; secrets/host/ is not covered)" \
+    "sudo /usr/local/sbin/vps-secrets-render --repo /opt/deploy --docker-config /root/.docker/config.json --check"
+  check_soft "No plaintext copy of a settings file is left on the server (--strict lists each file to delete)" \
+    "sudo true || exit 1; left=''; for d in /root /home /opt /etc/restic; do sudo test -d \$d || continue; f=\$(sudo find \$d -xdev -type f \\( -name '*.env.bak*' -o -name '*-env.bak-*' \\)) || exit 1; left+=\"\${f:+\$f\$'\\n'}\"; done; [[ -z \$left ]] || { printf %s \"\$left\"; exit 1; }"
+elif [[ -n "$(find "${SERVER_ROOT:-$(dirname "$0")/../../..}/secrets" -name '*.sops' -print -quit 2>/dev/null)" ]]; then
+  soft_note "The server's secrets were not checked: this repository has encrypted files in secrets/, and none was found in /opt/deploy/secrets on the server. Deploy the repository, then run this check again"
 fi
 
 header "Live state"

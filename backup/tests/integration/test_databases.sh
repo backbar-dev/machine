@@ -3,14 +3,13 @@
 # test_databases.sh — Live tests of a declared copy's backup methods
 # =============================================================================
 #
-# Version 1 has four backup methods (owner, 2026-12-16): postgres, sqlite,
+# Version 1 has four backup methods: postgres, sqlite,
 # files and none. This backs up one copy that uses all four, against real
 # containers under the hardening the compose file writes (uid 65532,
 # read-only root, no capabilities, no-new-privileges, memory and pids
 # limits, volumes created empty), then restores each method and compares its
-# rows or bytes with what was backed up, and runs the drill. Section 6
-# replays the live cases of the review of #34 (H1 to M4, L1 to L4, L7) and
-# of its re-checks (N1 to N3, G1 to G3c).
+# rows or bytes with what was backed up, and runs the drill. Sections 6 and 7
+# hold the harder cases, each under a code (H1, N1, G1) of its own.
 #
 # Run on a machine with Docker:
 #
@@ -166,7 +165,7 @@ mkdir -p "$(path_of "$FILESV")/a/b"
 head -c 300000 /dev/urandom > "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'notice\n' > "$(path_of "$FILESV")/a/readme.txt"
 # Plain files whose names end like SQLite's own, with no database beside
-# them: r17 A2.2 copies them as they stand (round 19, B1).
+# them: A2.2 copies them as they stand.
 printf 'plain\n' > "$(path_of "$FILESV")/a/notes-wal"
 printf 'plain\n' > "$(path_of "$FILESV")/a/upload-journal"
 python3 - "$(path_of "$SQLV")/app.sqlite" <<'EOF'
@@ -347,7 +346,7 @@ check "H1: the drill left the live database as it was" \
   [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_live" ]
 
 # =============================================================================
-header "6. The review of #34: its live cases"
+header "6. Interrupted, repeated and hostile restores"
 ENV="$BACKUP_CONFIG_DIR/services/$COPY.env"
 cp "$ENV" "$WORK/env.saved"
 db_count() { docker exec "$1" psql -U postgres -d template1 -At -c "select count(*) from pg_database where datname like '$2'"; }
@@ -666,7 +665,7 @@ check "M3: and the live database is as it was" [ "$(pq db notices "select count(
 check "M3: and the restore's own database was dropped" [ "$(db_count "deploy-$COPY--db-1" 'restore_%')" = 0 ]
 drop_latest_dump
 
-echo "--- N1, N2: a stop as either rename completes (the re-check's docker shim)"
+echo "--- N1, N2: a stop as either rename completes (a docker shim)"
 # shim PATTERN: a docker that runs the command matching PATTERN, then stops
 # restore.sh with SIGTERM, as a stop that ends the client after the server
 # has done the statement.
@@ -775,7 +774,7 @@ check "N5: both of restore.sh's rollback traps ignore a further signal as their 
 rm -rf -- "$WORK/shim"
 check "N3: neither stopped restore left its work folder behind" [ -z "$(ls -A "$WORK/tmpdir")" ]
 
-echo "--- The re-check's Lows: a second signal, a taken kept name, an unreachable server"
+echo "--- A second signal, a taken kept name, an unreachable server"
 sleep 1
 live_sum="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
 live_now() { pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n"; }
@@ -866,7 +865,7 @@ check "L3: the run fails and names the reason" bash -c "[ $rc -ne 0 ] && grep -q
 cp "$WORK/env.saved" "$ENV"
 
 # =============================================================================
-header "7. Crafted SQLite file names (the re-check of #34, G1 to G5)"
+header "7. Crafted SQLite file names"
 # Each case: a folder of plain files and one SQLite database whose name restic
 # would read as a pattern, holds a line break, or is not valid UTF-8. Every
 # plain file must be in the snapshot, and the run must succeed. A database

@@ -108,7 +108,7 @@ baseline_docker_audit_watch_candidates:
 # records are the authoritative command trail; .ssh/authorized_keys, .bashrc
 # and .profile stay fully monitored.
 # AIDE's scan and re-baseline: reclaim its own page cache above this, and take
-# at most this share of a CPU (2026-11-04 review: unbounded, it peaked at
+# at most this share of a CPU (unbounded, it peaked at
 # 690 MB and held the single vCPU for 20 minutes at a time).
 baseline_aide_memory_high: 384M
 # The kernel audit backlog, at boot (GRUB) and at runtime (-b).
@@ -119,7 +119,7 @@ baseline_aide_cpu_quota: 60%
 # delay of up to baseline_aide_check_random_delay. Ubuntu's packaged timer
 # starts at 01:50 UTC plus up to two hours, which is 12:50-14:50 AEDT, so on
 # a single vCPU the 40-60 minute scan slowed every app during the Melbourne
-# working day (seen on a production server 2026-11-30: 14 s page loads). 14:30 UTC
+# working day. 14:30 UTC
 # is 01:30 AEDT / 00:30 AEST, and even a slow scan, after the up-to-30-minute
 # wait for a pending re-baseline, finishes before the 17:00 UTC reboot
 # window. Override per instance if the service serves a different region.
@@ -171,10 +171,8 @@ baseline_aide_exclude_paths:
   - '/home/[^/]+/\.bash_history'
   # Ansible's per-run temp dir when a site play runs on the box as admin.
   - '/home/[^/]+/\.ansible'
-  # The scaffold's own state, rewritten by every backup and alert. Until the
-  # release tree stopped re-baselining on each deploy (13a5177), a dozen
-  # rebuilds a day hid this churn; from 2026-11-05 the nightly backup's
-  # success stamps and SQLite copies tripped the daily check on two production servers.
+  # The scaffold's own state, rewritten by every backup and alert,
+  # which would trip the daily check.
   - /var/lib/vps-backup
   - /var/lib/vps-notify
   # The host apply's and the conformance check's state (docs/12).
@@ -185,17 +183,16 @@ baseline_aide_exclude_paths:
   - /etc/ssh/vps-guard-probe
   - /var/spool/vps-notify
   # snapd rewrites its state file in use and drops a maintenance file when it
-  # restarts (seen after a production server's reboot, 2026-11-06). The snaps themselves, in
+  # restarts. The snaps themselves, in
   # /var/lib/snapd/snaps, stay monitored.
   - '/var/lib/snapd/state\.json$'
   - '/var/lib/snapd/maintenance\.json$'
-  # vps-secrets-render's record of what it wrote, replaced on every deploy
-  # (seen on two production servers, 2026-11-08). The rendered .env files are covered by
+  # vps-secrets-render's record of what it wrote, replaced on every deploy.
+  # The rendered .env files are covered by
   # /opt/deploy and the release tree; this is bookkeeping only.
   - '/var/lib/vps-secrets-render(/|$)'
   # udev rebuilds these per boot: /dev/disk's symlink directories and the
-  # per-CPU device nodes differed after a production server's kernel-update reboot
-  # (2026-11-07). They are derived from the hardware on every boot, so a
+  # per-CPU device nodes. They are derived from the hardware on every boot, so a
   # baseline of them records only the previous boot.
   - '/dev/disk(/|$)'
   - '/dev/cpu(/|$)'

@@ -57,7 +57,7 @@ docker_firewall_bridge_interfaces:
   - br+
 # The host's outbound ports, less SSH: the host pulls over SSH, but no
 # container needs to, and outbound SSH from a compromised container is a
-# ready tunnel (2026-11-04 review; a production server's counters on this rule were zero).
+# ready tunnel.
 # UFW's own rules files accept some traffic before any rule the role adds:
 # mDNS and UPnP multicast inbound, and a long list of ICMPv6 types, several of
 # which only a router or a mobile-IPv6 node needs. The role comments out the
@@ -170,7 +170,7 @@ docker_firewall_allowed_outbound_udp_ports: "{{ firewall_allowed_outbound_udp_po
 # outbound port allowlist. A cloud host serves its instance metadata, and on
 # most clouds the instance's credentials, at 169.254.169.254 over plain HTTP,
 # which the allowlist's port 80 would otherwise let any container reach
-# (scripts/containment, finding F2). No app needs a link-local address
+# (scripts/containment). No app needs a link-local address
 # beyond its own bridge, and traffic between containers on one bridge is
 # accepted before these rules. fd00:ec2::254 is the metadata address on an
 # AWS instance with IPv6; fe80::/10 is IPv6 link-local.

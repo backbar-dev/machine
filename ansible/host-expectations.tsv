@@ -39,6 +39,7 @@ vuln-scan.timer                  var:vuln_scan_enabled:true                     
 pending-security-updates.timer   var:common_patch_check_enabled:true                    26h
 apt-daily-upgrade.timer          always                                                 26h
 vps-data-snapshot-expiry.timer   file:/usr/local/sbin/vps-deployd                        26h
+vps-demo-reset.timer             var:provision_demo_gateway                              26h
 docker-prune.timer               always                                                 8d
 vps-disk-watch.timer             var:notify_disk_watch_enabled:true                     2h
 vps-disk-reclaim.timer           var:notify_disk_reclaim_enabled:true                     2h

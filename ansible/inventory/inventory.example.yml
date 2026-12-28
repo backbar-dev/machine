@@ -24,6 +24,11 @@ all:
           # Only on a demonstration server, which runs the sign-in gateway's
           # demonstration build (docs/04, "What an app may declare").
           # provision_demo_server: true
+          # Only on a server whose class is public, to run that build in one
+          # second gateway beside the standard one (docs/07).
+          # provision_demo_gateway: auth-demo
+          # When the apps behind it get their fictional data back, in UTC.
+          # deploy_demo_reset_times: ["00:00", "12:00"]
           # The plays connect as admin (docs/05). Restricted mode, the release
           # tree and signed deploys are the defaults and need no setting here.
           ansible_user: admin

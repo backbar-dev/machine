@@ -13,7 +13,7 @@
 # (Lima's VM stops, rather than restarts, when its guest reboots) and Lima's
 # own user in extra_users, which the build keeps able to sign in so that
 # limactl can still manage the VM. It also skips image verification, whose
-# full reinstall broke a Lima VM's file system on 2026-12-07 (build.sh). Then:
+# full reinstall can break a Lima VM's file system (build.sh). Then:
 #
 #   scripts/drillbox/drill-rebuild.sh --box <run dir>/box.json
 set -euo pipefail

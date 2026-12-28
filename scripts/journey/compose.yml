@@ -1,0 +1,71 @@
+# The services outside the server that the journey replaces inside the runner.
+# Each one runs on the runner's own network and listens only on the address
+# that world.sh gives the stand-ins. journey.py says what each one does not
+# prove.
+name: journey
+x-service: &service
+  network_mode: host
+  restart: "no"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+services:
+  # One HTTPS front for S3, ntfy.sh, the monitoring service and GitHub's API.
+  # It refuses every hostname and path that front.caddy does not name.
+  front:
+    <<: *service
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    cap_add: [NET_BIND_SERVICE]
+    command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
+    volumes:
+      - ./front.caddy:/etc/caddy/Caddyfile:ro
+      - ${WORLD}/tls:/tls:ro
+      - ${WORLD}/log:/log
+  # S3 names a bucket in the hostname, and restic and boto3 use different
+  # hostnames. The server knows one form, so two of them share one folder.
+  s3-dualstack: &s3
+    <<: *service
+    image: ghcr.io/versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    user: "${WORLD_UID}:${WORLD_GID}"
+    environment:
+      ROOT_ACCESS_KEY: ${S3_KEY_ID}
+      ROOT_SECRET_KEY: ${S3_SECRET}
+    command: [--port, "127.0.0.1:7071", --region, "${S3_REGION}", --virtual-domain, "s3.dualstack.${S3_REGION}.amazonaws.com", posix, --sidecar, /s3/meta, /s3/data]
+    volumes:
+      - ${WORLD}/s3:/s3
+  s3-regional:
+    <<: *s3
+    command: [--port, "127.0.0.1:7072", --region, "${S3_REGION}", --virtual-domain, "s3.${S3_REGION}.amazonaws.com", posix, --sidecar, /s3/meta, /s3/data]
+  s3-global:
+    <<: *s3
+    command: [--port, "127.0.0.1:7073", --region, "${S3_REGION}", --virtual-domain, "s3.amazonaws.com", posix, --sidecar, /s3/meta, /s3/data]
+  # A mail service that needs STARTTLS and a password, and keeps every message.
+  mail:
+    <<: *service
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    cap_add: [NET_BIND_SERVICE]
+    environment:
+      MP_SMTP_BIND_ADDR: "${STAND_INS}:587"
+      MP_UI_BIND_ADDR: "${STAND_INS}:8025"
+      MP_SMTP_AUTH: "${MAIL_USER}:${MAIL_PASSWORD}"
+      MP_SMTP_TLS_CERT: /tls/stand-ins.pem
+      MP_SMTP_TLS_KEY: /tls/stand-ins.key
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      MP_DISABLE_VERSION_CHECK: "true"
+    volumes:
+      - ${WORLD}/tls:/tls:ro
+  # ntfy.sh, which passes the server's alerts to a phone.
+  ntfy:
+    <<: *service
+    image: binwiederhier/ntfy:v2.38.4@sha256:921f9adcb8687d2e72904519b572f7dafdcba51fc37984d0df5466c88ec15559
+    command: [serve, --listen-http, "127.0.0.1:7080", --base-url, "https://ntfy.sh", --cache-file, /tmp/cache.db, --behind-proxy]
+    tmpfs: [/tmp]
+  # A certificate authority that speaks ACME and checks each hostname over
+  # HTTP or TLS, as Let's Encrypt does.
+  acme:
+    <<: *service
+    image: ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+    environment:
+      PEBBLE_VA_NOSLEEP: "1"
+    command: [-config, /pebble.json, -dnsserver, "${ROUTER}:53"]
+    volumes:
+      - ./pebble.json:/pebble.json:ro

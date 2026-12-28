@@ -25,7 +25,7 @@ import os
 import re
 import sys
 
-# The numbered docs on main when the rule began (2026-12-07). Never add to
+# The numbered docs on main when the rule began. Never add to
 # this list: a new doc takes a topic name instead.
 NUMBERED = frozenset(
     {

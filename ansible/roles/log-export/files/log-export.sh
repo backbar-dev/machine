@@ -142,7 +142,7 @@ for p in "${extra[@]}"; do
   # The filter holds whatever EXTRA_PATHS names, the whole
   # volume or the volumes directory included.
   # Each file is judged by its path as found and by its real path, so a guard
-  # reached through a link is still a guard (review L4); the check-restore-
+  # reached through a link is still a guard; the check-restore-
   # guard rule that every guard volume's name ends in _guard makes the name
   # the test.
   newer=(); [[ -f "$NEWER_STAMP" ]] && newer=(-newer "$NEWER_STAMP")

@@ -29,7 +29,6 @@ Afterwards, install the app per organisation (the one unavoidable click):
 import argparse
 import json
 import os
-import sys
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs

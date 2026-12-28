@@ -10,8 +10,6 @@ import (
 	"github.com/backbar-dev/machine/deployd/internal/journal"
 )
 
-// The owner's decisions of 2026-12-07 (inbox items 14 and 21).
-
 // keepsData gives a service a volume that it writes to, and an image that says
 // nothing about its data and has no health check: nothing shows whether an
 // update of it is safe, and it cannot be tried first.
@@ -31,7 +29,7 @@ func (r *rig) hasVolume(name string) {
 	}
 }
 
-// Item 21: a failed deploy whose changed images keep no data
+// A failed deploy whose changed images keep no data
 // rolls back; the previous image serves again and the commit is held.
 func TestItem21AnImageChangeWithoutDataRollsBack(t *testing.T) {
 	r := newRig(t)
@@ -58,7 +56,7 @@ func TestItem21AnImageChangeWithoutDataRollsBack(t *testing.T) {
 	}
 }
 
-// Item 21: a deploy that a person started, of an image that nothing vouches
+// A deploy that a person started, of an image that nothing vouches
 // for, stays live and held when it fails. No label of the server changes that.
 func TestItem21UnknownDataStaysLiveHeld(t *testing.T) {
 	r := newRig(t)
@@ -77,7 +75,7 @@ func TestItem21UnknownDataStaysLiveHeld(t *testing.T) {
 	}
 }
 
-// Item 21: a changed hook stays live and held.
+// A changed hook stays live and held.
 func TestItem21ChangedHookStaysLiveHeld(t *testing.T) {
 	r := newRig(t)
 	r.h.S.Releases[fake.Dir(B)].Files["apps/api/deploy.sh"] = "#!/bin/sh\n"
@@ -89,7 +87,7 @@ func TestItem21ChangedHookStaysLiveHeld(t *testing.T) {
 	}
 }
 
-// Item 14: a kit app with no strategy label that keeps no data is
+// A kit app with no strategy label that keeps no data is
 // switched without downtime by default; the same app on a non-kit image is
 // recreated.
 func TestItem14KitAppSwitchedWithoutDowntimeByDefault(t *testing.T) {
@@ -112,7 +110,7 @@ func TestItem14KitAppSwitchedWithoutDowntimeByDefault(t *testing.T) {
 	}
 }
 
-// Item 14: an app that opts out keeps the plain restart even when it is a
+// An app that opts out keeps the plain restart even when it is a
 // kit app that keeps no data.
 func TestItem14OptOutKeepsTheRestart(t *testing.T) {
 	r := newRig(t)
@@ -129,7 +127,7 @@ func TestItem14OptOutKeepsTheRestart(t *testing.T) {
 	}
 }
 
-// #259 review: the automatic rollback must not start a held image. A held
+// The automatic rollback must not start a held image. A held
 // service keeps the container it had (the previous release's) through the
 // forward deploy and through the rollback.
 func TestRollbackLeavesAHeldServiceAlone(t *testing.T) {
@@ -157,7 +155,7 @@ func TestRollbackLeavesAHeldServiceAlone(t *testing.T) {
 	}
 }
 
-// #259 review N2: the pre-deploy check never runs an image a declaration
+// The pre-deploy check never runs an image a declaration
 // held back; the helper is told to skip it.
 func TestN2PrecheckSkipsDeclarationHeldServices(t *testing.T) {
 	r := newRig(t)
@@ -170,7 +168,7 @@ func TestN2PrecheckSkipsDeclarationHeldServices(t *testing.T) {
 	}
 }
 
-// #259 review N1: a rollback checks the release it restores; an image there
+// A rollback checks the release it restores; an image there
 // that the server no longer allows is held and keeps the container it has.
 func TestN1RollbackDoesNotRestoreAHeldImage(t *testing.T) {
 	r := newRig(t)
@@ -189,7 +187,7 @@ func TestN1RollbackDoesNotRestoreAHeldImage(t *testing.T) {
 	}
 }
 
-// #259 review N1: when the check cannot run against the release being
+// When the check cannot run against the release being
 // restored, nothing is rolled back; the deploy stays live and held.
 func TestN1NoRollbackWhenTheCheckCannotRun(t *testing.T) {
 	r := newRig(t)
@@ -226,7 +224,7 @@ func TestRecreateWindowsAreJournalled(t *testing.T) {
 	}
 }
 
-// Final review F1: once the early failure clears, the next --auto run
+// Once the early failure clears, the next --auto run
 // finishes the interrupted deploy and clears the bring-up marker.
 func TestF1NextRunFinishesAndClearsTheMarker(t *testing.T) {
 	r := newRig(t)
@@ -257,7 +255,7 @@ func TestF1NextRunFinishesAndClearsTheMarker(t *testing.T) {
 	r.assertLiveB()
 }
 
-// Final review N1 parity: the restore is checked with the new release's
+// The restore is checked with the new release's
 // checker; when that check is missing although the forward deploy ran it,
 // nothing is rolled back.
 func TestN1ParityRestoreWithoutACheckerIsNotMade(t *testing.T) {
@@ -278,7 +276,7 @@ func TestN1ParityRestoreWithoutACheckerIsNotMade(t *testing.T) {
 	}
 }
 
-// Final review F2: a service switched only by default whose candidate sends
+// A service switched only by default whose candidate sends
 // no X-Release is recreated instead, and the deploy commits.
 func TestF2DefaultWithoutReleaseIDFallsBack(t *testing.T) {
 	r := newRig(t)
@@ -294,7 +292,7 @@ func TestF2DefaultWithoutReleaseIDFallsBack(t *testing.T) {
 	r.noViolations()
 }
 
-// Final review Low: when the commits' changed files cannot be read, a hook
+// When the commits' changed files cannot be read, a hook
 // change cannot be ruled out, so the deploy stays live and held.
 func TestChangedFilesUnknownFailsClosed(t *testing.T) {
 	r := newRig(t)
@@ -307,7 +305,7 @@ func TestChangedFilesUnknownFailsClosed(t *testing.T) {
 	}
 }
 
-// Final review L4: a plan only reports. With a deploy unfinished, it changes
+// A plan only reports. With a deploy unfinished, it changes
 // nothing (no reconcile, no new record) and says so.
 func TestPlanOnlyNeverReconciles(t *testing.T) {
 	r := newRig(t)

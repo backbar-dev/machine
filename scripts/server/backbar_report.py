@@ -33,7 +33,6 @@ NOT_KNOWN = "Not known yet: the running server has not supplied this."
 JSON_VERSION = 1
 SOURCE_DECLARATION, SOURCE_DECISIONS, SOURCE_RUNTIME = "backbar.yaml", "backbar-decisions.yaml", "runtime"
 
-# Two lines the owner approved on 17 December 2026 (round 23). Each is written here and nowhere else in the code.
 DIRECTORY_LINE = "Reads the members of these groups even when nobody is signed in: {groups}."
 MEMORY_LINE = "Memory each container may use: {ceilings}."  # the ceilings are MiB, printed as MB as approved
 
@@ -110,10 +109,6 @@ class Row:
         out["source"] = self.sources()
         return out
 
-    def as_text(self):
-        mark = self.mark + (", partial" if self.partial else "")
-        return f"[{mark}] {self.line}"
-
 
 def unknown(row, subject, mark, partial=False, **kw):
     return Row(row, subject, f"{subject}: {NOT_KNOWN}", mark, partial, known=False, **kw)
@@ -158,7 +153,7 @@ def needs_phrase(who):
 def memory_phrase(size):
     """A memory size (A2.6) as the report writes it, always in MiB and printed as MB, as the owner approved: 256m is
     256 MB, 1g is 1024 MB and 16384k is 16 MB. A ceiling that is not a whole MiB is rounded up to two decimal places,
-    so the line never shows less than the ceiling (round 24, I1)."""
+    so the line never shows less than the ceiling."""
     hundredths = -(-lib.memory_bytes(size) * 100 // (1 << 20))
     whole, frac = divmod(hundredths, 100)
     return f"{whole} MB" if not frac else f"{whole}.{frac:02d}".rstrip("0") + " MB"
@@ -351,7 +346,7 @@ def build_rows(d, x, rt):
 
     env = (d.get("run") or {}).get("environment", {})
     reads_header = any(str(v).lower() in ("remote-user", "remote-email") for v in env.values())
-    # Only a setting known to restrict the product's header sign-in to a source counts (round 20, T1):
+    # Only a setting known to restrict the product's header sign-in to a source counts:
     # Gitea's REVERSE_PROXY_TRUSTED_PROXIES names an address and restricts nothing.
     # The value must be exactly the proxy's address: "${BACKBAR_PROXY_ADDRESS}/0" or a list beside 0.0.0.0/0 widens it.
     names_proxy = any(k in SOURCE_SETTINGS and str(v).strip() == "${BACKBAR_PROXY_ADDRESS}" for k, v in env.items())
@@ -482,8 +477,8 @@ def build_rows(d, x, rt):
         frame = {"request": {"browser": {"framable": d["browser"]["framable"]}}, "grant": need(pick("framing"))}
     # A third-party product keeps its own frame headers, and the proxy adds X-Frame-Options: DENY to every
     # answer that carries none, public parts included, so the product's own policy decides wherever the
-    # proxy lets a frame load through (A2.5; round 22, T1). A product cannot ask framable (owner,
-    # 17 December 2026), so the proxy refuses another site's frame load and a same-site one on every part
+    # proxy lets a frame load through (A2.5). A product cannot ask framable,
+    # so the proxy refuses another site's frame load and a same-site one on every part
     # that is not public (A9).
     if third and whole is not None and whole["who"] == "public":
         add("framing", "Framing", "May be framed wherever the product's own policy allows.", "A",
@@ -562,7 +557,7 @@ def build_rows(d, x, rt):
     if d.get("email"):
         add("email", "Email", f"Sends email: {d['email']['purpose']}", "E/S",
             request={"email": d["email"]}, grant=need(pick("email")))
-    # The directory, when it is granted and the running server offers it (round 23, T1).
+    # The directory, when it is granted and the running server offers it.
     groups = [e["group"] for e in grants.get("directory", [])]
     if groups and "directory" not in rt.get("missing_features", []):
         add("directory", "Directory", DIRECTORY_LINE.format(groups=join(groups)), "E",
@@ -613,7 +608,7 @@ def build_rows(d, x, rt):
             add("health", "Health", f"Docker runs any health check built into the image for container {s['name']}.", "E",
                 request=service_scope(s, image=s["image"]))
 
-    # Memory: every container's ceiling, at the default or above it (round 23, L4).
+    # Memory: every container's ceiling, at the default or above it.
     ceilings, mem_request, above = [], {}, False
     for name, s in containers(d):
         declared = (s or d.get("resources", {})).get("memory")
@@ -945,7 +940,7 @@ def tree_parts(old_root, new_root):
         elif segs[0] == "secrets":
             parts.append("a change to secrets")
         elif PLAIN_PATH.fullmatch(rel) and len(rel) <= MAX_PATH and named < MAX_NAMED:
-            # The approval names the file it covers (round 20, L4), up to three short paths.
+            # The approval names the file it covers, up to three short paths.
             parts.append(f"a change to {rel}")
             named += 1
         else:

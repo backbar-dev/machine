@@ -93,6 +93,25 @@ done
   && ok "an app that fails three minutes after its deploy is reported by name" || bad "an app that fails after its deploy is reported (sent: $said)"
 [[ "$(sort -u "$TMP/verbs")" == ps ]] && ok "the watch changes no container" || bad "the watch changes no container ($(sort -u "$TMP/verbs"))"
 
+# --- a demonstration that is closed until its reset succeeds ---
+cat > "$TMP/bin/docker" <<EOF
+#!/bin/sh
+case "\$*" in
+  "ps -a --filter status=exited --format {{.Names}} {{.Status}}")
+    echo "deploy-club-1 Exited (137) 1 minute ago"; echo "deploy-club-10 Exited (1) 1 minute ago" ;;
+  "ps -a --filter label=vps-scaffold.side=demonstration --format {{.Names}}") echo deploy-auth-demo-1; echo deploy-club-1 ;;
+  *) : ;;
+esac
+EOF
+for closed in true false; do
+  rm -rf "$TMP/state"; echo "{\"closed\": $closed}" > "$TMP/demo.json"; said=""
+  for now in 0 900; do
+    echo "$now" > "$TMP/now"; VPS_DEMO_RECORD="$TMP/demo.json" run; said+="$(sent)"
+  done
+  want="Container exited: deploy-club-10"; [[ $closed == true ]] || want="Container exited: deploy-club-1;$want"
+  [[ "$said" == "$want" ]] && ok "a demonstration's stopped app, closed: $closed" || bad "a demonstration's stopped app, closed: $closed (sent: $said)"
+done
+
 # --- containers that keep restarting ---
 # A docker with one container "app", up at each run; "date" gives the test's time.
 cat > "$TMP/bin/docker" <<EOF

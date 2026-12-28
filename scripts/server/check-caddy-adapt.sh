@@ -30,6 +30,12 @@
 # one it would load. The image must already be on the server; this check never
 # pulls it.
 #
+#   check-caddy-adapt.sh [--compose-config FILE] --adapted OUT
+#
+# also writes the JSON that Caddy makes of an accepted configuration to OUT, for
+# demogateway.py. With --compose-config it can hold settings, so OUT belongs in
+# a private folder.
+#
 # The settings can be secrets. They go to the container through a pipe, so
 # they are in no file, command line or container definition. When Caddy
 # refuses, the check asks again with a made-up value for every setting, as
@@ -56,12 +62,15 @@ cd "$ROOT_DIR"
 
 fail() { echo "check-caddy-adapt: $*" >&2; exit 2; }
 
-compose_config=""
-case "${1:-}" in
-  "") ;;
-  --compose-config) compose_config="${2:?--compose-config needs a file}" ;;
-  *) fail "usage: check-caddy-adapt.sh [--compose-config FILE]" ;;
-esac
+compose_config="" adapted=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --compose-config) compose_config="${2:?--compose-config needs a file}" ;;
+    --adapted) adapted="${2:?--adapted needs a file}" ;;
+    *) fail "usage: check-caddy-adapt.sh [--compose-config FILE] [--adapted OUT]" ;;
+  esac
+  shift 2
+done
 
 command -v docker >/dev/null 2>&1 || fail "Docker is needed to run Caddy for this check"
 command -v python3 >/dev/null 2>&1 || fail "python3 is needed for this check"
@@ -76,14 +85,15 @@ if [ -z "$compose_config" ]; then
     || fail "$CADDY_IMAGE could not be pulled"
 fi
 
-exec python3 -I -B - "$compose_config" "$CADDY_IMAGE" "${CADDY_CHECK_TIMEOUT:-120}" <<'PY'
+exec python3 -I -B - "$compose_config" "$CADDY_IMAGE" "${CADDY_CHECK_TIMEOUT:-120}" "$adapted" <<'PY'
 import csv, fnmatch, io, json, os, re, select, shlex, signal, subprocess, sys, threading, time
 
-compose_config, image, limit = sys.argv[1], sys.argv[2], float(sys.argv[3])
+compose_config, image, limit, adapted = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
 root = os.path.realpath(".")
 RUN_CADDY = "scaffold/docker/run-caddy.sh"
 BUNDLE = ".generated/caddy/apps.caddy"
-OUTPUT_LIMIT = 1 << 20
+OUTPUT_LIMIT = 1 << (24 if adapted else 20)
+ADAPTED = "check-caddy-adapt: the adapted configuration follows"
 deadline = time.monotonic() + limit
 
 
@@ -219,8 +229,10 @@ with open(RUN_CADDY) as f:
 if script.count(RUN_LINE) != 1:
     fail(f"{RUN_CADDY} no longer ends with the line this check replaces; update check-caddy-adapt.sh to match it")
 script[script.index(RUN_LINE)] = (
-    'rc=0; caddy adapt --config "$generated_config" --adapter caddyfile --validate >/dev/null || rc=$?\n'
-    '[ "$rc" -ne 1 ] || rc=10\nexit "$rc"')
+    'rc=0; caddy adapt --config "$generated_config" --adapter caddyfile --validate >/tmp/adapted.json || rc=$?\n'
+    '[ "$rc" -ne 1 ] || rc=10\n'
+    + (f'[ "$rc" -ne 0 ] || {{ echo; echo "{ADAPTED}"; cat /tmp/adapted.json; }}\n' if adapted else '')
+    + 'exit "$rc"')
 script = "\n".join(script) + "\n"
 
 
@@ -337,6 +349,9 @@ def not_given(pattern, places):
 print(f"Adapting the assembled Caddy configuration with {image}", flush=True)
 code, output = ask(settings, 65531)
 if code == 0:
+    if adapted:
+        with open(adapted, "w") as f:
+            f.write(output.rpartition(f"\n{ADAPTED}\n")[2])
     print("check-caddy-adapt: Caddy accepts the assembled configuration.")
     sys.exit(0)
 if code == 137:

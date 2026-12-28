@@ -3,8 +3,7 @@
 This is the maintainers' design for commissioning (induction): taking an
 organisation from nothing to a verified, running estate through provider
 APIs. The owner set the default stack on 7 December 2026; the research
-behind it is `backbar-examples/docs/commissioning-options.md`. The
-volunteer's own steps are in `docs/commissioning.md`.
+behind it is `backbar-examples/docs/commissioning-options.md`.
 
 The default stack for an organisation without a developer is three accounts
 and one vault:
@@ -14,7 +13,7 @@ and one vault:
   logs (S3 with Object Lock), the gateway's sign-in email (SES) and the
   dead-man heartbeat (a CloudWatch alarm that posts to ntfy.sh through SNS);
 - **GitHub** for the repositories;
-- **one shared vault** in a password manager (docs/25-handover.md).
+- **one shared vault** in a password manager (docs/handover.md).
 
 Hetzner is for drill boxes only. Healthchecks.io is no longer recommended,
 because it closes an account that nobody has signed in to for a year. Once

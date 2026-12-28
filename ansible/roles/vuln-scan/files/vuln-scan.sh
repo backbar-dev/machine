@@ -32,11 +32,10 @@
 # Report-only by design: findings never block anything. The script exits
 # non-zero only when the scan itself could not run (Docker down, Trivy pull
 # failed) or when any image could not be scanned, which fires the unit's
-# OnFailure=notify@ hook. A failed image used to read as zero findings and
-# its first-seen dates were dropped, so an intermittent failure could keep
-# restarting the grace clock (2026-11-03 review, A-M7). Now the summary
+# OnFailure=notify@ hook. The summary
 # counts scanned and failed images, and the state keys of a failed image are
-# carried forward unchanged.
+# carried forward unchanged, so an intermittent failure cannot restart the grace
+# clock.
 #
 # Configuration comes from the systemd unit (Environment=) or the shell:
 #   TRIVY_IMAGE, SEVERITY, CACHE_DIR, STATE_DIR, RETENTION_DAYS, GRACE_DAYS,

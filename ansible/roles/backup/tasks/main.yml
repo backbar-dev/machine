@@ -103,7 +103,7 @@
     # package lists at most hourly rather than on every run.
     cache_valid_time: 3600
 
-# Backup alerts are ntfy only (2026-12-06). backup.sh no longer sends mail,
+# Backup alerts are ntfy only. backup.sh no longer sends mail,
 # so msmtp, which this role used to install for it, is removed. Nothing else
 # in the scaffold uses msmtp, and the apps send their own mail from their
 # containers. Both tasks change nothing on a box that never had msmtp.
@@ -335,7 +335,7 @@
 # rendered into /etc/restic by every deploy (vps-secrets-render --restic-dir).
 # The copies below would then read root-only rendered files as the play's
 # user and fail, or, run from a laptop, overwrite the rendered set with stale
-# plaintext (2026-11-04). Leave the set to the renderer in that case.
+# plaintext. Leave the set to the renderer in that case.
 - name: Deploy global config (config.env)
   ansible.builtin.copy:
     src: "{{ backup_config_src }}/config.env"

@@ -28,10 +28,6 @@ a pet with no vet.
    restic configuration into `/etc/restic` at every deploy so the box cannot
    drift from the repository. `post-provision-smoke-test.sh` confirms the set
    is in SOPS and that `/etc/restic` matches it.
-
-   The encrypted recovery bundle of earlier releases is retired
-   (2026-12-06): every server keeps its recovery set in SOPS, and
-   `restore.sh` reads nothing else.
 3. **Out-of-band access** — the DNS registrar login, the VPS provider login,
    and the GitHub account. These live in the password manager, not on the box.
 
@@ -258,8 +254,6 @@ orchestrator enforces it).
 > **Order matters.** The re-key (step 4) must be on the deployed branch and
 > the deploy key (step 5) must exist before the first site play and deploy,
 > because a release-tree box deploys only a signed commit it fetches itself.
-> The 2026-07-06 drill found the original ordering gap, and the 2026-12-06
-> drill found this one.
 
 ### Drills and rebuilds before cutover
 
@@ -527,14 +521,13 @@ outage last", and the trend tells you when the runbook has rotted.
 
 | Date | Operator | Scenario | Time to serving | Notes |
 |------|----------|----------|-----------------|-------|
-| 2026-07-06 | repo owner | Full wipe + rebuild of the live staging box (budget provider) from recovery bundle + backups | **~63 min** | Dominated by site-first-run (43 min, CIS L1+L2 over a trans-Pacific link); bootstrap 11, reinstall+ssh 2.5, restore+backup+deploy 7.5. 0 failed tasks. Backup repo reachable from the rebuilt box (restic timer fired mid-drill). Surfaced two runbook gaps (steps 4–5 above) and the ansible.cfg auto-load gap — all fixed in this commit. |
+| 2026-07-06 | repo owner | Full wipe + rebuild of the live staging box (budget provider) from recovery bundle + backups | **~63 min** | Dominated by site-first-run (43 min, CIS L1+L2 over a trans-Pacific link); bootstrap 11, reinstall+ssh 2.5, restore+backup+deploy 7.5. 0 failed tasks. Backup repo reachable from the rebuilt box (restic timer fired mid-drill). |
 
 ## When the kernel stops rather than the disk
 
 Not every outage needs a rebuild. A panicked or lockup-wedged kernel sits
 there indefinitely by default, so a fault lasting seconds becomes an outage
-lasting as long as it takes someone to reach the provider panel — that is what
-turned a three-second failure into three and a half hours on 2026-09-22.
+lasting as long as it takes someone to reach the provider panel.
 
 `vps-panic-guard` gives the box exactly one chance to fix itself. While the
 host is believed healthy the kernel is set to reboot on a panic, an oops or a
@@ -558,10 +551,9 @@ same text has been kept.
     sysctl kernel.panic kernel.panic_on_oops   # 0 means disarmed
     cat /var/lib/vps-notify/panic-guard/strikes
 
-Hung-task panics are on (`notify_panic_guard_on_hung_task`), because that is
-the failure actually seen here. On 2026-09-22 a production server kept serving cached
-pages while every disk write blocked for three and a half hours: nothing
-panicked, nothing was logged, and the box had to be reset from the panel.
+Hung-task panics are on (`notify_panic_guard_on_hung_task`), because a server
+whose disk writes block can keep serving cached pages for hours while nothing
+panics and nothing is logged.
 Tasks stuck in D state past `hung_task_timeout_secs` is precisely that
 condition, and it raises a real panic, which the crash record captures and
 the guard reboots out of, once. Turn it off only if legitimate I/O on the host
@@ -570,8 +562,7 @@ regularly blocks that long.
 ### The crash record
 
 The panic guard's reboot has a cost: the panic text goes to the console, and
-nothing records the console, so ten seconds later the cause is gone. Three
-stops between September and November 2026 left no evidence for that reason.
+nothing records the console, so ten seconds later the cause is gone.
 The notify role therefore keeps the record on the box itself. `ramoops` is the
 pstore backend that writes the kernel's last messages into a region of RAM
 reserved from the kernel's own use (`memmap=` on the command line). A guest's

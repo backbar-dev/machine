@@ -1,27 +1,22 @@
-# 19 — The deploy engine
+# The deploy engine
 
-Status (2026-12-24): a new server deploys with this engine. The owner decided
-on 14 December 2026 that it replaces the shell wrapper, so the example
-inventory sets `deploy_engine: deployd`. An existing server keeps the engine
-it has, because no update changes this setting. Existing servers move one at
-a time, each with the owner's yes (§9).
+A new server deploys with this engine, because the example inventory sets
+`deploy_engine: deployd`. An existing server keeps the engine it has, because no
+update changes this setting ([§9](#9-migration)).
 
 `vps-deployd` is a Go program that runs one deploy and exits. It is not a
 daemon, and it listens on nothing. `vps-deploy` stays the entry point, so
 the units, the sudo rules, `~/deploy` and the documents that name it do not
 change. With `deploy_engine: deployd`, `vps-deploy` takes the
-heavy-operation lock as before (docs/12), waits for apt as before, and then
+heavy-operation lock (docs/12), waits for apt, and then
 hands the run to `vps-deployd` with the same arguments.
 
-## 1. Why a program, and why now
+## 1. Why a program
 
-The shell wrapper grew to 850 lines, and its recovery rules live in the
-order of its statements. A run killed half-way leaves no record of how far
-it got, so the next run cannot tell a half-finished switch from a finished
-one. Blue/green deploys add more steps that must survive a crash, and
-those steps are where a shell script is weakest. The engine therefore
-records every step in a journal before it takes the next one, and reads
-that journal against the host before it starts.
+The shell wrapper's recovery rules live in the
+order of its statements, and a run killed half-way leaves no record of how far
+it got. The engine records every step in a journal before it takes the next one,
+and reads that journal against the host before it starts.
 
 The engine keeps the shell's safeguards and calls the same helpers for
 them. `vps-release` still fetches, verifies the signature, exports, renders
@@ -263,8 +258,8 @@ since either release counts for the migration rules.
 ## 5. Blue/green
 
 Blue/green is for first-party apps built on the kit (v0.11.1 or later,
-for `/readyz`, `X-Release` and the drain on stop). It is the default (owner,
-2026-12-07) for a service with no strategy label whose two versions are known
+for `/readyz`, `X-Release` and the drain on stop). It is the default
+for a service with no strategy label whose two versions are known
 to share their data (§7), when its image carries the kit's
 declaration label; every other app keeps the plain restart unless it opts
 in with `vps-scaffold.deploy.strategy: blue-green`, and an app can opt out
@@ -329,8 +324,7 @@ and then failed. The engine never falls back silently.
 
 ### Caddy's admin API
 
-Before this change Caddy's admin API listened on TCP `127.0.0.1:2019`
-inside its container, and only the healthcheck used it. It now listens only
+Caddy's admin API listens only
 on a unix socket, `/run/caddy-admin/admin.sock`, mode 0600, on a tmpfs
 inside the Caddy container, owned by Caddy's own uid (`run-caddy.sh`). No
 TCP listener remains. The healthcheck asks the socket with the image's
@@ -347,7 +341,7 @@ local probes roll a deploy back; the other layers can fail for reasons
 outside the release, such as a certificate still being issued, so they
 alert and leave the deploy live.
 
-The rollback rule is the shell's (docs/15 §4, owner 2026-12-07): a failed
+The rollback rule is the shell's (docs/15 §4): a failed
 deploy goes back to the previous release, whose images are still on the
 host, and the commit is held, with one alert, when no app hook changed and
 the previous version of every service whose image changed can read its data.
@@ -361,7 +355,7 @@ The pre-deploy check runs first, with the restored commit. The services on
 a network whose definition now differs from the restored release's are
 recreated next, because the failed deploy may have changed that network,
 and compose would otherwise only reconnect their containers, which then
-lose their service-name aliases (the fault of 2026-11-04). The rest of the
+lose their service-name aliases. The rest of the
 stack comes up after them, and the services whose mounted files differ
 between the two releases are recreated last. A service a gate held back
 keeps its container throughout. When any of these steps fails, the alert
@@ -504,6 +498,12 @@ out from the images and the data, in this order.
 3. **The new version can be tried on a copy of the data.** It is updated on the
    safe path below, whether or not it has a fingerprint.
 4. **Anything else.** An unattended deploy waits for a person.
+
+A service on the demonstration side (`docs/07-auth.md`, "The reset") goes
+through none of this, because its reset renews its data. The release has to
+place it there: `.generated/caddy/demo-side.yml` lists it, Compose gives it the
+label, and the release has the check that compares the two with the routes. A
+service that the live release has on the standard side is still protected.
 
 A one-shot service is one that another service waits for, and that ran to its
 end without an error. It can change the data that the other service uses, and
@@ -886,11 +886,9 @@ and only hooks that are regular files (§4); the shell runs every executable
 
 ## 8. Shipping the binary
 
-Two ways were weighed. Building on each server with a pinned Go toolchain
-puts a 250 MB compiler on every 2 GB server, runs a build on a single vCPU
-beside the apps, and is an on-host build, which the platform avoids.
-Building in CI and committing a checksum keeps the server small, and the
-trust still comes from a reviewed, signed commit.
+The engine is not built on the server, because that would put a 250 MB compiler
+on a 2 GB server and run a build beside the apps. The trust comes from a
+reviewed, signed commit that holds the checksum.
 
 The engine is built in CI and its checksum is committed. The build is
 reproducible: the module uses the standard library only (no third-party
@@ -996,8 +994,6 @@ stays where it is.
   run a fresh process and check that Caddy never routed to a stopped
   container, that no candidate is left and that the host ends in the
   expected state.
-- The independent review's adversarial tests are kept in the suite, with a
-  regression test for each finding.
 - `test_vps_deploy.sh` checks that the wrapper hands over only when the
   engine is enabled, and that the shell path is unchanged otherwise.
 - The tests of updates that change data (`safedata_test.go`) keep real SQLite
@@ -1044,7 +1040,7 @@ stays where it is.
   configuration, and Caddy then closes its idle keep-alive connections. A
   POST sent on one of them at that moment gets no answer, and HTTP/1.1
   gives the client no safe way to retry it.
-  - The drill run of 7 December 2026 measured it: 5 failures in 79,900
+  - A drill run measured it: 5 failures in 79,900
     HTTP/1.1 POSTs over ten deploys (20 reloads), and none in 78,728 over
     HTTP/2. GETs were unaffected, because clients retry them.
   - Browsers use HTTP/2 over TLS, which the drill's result above covers for
@@ -1072,7 +1068,7 @@ stays where it is.
     that fewer than one such update in a hundred meets a visitor whose
     connection fails, and who has to try again. Such a request never reaches
     the app.
-  - The estimate comes from a test on 24 December 2026 with curl over HTTPS
+  - The estimate comes from a test with curl over HTTPS
     and HTTP/2: 21 of 13,613 new connections failed over 150 loads in 92
     seconds. HTTP/1.1 connections fail more often. In a further test, none
     of 341 failed requests over both versions had reached the app.

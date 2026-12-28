@@ -6,8 +6,7 @@
 # never write the deploy-owned index. A hand-run `sudo git status` in
 # /opt/deploy has no such guard: git refreshes the index and rewrites it as
 # root, and from then on the deploy account cannot open it, so the next pull
-# fails. Seen twice on a production server on 2026-11-01 and 2026-11-02, the second
-# time during a security review that had been told not to. Rather than rely on
+# fails. Rather than rely on
 # everyone remembering, auto-deploy and vps-deploy call this first: every path
 # under .git not owned by the deploy account is handed back, the repair is
 # logged and announced, and the deploy proceeds. A stale root-owned lock file

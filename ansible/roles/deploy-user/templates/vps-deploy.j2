@@ -135,10 +135,9 @@ fi
 # index stops the deploy account's pull). Logged and announced by the helper.
 /usr/local/sbin/vps-git-heal || true
 
-# Never deploy while apt is mid-flight. On a production server (2026-09-05) an
-# auto-deploy started during a docker-ce/containerd upgrade: containerd refused
-# the freshly created Authelia container ("failed to start shim") and it sat
-# in Created for 2.5 h while everything else stayed up under live-restore.
+# Never deploy while apt is mid-flight. During a docker-ce/containerd
+# upgrade containerd can refuse a freshly created container ("failed to start
+# shim"), which then sits in Created while the rest stays up under live-restore.
 # Wait (up to 30 min) for unattended-upgrades to finish and the dpkg lock to
 # clear before touching the stack.
 # NOTE: unattended-upgrades.service is NOT a signal -- it is a boot-time
@@ -146,9 +145,9 @@ fi
 # "active" all day, which made every deploy sit out the full 30 min. Only the
 # apt-daily oneshots, a live unattended-upgrade process, or a held dpkg lock
 # mean apt is actually working.
-# The backups (a dump under a recreated DB container fails, as observed in a test app
-# 2026-09-06) and AIDE (containers recreated under it miss their health
-# deadline, a production server 2026-11-02) are kept apart by the heavy-operation
+# The backups (a dump under a recreated DB container fails) and AIDE (containers
+# recreated under it miss their health
+# deadline) are kept apart by the heavy-operation
 # lock above, not here: a unit waiting for that lock reads "activating", and
 # polling it here would make the deploy wait for a job that waits for it.
 # apt-daily-upgrade.service waits for that lock too before it starts, so its
@@ -393,9 +392,9 @@ check_declarations() {  # check_declarations STACK_DIR
     summary="$found_summary"
   fi
   if [[ "$rc" -ne 0 && "$rc" -ne 1 ]]; then
-    echo "vps-deploy: the app declaration check could not run (exit $rc) — refusing to deploy ${new_head:0:7}." >&2
-    /usr/local/bin/vps-notify "Deploy refused: the app declaration check could not run" \
-"vps-deploy has not deployed ${new_head:0:7}, because the check that compares each image's declaration with what this server allows could not run. The running release has not changed. The deploy log has the check's own message." \
+    echo "vps-deploy: the app declaration check refused the release or could not run (exit $rc) — refusing to deploy ${new_head:0:7}." >&2
+    /usr/local/bin/vps-notify "Deploy refused: the app declaration check refused the release or could not run" \
+"vps-deploy has not deployed ${new_head:0:7}, because the check that compares each image's declaration with what this server allows refused the whole release or could not run. The running release has not changed. The deploy log has the check's own message." \
       high warning || true
     exit 1
   fi
@@ -436,9 +435,20 @@ not_held() {
 # else (including no declaration) in the second. It prints "?" when either
 # release's configuration cannot be read. Used by the automatic rollback
 # (rollback_risk) and by the refusal to apply an incompatible change by itself.
+# A service that both releases have on the demonstration side is in neither,
+# because its reset renews its data (docs/07, "The reset"). The renderer's list
+# and the label have to agree, in a release that checks them.
 migration_scan() {
   python3 -I - "$1" "$2" "$compose_project" <<'PY'
-import json, subprocess, sys
+import json, re, subprocess, sys
+from pathlib import Path
+def demo(d, services):
+    side = Path(d, ".generated/caddy/demo-side.yml")
+    if not side.is_file() or not Path(d, "scaffold/scripts/server/demogateway.py").is_file():
+        return set()
+    listed = re.search(r"(?ms)^services:\n(.*?)(?=^\S|\Z)", side.read_text())
+    return {n for n in (re.findall(r"(?m)^  (\S+):$", listed[1]) if listed else [])
+            if ((services.get(n) or {}).get("labels") or {}).get("vps-scaffold.side") == "demonstration"}
 def services(d):
     r = subprocess.run([sys.argv[3], d, "docker", "compose", "config", "--format", "json"], cwd=d,
                        capture_output=True, text=True)
@@ -453,8 +463,9 @@ if old is None or new is None:
     print("?")
     sys.exit(0)
 incompatible, undeclared = [], []
+renewed = demo(sys.argv[1], old) & demo(sys.argv[2], new)
 for n, s in sorted(new.items()):
-    if n not in old or (old[n] or {}).get("image") == (s or {}).get("image"):
+    if n in renewed or n not in old or (old[n] or {}).get("image") == (s or {}).get("image"):
         continue
     m = ((s or {}).get("labels") or {}).get("vps-scaffold.deploy.migration", "")
     if m == "incompatible":
@@ -663,7 +674,7 @@ cd /opt/deploy
 export GIT_NO_REPLACE_OBJECTS=1
 # GIT_OPTIONAL_LOCKS=0: the root-side git reads below must never write the
 # deploy-owned index. Without it a status-style refresh can rewrite .git/index
-# as root (seen 2026-11-01 after a bind-mounted directory changed owner), and
+# as root, and
 # the deploy user's next pull fails with "index file open failed".
 export GIT_OPTIONAL_LOCKS=0
 old_head="$(runuser -u {{ deploy_user }} -- git rev-parse HEAD)"
@@ -682,8 +693,8 @@ new_scaffold="$(runuser -u {{ deploy_user }} -- git -C scaffold rev-parse HEAD 2
 # PRIVATE COPY of the index so the stat refresh the comparison needs is written
 # to a root-owned temporary file and never to the deploy-owned index. The
 # deploy account's own git configuration therefore cannot change the answer
-# (the 2026-11-02 review: fsmonitor and submodule-ignore settings in a config
-# that account writes would otherwise have been consulted).
+# (fsmonitor and submodule-ignore settings in a config that account writes
+# would otherwise be consulted).
 root_tmp="$(mktemp -d /run/vps-deploy.XXXXXX)"
 trap 'rm -rf "$root_tmp"' EXIT
 # The repository must be a plain directory at the expected place: a gitfile or
@@ -699,7 +710,7 @@ fi
 cp --no-preserve=all /opt/deploy/.git/index "$root_tmp/index"
 # GIT_DIR and GIT_WORK_TREE are passed explicitly: the environment outranks
 # core.worktree in the deploy-owned config, which could otherwise point the
-# clean-tree comparison at a different directory (2026-11-03 review).
+# clean-tree comparison at a different directory.
 rootgit() {
   env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_INDEX_FILE="$root_tmp/index" \
@@ -934,7 +945,7 @@ fi
 # AS THE DEPLOY ACCOUNT: every file they are meant to touch is that account's,
 # and chmod follows symlinks, so running them as root inside a tree that
 # account writes would let a planted link change the mode of a file outside
-# it (2026-11-03 review). A file the deploy account cannot change is reported
+# it. A file the deploy account cannot change is reported
 # and left alone.
 runuser -u {{ deploy_user }} -- find . \
   \( -path './.env' -o -path './apps/*/.env' -o -path './apps/*/*/.env' -o -path './backup/config.env' -o -path './backup/services/*.env' \) \
@@ -981,8 +992,8 @@ done
 # its image, its compose definition or its environment (env_file contents
 # included) differ from the running one, so a deploy need not recreate the
 # whole stack: doing so put every app's start-up on the one vCPU at once, and
-# a slow starter then missed its health deadline with nothing actually wrong
-# (a production server, 2026-11-02, twice). What compose cannot see is a change to a
+# a slow starter then missed its health deadline with nothing actually wrong.
+# What compose cannot see is a change to a
 # file bind-mounted from the repo (a Caddy bundle, sites.yaml, custom terms):
 # those services are recreated explicitly, chosen from the paths this deploy
 # changed and each service's bind mounts in the resolved config.
@@ -1065,9 +1076,8 @@ for name, svc in sorted(cfg.get("services", {}).items()):
 
 # A network whose definition changed (internal, driver, IPv6) is removed and
 # created again by compose, which then only reconnects the containers already
-# on it, and a reconnected container loses its service-name alias: on a production server on
-# 2026-11-04, planka-db answered only to its container name after its network
-# became internal, and Planka could not find its database. Find such networks
+# on it, and a reconnected container loses its service-name alias, so
+# an app cannot find its database. Find such networks
 # before the compose up, while the old ones still exist, and recreate every
 # service on them in a compose up of their own, before the main one.
 # services_on_changed_networks prints those services, one per line.
@@ -1108,8 +1118,7 @@ for service in sorted(selected):
 # One retry covers a transient engine hiccup (a container that failed to start
 # right after a dockerd/containerd restart). If it still fails, say exactly
 # which containers are not Up before returning non-zero — `docker ps` without
-# -a hides a container stuck in Created, which is how the 2026-09-05 outage
-# went unnoticed for its first hour.
+# -a hides a container stuck in Created.
 compose_attempted=0  # read by the release-tree layout, to tell a failed wait from a failed start
 compose_up() {
   # shellcheck disable=SC2034
@@ -1221,8 +1230,8 @@ if [[ -x /usr/local/sbin/vps-container-logs ]]; then
   /usr/local/sbin/vps-container-logs save || echo "vps-deploy: could not save the containers' log lines before the deploy" >&2
 fi
 {% if deploy_release_tree | default(false) | bool %}
-# --- Automatic rollback (docs/15-release-tree.md, "Automatic rollback (owner
-# decision, 2026-11-06)") ---------------------------------------------------
+# --- Automatic rollback (docs/15-release-tree.md, "Automatic
+# rollback") ----------------------------------------------------------------
 # One rule, three triggers: the acceptance probes failed, the health wait
 # failed, or the post-deploy watch found a fault. A deploy is undone when this
 # server allows it (PROBE_ROLLBACK), there is an earlier release that has run
@@ -1477,7 +1486,7 @@ record_deployed "$new_head"
 # all. A failure is reported and notified, and the wrapper exits non-zero at
 # the end so auto-deploy records it. What happens to the deploy depends on
 # the layout (docs/05 "Acceptance probes", docs/15-release-tree.md
-# "Automatic rollback (owner decision, 2026-11-06)").
+# "Automatic rollback").
 probe_rc=0
 {% if deploy_release_tree | default(false) | bool %}
 # Under the release tree the previous release is still on disk, so a deploy

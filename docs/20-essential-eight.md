@@ -52,7 +52,7 @@ Each strategy carries one of four statuses.
 | Application control | Partly | Read-only, digest-pinned containers; image verification; AIDE | No allowlist of executables on the host |
 | Restrict Microsoft Office macros | Out of scope | None | Office runs on the organisation's workstations |
 | User application hardening | Out of scope | None | Browsers, Office and PDF software run on the organisation's workstations |
-| Regular backups | Partly | Hourly restic backups, a weekly check, a monthly restore drill | The server's own key can delete backups; Object Lock on the backup bucket is still in review |
+| Regular backups | Partly | Hourly restic backups, a weekly check, a monthly restore drill | The server's own key can delete backups; Object Lock on the backup bucket is decided and not built |
 
 Several Maturity Level Two requirements recur under five of the strategies:
 event logs centrally logged and protected, logs from internet-facing servers
@@ -317,9 +317,10 @@ The gaps:
 - The key the server holds can delete objects in the backup bucket, because
   restic's weekly prune needs it, so root on the server, or an intruder with
   root, can damage the backups. Versioning keeps deleted objects for 90 days,
-  recoverable with account-level credentials (docs/11 §3), and Object Lock on
-  the backup bucket is in review (vps-base-template pull request #266). Until
-  that lands, the ML2 requirement on privileged accounts is not met.
+  recoverable with account-level credentials (docs/11 §3). Object Lock on the
+  backup bucket is decided and not built
+  ([decision](../design-docs/decisions/second-round-hardening.md)). Until it is
+  built, the ML2 requirement on privileged accounts is not met.
 
 ## Logging and incident response
 

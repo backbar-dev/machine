@@ -15,7 +15,7 @@ The tool is `scripts/drillbox/drillbox`, with its Go source in `scripts/drillbox
 
 ## The one-off setup
 
-The owner does these steps once. They were done on 2026-12-07.
+The owner does these steps once.
 
 1. Open a Hetzner Cloud account at console.hetzner.com.
 2. Create a project named `backbar-drills`. Hetzner issues API tokens per
@@ -65,11 +65,7 @@ them, and each one ends as pass, fail or skip in the report, with its reason.
 | 3 | `audit-cis` | The pinned OpenSCAP scan matches `ansible/cis/expected-results.tsv`. |
 | 3 | `containment` | Every probe of the containment suite is denied. |
 | 4 | `txn-change` | A change to access reverts itself (the access guard, docs/12). Nine scenarios: a normal play applies and the guard disarms; a bad `sshd_config`, the firewall rule that allows port 22 removed and an emptied `authorized_keys` are each refused from outside while held, then reverted, and a fresh sign in works; an apply killed part-way is restored by the timer; a reboot while armed is restored before SSH starts; a sudoers tightening is kept though Caddy stops answering (only access checks revert); admin's sudo breaking restores admin's grant and leaves a deploy tightening alone; an inventory-only change of the admin key applies under the guard, the old key stops working, the new one signs in, and the rotation is kept though Caddy stops answering. |
-| 5 | `interrupted-deploy` | A deploy cut off part-way recovers by itself. This stage skips until #295 and #296 merge. |
-| 6 | `blue-green` | Blue/green deploys drop no request. This stage skips until #295 merges. |
-| 7 | `userns-remap` | userns-remap works on a clean install. This stage skips until #315 merges. |
-| 8 | `restore` | The whole install is destroyed and restored from backup. This stage skips until a throwaway backup target is built. |
-| 9 | `revoked-credentials` | A restored gateway does not revive revoked credentials. This stage skips until the gateway's fix lands. |
+| 9 | `revoked-credentials` | A restored gateway does not revive revoked credentials. This stage skips unless `--gateway-image` or `--gateway-src` names the gateway. |
 | 10 | `soak` | The box is left alone for some days and then measured. |
 
 A run that makes its own box deletes it on exit, whatever happened, unless
@@ -92,6 +88,11 @@ on the box and leaves the box running; a later run measures it:
 scripts/drillbox/drill-rebuild.sh --soak-days 7 --stages provision,soak
 scripts/drillbox/drill-rebuild.sh --box reports/drill-rebuild-<time>/box.json --stages soak
 ```
+
+The programme has no stage yet that destroys the whole install and restores it
+from backup, because that needs a throwaway backup target.
+
+`scripts/drillbox/rollback-drill.sh` drills the automatic rollback of a deploy, and `drillbox test` runs it.
 
 The containment suite and the security lab can each run on a drill box by
 themselves:

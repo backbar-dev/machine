@@ -303,7 +303,7 @@ class Dispatch(unittest.TestCase):
         self.assertNotIn("header_down -X-Frame-Options", render(*example("third-party")))
 
     def test_a_product_is_never_framable_and_keeps_the_x_frame_options_default(self):
-        # Only an app built for Backbar can be framable (owner, 17 December 2026). Even
+        # Only an app built for Backbar can be framable. Even
         # a product whose files ask framable, which the file check refuses, is framed
         # by no copy, and keeps the DENY default (A2.5).
         d, x = example("third-party")
@@ -342,7 +342,7 @@ class Webhooks(unittest.TestCase):
 
 
 class Manifest(unittest.TestCase):
-    """The copy's rows in the roles manifest (round 21, I2; A10.5)."""
+    """The copy's rows in the roles manifest (A10.5)."""
 
     DECL = {"title": "Ward board", "routes": [{"path": "/**", "who": "user"}]}
 
@@ -355,7 +355,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\tward-4,ward-5"])
 
     def test_a_card_role_is_a_role_a_card_may_hold_and_never_card_only(self):
-        # Round 24, T1: @card-role keeps a role for cards and opens its routes
+        # @card-role keeps a role for cards and opens its routes
         # to every member, so oncall in card-role-pages reached every user.
         d = L.read_file(EXAMPLES / "card-role-pages.backbar.yaml")
         out = P.manifest(d["name"], d, d["name"], f"apps/{d['name']}/{d['name']}.caddy", {})
@@ -425,7 +425,7 @@ class Bundle(unittest.TestCase):
         return r
 
     def test_a_product_gets_the_x_frame_options_default_in_the_bundle(self):
-        # Round 22, T1 (A2.5, A9): a third-party product gets DENY wherever it
+        # A2.5, A9: a third-party product gets DENY wherever it
         # sends no X-Frame-Options.
         d = self.root / "apps" / "pf"
         d.mkdir(parents=True)
@@ -584,7 +584,7 @@ class Bundle(unittest.TestCase):
         self.assertEqual(roles.count("@label\trequests\t"), 1)
 
     def test_each_copy_writes_its_network_grant_into_the_roles_manifest(self):
-        # Round 21, I2 (A10.5): one @network-grant line for every copy, empty
+        # A10.5: one @network-grant line for every copy, empty
         # for a copy granted no network, in the form the sign-in service reads:
         # the keyword, the copy and the networks separated by commas, by TABs.
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))

@@ -501,8 +501,12 @@ Copy `apps/auth/docker-compose.yml` and `.env.example` into the new folder,
 rename the service, give it its own data volume and backup entry, and set its
 own `DOMAIN`, `AUTH_PUBLIC_URL`, `COOKIE_DOMAIN`, `SESSION_SECRET`,
 `DATA_ENCRYPTION_KEY` and `ADMIN_EMAILS`
-(`bash scripts/setup.sh gateway-keys auth-<name>` generates its keys). A gateway's cookie is scoped to its own domain, so the browser
-never sends one gateway's session to the other's sites.
+(`bash scripts/setup.sh gateway-keys auth-<name>` generates its keys). A gateway's session cookies belong to one address each, so the browser
+never sends one gateway's session to the other's sites. The sign-out mark is
+the one cookie for a whole domain (`COOKIE_DOMAIN`). When the second
+gateway's domain lies under the first's, as `demo.example.org` lies under
+`example.org`, the first gateway's sign-out mark also reaches the second's
+sites. The mark carries no identity.
 
 Keep the label `vps-scaffold.deploy.precheck: "-check-config"` in the copied
 compose file. The deploy then checks the second gateway's settings with its
@@ -534,6 +538,210 @@ To check a second gateway's routes, pass its name and sign-in host:
 bash scaffold/docker/check-routes.sh --gateway auth-quizbot \
   --auth-host auth.quiz-bot.example.com --connect 127.0.0.1 quiz-bot.example.com
 ```
+
+### A demonstration gateway beside the standard one
+
+A server whose class is `public` can run demonstration apps behind a gateway
+of their own, which runs the gateway's demonstration build, while
+`apps/auth` keeps the standard build. The inventory names that one gateway:
+
+```yaml
+          provision_data_class: public
+          provision_demo_gateway: auth-demo
+```
+
+Set up `apps/auth-demo/` as a second gateway, with
+`# scaffold-gateway-domains: demo.example.org`, and set its `DOMAIN`,
+`COOKIE_DOMAIN` and `AUTH_PUBLIC_URL` under that domain. Each app behind it
+carries `# scaffold-data-fictional: personal -- <why>` in its snippet
+(docs/04, "What an app may declare"). A copy declared in `backbar.yaml`
+cannot carry the marker, so it cannot stand behind this gateway. Then
+render the routes again and commit `.generated`, which now holds
+`site-gateways.tsv`, the gateway of each site. This needs the release tree
+(docs/15). A server that deploys from a checkout refuses the declaration,
+because its checkout has already moved when the check runs.
+
+An app such as Requests is added as a hand-written `apps/requests/`. Copy
+`deploy/apps/requests/` from the app's repository, pin its image by digest,
+write its host under the demonstration's domain
+(`requests.demo.example.org`), and add this line above its other markers:
+
+```
+# scaffold-data-fictional: personal -- <why the records are fictional>
+```
+
+Its `scaffold-signed-identity` marker also needs the demonstration gateway's
+own `apps/auth-demo/signing-keys.pub`. The image must carry its declaration
+in the label that the app's published workflow writes.
+
+An app or a gateway never changes sides under the same name. To move one,
+give the copy on the other side an app folder, services and volumes with
+names of their own. The deploy then removes the old container, and the old
+volume stays. The renderer gives the services, volumes and networks of the
+demonstration the label `vps-scaffold.side: demonstration`, in
+`.generated/caddy/demo-side.yml`, and whatever has no such label counts as
+standard. A first deploy that failed can therefore be tried again as it is.
+When the deploy asks for a container to be removed, its data stays in its
+volumes, and people cannot use that app until it runs again. Removing a
+volume deletes the data in it. A server that is wholly a demonstration cannot
+take this form in place, because its `apps/auth` would change sides.
+
+`provision_demo_server: true` is for a server that is wholly a
+demonstration. A server sets one of the two, never both.
+
+The deploy refuses the whole release, and the live one stays as it is, when:
+
+- `provision_demo_gateway` is misspelt, names `auth` or a gateway that is not
+  enabled, or cannot be read beyond doubt;
+- the server's class is not `public`;
+- a second gateway that the inventory does not name runs the demonstration
+  build;
+- an app behind the demonstration gateway carries no marker, or an app has
+  sites behind both gateways;
+- the server could not renew the data of an app behind the demonstration
+  gateway ("The reset", below);
+- a route passes requests to anything but the name and port of a service on
+  its own site's side (a setting, a variable, an address and a dynamic
+  upstream are all refused), or a site in the root `Caddyfile` passes
+  requests on;
+- a service has an alias or a container name that is another service's;
+- a container or a volume of the other side is on the server under a name that
+  this release uses, or on the network of one of its apps, however many
+  releases ago it came;
+- the server deploys from a checkout;
+- Docker does not list what is on the server, and this release or the live one
+  has a demonstration gateway;
+- another gateway's domain lies under the demonstration's domain; or
+- the two gateways list the same signing key.
+
+The deploy holds back an app, which keeps the container it has, when:
+
+- any other gateway runs the demonstration build or an image that does not
+  say which build it is, or the named gateway does not run the demonstration
+  build;
+- an app that is not behind the demonstration gateway carries the marker;
+- an app's image carries the label `vps-scaffold.side`, on any server, or its
+  compose file sets the label;
+- services on the two sides share a volume, a network, a mounted file or a
+  namespace, or the demonstration gateway mounts anything from outside its own
+  folder and `.generated/caddy/auth-demo/`;
+- a gateway and a service on the other side hold the same secret;
+- a gateway's `DOMAIN`, `AUTH_PUBLIC_URL` or `COOKIE_DOMAIN` lies on the
+  wrong side; or
+- either gateway sets `COOKIE_INSECURE`.
+
+The server's CI makes the same checks, except the comparison of secrets and
+of settings in `.env`, which only the server can read. The deploy does not
+give the server's own alert token to the demonstration gateway.
+
+The two sides still share the server, Caddy, its access log and the backup
+repository. An app on `demo.example.org` can set a cookie for all of
+`example.org`. The gateway's session cookies are protected from this by
+their `__Host-` prefix, and an app on the standard side should use the same
+prefix for its own cookies. A flawed demonstration app could still sign
+people out of the standard side, or lock a browser out of it until its
+cookies are cleared.
+
+#### The reset
+
+Visitors to a demonstration share one set of fictional data. The server puts
+the original data back at midnight and at midday, UTC, and ends every
+session. The inventory can set other times, in UTC:
+
+```yaml
+          deploy_demo_reset_times: ["02:00", "14:00"]
+```
+
+Each app writes the data itself. Its compose file names the argument that
+makes the image do so, as a label on the service:
+
+```yaml
+    labels:
+      vps-scaffold.demo.prepare: "-demo-data"
+```
+
+An app behind the demonstration gateway has one service, one writable volume
+and this label. The deploy refuses any other, because the server could not
+remove what visitors enter there. What the server asks of the image:
+
+- The server runs the service's pinned image with that argument, as the app's
+  own user, with the service's settings and limits, a read-only root and no
+  network. An empty folder is mounted where the service's volume belongs. The
+  user is the one that the server gives the app, which need not be the
+  image's own.
+- The app writes its complete database at `SQLITE_PATH`, and any files that
+  belong with it. It checks the result, closes the database so that no side
+  files remain, and exits with 0 within 60 seconds.
+- If the database already exists, or the address is not the app's
+  demonstration address, the app writes nothing and exits with an error.
+- An ordinary start at the demonstration address, where there is no database
+  yet, writes the same data first. The app builds the database under a
+  temporary name and, when it is complete, publishes it atomically without
+  replacing an existing database, so that a start which was interrupted does
+  not stop the next one.
+
+The new data is prepared while visitors are still there. The server then
+stops the gateway, stops the apps, exchanges the data, and has the gateway end
+every session. When every app is healthy, the server opens the gateway again.
+This takes a few seconds, during which visitors see the page for a site that
+is being updated.
+
+Visitors are promised that what they enter is gone after the next scheduled
+reset, so the server closes the demonstration rather than break that promise:
+
+- When the new data cannot be prepared, the server tries twice more within
+  about half an hour, while the demonstration still runs. If that fails too,
+  the server stops the gateway and its apps, sends one alert, and tries again
+  every hour. While a deploy is under way, the server waits for the deploy to
+  end and then closes the demonstration.
+- Once a scheduled reset has begun to exchange the data, the old data is never
+  used again. If an app is not healthy with its new data, or the gateway cannot
+  end the old sessions, the demonstration is closed in the same way.
+- Only a successful reset opens the demonstration again. Docker does not start
+  these containers with the server, and a deploy leaves them as they are while
+  a reset is due. `/var/lib/vps-deploy/demo-reset.json` holds the time of the
+  last successful reset.
+- While the demonstration is closed, the server removes the old data before it
+  prepares the new, so that a full volume cannot keep it closed. If the record
+  itself cannot be written, the demonstration is closed all the same.
+
+The rest of the server does not wait for any of this. A deploy brings up
+everything else, and its checks leave out the sites of a closed demonstration.
+The deploy engine treats these services as having no data to protect. It makes
+no copy of their data, asks for no person to apply their updates, and rolls a
+broken release back whatever became of them. The release decides which services
+these are, so an app or an image that only carries the label
+`vps-scaffold.side` keeps its protection, and so does an app that moves to the
+demonstration from the standard gateway in that release.
+
+If one of these containers stops by itself, the server starts it again within
+five minutes.
+
+A deploy that changes the image of one of these apps leaves that app as it is.
+A reset follows the deploy at once: the new image writes the data, and the
+server replaces the container together with it. A new version therefore need
+not accept data that an older one prepared. When the container of an app is not
+there, the deploy closes the demonstration until that reset has succeeded, so
+an app that was removed and added again starts with new data.
+
+A reset waits for a deploy, a backup or a restore to end. It pulls a missing
+image before it takes the lock that they share, and limits the time that it
+spends on each step, so that the hourly backup is not skipped. Before each step it
+checks that the app, the container and the volume belong to the
+demonstration, and it stops if it cannot be sure.
+
+To reset the demonstration at once, an administrator runs:
+
+```bash
+sudo vps-demo-reset
+```
+
+If an app is not healthy with its new data after such a reset, and the next
+scheduled reset is not yet due, the server puts the earlier data back and
+sends an alert.
+
+The hourly backup leaves out the volumes of the demonstration, its gateway's
+included, even when a file in `backup/services/` names one.
 
 ## Signed identity
 

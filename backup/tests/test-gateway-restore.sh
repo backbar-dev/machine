@@ -468,6 +468,18 @@ json.dump(c, open(sys.argv[1], "w"))
 PY
 }
 
+# A demonstration gateway beside it, whose data no backup holds (docs/07-auth.md).
+config_with_demonstration() {
+  python3 - "$STUB_CONFIG_JSON" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+demo = json.loads(json.dumps(c["services"]["auth"]).replace('"auth_', '"auth_demo_'))
+c["services"]["auth-demo"] = {**demo, "labels": {"vps-scaffold.side": "demonstration"}}
+c["volumes"].update({f"auth_demo_{v}": {"name": f"deploy_auth_demo_{v}"} for v in ("data", "guard")})
+json.dump(c, open(sys.argv[1], "w"))
+PY
+}
+
 # restore_fixture: back up db-v1, then move the live state on: db-v2, a stale
 # WAL/SHM/journal, the live generation and an older ledger.
 restore_fixture() {
@@ -557,7 +569,7 @@ order="$(calls | grep -E "^docker |$STOP_RE|$AFTER_RE|$UP_RE" | tr '\n' ';')"
 [[ $rrc -eq 0 && "$order" == "docker stop peer;stop auth;run --rm --no-deps -T auth -after-restore;docker start peer;up -d auth;" ]] \
   && ok "another container that uses the gateway's data is stopped first, and starts after -after-restore" || bad "another container that uses the gateway's data (exit $rrc): $order"
 
-# --- the release is compared with its manifest first (review of #32, H2) -----
+# --- the release is compared with its manifest first -----
 grep -qx "$W/deploy" "$W/verify.log" 2>/dev/null \
   && ok "the restore compares the deployed release with its manifest" || bad "the restore did not verify the release: $(cat "$W/verify.log" 2>/dev/null)"
 restore_fixture
@@ -693,11 +705,11 @@ a="$(first_line "$AFTER_RE")"; u="$(first_line "$UP_RE")"
 [[ ! -e "$GUARD/generation" ]] && ok "a rebuild never creates the generation file" || bad "a rebuild created the generation file"
 
 # =============================================================================
-# 4. Regressions from the independent review of #362 (H1, H2, M2, M3, M4, L1, L2)
+# 4. The harder cases, each under a code (H1, M2, L1) of its own
 # =============================================================================
-echo "--- review regressions"
+echo "--- the harder cases"
 
-# L5, the owner's decision: when -check-revocations fails after the start,
+# L5: when -check-revocations fails after the start,
 # the gateway keeps serving and one urgent alert names the failure and the
 # command that finishes the job. The check runs only after the start.
 restore_fixture; : > "$STUB_NOTIFY_LOG"
@@ -864,7 +876,7 @@ do_restore --service vols --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" ]] \
   && ok "L2: a path above the data volume stops and marks the gateway" || bad "L2: parent path restore (exit $rrc): $(calls | tr '\n' ';')"
 
-# Final review, gap 2: BACKUP_PATHS of "/" (or "//") holds every volume, so
+# BACKUP_PATHS of "/" (or "//") holds every volume, so
 # the gateway is stopped and marked as for its own path. The snapshot is the
 # volumes directory's, restored to / as any file restore is.
 for rootp in / //; do
@@ -880,12 +892,13 @@ for rootp in / //; do
     && ok "gap 2: BACKUP_PATHS=$rootp stops and marks the gateway, and its WAL is not replayed" || bad "gap 2: BACKUP_PATHS=$rootp (exit $rrc): $(calls | tr '\n' ';')"
 done
 
-# Review of #389, finding 1: the gateway is stopped and marked whatever form
-# the path takes. vol_case <BACKUP_PATHS at restore> <snapshot path> <why>.
+# The gateway is stopped and marked whatever form
+# the path takes. vol_case <BACKUP_PATHS at restore> <snapshot path> <why> [config function].
 # The snapshot holds the volumes directory, or the given path, without the
 # side files, as backup.sh's staged copies leave them.
 vol_case() {
   restore_fixture
+  [[ -z "${4:-}" ]] || "$4"
   service_env vols "$1" "$W/repos/vols"
   rm -rf "$W/repos/vols"
   RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" init >/dev/null
@@ -894,12 +907,13 @@ vol_case() {
     --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$2" >/dev/null
   printf 'db-v2' > "$DATA/auth.db"
   do_restore --service vols --gateway-ledger-dir "$W/ledgers"
-  [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && "$(cat "$DATA/auth.db")" == db-snap ]] \
+  [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && "$(cat "$DATA/auth.db")" == db-snap && "$(calls)" != *auth-demo* ]] \
     && ok "finding 1: $3: the gateway is stopped and marked, and its database restored" || bad "finding 1: $3 (exit $rrc, db $(cat "$DATA/auth.db")): $(calls | tr '\n' ';')"
 }
 vol_case "$VOL/./deploy_auth_data" "$VOL/deploy_auth_data" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
 vol_case "${VOL%/volumes}//volumes" "$VOL" "BACKUP_PATHS with // (…/docker//volumes)"
 vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes)"
+vol_case "$VOL" "$VOL" "the volumes directory, with a demonstration gateway on the server" config_with_demonstration
 vol_case "$VOL/caf"$'\xc3'":$DATA" "$DATA" "BACKUP_PATHS with a name that is not UTF-8"
 # The configuration changed since the backup: BACKUP_PATHS now names another
 # volume, but the snapshot holds the gateway's, which is left alone.

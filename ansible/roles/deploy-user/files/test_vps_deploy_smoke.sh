@@ -151,6 +151,18 @@ run
 grep -q 'skip B' "$work/out.log" || fail "the skipped probe B was not logged"
 ok "with no gated site, probe B is skipped and logged"
 
+# 8b. A second gateway's sites, which its own table lists, do not know this
+#     gateway's session, so probe B takes the first site of this gateway.
+mkdir -p "$work/stack/.generated/caddy/auth-demo"
+printf 'club.example.org\troles\tclub user\napp.{$DOMAIN}\troles\tapp user\n' >"$work/stack/.generated/caddy/route-access.tsv"
+printf 'club.example.org\troles\tclub user\n' >"$work/stack/.generated/caddy/auth-demo/route-access.tsv"
+run
+[[ $rc -eq 0 ]] || fail "a second gateway's site failed the smoke test: $(cat "$work/out.log")"
+grep -q '^curl app.example.org yes ' "$CURL_LOG" || fail "probe B did not choose this gateway's site: $(cat "$CURL_LOG")"
+if grep -q 'club.example.org' "$CURL_LOG"; then fail "the session was sent to a second gateway's site"; fi
+rm -r "$work/stack/.generated/caddy/auth-demo"
+ok "probe B leaves out the sites of a second gateway"
+
 # 9. COOKIE_INSECURE: the plain cookie name and an http gateway on a port.
 printf 'app.{$DOMAIN}\tsigned-in\t*\n' >"$work/stack/.generated/caddy/route-access.tsv"
 MINT_OUT="$(mint vps_auth_session "$secret" http://auth.example.org:8080)"

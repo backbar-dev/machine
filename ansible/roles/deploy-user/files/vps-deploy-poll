@@ -6,7 +6,7 @@
 #
 # The deploy ping that starts auto-deploy when a push lands is skipped for a
 # commit marked [skip ci], and the auto-deploy timer runs once a day, so such a
-# commit used to wait for someone to start auto-deploy by hand. This asks the
+# commit would wait for someone to start auto-deploy by hand. This asks the
 # server repo, with one ls-remote, whether the branch differs from the release
 # that is live. Only then does it fetch, run the signature gate on the new
 # commit (vps-release check-commit, the same gate prepare applies), and start

@@ -77,7 +77,7 @@ args=(-fsS --max-time 20
 # Retry a short outage, then spool the message for vps-notify-retry, and post
 # a bare notice to the fallback topic: the failure that matters most (Docker
 # down, the disk full, ntfy itself gone) is the one most likely to stop the
-# local ntfy (2026-11-04 review). The fallback carries the host and the title
+# local ntfy. The fallback carries the host and the title
 # only, never the detail, because it is a public ntfy.sh topic. With
 # NTFY_PHONE_TITLES that topic has the title already.
 if printf '%s' "$message" | curl "${args[@]}" --retry 2 --retry-delay 3 --retry-all-errors \

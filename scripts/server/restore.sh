@@ -256,7 +256,7 @@ fi
 ensure_galaxy
 git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'origin' remote; the re-key commit is pushed to it"
 # A private image needs a login in secrets/registry/, or the first deploy
-# (stage 8) fails long after bootstrap and the site play (drill 2, 2026-12-06).
+# (stage 8) fails long after bootstrap and the site play.
 if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 check_signing
 check_signer_allowed ansible/inventory.yml
@@ -297,7 +297,7 @@ if [[ -n "$GATEWAY_LEDGER" ]]; then
   [[ -f "$ledger_file" && ! -L "$ledger_file" ]] || die "--gateway-ledger: no regular file at $ledger_file"
   case "$ledger_file" in
     *.tar.zst|*.tar)
-      # Only regular-file members are taken (review L3): a link stored in the
+      # Only regular-file members are taken: a link stored in the
       # archive would otherwise be followed here on the laptop.
       tar -tf "$ledger_file" >/dev/null 2>&1 || die "--gateway-ledger: tar on this computer cannot read $ledger_file. If it is a log archive (.tar.zst), install the package zstd, or pass the plain tar that fetch-gateway-ledger.py writes, which needs no zstd here."
       members="$(tar -tvf "$ledger_file" 2>/dev/null \
@@ -332,7 +332,7 @@ if n == 0:
 ' "$f" 2>/dev/null || die "--gateway-ledger: $f is not a gateway ledger (one JSON object per line expected)"
     ok "gateway ledger for $(basename "$(dirname "$f")"): $(grep -c . "$f") lines, the newest from $(ledger_newest_local "$f"); put back before the gateway starts (stage 9)"
   done
-  # Every guard the server declares needs its copy (review M3).
+  # Every guard the server declares needs its copy.
   for v in ${GUARD_VOLS[@]+"${GUARD_VOLS[@]}"}; do
     [[ -f "$LEDGER_STAGE/$v/revocations.jsonl" ]] \
       || die "--gateway-ledger: there is no copy for the guard $v. fetch-gateway-ledger.py --volume $v fetches it; pass the copies together, or use --no-gateway-ledger."
@@ -493,7 +493,7 @@ fi
 # has bootstrapped it (the marker records that): before bootstrap the account
 # does not exist, each attempt is a failed sign-in, and fail2ban, which
 # bootstrap installs, counts the ones from the 10 minutes before it started
-# (drill 2: a dry run and a real run made six, and the laptop was banned).
+# (a dry run and a real run make six, which bans the laptop).
 # The fresh box's image is verified first (image-verify.yml, full mode), in
 # the same ansible-playbook call as bootstrap, so the root password is asked
 # for once; provision.sh stage 1 says what it does. A finding stops the run

@@ -260,6 +260,7 @@ jobs:
           python3 scripts/tests/test_gated_changes.py
           python3 scripts/tests/test_release_selection.py
           python3 scripts/tests/test_upgrade_test.py
+          python3 scripts/tests/test_journey.py
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
@@ -490,6 +491,25 @@ jobs:
       # marked as a demonstration server (stub docker, and server1's real shape).
       - name: Gateway build check
         run: python3 -I scripts/tests/test_gateway_settings_and_build.py
+
+      # One demonstration gateway beside the standard one: what the check
+      # refuses, then both builds running together from generated files, where
+      # neither accepts the other's session.
+      - name: Demonstration gateway checks
+        run: python3 -I scripts/tests/test_demogateway.py
+
+      - name: Live demonstration gateway test
+        timeout-minutes: 10
+        run: python3 -I scripts/tests/test_demogateway_live.py
+
+      # The reset of the demonstration: during writes, killed at every step,
+      # and with containers and volumes that are not the demonstration's.
+      - name: Demonstration reset checks
+        run: python3 -I scripts/tests/test_demo_reset.py
+
+      - name: Live demonstration reset test
+        timeout-minutes: 30
+        run: python3 -I scripts/tests/test_demo_reset_live.py
 
       # Which images the provenance check treats as first-party, from
       # first_party_owners, with a stub docker (no network).

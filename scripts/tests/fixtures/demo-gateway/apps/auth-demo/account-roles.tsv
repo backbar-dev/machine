@@ -1,0 +1,6 @@
+admin	club	admin
+admin	club	user
+member	club	user
+admin	requests	admin
+admin	requests	user
+member	requests	user

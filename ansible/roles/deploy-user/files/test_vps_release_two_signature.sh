@@ -56,7 +56,7 @@ ALLOWED_SIGNERS="$T/allowed_signers"
 echo "admin@example.org $(cut -d' ' -f1,2 "$T/admin.pub")" >"$ALLOWED_SIGNERS"
 NOTIFY="$T/notify"
 # shellcheck disable=SC2016
-printf '#!/bin/sh\necho "$1" >>%s/notified\n' "$T" >"$NOTIFY"; chmod 0755 "$NOTIFY"
+printf '#!/bin/sh\necho "$1" >>%s/notified; echo "$2" >%s/told\n' "$T" "$T" >"$NOTIFY"; chmod 0755 "$NOTIFY"
 touch "$T/notified"
 rm -f "$VERIFIED" "$LAST_DEPLOYED" "$ACCEPTED" "$TWOSIG_TOLD"
 # Only the network is replaced: scaffold_fetch takes main from a local scaffold
@@ -332,6 +332,7 @@ refused() {  # refused LABEL TIP: held, exit 3, the administrator told once
   [[ "$(wc -l <"$T/notified")" == 1 ]] || fail "$1: the administrator was told $(wc -l <"$T/notified") times, wanted once"
   gate "$2" || true
   [[ "$(wc -l <"$T/notified")" == 1 ]] || fail "$1: a second run told the administrator again"
+  grep -qF 'To approve the change, an administrator pushes a commit that is signed with their own SSH key.' "$T/told" || fail "$1: the alert does not say how to approve the change: $(cat "$T/told")"
   [[ "$(cat "$ACCEPTED" 2>/dev/null || true)" == "$before" ]] || fail "$1: the comparison point moved"
 }
 accepted() { gate "$2" || fail "$1: the gate held the change: $(cat "$T/gate.err")"; [[ ! -s "$T/notified" ]] || fail "$1: the administrator was told"; }

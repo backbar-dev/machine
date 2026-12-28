@@ -498,7 +498,7 @@ class Policy(LiveCase):
         self.assertEqual(r.all("Content-Security-Policy"), [])
 
     def test_P20_a_product_that_sends_no_frame_header_gets_deny_everywhere(self):
-        # Round 22, T1 (A2.5, A9): public parts, sign-in parts and the proxy's own
+        # A2.5, A9: public parts, sign-in parts and the proxy's own
         # error answers all carry DENY.
         self.app_says([])
         for copy, target, session, headers in (("wiki", "/status/x", None, ()), ("wiki", "/x", "staff", ())):
@@ -781,7 +781,7 @@ class CrossSite(LiveCase):
         self.assertEqual(r.status, 200, r)
 
     def test_P88_a_same_site_frame_of_a_products_sign_in_part_is_refused_with_403(self):
-        # A third-party product cannot ask framable (owner, 17 December 2026), so a
+        # A third-party product cannot ask framable, so a
         # same-site frame load of its sign-in part is always refused (A2.5, A9).
         h = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")]
         r = self.get("wiki", "/x", session="staff", headers=h)
