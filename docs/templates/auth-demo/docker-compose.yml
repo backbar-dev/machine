@@ -2,7 +2,7 @@
 # beside the standard one"). Replace show.demo.test here and in auth-demo.caddy.
 services:
   auth-demo:
-    image: ghcr.io/backbar-dev/interlock:demo-sha-45173e372a3f7e4aff4bc57e373e6fc62e4700f3@sha256:fd8af0fce60eca4499adc3c04274502a381c19400b83647274c02238e6de979a
+    image: ghcr.io/backbar-dev/interlock:demo-sha-44c0fea732de338d0e0b6ae6b53567ff437f5d35@sha256:aaae6d476efee14e58469df6ec7b124d524c9788897e1ea0f42cd5c291bcdfb1
     restart: unless-stopped
     user: "65532:65532"
     cap_drop:
