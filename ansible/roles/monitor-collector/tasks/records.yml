@@ -66,6 +66,9 @@
           {% if item.unit != 'apt-daily-upgrade.service' %}
           TimeoutStopSec=5min
           {% endif %}
+          {% if item.part == 'status' %}
+          Environment=VPS_MONITOR_RECORD_STATUS_EVERY={{ monitor_collector_status_every }}
+          {% endif %}
           ExecStopPost=-+/usr/local/sbin/vps-monitor-record {{ item.part }}
       loop: "{{ monitor_collector_record_jobs }}"
       loop_control:
@@ -78,6 +81,8 @@
       ansible.builtin.command:
         cmd: /usr/local/sbin/vps-monitor-record all
         creates: /var/lib/backbar-monitor/host-records/packages.json
+      environment:
+        VPS_MONITOR_RECORD_STATUS_EVERY: "{{ monitor_collector_status_every }}"
       changed_when: true
       failed_when: false
       when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']

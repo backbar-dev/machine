@@ -203,17 +203,39 @@ esac
         answers = {
             "list-timers": json.dumps([{"next": 1796173323000000, "last": 0, "unit": "backup.timer", "activates": "backup.service"}]),
             "list-units": json.dumps([{"unit": "b.service", "active": "failed"}]),
-            "status": "|- Currently banned:\t2\n|- Total banned:\t9\n`- Banned IP list:\t192.0.2.1 192.0.2.2\n",
+            "ps": "", "status": "|- Currently banned:\t2\n|- Total banned:\t9\n`- Banned IP list:\t192.0.2.1 192.0.2.2\n",
         }
         self.mod.run = lambda argv, timeout=60: answers[argv[1]]
         self.mod.status()
         d = self.get("status.json")
         self.assertEqual((d["failed"], d["bans"]), (["b.service"], {"now": 2, "total": 9}))
         self.assertEqual(d["timers"], [{"timer": "backup.timer", "unit": "backup.service", "last": 0, "next": 1796173323}])
+        # systemd names no next run of the job that is making this record.
+        answers["list-timers"] = json.dumps([{"next": None, "last": 1796173000000000, "unit": "w.timer", "activates": u}
+                                             for u in ("vps-container-watch.service", "other.service")])
+        self.mod.status()
+        self.assertEqual([t["next"] for t in self.get("status.json")["timers"]], [1796173300, 0])
         self.assertNotIn("192.0.2.", json.dumps(d))
         answers["status"] = None
         self.mod.status()
         self.assertIsNone(self.get("status.json")["bans"])
+
+    def identity(self, *outputs):
+        return self.mod.identity_mode([{"End": f"t{i}", "Output": o} for i, o in enumerate(outputs)])
+
+    def test_only_the_identity_line_is_taken_from_the_health_output(self):
+        line, noise = "gateway-assertion=enforce", "GET /healthz from 203.0.113.9 key_id=kid-7f\n"
+        for want, outputs in {
+            "enforce": [line + "\n"], "warn": [line, noise + "gateway-assertion=warn\r\n" + noise], "off": ["ok", "gateway-assertion=off"],
+        }.items():
+            self.assertEqual(self.identity(*outputs), (want, f"t{len(outputs) - 1}"))
+        for bad in ("x" + line, line + " extra", line + " ", " " + line, "note: " + line, line.upper(), "gateway-assertion=strict",
+                    "gateway-assertion=", "gateway-assertion = enforce", line + "\n" + line, line + "\ngateway-assertion=off",
+                    line + "\0", "p" * 4097 + "\n" + line, "", "ok"):
+            self.assertEqual(self.identity(bad), (None, None), bad)
+        # An older check never stands in for the newest.
+        self.assertEqual(self.identity(line, "ok"), (None, None))
+        self.assertEqual(self.identity(), (None, None))
 
     def test_live_state_keeps_a_failing_result_and_refuses_none(self):
         script = os.path.join(self.root, "live.sh")
@@ -253,6 +275,14 @@ class Switch(unittest.TestCase):
         self.assertIn("{% if item.unit != 'apt-daily-upgrade.service' %}\n          TimeoutStopSec=5min\n", text)
         with tempfile.TemporaryDirectory() as d:
             self.assertLessEqual(load(d).PART_LIMIT + 20, 300 - 30)
+
+    def test_the_status_record_says_how_often_it_is_made(self):
+        with open(os.path.join(lib.ROLE, "tasks", "records.yml")) as f:
+            text = f.read()
+        self.assertEqual(text.count("VPS_MONITOR_RECORD_STATUS_EVERY"), 2)
+        notify = lib.load_yaml(os.path.join(lib.ROOT, "ansible", "roles", "notify", "defaults", "main.yml"))
+        every = lib.load_yaml(os.path.join(lib.ROLE, "vars", "main.yml"))["monitor_collector_status_every"]
+        self.assertIn("notify_container_watch_interval_min | default(%d)" % notify["notify_container_watch_interval_min"], every)
 
     def test_each_job_exists_in_machine(self):
         names = {f for _, _, files in os.walk(os.path.join(lib.ROOT, "ansible", "roles")) for f in files}

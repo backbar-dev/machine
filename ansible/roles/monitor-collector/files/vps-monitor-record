@@ -3,8 +3,9 @@
 so that Monitor can show it.
 
   vps-monitor-record packages         what apt says of each installed package
-  vps-monitor-record status           systemd's timers and failed units, and
-                                      how many addresses fail2ban keeps out
+  vps-monitor-record status           systemd's timers and failed units, how many
+                                      addresses fail2ban keeps out, and each
+                                      container's health
   vps-monitor-record live-state       the live-state checks' output
   vps-monitor-record images           which image each service runs, and each change
   vps-monitor-record vulnerabilities  the findings of the last Trivy scan
@@ -47,6 +48,10 @@ SCHEMA = "backbar.host-record/1"
 MAX_CHANGES = 500
 WATCH_EVERY = 5
 PART_LIMIT = int(os.environ.get("VPS_MONITOR_RECORD_LIMIT", "240"))
+# Seconds between two "status" records, from which the collector knows when a
+# container's health is too old to show.
+STATUS_EVERY = int(os.environ.get("VPS_MONITOR_RECORD_STATUS_EVERY", "300"))
+MAX_HEALTH_OUTPUT = 4 << 10
 APT_LISTS = os.environ.get("VPS_MONITOR_RECORD_APT_LISTS", "/var/lib/apt/lists")
 APT_CHECKED = os.environ.get("VPS_MONITOR_RECORD_APT_CHECKED", "/var/lib/apt/periodic/vps-complete-update-stamp")
 
@@ -169,11 +174,56 @@ def status():
         raise RuntimeError("systemctl did not list the timers")
     for t in json.loads(raw):
         # Microseconds since 1970; 0 or null for never.
-        timers.append({"timer": t.get("unit"), "unit": t.get("activates"),
-                       "last": int(t.get("last") or 0) // 1000000, "next": int(t.get("next") or 0) // 1000000})
+        last, due = int(t.get("last") or 0) // 1000000, int(t.get("next") or 0) // 1000000
+        # This record is made while the container watch ends, and systemd names
+        # no next run of a job that is still running.
+        if not due and last and t.get("activates") == "vps-container-watch.service":
+            due = last + STATUS_EVERY
+        timers.append({"timer": t.get("unit"), "unit": t.get("activates"), "last": last, "next": due})
     raw = run(["systemctl", "list-units", "--failed", "--all", "--no-pager", "--output=json"])
     failed = None if raw is None else [u.get("unit") for u in json.loads(raw)]
-    record("status.json", {"timers": timers, "failed": failed, "bans": bans()})
+    asked = int(time.time())
+    record("status.json", {"timers": timers, "failed": failed, "containers": container_health(), "containers_at": asked,
+                           "every": STATUS_EVERY, "bans": bans()})
+
+
+def container_health():
+    """The health of each running container, or None when Docker does not
+    answer. Docker keeps this in memory; its own files do not say it. The start
+    time goes with the id, so that a container started again since does not
+    keep the health it had before."""
+    for _ in range(2):  # a container removed between the two commands fails the second
+        ids = run(["docker", "ps", "-q", "--no-trunc"], 30)
+        if ids is None:
+            return None
+        if not ids.split():
+            return []
+        raw = run(["docker", "container", "inspect", *ids.split()], 30)
+        if raw is not None:
+            break
+    else:
+        return None
+    out = []
+    for c in json.loads(raw):
+        state = c.get("State") or {}
+        health = state.get("Health") or {}
+        mode, at = identity_mode(health.get("Log") or [])
+        out.append({"id": c.get("Id"), "started": state.get("StartedAt"), "health": health.get("Status") or "none",
+                    "identity": mode, "identity_at": at})
+    return out
+
+
+def identity_mode(log):
+    """The mode that the newest healthcheck named, on a line of its own, and
+    when that check ended. Nothing else of the output is kept."""
+    if not log:
+        return None, None
+    output = log[-1].get("Output") or ""
+    if len(output.encode("utf-8", "replace")) > MAX_HEALTH_OUTPUT:
+        return None, None
+    modes = [m.group(1) for m in (re.fullmatch(r"gateway-assertion=(off|warn|enforce)\r?", line)
+                                  for line in output.split("\n")) if m]
+    return (modes[0], log[-1].get("End")) if len(modes) == 1 else (None, None)
 
 
 def bans():

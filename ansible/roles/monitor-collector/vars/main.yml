@@ -8,3 +8,6 @@ monitor_collector_record_jobs:
   - {unit: vps-conformance.service, part: live-state}
   - {unit: vps-version-manifest.service, part: images}
   - {unit: vuln-scan.service, part: vulnerabilities}
+
+# Seconds between two status records: the container watch's own interval.
+monitor_collector_status_every: "{{ (notify_container_watch_interval_min | default(5) | int) * 60 }}"

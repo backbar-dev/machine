@@ -8,7 +8,8 @@ Auto-apply: yes
   installed package, each update with its packages and who made it, each app's
   change of image, the scheduled jobs and failed services, the known
   vulnerabilities in the running images, and the words of each check. Every
-  container has a row. It is false by default.
+  container has a row, with its health as Docker last reported it. It is false by
+  default.
 - Anyone who can open Monitor can then read this. The collector publishes no
   secret, address, account name or log line.
 - Six existing jobs write a record for the collector when they end
