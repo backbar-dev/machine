@@ -150,6 +150,11 @@ got="$(set -u; . "$TMP/export.env"; python3 -c 'import json, sys; print(json.dum
 [[ "$got" == "$(python3 -c 'import json, sys; print(json.dumps(list(json.load(open(sys.argv[1])).values())))' "$TMP/export.json")" ]] \
   && ok "log-export.env sources unchanged" || bad "log-export.env sourced as: $got"
 
+# vps-image-age calculates with its hours, so it takes nothing but digits.
+rc=0; said="$(IMAGE_AGE_HOURS='two words' IMAGE_AGE_TREE="$TMP/none" bash "$ROLE/files/vps-image-age" --dry-run 2>&1)" || rc=$?
+[[ $rc -eq 2 && "$said" == *IMAGE_AGE_HOURS* && "$said" != *"two words"* ]] && ok "vps-image-age refuses hours that are not a number" \
+  || bad "vps-image-age took hours that are not a number (rc $rc)"
+
 # Every other template and task that writes a setting.
 python3 -B "$ROLE/../../../scripts/tests/test_written_values.py" && ok "every setting is written as one value" \
   || bad "a setting is not written as one value"

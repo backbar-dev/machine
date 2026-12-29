@@ -311,9 +311,15 @@ maintenance window. In order, it:
      `deploy_restricted_mode`, `deploy_verify_signature` or
      `deploy_two_signature` turned off, any change to `deploy_repo_url`,
      `deploy_branch`, `deploy_trust_github_merges`, `deploy_user`,
-     `deploy_admin_user`, `sshd_custom_options`, `sysctl_overwrite`,
-     `baseline_host_sysctls`, `baseline_aide_rule_overrides` or
-     `firewall_ufw_drop_default_lines`, a lower
+     `deploy_admin_user`, `baseline_host_sysctls`, `baseline_aide_rule_overrides` or
+     `firewall_ufw_drop_default_lines`, `deploy_auto_update` turned off, a
+     change that does not tighten a setting whose name begins with `ssh_`,
+     `sshd_`, `os_`, `sftp_`, `ufw_` or `sysctl_`, or one of
+     `docker_daemon_config`, `docker_apt_key_fingerprint`,
+     `docker_firewall_enabled`, `deploy_github_webflow_fingerprints`,
+     `deploy_stack_gate`, `deploy_release_key_source`,
+     `firewall_default_*_policy`, `baseline_enable_aide`, `lock_root_password`
+     or `host_apply_check_first`, a lower
      `host_apply_release_wait_days`, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
      to `deploy_allowed_app_manage_commands`, or a new address or checksum for

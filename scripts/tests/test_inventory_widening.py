@@ -162,6 +162,57 @@ class Widening(unittest.TestCase):
                 self.assertEqual(judge(BASE, b)[0], 1)
         self.assertEqual(judge(BASE, BASE + "      deploy_user: deploy\n      deploy_admin_user: admin\n")[0], 0)
 
+    def one(self, name, old, new):
+        a, b = (BASE + ("" if v is None else f"      {name}: {v}\n") for v in (old, new))
+        rc, out = judge(a, b)
+        self.assertEqual(out, f"{name} {'is turned off' if name == 'deploy_auto_update' else 'changes'}\n" if rc else "")
+        return rc
+
+    def test_a_guard_that_is_loosened_needs_a_person_and_one_that_is_tightened_does_not(self):
+        for name, loose, tight in (("docker_firewall_enabled", "false", "true"), ("baseline_enable_aide", "false", "true"),
+                                   ("lock_root_password", "false", "true"), ("host_apply_check_first", "false", "true"),
+                                   ("firewall_default_incoming_policy", "allow", "deny"), ("firewall_default_outgoing_policy", "allow", "deny"),
+                                   ("firewall_default_routed_policy", "allow", "deny"), ("ssh_permit_root_login", '"yes"', '"no"'),
+                                   ("ssh_server_password_login", "true", "false"), ("sshd_strict_modes", "false", "true"),
+                                   ("os_auditd_enabled", "false", "true")):
+            with self.subTest(name):
+                self.assertEqual([self.one(name, *v) for v in ((tight, loose), (None, loose), (loose, '"{{ other }}"'))], [1, 1, 1])
+                self.assertEqual([self.one(name, *v) for v in ((loose, tight), (loose, None), (None, tight), (tight, None), (loose, loose))], [0] * 5)
+
+    def test_the_stack_gate_may_only_become_stricter(self):
+        self.assertEqual([self.one("deploy_stack_gate", *v) for v in (("enforce", "warn"), ("enforce", None))], [1, 1])
+        self.assertEqual([self.one("deploy_stack_gate", *v) for v in (("warn", "enforce"), (None, "enforce"), (None, "warn"))], [0] * 3)
+
+    def test_settings_without_a_stricter_value_and_unknown_names_with_a_prefix_need_a_person(self):
+        for name in ("docker_daemon_config", "docker_apt_key_fingerprint", "deploy_release_key_source", "ssh_new", "sshd_new", "os_new",
+                     "sftp_new", "ufw_new", "sysctl_new"):
+            with self.subTest(name):
+                self.assertEqual([self.one(name, *v) for v in ((None, "a"), ("a", "b"), ("a", None), ("a", "a"))], [1, 1, 1, 0])
+
+    def test_a_list_of_accounts_or_signers_may_lose_an_entry_but_not_gain_one(self):
+        for old, new, rc in ((None, "admin", 0), ("deploy admin", "admin", 0), ("admin", "deploy admin", 1), ("admin", None, 1), ("admin", '""', 1),
+                             (None, "admin ops", 1), (None, "'*'", 1), ("deploy admin", "admin deploy", 0)):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.one("ssh_allow_users", old, new), rc)
+        name, usual, other = "deploy_github_webflow_fingerprints", "968479A1AFF927E37D1A566BB5690EEEBB952194", "A" * 40
+        for old, new, rc in ((None, f"[{other}]", 1), (f"[{usual}, {other}]", f"[{usual}]", 0), (f"[{usual}]", f"[{usual}, {other}]", 1), (None, f"[{usual}]", 0)):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.one(name, old, new), rc)
+
+    def test_automatic_deploys_turned_off_need_a_person_and_on_do_not(self):
+        self.assertEqual([self.one("deploy_auto_update", *v) for v in (("true", "false"), ("true", None))], [1, 1])
+        self.assertEqual([self.one("deploy_auto_update", *v) for v in ((None, "true"), ("false", "true"), (None, "false"), ("true", "true"))], [0] * 4)
+
+    def test_guards_are_judged_for_each_host(self):
+        def two(a, b, first="one"):
+            return f"all:\n  hosts:\n    {first}:\n      docker_firewall_enabled: {a}\n      ssh_allow_users: {b}\n    two:\n      docker_firewall_enabled: false\n      ssh_allow_users: ops\n"
+        self.assertEqual(judge(two("false", "admin deploy"), two("true", "admin"))[0], 0)
+        self.assertEqual(judge(two("true", "admin"), two("false", "admin"))[0], 1)
+        self.assertEqual(judge(two("true", "admin"), two("true", "ops"))[0], 1)
+        # A host may have a name that begins like a setting.
+        self.assertEqual(judge(two("true", "admin", "os_one"), two("true", "admin", "os_one") + "      provision_data_class: personal\n")[0], 0)
+        self.assertEqual(judge(two("true", "admin", "ssh_one"), two("true", "admin", "ssh_one").replace("one:\n", "one:\n      notify_phone_titles: true\n"))[0], 0)
+
     def test_a_host_in_no_group_has_the_values_of_ungrouped(self):
         wait = "host_apply_release_wait_days: "
         def alone(vars_, host="", group="ungrouped"):

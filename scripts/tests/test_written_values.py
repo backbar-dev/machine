@@ -392,11 +392,29 @@ class Templates(unittest.TestCase):
             self.assertEqual(ENV.filters["user_name"](value), value)
 
     def test_an_aide_rule_selects_files_and_nothing_else(self):
-        for value in ("@@define A b", "/a@@{B} R", "report_level=summary", "Full = R", "ALL", ""):
+        for value in ("-/a", "a", "!a", "@@define A b", "/a@@{B} R", "report_level=summary", "Full = R", "ALL", ""):
             with self.assertRaises(Exception):
                 ENV.filters["aide_rule"](value)
         for value in DEFAULTS["baseline_aide_rule_overrides"] + ["!" + p for p in DEFAULTS["baseline_aide_exclude_paths"]]:
             self.assertEqual(ENV.filters["aide_rule"](value), value)
+
+    def test_a_size_limit_is_a_number_with_a_unit_or_a_percentage(self):
+        for value in ("512", "0", "0m", "0%", "101%", "512mb", "a", "", "512m,exec", "nr_inodes=0"):
+            with self.assertRaises(Exception):
+                ENV.filters["size_limit"](value)
+        for value in ("512m", "2G", "64k", "1%", "100%"):
+            self.assertEqual(ENV.filters["size_limit"](value), value)
+
+    def test_the_numbers_that_scripts_calculate_with_are_written_as_numbers(self):
+        for name in ("notify.env.j2", "vps-image-age.service.j2"):
+            with open(os.path.join(ROOT, "ansible/roles/notify/templates", name), encoding="utf-8") as f:
+                text = f.read()
+            values = {n: settled(n) for n in jinja2.meta.find_undeclared_variables(ENV.parse(text)) - FACTS}
+            numbers = [n for n in values if type(DEFAULTS.get(n)) is int]
+            self.assertTrue(numbers)
+            for n in numbers:
+                with self.subTest(n):
+                    self.assertNotIn(WORD, ENV.from_string(text).render({"ansible_managed": "x", **values, n: WORD}))
 
     def test_a_refusal_does_not_show_the_value(self):
         for name, args in (("one_line", ()), ("one_word", ()), ("user_name", ()), ("unit_value", ())):
@@ -407,7 +425,7 @@ class Templates(unittest.TestCase):
 
 # The text written inside a task, and command lines. Each value ends in one of
 # these filters, or its name is one that the play itself computes.
-ANY = {"quote", "one_line", "one_word", "user_name", "joined_by", "unit_value", "unit_text", "unit_env", "int", "to_json", "to_nice_json", "regex_escape", "bool", "aide_rule",
+ANY = {"quote", "one_line", "one_word", "user_name", "joined_by", "unit_value", "unit_text", "unit_env", "int", "to_json", "to_nice_json", "regex_escape", "bool", "aide_rule", "size_limit",
        "audit_rules_for_host", "audit_rules_add_setuid"}  # the last two write whole rules
 SHELL = {"quote", "one_word", "int", "bool"}
 REPLACEMENT = {"re_text"}  # where a backslash and a digit stand for a part of what was found
