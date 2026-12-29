@@ -327,6 +327,10 @@ refuses the deploy, with one alert naming the service, when a service:
 - maps a host device (`devices:` or `device_cgroup_rules:`);
 - runs as uid 0 or `root`, or declares no `user:` while its image's `USER` is
   root or unset (the image is read after the pull);
+- runs as a user name that stands for uid 0 in the image's `/etc/passwd`, or
+  that the server cannot look up there (`user: app` rather than a number). The
+  server looks the name up after the pull, for a name in the Compose file and
+  for one that the image sets;
 - sets `seccomp` or `apparmor` to `unconfined`, or turns off labelling;
 - lacks `cap_drop: [ALL]`.
 

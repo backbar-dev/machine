@@ -519,6 +519,8 @@ def image_user(image):
 
 
 FORBIDDEN_UIDS = set()
+LOOK_UP = []   # --images: look up in its image a user name that a compose file gives
+NAMED_UIDS = {}
 
 # A user is uid, uid:gid, name or name:group. Docker reads a number more
 # freely than this check does: it takes a sign and leading zeros. So a number
@@ -552,7 +554,17 @@ def real_uid(c):
         return None
 
 
-def is_forbidden_uid(user, c=None):
+def named_uid(user, c):
+    """The uid that a user name stands for in the service's image, or None
+    when the image does not say. Each name is looked up once."""
+    key = (str((c.get("Config") or {}).get("Image") or ""), user.split(":")[0])
+    if key not in NAMED_UIDS:
+        uid = _backbarlib().passwd_uid(*key)
+        NAMED_UIDS[key] = None if uid is None else str(uid)
+    return NAMED_UIDS[key]
+
+
+def is_forbidden_uid(user, c=None, real=None):
     """True when the container's uid is one the deployment has reserved for a
     host account, and None when only a name is known (typically 1000, the deploy user). Sharing a uid with a host
     account means the container's processes own that account's files. Checks
@@ -563,7 +575,7 @@ def is_forbidden_uid(user, c=None):
     u = (user or "").split(":")[0].strip()
     if u in FORBIDDEN_UIDS:
         return True
-    r = real_uid(c) if c is not None else None
+    r = real or (real_uid(c) if c is not None else None)
     if r is None and not u.isdigit() and not is_root(u):
         return None  # a name, and nothing says which uid it stands for
     return r is not None and r in FORBIDDEN_UIDS
@@ -573,17 +585,27 @@ def user_ok(user, granted, c):
     """Whether the container runs neither as root nor as a reserved uid, or
     None when it cannot be told which uid it runs as. A name says nothing
     about the number: an image may give the name `app` the uid 0. A user that
-    is not spelt plainly is refused, whatever the service is granted."""
+    is not spelt plainly is refused, whatever the service is granted. With
+    --images the name is looked up in the image: one that stands for root is
+    judged like root, and so is one that cannot be looked up."""
     if not user_spelt_plainly(user):
         return False
+    real = None
     if "root" not in granted:
         uid = (user or "").split(":")[0].strip()
         real = real_uid(c)
+        if real is None and LOOK_UP and "_compose" in c and not is_root(user) and not uid.isdigit():
+            real = named_uid(user, c)
+            if real in (None, "0"):
+                c["_user_note"] = f'its user "{uid}" ' + (
+                    "stands for root in the image" if real else
+                    "could not be looked up in the image; give a number, for example 10001:10001")
+                return False
         if is_root(user) or real == "0":
             return False
         if real is None and not uid.isdigit():
             return None
-    forbidden = is_forbidden_uid(user, c)
+    forbidden = is_forbidden_uid(user, c, real)
     return None if forbidden is None else not forbidden
 
 
@@ -2227,7 +2249,10 @@ def main():
         help="uid that no container may run as (repeatable), e.g. the deploy user's 1000; "
         "fails the non-root control for containers using it",
     )
+    ap.add_argument("--images", action="store_true",
+                    help="with --compose-config: look up in the service's image, which must be here, a user given by name")
     args = ap.parse_args()
+    LOOK_UP[:] = [True] if args.images else []
     args.forbid_uid = [u.strip() for u in args.forbid_uid]
     for u in args.forbid_uid:
         if not re.fullmatch(PLAIN_ID, u):
@@ -2364,6 +2389,8 @@ def main():
                 need.setdefault(ekey, []).append(key)
             report["containers"][name][key] = status
             print(f"[{status}] {name}: {label}")
+            if key == "non_root" and status == "WARN" and "_user_note" in c:
+                print(f"[NOTE] {name}: {c['_user_note']}")
             if key in ("copy_compose_allowed", "init_shape") and status == "WARN":
                 print(f"[NOTE] {name}: its compose file holds {c.get('_copy_refusal', 'something')}")
             if key == "networks_own_names" and status == "WARN":

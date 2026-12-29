@@ -47,12 +47,10 @@ Both files are removed when no app has a uid of its own and none ever had. Print
 on stdout each app's uid and the apps that still share one; warnings go to
 stderr. Exits 1 on an error.
 """
-import io
 import json
 import os
 import re
 import subprocess
-import tarfile
 import sys
 
 sys.dont_write_bytecode = True  # a release stays as its manifest lists it
@@ -374,38 +372,9 @@ def _docker(*args):
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60)
 
 
-def passwd_uid(image, name):
-    """The uid of a user name in an image's own /etc/passwd, read from a
-    container that is created and never started; None if it is not there."""
-    if name in ("", "root"):
-        return 0
-    # An entrypoint is named so that an image with none can still be
-    # created; the container is never started.
-    c = _docker("create", "--network", "none", "--entrypoint", "/nonexistent", "--", image)
-    if c.returncode != 0:
-        return None
-    cid = c.stdout.strip()
-    text = ""
-    try:
-        out = subprocess.run(["docker", "cp", f"{cid}:/etc/passwd", "-"], capture_output=True, timeout=60)
-        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as t:
-            members = [m for m in t.getmembers() if m.isfile()]
-            if members:
-                text = t.extractfile(members[0]).read().decode("utf-8", "replace")
-    except (tarfile.TarError, OSError, subprocess.TimeoutExpired):
-        text = ""
-    finally:
-        _docker("rm", "-f", cid)
-    for line in text.splitlines():
-        f = line.split(":")
-        if len(f) > 2 and f[0] == name and f[2].isdigit():
-            return int(f[2])
-    return None
-
-
 def image_user_named(image, name):
     """A user name given in a compose file, looked up in the image."""
-    return passwd_uid(image, name)
+    return lib.passwd_uid(image, name)
 
 
 def image_user(image):
@@ -418,7 +387,7 @@ def image_user(image):
     user = (json.loads(p.stdout or '""') or "").split(":", 1)[0]
     if user.isdigit():
         return int(user)
-    u = passwd_uid(image, user)
+    u = lib.passwd_uid(image, user)
     return u if u is not None else f"unresolved:{user}"
 
 def verify(cfg, root=None, images=False):

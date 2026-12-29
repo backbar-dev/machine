@@ -23,10 +23,13 @@ only the standard library and PyYAML, which every server has (python3-yaml).
 """
 from __future__ import annotations
 
+import io
 import json
 from collections import Counter
 import re
 import stat
+import subprocess
+import tarfile
 from pathlib import Path
 
 SPEC = Path(__file__).resolve().parents[2] / "spec" / "backbar-yaml" / "v1"
@@ -454,6 +457,45 @@ def image_repository(image: str) -> str:
     """The last part of an image's repository: postgres for
     docker.io/library/postgres:16-alpine@sha256:..."""
     return image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+
+
+def passwd_uid(image: str, name: str) -> int | None:
+    """The uid of a user name in an image's own /etc/passwd, read from a
+    container that is created and never started. None when the name is not
+    there or the file cannot be read. It reads the file as Docker does: the
+    first line with the name decides, and a uid that is no number is 0."""
+    if name in ("", "root"):
+        return 0
+
+    def docker(*args):
+        return subprocess.run(["docker", *args], capture_output=True, timeout=60)
+
+    cid = ""
+    try:
+        # An entrypoint is named so that an image with none can still be
+        # created; the container is never started.
+        c = docker("create", "--network", "none", "--entrypoint", "/nonexistent", "--", image)
+        if c.returncode != 0:
+            return None
+        cid = c.stdout.decode().strip()
+        # -L: in some images the file is a link.
+        out = docker("cp", "-L", f"{cid}:/etc/passwd", "-")
+        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as t:
+            text = next((t.extractfile(m).read().decode("utf-8", "replace") for m in t if m.isfile()), "")
+    except (tarfile.TarError, OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        if cid:
+            try:
+                docker("rm", "-f", cid)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    for line in text.split("\n"):
+        f = line.strip().split(":")
+        if f[0] == name:
+            uid = f[2] if len(f) > 2 else ""
+            return int(uid) if re.fullmatch(r"[+-]?[0-9]+", uid) else 0
+    return None
 
 
 # A2.2's known database engines: the last component of an image's

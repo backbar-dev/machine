@@ -595,6 +595,42 @@ def main():
     said = sys.stderr.getvalue()
     sys.argv, sys.stderr = old_argv, old_err
     by_name.append(("a reserved uid that is not a plain number stops the check", code == 2 and "plain number" in said, True))
+    # --images: a compose file's user name is looked up in the image.
+    asked, there = [], {"zero": 0, "app": 1500, "deploy": 1000}
+    class Lib:
+        @staticmethod
+        def passwd_uid(image, name):
+            asked.append((image, name))
+            return there.get(name)
+    old_lib, cch._backbarlib = cch._backbarlib, lambda: Lib
+    def looked_up(user, granted=(), images=True, forbid=(), **more):
+        cch.LOOK_UP[:] = [True] if images else []
+        cch.NAMED_UIDS.clear()
+        cch.FORBIDDEN_UIDS.update(forbid)
+        c = {"Config": {"Image": "x:1", "User": user}, "_compose": {}, **more}
+        got = cch.user_ok(user, granted, c)
+        cch.FORBIDDEN_UIDS.clear()
+        cch.LOOK_UP.clear()
+        return got, c.get("_user_note", "")
+    for label, got, want in [
+        ("a name for root", looked_up("zero")[0], False),
+        ("a name for root, with a group", looked_up("zero:1000")[0], False),
+        ("a name for root, where root is allowed", looked_up("zero", ("root",))[0], True),
+        ("a name for an ordinary uid", looked_up("app")[0], True),
+        ("a name for a reserved uid", looked_up("deploy", forbid=["1000"])[0], False),
+        ("a name the image does not have", looked_up("ghost")[0], False),
+        ("a name for root, without --images", looked_up("zero", images=False)[0], None),
+        ("the note for root", looked_up("zero")[1], 'its user "zero" stands for root in the image'),
+        ("the note for a missing name", "could not be looked up" in looked_up("ghost")[1], True),
+    ]:
+        by_name.append((f"--images: {label}", got if isinstance(got, bool) or got is None else got == want,
+                        want if isinstance(want, bool) or want is None else True))
+    asked.clear()
+    for user in ("10001:10001", "0", "root", ""):
+        looked_up(user)
+    looked_up("zero", ("root",))
+    by_name.append(("--images: a number, root and a service with the grant are not looked up", asked == [], True))
+    cch._backbarlib = old_lib
     cch.real_uid = old_real
     for label, got, want in by_name:
         if got is want:

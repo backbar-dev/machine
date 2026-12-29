@@ -56,6 +56,14 @@ fi
 if [ "$1 $2 $3" = "compose --profile *" ]; then cat /tmp/every.json 2>/dev/null || cat /tmp/stack.json; exit 0; fi
 if [ "$1 $2" = "compose config" ]; then cat /tmp/stack.json; exit 0; fi
 if [ "$1" = "version" ]; then echo 29.0.0; exit 0; fi
+# The image named:1, and by-name:1, whose own user is a name. Each has a passwd.
+if [ "$1" = create ]; then
+  echo "$*" >>/tmp/created; for image; do :; done
+  case "$image" in named:1|by-name:1) echo cid;; *) exit 1;; esac; exit 0
+fi
+if [ "$1 $2 $3" = "cp -L cid:/etc/passwd" ]; then tar -C /tmp/passwd -c passwd; exit 0; fi
+if [ "$1 $2 $3" = "rm -f cid" ]; then exit 0; fi
+if [ "$1 $2 $3" = "image inspect by-name:1" ]; then echo '[{"Config":{"User":"zero"}}]'; exit 0; fi
 exit 1   # image inspect: no image is present, so only a user: in the file counts
 EOF
 chmod 0755 /usr/local/bin/docker
@@ -104,6 +112,21 @@ refused "user 0:0" '{"user":"0:0"}'
 refused "user 0" '{"user":"0"}'
 refused "user root" '{"user":"root"}'
 refused "no user, and no image to say otherwise" '{"user":""}'
+# A user name is looked up in the image, on this server, where no app has a uid
+# of its own. One that stands for root, or cannot be looked up, is as root.
+mkdir -p /tmp/passwd
+printf 'root:x:0:0::/:/bin/sh\nzero:x:0:0::/:/bin/sh\nblank:x:::/:/bin/sh\napp:x:1500:1500::/:/bin/sh\napp:x:0:0::/:/bin/sh\n' >/tmp/passwd/passwd
+refused "a name that stands for root" '{"image":"named:1","user":"zero"}'
+[[ "$out" == *'"zero" stands for root in the image'* ]] || fail "the refusal does not give the reason: $out"
+refused "a name with no uid, which Docker reads as root" '{"image":"named:1","user":"blank"}'
+refused "a name of the image's own that stands for root" '{"image":"by-name:1","user":""}'
+refused "a name the image does not have" '{"image":"named:1","user":"ghost"}'
+[[ "$out" == *'"ghost" could not be looked up in the image'* ]] || fail "the refusal does not give the reason: $out"
+refused "a name in an image that is not here" '{"image":"absent:1","user":"app"}'
+passes "a name that stands for an ordinary uid" '{"image":"named:1","user":"app"}'
+: >/tmp/created
+passes "a user given as a number" '{"image":"named:1"}'
+[[ ! -s /tmp/created ]] || fail "a numeric user was looked up: $(cat /tmp/created)"
 refused "seccomp unconfined" '{"security_opt":["no-new-privileges:true","seccomp=unconfined"]}'
 refused "apparmor unconfined" '{"security_opt":["no-new-privileges:true","apparmor=unconfined"]}'
 # N2: a profile of the file's own choosing is refused as unconfined is.
@@ -422,6 +445,10 @@ grep -q 'deploy-web-1' /tmp/notify.log || fail "the alert does not name the serv
 grep -qF '"deploy-web-1@app": [non_root]' /tmp/notify.log || fail "the alert does not give the exact entry: $(cat /tmp/notify.log)"
 ok "warn mode refuses nothing and alerts with the exact exception entry"
 gate; [[ "$(alerts)" == 1 ]] || fail "the same findings alerted twice"
+stack '{"image":"named:1","user":"zero"}'; gate
+[[ $rc -eq 0 && "$(alerts)" == 2 ]] && grep -qF '"deploy-web-1@named": [non_root]' /tmp/notify.log || fail "warn mode did not alert for a name that stands for root (exit $rc): $out"
+ok "warn mode alerts for a name that stands for root"
+stack '{"user":"root"}'; gate; : >/tmp/notify.log; printf 'ALERT\n' >/tmp/notify.log
 # A refusal after a warning still leads with its own title.
 sed -i 's/sys.exit(0)/print("on board_proxy"); sys.exit(1)/' "$rel/scaffold/docker/render-app-uids.py"
 gate

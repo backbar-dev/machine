@@ -487,7 +487,7 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
                               "--release", tmp, *common], cwd=tmp, env=env)
             e = "\n".join(ln for ln in (o + e).splitlines() if not ln.startswith("[INFO]"))
         ok = step("stack gate: Compose settings", code == 0, trim(e))
-        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--compose-config", cfg_path, *common]
+        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--images", "--compose-config", cfg_path, *common]
         code, o, e = run(args, cwd=tmp, env=env)
         label = "stack gate: privileges"
         text = o + e

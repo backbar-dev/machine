@@ -28,7 +28,9 @@
 #   checks below, this one runs from root-owned files only (the script in
 #   /usr/local/lib/vps-scaffold and the exceptions the inventory declares in
 #   /etc/vps-scaffold/stack-exceptions.json), never from the release being
-#   judged, and it runs for every release, whatever scaffold the release has;
+#   judged, and it runs for every release, whatever scaffold the release has.
+#   A user name is looked up in the pulled image (--images): one that stands
+#   for root there, or that cannot be looked up, is judged like root;
 # - render-egress.py --verify must pass it: every service attributed to one
 #   app, no app on another's network or namespace, the rendered proxies
 #   exactly as rendered, declared links as declared, and an enforced app on
@@ -201,7 +203,7 @@ rc=0
 # --release: a backbar.yaml copy's service may keep root, or a capability
 # from the seven A5 lists, where the release's backbar-decisions.yaml grants
 # it and the service's vps-scaffold.relax label says the same.
-out="$(python3 -I -B "$PRIVILEGE_CHECK" --only privilege --exception-key image --compose-config "$cfg" \
+out="$(python3 -I -B "$PRIVILEGE_CHECK" --only privilege --images --exception-key image --compose-config "$cfg" \
   --compose-project "$PROJECT" --release "$dir" "${exc[@]}" 2>&1)" || rc=$?
 if [[ $rc -eq 0 ]]; then
   rm -f "$STACK_GATE_WARNED" 2>/dev/null || true
