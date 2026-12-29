@@ -39,14 +39,35 @@
         - {path: /usr/local/lib/vps-scaffold/cis, mode: "0755"}
         - {path: "{{ notify_cis_scan_cache }}", mode: "0755"}
         - {path: /var/lib/vps-notify/cis-scan, mode: "0750"}
+      register: notify_cis_scan_dirs
 
-    # get_url refuses the archive unless its SHA-256 matches the pin.
+    # get_url names its partial file tmp and eight characters. An apply that is
+    # killed during the download leaves it behind.
+    - name: Look for a partial download that an interrupted apply left
+      ansible.builtin.find:
+        paths: "{{ notify_cis_scan_cache }}"
+        patterns: '^tmp[a-z0-9_]{8}$'
+        use_regex: true
+      register: notify_cis_scan_partial
+
+    - name: Remove the partial download
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ notify_cis_scan_partial.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    # get_url refuses the archive unless its SHA-256 matches the pin. The file
+    # is about 200 MB. vps-host-apply keeps Ansible's temporary folder in /run,
+    # in memory, where it does not fit, so it is downloaded into the cache.
     - name: Download the pinned ComplianceAsCode release
       ansible.builtin.get_url:
         url: "https://github.com/ComplianceAsCode/content/releases/download/v{{ notify_cis_content.openscap_ssg_version }}/{{ notify_cis_scan_archive }}"
         dest: "{{ notify_cis_scan_cache }}/{{ notify_cis_scan_archive }}"
         checksum: "sha256:{{ notify_cis_content.openscap_ssg_archive_sha256 }}"
         mode: "0644"
+        tmp_dest: "{{ notify_cis_scan_cache }}"
         timeout: 60
       # Try again when the connection fails; a file that arrived is judged once.
       register: notify_cis_scan_download
@@ -55,6 +76,8 @@
       until: >-
         notify_cis_scan_download is succeeded
         or notify_cis_scan_download.checksum_src is defined
+      # A dry run makes no directory; the real run downloads the file into it.
+      when: not (ansible_check_mode and notify_cis_scan_dirs is changed)
 
     - name: Extract the Ubuntu 24.04 datastream
       ansible.builtin.shell:
