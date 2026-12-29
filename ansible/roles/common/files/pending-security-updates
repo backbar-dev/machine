@@ -12,7 +12,12 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 
-apt-get update -qq >/dev/null 2>&1 || true
+# With Error-Mode=any, one list that could not be fetched counts as a failure;
+# apt otherwise keeps the old list and reports success. The stamp's time is the
+# last complete check, which Monitor shows (vps-monitor-record).
+if apt-get update -qq -o APT::Update::Error-Mode=any >/dev/null 2>&1; then
+  touch "${PATCH_SLA_STAMP:-/var/lib/apt/periodic/vps-complete-update-stamp}"
+fi
 
 mapfile -t pending < <(apt-get -s dist-upgrade 2>/dev/null | awk '/^Inst/ && /-security/ {print $2}')
 count=${#pending[@]}

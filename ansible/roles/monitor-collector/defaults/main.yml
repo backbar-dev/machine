@@ -12,8 +12,11 @@
 monitor_collector_enabled: false
 
 # The release to install, and the SHA-256 of each architecture's binary.
-monitor_collector_version: "0.4.1"
+monitor_collector_version: "0.6.1"
 monitor_collector_checksums:
+  "0.6.1":
+    amd64: "sha256:3dc518e3a85d352525a6220d47061e153f190f85c009fbbf05da7e34c9ea02f4"
+    arm64: "sha256:006ca35fcd96af306abb9e9d87d659fea1e125db4ff2b550940d8e9e624d5fd0"
   "0.4.1":
     amd64: "sha256:778c82a706b80358612fa38c0100087f77d19a7fd0b07e6d0bdcb7fb5fdc72b8"
     arm64: "sha256:e8fbf5ef804007ac5458430d6ac7d1f8a9f8588f1be0dc3583fb5b818c88ce98"
@@ -43,6 +46,15 @@ monitor_collector_backups: []
 # What the server publishes beyond the defaults. Both are off unless chosen.
 monitor_collector_publish_backup_age: false
 monitor_collector_publish_release_ids: false
+
+# Publish everything Monitor can tell about how the server is built, updated and
+# hardened: the operating system and every installed package, each update and
+# who made it, the scheduled jobs and failed services, the vulnerabilities
+# known in the running images, the words of each check, and every container
+# with its version. Anyone who can open Monitor can read it. It never holds a
+# secret, an address, an account name or a line of a log. It needs collector
+# 0.6.1 or later.
+monitor_collector_publish_details: false
 
 # The fewest requests a published traffic figure may rest on (at least 5).
 monitor_collector_low_volume_threshold: 10

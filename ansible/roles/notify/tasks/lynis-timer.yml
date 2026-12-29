@@ -1,0 +1,29 @@
+---
+# Ubuntu's lynis package switches on a daily run of its own, with no memory or
+# CPU limit. Included by host-audit.yml and by audit-lynis.yml before they
+# install the package, so that the timer never starts. Where it already runs
+# it is stopped first: a timer that is masked while it runs ends as failed.
+
+- name: Look for the Lynis package's own timer
+  ansible.builtin.stat:
+    path: /usr/lib/systemd/system/lynis.timer
+  register: notify_lynis_timer
+
+- name: Stop the Lynis package's own timer
+  ansible.builtin.systemd:
+    name: lynis.timer
+    state: stopped
+  when: notify_lynis_timer.stat.exists
+
+- name: Mask the Lynis package's own timer
+  ansible.builtin.file:
+    src: /dev/null
+    path: /etc/systemd/system/lynis.timer
+    state: link
+    force: true
+  register: notify_lynis_mask
+
+- name: Tell systemd of the mask  # noqa: no-handler
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: notify_lynis_mask is changed

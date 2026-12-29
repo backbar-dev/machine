@@ -1,0 +1,97 @@
+---
+# The weekly host audit (vps-host-audit.timer): Lynis, and Docker's own
+# benchmark at the commit in ansible/docker-bench.yml. Opt-in per server
+# (notify_host_audit_enabled). The results stay on the server, where Monitor's
+# collector reads them.
+
+- name: Read the pinned Docker benchmark
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/../../docker-bench.yml"
+    name: notify_docker_bench
+
+- name: Install the weekly host audit
+  when:
+    - notify_host_audit_enabled | bool
+    - notify_host_audit_in_containers | bool or ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  block:
+    - name: Keep the Lynis package's own daily timer from running
+      ansible.builtin.include_tasks: lynis-timer.yml
+
+    - name: Install the audit's tools
+      ansible.builtin.apt:
+        name: [lynis, git, jq]
+        state: present
+      register: notify_host_audit_tools
+
+    - name: Create the audit's directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /usr/local/lib/vps-scaffold, mode: "0755"}
+        - {path: /var/lib/vps-notify/host-audit, mode: "0750"}
+
+    - name: Fetch Docker's benchmark at the pinned commit
+      ansible.builtin.git:
+        repo: https://github.com/docker/docker-bench-security.git
+        dest: /usr/local/lib/vps-scaffold/docker-bench-security
+        version: "{{ notify_docker_bench.docker_bench_commit }}"
+        force: true
+      # A dry run that would install git has none to fetch with.
+      when: not (ansible_check_mode and notify_host_audit_tools is changed)
+
+    - name: Install vps-host-audit
+      ansible.builtin.copy:
+        src: vps-host-audit
+        dest: /usr/local/bin/vps-host-audit
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the weekly host audit's units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - vps-host-audit.service
+        - vps-host-audit.timer
+      notify: Reload systemd
+
+    - name: Enable the weekly host audit
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-host-audit.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
+
+- name: Remove the weekly host audit where it is switched off
+  when:
+    - not (notify_host_audit_enabled | bool)
+    - notify_host_audit_in_containers | bool or ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  block:
+    - name: Stop the weekly host audit's timer
+      ansible.builtin.systemd:
+        name: vps-host-audit.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove the weekly host audit's files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/vps-host-audit.timer
+        - /etc/systemd/system/vps-host-audit.service
+        - /usr/local/bin/vps-host-audit
+        - /usr/local/lib/vps-scaffold/docker-bench-security
+        - /var/lib/vps-notify/host-audit
+      notify: Reload systemd

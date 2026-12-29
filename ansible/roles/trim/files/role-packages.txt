@@ -24,6 +24,7 @@ fail2ban
 git
 gnupg
 htop
+jq
 libpam-pwquality
 linux-image-extra-virtual
 logrotate

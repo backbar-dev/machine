@@ -1,0 +1,30 @@
+---
+# Remove the drop-ins that detailed publishing adds to other roles' jobs, the
+# recorder and its records. Run when the details are off, and when the whole
+# collector is off, because the jobs would otherwise keep recording. The tool
+# goes last: a play that stops half-way finds it and finishes the next time.
+
+- name: Look for the recorder from an earlier play
+  ansible.builtin.stat:
+    path: /usr/local/sbin/vps-monitor-record
+  register: monitor_collector_recorder
+
+- name: Remove the records' drop-ins from the jobs
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item.unit }}.d/monitor-record.conf"
+    state: absent
+  loop: "{{ monitor_collector_record_jobs }}"
+  loop_control:
+    label: "{{ item.unit }}"
+  notify: Reload systemd
+  when: monitor_collector_recorder.stat.exists
+
+- name: Remove the records and the recorder
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/lib/backbar-monitor/host-records
+    - /usr/local/lib/vps-scaffold/live-state.sh
+    - /usr/local/sbin/vps-monitor-record
+  when: monitor_collector_recorder.stat.exists

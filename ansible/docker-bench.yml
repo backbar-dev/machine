@@ -1,0 +1,18 @@
+---
+# The pinned docker-bench-security, read by audit-docker.yml and by the weekly
+# host audit on a server (notify role, vps-host-audit).
+#
+# The benchmark runs as root on a production host, so it is pinned to a
+# commit (a commit id is a hash of the whole tree) like every other
+# third-party artefact the scaffold fetches. Renovate proposes a bump when
+# upstream master moves (renovate.json5, "docker-bench-security commit").
+# renovate: datasource=git-refs depName=https://github.com/docker/docker-bench-security branch=master
+docker_bench_commit: "154869da6418089decf7e1ab0cfca0e1cdfc5c49"
+# Accounts that may hold docker-group membership, for check 1.1.2 (only
+# trusted users control the daemon): the admin account where it keeps
+# direct docker access, and the deploy account only in the default model.
+docker_bench_trusted_users: >-
+  {{
+    ([deploy_admin_user | default('admin')] if (deploy_allow_direct_docker_for_admin | default(false) | bool) else [])
+    + ([deploy_user | default('deploy')] if not (deploy_restricted_mode | default(true) | bool) else [])
+  }}

@@ -48,6 +48,11 @@
   'arch': ansible_architecture,
 }) -%}
 {%- endif -%}
+{%- set publish = {'backup_age': monitor_collector_publish_backup_age | bool, 'release_ids': monitor_collector_publish_release_ids | bool} -%}
+{#- Written only when it is on, because a collector before v0.6.0 refuses it. -#}
+{%- if monitor_collector_publish_details | bool -%}
+{%-   set _ = publish.update({'details': true}) -%}
+{%- endif -%}
 {{ {
   'schema': 'backbar.monitor.collector-config/1',
   'out_dir': '/var/lib/backbar-monitor/public',
@@ -61,6 +66,6 @@
   'backups': backups,
   'generic_accounts': ['deploy', 'admin', 'ubuntu'],
   'sources': sources,
-  'publish': {'backup_age': monitor_collector_publish_backup_age | bool, 'release_ids': monitor_collector_publish_release_ids | bool},
+  'publish': publish,
   'traffic': {'low_volume_threshold': monitor_collector_low_volume_threshold | int},
 } | to_nice_json(indent=1) }}

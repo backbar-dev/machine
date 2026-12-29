@@ -1,0 +1,63 @@
+#!/bin/bash
+# vps-host-audit — the weekly audit of this server with Lynis and with Docker's
+# own benchmark (docker-bench-security, at the commit the scaffold pins).
+#
+# Writes, each only when that tool finished:
+#   /var/lib/vps-notify/host-audit/lynis-report.dat
+#   /var/lib/vps-notify/host-audit/docker-bench.json
+#
+# Findings are for reading (docs/06) and raise no alert. Exits 1 when a tool
+# gave no result, and the last result then stays. Runs from
+# vps-host-audit.timer at idle CPU and IO priority.
+set -u
+umask 077
+
+STATE="${VPS_HOST_AUDIT_DIR:-/var/lib/vps-notify/host-audit}"
+BENCH="${VPS_HOST_AUDIT_BENCH:-/usr/local/lib/vps-scaffold/docker-bench-security}"
+mkdir -p "$STATE"
+work="$(mktemp -d "$STATE/.run.XXXXXX")" || exit 1
+trap 'rm -rf "$work"' EXIT
+bad=0
+
+# The exit status can also stand for findings, so the result itself says
+# whether the tool finished.
+lynis audit system --cronjob --report-file "$work/lynis.dat" --logfile "$work/lynis.log" >/dev/null 2>&1
+if grep -qaE '^hardening_index=[0-9]+$' "$work/lynis.dat" 2>/dev/null; then
+  mv -f "$work/lynis.dat" "$STATE/lynis-report.dat"
+else
+  echo "host audit: Lynis gave no result" >&2
+  bad=1
+fi
+
+# Docker's benchmark reads no answer from Docker as nothing to find fault with,
+# and so passes. Its result counts only when Docker describes itself and every
+# running container both before and after. A container that a deploy replaces
+# in between is looked for again.
+docker_answers() {
+  local ids try
+  for try in 1 2 3; do
+    [ "$try" = 1 ] || sleep 2
+    docker info >/dev/null 2>&1 || continue
+    ids="$(docker ps -q --no-trunc 2>/dev/null)" || continue
+    [ -z "$ids" ] && return 0
+    # shellcheck disable=SC2086  # one argument for each container
+    docker inspect $ids >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+# The tool makes a log folder beside itself, so it runs from a copy: AIDE
+# watches the installed one.
+# -l names the text log; the tool writes its JSON beside it as <log>.json.
+args=(-b -l "$work/bench.log")
+[ -n "${DOCKER_BENCH_USERS:-}" ] && args+=(-u "$DOCKER_BENCH_USERS")
+if docker_answers && cp -R "$BENCH" "$work/bench"; then
+  (cd "$work/bench" && bash docker-bench-security.sh "${args[@]}") >/dev/null 2>&1
+fi
+if docker_answers && jq -e '(.end | type) == "number" and (.tests | length) > 0' "$work/bench.log.json" >/dev/null 2>&1; then
+  mv -f "$work/bench.log.json" "$STATE/docker-bench.json"
+else
+  echo "host audit: the Docker benchmark gave no result" >&2
+  bad=1
+fi
+exit "$bad"
