@@ -47,8 +47,8 @@ class LookUp(unittest.TestCase):
         os.environ["PATH"] = self.path
         lib.DOCKER_WAIT = self.wait
 
-    def docker(self, create="echo id", cp="tar -C \"$D\" -c passwd", passwd=b"app:x:1500:1500::/:/x\n"):
-        Path(self.d.name, "passwd").write_bytes(passwd)
+    def docker(self, create="echo id", cp="tar -C \"$D\" -c passwd", users=b"app:x:1500:1500::/:/x\n"):
+        Path(self.d.name, "passwd").write_bytes(users)
         p = Path(self.d.name, "docker")
         p.write_text(textwrap.dedent(f"""\
             #!/bin/bash
@@ -96,7 +96,7 @@ class LookUp(unittest.TestCase):
         for cp in ("true", "echo not a tar", "mkdir -p \"$D/x/passwd\"; cp \"$D/passwd\" \"$D/x/passwd/a\"; tar -C \"$D/x\" -c passwd"):
             self.docker(cp=cp)
             self.assertEqual(lib.passwd_uid("app:1", "app"), (None, lib.NO_PLAIN_UID), cp)
-        self.docker(passwd=b"app:x:1500:1:\xff:/:/x\n")
+        self.docker(users=b"app:x:1500:1:\xff:/:/x\n")
         self.assertEqual(lib.passwd_uid("app:1", "app"), (None, lib.NO_PLAIN_UID))
 
     def test_one_more_try_after_a_time_out(self):
