@@ -18,6 +18,11 @@ on:
       - ansible/roles/host-apply/files/vps-host-apply
       - ansible/roles/host-apply/files/vps-access-guard
 
+# A new push to a pull request cancels that pull request's older run.
+concurrency:
+  group: first-run-test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
