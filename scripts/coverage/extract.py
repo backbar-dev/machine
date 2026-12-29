@@ -604,28 +604,41 @@ def interlock_catalogue(root: Path, f: Found) -> None:
     if not cat.is_file():
         f.problem("interlock", "snippet", "deploy/auth.caddy", "the Caddy catalogue is missing")
         return
+    in_header = in_match = False
     for n, line in enumerate(cat.read_text().splitlines(), 1):
         where = f"deploy/auth.caddy:{n}"
         m = re.match(r"^\(([a-z_][a-z0-9_]*)\)\s*\{", line)
         if m:
             f.add("interlock", "snippet", m.group(1), where)
             continue
-        if line.strip().startswith("#"):
+        line = re.sub(r"(^|\s)#.*", "", line)
+        if not line.strip():
             continue
+        if in_header:  # a line of a header block: a name with its value, or an option
+            args = line.split()
+            if in_match or args == ["match", "{"]:  # which answers the block is for
+                in_match = args != ["}"]
+                continue
+            in_header = args != ["}"]
+            if in_header and args and args[0] not in ("defer", "match"):
+                line = f"header {line}"
+            else:
+                continue
         d = CATALOGUE_DIRECTIVE.match(line)
         if not d:
             continue
         args = d.group(2).split()
+        if d.group(1) == "header" and args and args[-1] == "{":
+            in_header = True
+            continue
         if d.group(1) == "copy_headers":
             names = [a for a in args if a != "{"]
-        elif args and args[0] == "{":
-            names = []  # a header block; its lines are read one by one
         else:
             names = args[:1]
         if args and args[0].startswith("@"):
             names = args[1:2]  # header @matcher Name value
         if not names:
-            if args and args[0] != "{":
+            if args:
                 f.problem("interlock", "header", where, "a header directive the catalogue reader cannot parse")
             continue
         for a in names:

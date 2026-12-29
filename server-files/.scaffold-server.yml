@@ -9,7 +9,7 @@ gateway_chain: true
 # This chooses the CI suite. The operator pins the running image in
 # apps/auth/docker-compose.yml. Update the suite with that image.
 gateway_repo: backbar-dev/interlock
-gateway_ref: 45173e372a3f7e4aff4bc57e373e6fc62e4700f3
+gateway_ref: 44c0fea732de338d0e0b6ae6b53567ff437f5d35
 
 # Check that every first-party image digest was built from a commit on its
 # source repository's main branch (scripts/check-image-provenance.sh).

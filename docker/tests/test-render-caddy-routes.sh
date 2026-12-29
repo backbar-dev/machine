@@ -2484,7 +2484,7 @@ for bad in "10.232.0.0/24" "10.232.255.0/24" "10.231.7.0/24" "10.232.7.0/16" "10
 done
 printf '# scaffold-proxy-subnet: 10.232.7.0/24\nservices:\n  old:\n    image: example/old\n' > "$work/fixed/apps/old/docker-compose.yml"
 if bash "$renderer" "$work/fixed" "$work/fixed-dup" >/dev/null 2>"$work/fixed-dup.err" \
-   || ! grep -q 'both use the proxy subnet 10.232.7.0/24' "$work/fixed-dup.err"; then
+   || ! grep -q 'both use the proxy subnet 10.232.7.0/24.*to "# scaffold-proxy-subnet: 10.232.1.0/24"' "$work/fixed-dup.err"; then
   fail "fixed proxy address: two apps on one subnet were not refused"; cat "$work/fixed-dup.err" >&2
 else
   pass "fixed proxy address: two apps on one subnet are refused"
@@ -2660,12 +2660,13 @@ else
   fail "opener policy: the sites do not render:"; cat "$policy.err" >&2
 fi
 # opener_case <name> <pass|fail>: a public site whose lines are on stdin, with
-# two snippets, one of which sets the header by way of the other.
+# two snippets, one of which sets the header by way of the other, and a third
+# that takes the lines of a header block from its import.
 opener_case() {
   # shellcheck disable=SC2016  # the snippet holds a literal placeholder
   render_case "opener-$1" "$2" 'remove Cross-Origin-Opener-Policy from this line' < <(
     printf '(outer) {\n\timport inner\n}\n# scaffold-lint: public -- a test\napp.{$DOMAIN} {\n'; cat
-    printf '}\n(inner) {\n\theader Cross-Origin-Opener-Policy same-origin\n}\n')
+    printf '}\n(inner) {\n\theader Cross-Origin-Opener-Policy same-origin\n}\n(w) {\n\theader {\n\t\t{blocks.match}\n\t}\n}\n')
 }
 opener_case site pass <<'EOF'
 	# header Cross-Origin-Opener-Policy same-origin
@@ -2698,6 +2699,41 @@ EOF
 opener_case top-deferred fail <<'EOF'
 	handle /x {
 		header /x >Cross-Origin-Opener-Policy same-origin
+	}
+EOF
+# The matcher of a header block names the header and sets nothing.
+opener_case matcher pass <<'EOF'
+	header {
+		match {
+			header Cross-Origin-Opener-Policy *-*
+		}
+		+Vary Sec-CH-UA
+	}
+	header {
+		match header Cross-Origin-Opener-Policy *-*
+		+Vary Sec-CH-UA
+	}
+EOF
+opener_case matcher-and-value fail <<'EOF'
+	header {
+		match {
+			header Cross-Origin-Opener-Policy *-*
+		}
+		Cross-Origin-Opener-Policy same-origin
+	}
+EOF
+opener_case matcher-capital fail <<'EOF'
+	header {
+		Match {
+			Cross-Origin-Opener-Policy same-origin
+		}
+	}
+EOF
+opener_case matcher-named-block fail <<'EOF'
+	import w {
+		match {
+			Cross-Origin-Opener-Policy same-origin
+		}
 	}
 EOF
 opener_case top-snippet fail <<'EOF'

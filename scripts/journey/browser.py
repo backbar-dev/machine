@@ -14,7 +14,8 @@
                                   write each number with its answer to FILE
   browser.py notes URL            print the notes that the page shows, one JSON string a line
 
-DOMAIN is the server's domain, and MAILBOX the mail stand-in's address. The
+DOMAIN is the server's domain, MAILBOX the mail stand-in's address, and CONTRACT
+the version of the guard contract in the server's apps/auth/auth.caddy. The
 session and the authenticator's secret stay in ~/browser. Codes, secrets and
 cookies are never printed.
 """
@@ -131,7 +132,7 @@ def by_email(email):
     if not code:
         die("the email has no six-digit code")
     status, to, _ = ask(AUTH + "/verify-code", {**hidden(body), "code": code[0]})
-    if status not in (200, 302) or not to:
+    if status != (200 if int(os.environ["CONTRACT"]) >= 7 else 302) or not to:
         die(f"the code from the email answered {status}")
     status, door, _ = ask(AUTH + "/admin/")
     if status != 302 or not urllib.parse.urljoin(AUTH, door).startswith(AUTH + "/totp"):

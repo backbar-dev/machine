@@ -89,7 +89,7 @@
         "reviewed": 3
       }
     },
-    "commit": "45173e372a3f7e4aff4bc57e373e6fc62e4700f3",
+    "commit": "44c0fea732de338d0e0b6ae6b53567ff437f5d35",
     "statuses": {
       "automated": 83,
       "excepted": 10,
@@ -101,10 +101,10 @@
   },
   "kit": {
     "access_matrix": true,
-    "commit": "cb0253e67e75c37a13dd68933c36c613537a80ca",
+    "commit": "e4dc427ef86a7a3c1de1ed122fb593e1674c302e",
     "kitlint": true,
     "kitmutate": true,
-    "test_files": 203,
+    "test_files": 202,
     "test_functions": 852
   }
 }

@@ -39,6 +39,9 @@
 #      no kind of reader admits nothing. The address's session and state
 #      cookies never reach the app, and from contract 5 on neither does a
 #      client's X-Forwarded-* header.
+#   9. From guard contract 7, the snippets settle Cross-Origin-Opener-Policy: a
+#      guarded page keeps its app's value in Chromium only, and a public page
+#      has the header's default in every browser.
 #
 # Caddy is the image pinned in scaffold/docker/caddy.base.yml, so the test
 # runs the Caddy the servers run; the header-echo backend is pinned by digest
@@ -365,6 +368,35 @@ if [ "$contract" -ge 6 ]; then
 		}"
 fi
 
+# From contract 7 the snippets settle Cross-Origin-Opener-Policy. fe.test has
+# an app that sends its own, behind the guard and on two public routes.
+opener_fe=""
+if [ "$contract" -ge 7 ]; then
+  opener_fe="http://:8090 {
+	header Cross-Origin-Opener-Policy same-origin
+	respond app
+}
+http://fe.test {
+	vars scaffold_gateway auth2:8080
+	handle /admin/* {
+		import role \"app\" \"user\" 127.0.0.1:8090
+	}
+	handle /public/* {
+		reverse_proxy 127.0.0.1:8090 {
+			import strip_public
+		}
+	}
+	handle /open/* {
+		route {
+			import public_route
+			reverse_proxy 127.0.0.1:8090 {
+				import strip_public
+			}
+		}
+	}
+}"
+fi
+
 # Gateway imports the REAL (role) snippet and uses it to guard /admin/*. Each
 # site names its gateway as the renderer does (render-caddy-routes.sh), which
 # a snippet that still names auth:8080 ignores. signin.test stands for the
@@ -385,6 +417,7 @@ http://fa.test {
 	}
 }
 $guarded_fd
+$opener_fe
 http://signin.test {
 	reverse_proxy auth:8080
 }
@@ -628,6 +661,23 @@ if [ "$contract" -ge 6 ]; then
   sign_in b8n noreader
   browse b8n fa.test /admin/x
   check "a 2xx that names no kind of reader admits nothing" "! grep -qiE '^(Hostname|Remote-User):' <<<\"\$body\" && ! grep -qi '^Remote-' <<<\"\$hdrs\""
+fi
+
+if [ "$contract" -ge 7 ]; then
+  echo "9. the snippets settle which Cross-Origin-Opener-Policy a page keeps"
+  # opener PATH [CURL ARGS...]: the values of the header at fe.test's PATH.
+  opener() {
+    local path="$1"
+    shift
+    curl -s -D - -o /dev/null -H "Host: fe.test" "$@" "$base$path" | tr -d '\r' \
+      | awk 'tolower($1) == "cross-origin-opener-policy:" { print $2 }' | paste -sd, -
+  }
+  # shellcheck disable=SC2034  # read by the checks, inside eval
+  chromium='Sec-CH-UA: "Chromium";v="147", "Google Chrome";v="147"'
+  check "a guarded page keeps its app's value in Chromium"      "[ \"\$(opener /admin/x -H \"\$chromium\")\" = same-origin ]"
+  check "a guarded page has the default in every other browser" "[ \"\$(opener /admin/x)\" = unsafe-none ]"
+  check "a public page has the default in every browser"        "[ \"\$(opener /public/x)\$(opener /public/x -H \"\$chromium\")\" = unsafe-noneunsafe-none ]"
+  check "a public route has the default in every browser"       "[ \"\$(opener /open/x)\$(opener /open/x -H \"\$chromium\")\" = unsafe-noneunsafe-none ]"
 fi
 
 if [ "$fail" = 0 ]; then
