@@ -88,8 +88,7 @@ a submodule and includes the backup configuration structure.
 | [docs/post-quantum-plan.md](docs/post-quantum-plan.md) | The next stage of the move to post-quantum cryptography: existing secrets, release signatures, restic and the gateway's notes (design only) |
 | [docs/handover.md](docs/handover.md) | Handing an estate over: one shared vault, the GitHub organisation, and each app's declared accounts |
 
-New docs are named by topic, not by the next number, and CI refuses a new
-numbered doc. Maintainers of the platform will find their docs in
+New docs are named by topic, not by the next number. Maintainers of the platform will find their docs in
 [docs/maintainers/](docs/maintainers/), starting with
 [parallel-agents.md](docs/maintainers/parallel-agents.md), which sets out how
 to run many agents at once without their changes colliding.
