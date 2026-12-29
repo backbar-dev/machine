@@ -657,9 +657,12 @@ capabilities:
       - ansible/audit-docker.yml
       - ansible/audit-lynis.yml
       - ansible/audit-openscap.yml
+      - ansible/docker-bench.yml
+      - ansible/roles/notify/files/vps-host-audit
       - ansible/files/compose-audit
     tests:
       - ansible/files/compose-audit/test_check_compose_hardening.py
+      - ansible/roles/notify/files/test_vps_host_audit.py
       - molecule/default/verify.yml
     docs: [docs/06-auditing.md]
     assurance: [Containers]

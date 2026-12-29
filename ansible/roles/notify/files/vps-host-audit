@@ -1,0 +1,42 @@
+#!/bin/bash
+# vps-host-audit — the weekly audit of this server with Lynis and with Docker's
+# own benchmark (docker-bench-security, at the commit the scaffold pins).
+#
+# Writes, each only when that tool finished:
+#   /var/lib/vps-notify/host-audit/lynis-report.dat
+#   /var/lib/vps-notify/host-audit/docker-bench.json
+#
+# Findings are for reading (docs/06) and raise no alert. Exits 1 when a tool
+# gave no result, and the last result then stays. Runs from
+# vps-host-audit.timer at idle CPU and IO priority.
+set -u
+umask 077
+
+STATE="${VPS_HOST_AUDIT_DIR:-/var/lib/vps-notify/host-audit}"
+BENCH="${VPS_HOST_AUDIT_BENCH:-/usr/local/lib/vps-scaffold/docker-bench-security}"
+mkdir -p "$STATE"
+work="$(mktemp -d "$STATE/.run.XXXXXX")" || exit 1
+trap 'rm -rf "$work"' EXIT
+bad=0
+
+# The exit status can also stand for findings, so the result itself says
+# whether the tool finished.
+lynis audit system --cronjob --report-file "$work/lynis.dat" --logfile "$work/lynis.log" >/dev/null 2>&1
+if grep -qaE '^hardening_index=[0-9]+$' "$work/lynis.dat" 2>/dev/null; then
+  mv -f "$work/lynis.dat" "$STATE/lynis-report.dat"
+else
+  echo "host audit: Lynis gave no result" >&2
+  bad=1
+fi
+
+# -l names the text log; the tool writes its JSON beside it as <log>.json.
+args=(-b -l "$work/bench.log")
+[ -n "${DOCKER_BENCH_USERS:-}" ] && args+=(-u "$DOCKER_BENCH_USERS")
+(cd "$BENCH" && bash docker-bench-security.sh "${args[@]}") >/dev/null 2>&1
+if jq -e '(.end | type) == "number" and (.tests | length) > 0' "$work/bench.log.json" >/dev/null 2>&1; then
+  mv -f "$work/bench.log.json" "$STATE/docker-bench.json"
+else
+  echo "host audit: the Docker benchmark gave no result" >&2
+  bad=1
+fi
+exit "$bad"

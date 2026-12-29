@@ -416,6 +416,9 @@
 - name: The weekly CIS scan
   ansible.builtin.import_tasks: cis-scan.yml
 
+- name: The weekly host audit
+  ansible.builtin.import_tasks: host-audit.yml
+
 - name: Enable watcher timers
   ansible.builtin.include_role:
     name: systemd-unit

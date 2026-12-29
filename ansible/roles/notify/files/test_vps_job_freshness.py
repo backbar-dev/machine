@@ -164,7 +164,7 @@ class Freshness(unittest.TestCase):
         self.assertEqual(jobs, {
             "backup.service": "3h", "log-export.service": "3h",
             "pending-security-updates.service": "48h", "vuln-scan.service": "8d",
-            "backup-verify.service": "8d", "vps-cis-scan.service": "8d", "restore-drill.service": "40d",
+            "backup-verify.service": "8d", "vps-cis-scan.service": "8d", "vps-host-audit.service": "8d", "restore-drill.service": "40d",
             "vps-ownership-watch.service": "9d"})
         secs = {"h": HOUR, "d": DAY}
         with tempfile.TemporaryDirectory() as tmp:

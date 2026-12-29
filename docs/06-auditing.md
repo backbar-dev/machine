@@ -266,6 +266,23 @@ The expected results assume the CIS Level 2 audit rules
 (`baseline_cis_l2_audit_rules: true`), as the production servers have; on a
 server without them, the audit rules show as differences every week.
 
+### The weekly Lynis and Docker audit on a server
+
+A server can also run Lynis and Docker's own benchmark once a week. Set
+`notify_host_audit_enabled: true` for the server in the inventory and run the
+site play. `vps-host-audit.timer` starts the audit on Wednesday at 18:20 UTC
+(Thursday 05:20 in Melbourne), with the same low priority as the CIS scan. In
+a test container it took about 40 seconds.
+
+The results are in `/var/lib/vps-notify/host-audit/`: `lynis-report.dat` and
+`docker-bench.json`. The findings raise no alert, because many of them are
+suggestions or accepted choices. Monitor shows both results when its details
+are on. If one of the tools gives no result, its last result stays and the job
+is recorded as failed.
+
+Ubuntu's Lynis package comes with a daily timer that has no memory or CPU
+limit. The play masks it, and so does `audit-lynis.yml`.
+
 ### Interpreting failures
 
 Not every failed rule is a problem. Some CIS controls conflict with running a
@@ -358,7 +375,7 @@ ansible-playbook -i ansible/hosts scaffold/ansible/audit-docker.yml
 Each output line references a CIS Docker Benchmark section number directly.
 
 The play clones the tool at a pinned commit (`docker_bench_commit` in
-`audit-docker.yml`), because the script runs as root on the host. Renovate
+`ansible/docker-bench.yml`), because the script runs as root on the host. Renovate
 opens a pull request when upstream `master` moves; read the upstream diff
 before merging it. The trusted-user list for check 1.1.2 is derived from the
 access model: `admin` only where `deploy_allow_direct_docker_for_admin` is

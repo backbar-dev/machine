@@ -195,6 +195,7 @@ notify_job_result_units:
   - vps-ownership-watch.service
   - vps-earlyoom-watch.service
   - vps-cis-scan.service
+  - vps-host-audit.service
   - vps-container-watch.service
   - vps-notify-retry.service
   - vps-notify-selftest.service
@@ -220,6 +221,7 @@ notify_job_freshness:
   - { unit: vuln-scan.service, max_age: 8d, seed: /var/lib/vuln-scan }
   - { unit: backup-verify.service, max_age: 8d }
   - { unit: vps-cis-scan.service, max_age: 8d, seed: /var/lib/vps-notify/cis-scan/summary }
+  - { unit: vps-host-audit.service, max_age: 8d, seed: /var/lib/vps-notify/host-audit/lynis-report.dat }
   - { unit: restore-drill.service, max_age: 40d, seed: /var/lib/backup-drill }
   - { unit: vps-ownership-watch.service, max_age: 9d, seed: /var/lib/vps-notify/ownership-watch/status.json }
 
@@ -340,3 +342,13 @@ notify_cis_scan_enabled: false
 notify_cis_scan_schedule: "Sun *-*-* 18:20:00"
 notify_cis_scan_memory_high: 450M
 notify_cis_scan_memory_max: 600M
+
+# The weekly host audit (tasks/host-audit.yml, docs/06): Lynis and Docker's own
+# benchmark. The results stay on the server, and Monitor can show them. Off by
+# default, like the CIS scan.
+notify_host_audit_enabled: false
+# Wednesday 18:20 UTC is Thursday 05:20 in Melbourne: the CIS scan's quiet
+# hour, on another day.
+notify_host_audit_schedule: "Wed *-*-* 18:20:00"
+notify_host_audit_memory_high: 250M
+notify_host_audit_memory_max: 350M
