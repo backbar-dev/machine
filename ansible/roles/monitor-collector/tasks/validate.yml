@@ -65,8 +65,8 @@
 
 - name: Check that the collector can publish the details
   ansible.builtin.assert:
-    that: monitor_collector_version is version('0.6.0', '>=')
-    fail_msg: monitor_collector_publish_details needs monitor-collector 0.6.0 or later.
+    that: monitor_collector_version is version('0.6.1', '>=')
+    fail_msg: monitor_collector_publish_details needs monitor-collector 0.6.1 or later.
   when: monitor_collector_publish_details | bool
 
 - name: Resolve the collector's architecture
