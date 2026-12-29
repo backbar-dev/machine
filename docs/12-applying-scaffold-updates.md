@@ -616,7 +616,9 @@ One heavy operation runs at a time. Deploys (by hand, by push and by the
 daily auto-deploy), site plays (from a laptop or `vps-host-apply`), the hourly
 backup, the weekly backup verify, the monthly restore drill, the daily AIDE
 check and the AIDE re-baseline all take the same lock, an flock on
-`/run/vps-heavy.lock`. `sudo vps-heavy-lock status` names the holder.
+`/run/vps-heavy.lock`. `sudo vps-heavy-lock status` names the holder. Lock files
+belong to root and can be opened only by root: the `common` role lists them in
+`/etc/tmpfiles.d/vps-locks.conf`.
 
 Each job waits for the lock for a bounded time, and then does the following:
 

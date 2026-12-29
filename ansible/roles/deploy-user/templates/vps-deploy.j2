@@ -188,6 +188,10 @@ done
 # the deploy lock while it runs, so the question waits for that lock. It is
 # asked again once the deploy holds the lock itself. --prepare-restore starts
 # no app, and a rebuild runs it before its restore.
+# Lock files belong to root and can be opened only by root (common role).
+if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="/run/vps-deploy.lock" /etc/tmpfiles.d/vps-locks.conf; then
+  echo "vps-deploy: /run/vps-deploy.lock cannot be used as a lock. Nothing has changed." >&2; exit 1
+fi
 restore_gate=/usr/local/sbin/vps-restore-gate
 if [[ "$action" != prepare-restore && -x "$restore_gate" ]]; then
   gate_rc=0; flock -w 1800 /run/vps-deploy.lock "$restore_gate" || gate_rc=$?

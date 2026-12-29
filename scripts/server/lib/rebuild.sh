@@ -4,6 +4,14 @@
 set -euo pipefail
 action=$1 branch=$2 force=$3
 shift 3
+# flock has just made this file on a server that no play has reached yet. Lock
+# files belong to root and can be opened only by root (common role).
+if [[ $EUID -eq 0 ]]; then
+  lock=/run/vps-rebuild.lock
+  [[ -f "$lock" && ! -L "$lock" ]] || { echo "$lock is not a regular file, so it cannot be used as a lock." >&2; exit 1; }
+  chown root:root "$lock"
+  chmod 0600 "$lock"
+fi
 cfg=/etc/vps-scaffold
 state=/var/lib/vps-deploy
 record=$state/restore-data-done

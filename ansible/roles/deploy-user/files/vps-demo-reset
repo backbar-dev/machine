@@ -491,8 +491,13 @@ def save(record, **changes):
 
 def lock_file(path):
     """Opens a lock that root alone can open, since a reader can hold it too.
-    One that a shell or an earlier version made can be readable by everyone."""
-    f = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+")
+    One that a shell or an earlier version made can be readable by everyone.
+    Anything but a regular file is refused."""
+    if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError(f"{path} is not a regular file")
+    f = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600), "r+")
+    if os.geteuid() == 0:
+        os.fchown(f.fileno(), 0, 0)
     os.fchmod(f.fileno(), 0o600)
     return f
 

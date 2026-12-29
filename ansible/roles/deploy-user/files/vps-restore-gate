@@ -39,6 +39,10 @@ To leave the files as they are, run: sudo /opt/backup/restore.sh --service $n --
 done
 
 if [[ "${1:-}" == --alert ]]; then
+  # Lock files belong to root and can be opened only by root (common role).
+  if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$LOCK" /etc/tmpfiles.d/vps-locks.conf; then
+    echo "vps-restore-gate: $LOCK cannot be used as a lock." >&2; exit 75
+  fi
   if ! flock -n "$LOCK" true; then
     echo "vps-restore-gate: A restore or a deploy is running." >&2
     exit 75

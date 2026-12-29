@@ -1144,6 +1144,10 @@ do_status() {  # do_status BUSY
 # One run at a time: a manual deploy and auto-deploy must never export into,
 # switch or prune the same tree together.
 # The file is opened without emptying it, because the holder's note is in it.
+# Lock files belong to root and can be opened only by root (common role).
+if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$LOCK" /etc/tmpfiles.d/vps-locks.conf; then
+  echo "vps-release: $LOCK cannot be used as a lock" >&2; exit 75
+fi
 exec 8>>"$LOCK"
 RUN="${1:-}"
 # VPS_RELEASE_LOCK_WAIT shortens the wait for a caller that must not queue (the

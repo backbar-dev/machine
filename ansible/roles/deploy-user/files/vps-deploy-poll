@@ -106,6 +106,10 @@ if [[ -x "$RESTORE_GATE" ]] && ! "$RESTORE_GATE" --alert; then
   exit 0
 fi
 
+# Lock files belong to root and can be opened only by root (common role).
+if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$LOCK" /etc/tmpfiles.d/vps-locks.conf; then
+  log "$LOCK cannot be used as a lock"; exit 1
+fi
 exec 7>"$LOCK"
 flock -n 7 || exit 0
 
