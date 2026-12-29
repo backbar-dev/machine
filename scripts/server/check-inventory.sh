@@ -21,6 +21,7 @@
 #   - every value is a literal: no Jinja lookup, query or template expression,
 #     which would run on the box as root in an on-box play (the -c local
 #     footgun in docs/05);
+#   - every name and value is a single line and does not end in a backslash;
 #   - no secret-shaped variable or value sits in the tracked file: a name such
 #     as *_token, *_secret*, *_password, *_access_key*, or a value that looks
 #     like a private key, an AWS key id, an ntfy or GitHub token, or a URL
@@ -177,6 +178,32 @@ def strings(v, within=()):
 
 for _ in strings(doc):  # the whole file, before anything else reads it
     pass
+
+NOT_ONE_LINE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def single_lines(node, where=""):
+    """Every name and value is one line, and none ends in a backslash. A block
+    scalar's closing line break is allowed."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            at = f"{where}.{str(k)[:80]}".lstrip(".")
+            if NOT_ONE_LINE.search(str(k)):
+                never.append(f"ansible/inventory.yml: the name {at!a} is not a single line; write it on one line, without control characters (docs/05)")
+            if str(k).rstrip().endswith("\\"):
+                never.append(f"ansible/inventory.yml: the name {at!a} may not end in a backslash (docs/05)")
+            single_lines(v, at)
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            single_lines(v, f"{where}[{i}]")
+    elif isinstance(node, str):
+        if NOT_ONE_LINE.search(node[:-1] if node.endswith("\n") else node):
+            never.append(f"ansible/inventory.yml: the value of {where!a} is not a single line; write it on one line, without control characters (docs/05)")
+        if node.rstrip().endswith("\\"):
+            never.append(f"ansible/inventory.yml: the value of {where!a} may not end in a backslash (docs/05)")
+
+
+single_lines(doc)
 
 
 def ansible_names(node):

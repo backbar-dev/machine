@@ -1,6 +1,9 @@
 // The platform's demo server extends this preset in place of server.json5, so
 // that it takes each Machine release as soon as it is published; every other
-// server waits 3 days (docs/12, "How a server follows Machine"). It is
+// server waits 3 days (docs/12, "How a server follows Machine"). This preset
+// decides only when the server receives a release. host_apply_release_wait_days
+// in the server's inventory decides how old the release must be before the
+// server applies a change to the files that guard it. It is
 // server.json5 with one rule added after that preset's rules. The "./" form
 // reads server.json5 at this preset's own release tag.
 {
