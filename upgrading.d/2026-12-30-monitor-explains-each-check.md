@@ -1,4 +1,4 @@
-## 2026-12-29 — Monitor can explain every check, and shows containers and SSH
+## 2026-12-30 — Monitor can explain every check, and shows containers and SSH
 
 Auto-apply: no — read what the access rule no longer judges, described below, and run `sudo vps-host-apply --notes-done` once the new Machine version has deployed
 
