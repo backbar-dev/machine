@@ -12,28 +12,16 @@
 - name: Install the weekly host audit
   when:
     - notify_host_audit_enabled | bool
-    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - notify_host_audit_in_containers | bool or ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   block:
-    # Ubuntu's package switches on a daily run of its own, with no memory or CPU
-    # limit. The mask is in place before the package, so it never starts.
-    - name: Mask the Lynis package's own daily timer
-      ansible.builtin.file:
-        src: /dev/null
-        path: /etc/systemd/system/lynis.timer
-        state: link
-        force: true
+    - name: Keep the Lynis package's own daily timer from running
+      ansible.builtin.include_tasks: lynis-timer.yml
 
     - name: Install the audit's tools
       ansible.builtin.apt:
         name: [lynis, git, jq]
         state: present
-
-    - name: Stop the Lynis package's own timer where it already ran
-      ansible.builtin.systemd:
-        name: lynis.timer
-        masked: true
-        state: stopped
-        daemon_reload: true
+      register: notify_host_audit_tools
 
     - name: Create the audit's directories
       ansible.builtin.file:
@@ -52,6 +40,8 @@
         dest: /usr/local/lib/vps-scaffold/docker-bench-security
         version: "{{ notify_docker_bench.docker_bench_commit }}"
         force: true
+      # A dry run that would install git has none to fetch with.
+      when: not (ansible_check_mode and notify_host_audit_tools is changed)
 
     - name: Install vps-host-audit
       ansible.builtin.copy:
@@ -85,7 +75,7 @@
 - name: Remove the weekly host audit where it is switched off
   when:
     - not (notify_host_audit_enabled | bool)
-    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - notify_host_audit_in_containers | bool or ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   block:
     - name: Stop the weekly host audit's timer
       ansible.builtin.systemd:
@@ -103,4 +93,5 @@
         - /etc/systemd/system/vps-host-audit.service
         - /usr/local/bin/vps-host-audit
         - /usr/local/lib/vps-scaffold/docker-bench-security
+        - /var/lib/vps-notify/host-audit
       notify: Reload systemd

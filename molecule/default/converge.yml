@@ -32,6 +32,9 @@
     notify_panic_guard_stable_min: 45
     # An address fail2ban's SSH jail must never ban (verify reads it back).
     common_fail2ban_ignoreip: ["192.0.2.10"]
+    # Off by default. prepare.yml leaves Ubuntu's own Lynis timer running.
+    notify_host_audit_enabled: true
+    notify_host_audit_in_containers: true
   pre_tasks:
     - name: Mark this as a Molecule test run (disables kernel-level hardening)
       ansible.builtin.set_fact:

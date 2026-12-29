@@ -39,27 +39,14 @@
     local_report_dir: "{{ local_reports_root }}/reports/lynis-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}"
 
   tasks:
-    # Ubuntu's package switches on a daily run of its own, with no memory or CPU
-    # limit. The mask is in place before the package, so it never starts.
-    - name: Mask the Lynis package's own daily timer
-      ansible.builtin.file:
-        src: /dev/null
-        path: /etc/systemd/system/lynis.timer
-        state: link
-        force: true
+    - name: Keep the Lynis package's own daily timer from running
+      ansible.builtin.include_tasks: roles/notify/tasks/lynis-timer.yml
 
     - name: Install Lynis
       ansible.builtin.apt:
         name: lynis
         state: present
         update_cache: true
-
-    - name: Stop the Lynis package's own timer where it already ran
-      ansible.builtin.systemd:
-        name: lynis.timer
-        masked: true
-        state: stopped
-        daemon_reload: true
 
     - name: Ensure report directory exists on server
       ansible.builtin.file:

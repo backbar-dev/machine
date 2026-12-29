@@ -352,3 +352,6 @@ notify_host_audit_enabled: false
 notify_host_audit_schedule: "Wed *-*-* 18:20:00"
 notify_host_audit_memory_high: 250M
 notify_host_audit_memory_max: 350M
+# The tasks skip a container, like the CIS scan's. Molecule sets this to test
+# them.
+notify_host_audit_in_containers: false

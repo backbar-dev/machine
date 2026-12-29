@@ -278,10 +278,12 @@ The results are in `/var/lib/vps-notify/host-audit/`: `lynis-report.dat` and
 `docker-bench.json`. The findings raise no alert, because many of them are
 suggestions or accepted choices. Monitor shows both results when its details
 are on. If one of the tools gives no result, its last result stays and the job
-is recorded as failed.
+is recorded as failed. The Docker result counts only when Docker answers before
+and after the benchmark, because the benchmark passes many checks when Docker is
+silent. Switching the audit off removes its results.
 
 Ubuntu's Lynis package comes with a daily timer that has no memory or CPU
-limit. The play masks it, and so does `audit-lynis.yml`.
+limit. The play stops and masks it, and so does `audit-lynis.yml`.
 
 ### Interpreting failures
 

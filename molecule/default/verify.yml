@@ -1389,6 +1389,49 @@
         that: not hotplug_mask.stat.exists
         msg: "the play masked a unit that the server does not have"
 
+- name: The weekly host audit
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    # prepare.yml installed Lynis and started the timer Ubuntu gives it.
+    - name: Read the state of both timers
+      ansible.builtin.shell: |
+        systemctl is-enabled lynis.timer
+        systemctl is-failed lynis.timer
+        systemctl is-enabled vps-host-audit.timer
+        systemctl is-active vps-host-audit.timer
+      register: audit_timers
+      changed_when: false
+      failed_when: false
+
+    - name: Assert Ubuntu's timer is masked without having failed, and the audit's is on
+      ansible.builtin.assert:
+        that: "audit_timers.stdout_lines == ['masked', 'inactive', 'enabled', 'active']"
+        msg: "the timers are {{ audit_timers.stdout_lines }}"
+
+    - name: Switch the audit off
+      ansible.builtin.include_role:
+        name: notify
+        tasks_from: host-audit.yml
+      vars:
+        notify_host_audit_enabled: false
+        notify_host_audit_in_containers: true
+
+    - name: Look for what the audit leaves behind
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /var/lib/vps-notify/host-audit
+        - /usr/local/bin/vps-host-audit
+        - /etc/systemd/system/vps-host-audit.timer
+      register: audit_left
+
+    - name: Assert nothing is left
+      ansible.builtin.assert:
+        that: audit_left.results | selectattr('stat.exists') | list | length == 0
+        msg: "switching the audit off left something behind"
+
 - name: Container egress block
   ansible.builtin.import_playbook: verify-container-egress.yml
 
