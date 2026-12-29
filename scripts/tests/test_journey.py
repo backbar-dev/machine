@@ -261,5 +261,23 @@ class OutsideHosts(unittest.TestCase):
             self.assertEqual(j.unexpected(), [])
 
 
+class SignInCode(unittest.TestCase):
+    def test_only_a_way_off_the_sign_in_host_is_a_page(self):
+        with tempfile.TemporaryDirectory() as home:
+            for contract, to, want in (("6", "https://notes.clinic.example/", 302), ("7", "https://notes.clinic.example/", 200),
+                                       ("7", "https://auth.clinic.example/welcome", 302), ("7", "/welcome", 302),
+                                       ("7", "https://auth.clinic.example.org/", 200)):
+                with self.subTest(contract=contract, to=to), mock.patch.dict(
+                        os.environ, HOME=home, DOMAIN="clinic.example", CONTRACT=contract):
+                    old = os.umask(0o077)
+                    try:
+                        spec = importlib.util.spec_from_file_location("browser", os.path.join(HERE, "..", "journey", "browser.py"))
+                        browser = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(browser)
+                    finally:
+                        os.umask(old)
+                    self.assertEqual(browser.after_code(to), want)
+
+
 if __name__ == "__main__":
     unittest.main()
