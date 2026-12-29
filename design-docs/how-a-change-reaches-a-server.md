@@ -193,17 +193,16 @@ When every check has passed, a workflow in the server repository merges the
 pull request, provided Renovate marked it for automatic merging, and the
 merge deploys like any other push. A version bump waits three days before
 Renovate proposes it, so that a poisoned release can be withdrawn upstream
-first. A digest bump has no such wait, because Renovate cannot date a
-digest. GitHub Actions updates are staged, because an action runs with the
+first. A digest bump of an image has no such wait in Machine, because Renovate
+cannot date every digest. GitHub Actions updates are staged, because an action runs with the
 workflow's token and secrets. A new Actions release waits 14 days and then
 merges by itself once every check has passed, each in a pull request of its
 own. A moved Actions tag is an exceptional supply-chain signal, so we
 escalate it (level 4), don't automate it: a person reads and merges that
-pull request. In Machine itself, Renovate labels a digest update of an
-image a workflow runs. The daily check waits for that pull request to be
-open 14 days and for every named check to pass. Server repositories
-check for a merge when CI finishes on a pull request. Their shared
-preset produces no such label.
+pull request. In Machine itself, Renovate proposes a digest update of an
+image a workflow runs 14 days after the last push of its tag on Docker Hub,
+and a person merges it. An image that Renovate has no date for stays on the
+Dependency Dashboard until a person asks for the update.
 
 When Renovate changes a file under `.github/`, the merge gate accepts only new
 pins: an action's commit and version, or an image's version and digest. The

@@ -1234,14 +1234,8 @@ Two earlier options affect upgrades.
   preset, remove the extra reference before updating the tag. Keep the
   server preset. It already supplies the third-party wait. The old file is
   gone, so moving both references to the new tag fails validation.
-- A server that adds `staged-by-pr-age` locally still waits until the pull
-  request has proposed the same pins (image digests and action commits) for 14
-  days. A rebase does not restart the wait, and a newer pin does. A pull request
-  that adds no such pin, or whose history cannot be read, waits for a person.
-  The server checks it when pull request
-  CI succeeds. If CI finished early, rerun CI for the current commit once
-  the wait has elapsed. This also applies to already labelled pull requests.
-  Only Machine's own repository still runs the daily scan.
+- A pull request with the label `staged-by-pr-age` waits for a person, also when
+  a server's own `renovate.json5` adds the label.
 
 A server extends it:
 

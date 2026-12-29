@@ -149,6 +149,8 @@ elif grep -q "minimumReleaseAge \"3 days\"" <<<"$out"; then ok "minimumReleaseAg
 else bad "the failure names the rule"; echo "$out"; fi
 mkcfg '{"minimumReleaseAgeBehaviour": "timestamp-optional", "packageRules": [{"description": "digests", "matchUpdateTypes": ["digest", "pinDigest"], "minimumReleaseAge": "3 days"}]}'
 expect_pass "timestamp-optional allows an age on digest rules" chk
+mkcfg '{"packageRules": [{"description": "digests", "matchUpdateTypes": ["digest", "pinDigest"], "minimumReleaseAgeBehaviour": "timestamp-required", "minimumReleaseAge": "3 days"}]}'
+expect_pass "a digest rule that asks for a timestamp itself may have an age" chk
 
 # "0 days" on a digest rule is not an age requirement.
 mkcfg '{"packageRules": [{"matchUpdateTypes": ["digest"], "minimumReleaseAge": "0 days"}]}'

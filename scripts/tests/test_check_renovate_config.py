@@ -8,8 +8,8 @@ check-renovate-config.py's warning about a server's config.
    Renovate applies them (a later matching rule overrides an earlier one),
    stages GitHub Actions releases and releases of the images workflows run:
    each waits at least 14 days and then automerges in a pull request of its
-   own. A digest update of either, which Renovate cannot date, is not
-   automerged.
+   own. An Actions digest update is not automerged, and an image's is not
+   proposed until Renovate has a date for it that is 14 days old.
 2. check-renovate-config.py warns, on stderr and without failing, about a
    rule that automerges Actions digest updates or Actions releases after less
    than 14 days, and stays quiet about rules that do neither.
@@ -45,7 +45,7 @@ def report(ok, label, detail=""):
 def effective(config, manager, update_type, file_name):
     """The automerge and minimumReleaseAge Renovate would apply to one update."""
     out = {"automerge": config.get("automerge", False),
-           "minimumReleaseAge": config.get("minimumReleaseAge"), "groupName": None, "addLabels": []}
+           "minimumReleaseAge": config.get("minimumReleaseAge"), "minimumReleaseAgeBehaviour": None, "groupName": None, "addLabels": []}
     for rule in config.get("packageRules", []):
         if "matchManagers" in rule and manager not in rule["matchManagers"]:
             continue
@@ -56,7 +56,7 @@ def effective(config, manager, update_type, file_name):
             continue
         if any(k in rule for k in ("matchDatasources", "matchPackageNames", "matchCategories")):
             continue  # none of the scaffold's Actions rules use these
-        for key in ("automerge", "minimumReleaseAge", "groupName"):
+        for key in ("automerge", "minimumReleaseAge", "minimumReleaseAgeBehaviour", "groupName"):
             if key in rule:
                 out[key] = rule[key]
         out["addLabels"] = out["addLabels"] + rule.get("addLabels", [])
@@ -80,11 +80,12 @@ for manager in ("github-actions", "custom.regex"):
                 report(e["automerge"] is False,
                        f"scaffold config: a {what} {update_type} update in {wf} is read by a person", str(e))
             else:
-                report(e["automerge"] is True and "staged-by-pr-age" in e["addLabels"],
-                       f"scaffold config: a {what} {update_type} update in {wf} is staged by pull request "
-                       "age (label staged-by-pr-age)", str(e))
+                report(crc.age_days(e["minimumReleaseAge"]) == 14 and not e["addLabels"]
+                       and e["minimumReleaseAgeBehaviour"] == "timestamp-required",
+                       f"scaffold config: a {what} {update_type} update in {wf} waits for a date that is "
+                       "14 days old", str(e))
 e = effective(config, "custom.regex", "digest", "ansible/roles/vuln-scan/defaults/main.yml")
-report(e["automerge"] is True, "scaffold config: an Ansible-pinned image digest still automerges", str(e))
+report(e["automerge"] is True and e["minimumReleaseAge"] is None, "scaffold config: an Ansible-pinned image digest still automerges", str(e))
 e = effective(config, "docker-compose", "digest", "docker/caddy.base.yml")
 report(e["automerge"] is True, "scaffold config: the Caddy base digest still automerges", str(e))
 report(config.get("automergeType") == "pr-comment"
