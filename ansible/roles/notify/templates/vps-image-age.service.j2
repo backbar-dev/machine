@@ -11,7 +11,7 @@ Wants=network-online.target
 Type=oneshot
 Environment={{ notify_image_age_namespaces | joined_by(' ') | unit_env('IMAGE_AGE_NAMESPACES') }}
 Environment={{ notify_image_age_exclude | joined_by(' ') | unit_env('IMAGE_AGE_EXCLUDE') }}
-Environment={{ notify_image_age_hours | unit_env('IMAGE_AGE_HOURS') }}
+Environment={{ notify_image_age_hours | int | unit_env('IMAGE_AGE_HOURS') }}
 ExecStart=/usr/local/bin/vps-image-age
 Nice=10
 # Reads the deployed tree and root's GHCR credential, writes only its state

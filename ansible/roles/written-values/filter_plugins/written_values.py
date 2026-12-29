@@ -19,8 +19,9 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 WORD = re.compile(r"[A-Za-z0-9_@%+=:,./-]+")
 # sudoers gives words that begin with a capital a meaning of their own.
 USER = re.compile(r"[a-z_][A-Za-z0-9_.-]*")
+SIZE = re.compile(r"[1-9][0-9]*[kmgKMG]|[1-9][0-9]?%|100%")
 # A selection line of aide.conf, or the one group that the role defines.
-AIDE = re.compile(r"[-!=]?/.*|DeployConf\s*=\s*InodeData\+Checksums")
+AIDE = re.compile(r"[!=]?/.*|DeployConf\s*=\s*InodeData\+Checksums")
 
 
 def one_line(value):
@@ -60,11 +61,19 @@ def one_of(value, choices):
     return value
 
 
+def size_limit(value):
+    """The size of a file system in memory. 0 would mean no limit."""
+    text = one_line(value)
+    if not SIZE.fullmatch(text):
+        raise Refused("a size written here must be a whole number above 0 with k, m or g after it, or a percentage up to 100%")
+    return text
+
+
 def aide_rule(value):
     """A line of aide.conf that selects files. Other lines set options of AIDE."""
     text = one_line(value).strip()
     if not AIDE.fullmatch(text) or "@@" in text:
-        raise Refused("an AIDE rule written here must begin with a path, with !, - or = before it where needed, and hold no @@")
+        raise Refused("an AIDE rule written here must begin with a path, with ! or = before it where needed, and hold no @@")
     return text
 
 
@@ -97,4 +106,4 @@ def unit_env(value, name):
 
 class FilterModule:
     def filters(self):
-        return {f.__name__: f for f in (one_line, one_word, user_name, re_text, one_of, aide_rule, joined_by, unit_value, unit_text, unit_env)}
+        return {f.__name__: f for f in (one_line, one_word, user_name, re_text, one_of, size_limit, aide_rule, joined_by, unit_value, unit_text, unit_env)}
