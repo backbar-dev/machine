@@ -22,6 +22,8 @@ live-state.txt, which is the script's own output. A record is replaced
 atomically, and a part that fails leaves the last record in place. A part
 stops itself after four minutes: systemd would fail the healthy job it
 follows if it ran past the job's stop limit (five minutes or more, tasks/records.yml).
+It also stops within seconds of the server starting to shut down, which would
+otherwise wait for it.
 """
 
 import faulthandler
@@ -43,9 +45,15 @@ SCAN_DIR = os.environ.get("STATE_DIR", "/var/lib/vuln-scan")
 TRIVY_CACHE = os.environ.get("CACHE_DIR", "/var/cache/trivy")
 SCHEMA = "backbar.host-record/1"
 MAX_CHANGES = 500
+WATCH_EVERY = 5
 PART_LIMIT = int(os.environ.get("VPS_MONITOR_RECORD_LIMIT", "240"))
 APT_LISTS = os.environ.get("VPS_MONITOR_RECORD_APT_LISTS", "/var/lib/apt/lists")
 APT_CHECKED = os.environ.get("VPS_MONITOR_RECORD_APT_CHECKED", "/var/lib/apt/periodic/vps-complete-update-stamp")
+
+
+class Stopped(BaseException):
+    """The part has to end now. Not an Exception, so that no part's own
+    handling of a command that failed can take it for one and go on."""
 
 
 def run(argv, timeout=60):
@@ -331,8 +339,24 @@ PARTS = {"packages": packages, "status": status, "live-state": live_state, "imag
          "vulnerabilities": vulnerabilities}
 
 
-def out_of_time(signum, frame):
-    raise TimeoutError(f"stopped after {PART_LIMIT} seconds")
+def watch(deadline):
+    """Raise Stopped at the deadline, or when the server is shutting down."""
+    def look(signum, frame):
+        if time.monotonic() >= deadline:
+            raise Stopped(f"stopped after {PART_LIMIT} seconds")
+        try:
+            state = subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            state = ""
+        if state.strip() == "stopping":
+            raise Stopped("the server is shutting down")
+        arm()
+
+    def arm():
+        signal.setitimer(signal.ITIMER_REAL, max(0.01, min(WATCH_EVERY, deadline - time.monotonic())))
+
+    signal.signal(signal.SIGALRM, look)
+    arm()
 
 
 def main(argv):
@@ -340,20 +364,19 @@ def main(argv):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     os.umask(0o077)
-    signal.signal(signal.SIGALRM, out_of_time)
     bad = 0
     for name in PARTS if argv[1] == "all" else [argv[1]]:
-        signal.alarm(PART_LIMIT)
-        # Python runs the handler only between its own steps. This ends the
-        # process even when a library call does not return.
+        # Python looks only between its own steps. This ends the process even
+        # when a library call does not return.
         faulthandler.dump_traceback_later(PART_LIMIT + 20, exit=True)
         try:
+            watch(time.monotonic() + PART_LIMIT)
             PARTS[name]()
-        except Exception as exc:  # the other parts still run, and the last record stays
+        except (Exception, Stopped) as exc:  # the other parts still run, and the last record stays
             print(f"vps-monitor-record: {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
             bad = 1
         finally:
-            signal.alarm(0)
+            signal.setitimer(signal.ITIMER_REAL, 0)
             faulthandler.cancel_dump_traceback_later()
     return bad
 

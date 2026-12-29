@@ -104,6 +104,33 @@ class Records(unittest.TestCase):
                                               "FixedVersion": "1.3", "Severity": "CRITICAL", "Title": "A fault"}]}, {}]})
         os.utime(os.path.join(self.root, "scan_dir/2026-12-02/trivy-web.json"), (1796180000, 1796180000))
 
+    def slow_status(self, state, limit):
+        """systemctl lists the timers at once, then never the failed units."""
+        self.put("bin/systemctl", f"""#!/bin/sh
+case "$*" in
+  is-system-running) echo {state};;
+  list-timers*) echo '[]';;
+  *) exec sleep 30;;
+esac
+""")
+        os.chmod(os.path.join(self.root, "bin/systemctl"), 0o755)
+        self.mod.record("status.json", {"timers": [], "failed": ["good.service"], "bans": None})
+        return subprocess.run([sys.executable, TOOL, "status"], capture_output=True, text=True, timeout=25, env=dict(
+            os.environ, PATH=os.path.join(self.root, "bin") + ":/usr/bin:/bin",
+            VPS_MONITOR_RECORD_DIR=self.mod.OUT, VPS_MONITOR_RECORD_LIMIT=str(limit)))
+
+    def test_the_time_limit_is_not_taken_for_a_failed_command(self):
+        p = self.slow_status("running", 3)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("stopped after 3 seconds", p.stderr)
+        self.assertEqual(self.get("status.json")["failed"], ["good.service"])
+
+    def test_a_shutdown_ends_a_stuck_part_within_seconds(self):
+        p = self.slow_status("stopping", 60)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("the server is shutting down", p.stderr)
+        self.assertEqual(self.get("status.json")["failed"], ["good.service"])
+
     def test_vulnerabilities_reads_the_newest_scan(self):
         self.put("scan_dir/2026-12-01/trivy-old.json", {"ArtifactName": "id1", "Results": [{"Vulnerabilities": [{"VulnerabilityID": "CVE-OLD"}]}]})
         self.scan()
