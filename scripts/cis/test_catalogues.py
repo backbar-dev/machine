@@ -44,9 +44,12 @@ class Catalogues(unittest.TestCase):
                 self.assertNotIn(x["id"], doc["checks"])
                 self.assertTrue(x["reason"])
 
-    def test_foreign_texts_carry_their_licence(self):
-        for suite in ("cis-host", "docker-host"):
-            self.assertGreater(len(load(suite)["source"]["notice"]), 1000)
+    def test_every_file_carries_its_licence(self):
+        for suite in SUITES:
+            source = load(suite)["source"]
+            self.assertTrue(source["licence"], suite)
+            self.assertIn("Copyright", source["notice"], suite)
+            self.assertGreater(len(source["notice"]), 1000, suite)
 
     def test_the_generated_files_are_current(self):
         for script in ("catalogue.py", "docker_catalogue.py"):
