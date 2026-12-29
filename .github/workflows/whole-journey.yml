@@ -184,11 +184,51 @@ jobs:
           path: /srv/journey/log
           retention-days: 7
 
+  # The smoke test that each server's CI runs, on a stack without a
+  # demonstration gateway. It is here and not in a pull request's checks,
+  # because Theatre can follow a change to Machine only after its release.
+  smoke:
+    name: Compose smoke test on Theatre
+    needs: product
+    if: needs.product.outputs.commit != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: backbar-dev/theatre
+          ref: ${{ inputs.theatre }}
+          path: server
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.product.outputs.commit }}
+          path: server/scaffold
+          persist-credentials: false
+
+      - name: Pull Docker Hub images through a mirror
+        run: bash server/scaffold/scripts/ci-docker-mirror.sh
+
+      - name: Install current docker-compose-plugin (match production)
+        run: |
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+            | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+            | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q docker-compose-plugin
+          docker compose version
+
+      - name: Run compose smoke test
+        run: bash server/scaffold/scripts/server/ci-compose-smoke-test.sh
+
   # A nightly run has nobody watching, so its failure is sent to ntfy, as the
   # daily CI's is. A job that runs out of time ends as cancelled.
   scheduled-failure-alert:
     name: Alert on a failed nightly run
-    needs: [product, server, rebuild]
+    needs: [product, server, rebuild, smoke]
     if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     permissions: {}
