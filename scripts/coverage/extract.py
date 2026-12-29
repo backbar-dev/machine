@@ -611,7 +611,8 @@ def interlock_catalogue(root: Path, f: Found) -> None:
         if m:
             f.add("interlock", "snippet", m.group(1), where)
             continue
-        if line.strip().startswith("#"):
+        line = re.sub(r"(^|\s)#.*", "", line)
+        if not line.strip():
             continue
         if in_header:  # a line of a header block: a name with its value, or an option
             args = line.split()
