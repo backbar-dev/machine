@@ -39,7 +39,7 @@
 - name: Detect actually installed unneeded packages
   ansible.builtin.shell: |
     set -eu
-    dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' {{ baseline_unneeded_packages | join(' ') }} 2>/dev/null \
+    dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' {{ baseline_unneeded_packages | map('quote') | join(' ') }} 2>/dev/null \
       | awk '$1 ~ /^(ii|hi)$/ { print $2 }'
   args:
     executable: /bin/bash
@@ -74,14 +74,14 @@
         dest: /etc/security/faillock.conf
         mode: "0644"
         content: |
-          deny = {{ baseline_faillock_deny }}
-          fail_interval = {{ baseline_faillock_fail_interval }}
-          unlock_time = {{ baseline_faillock_unlock_time }}
+          deny = {{ baseline_faillock_deny | one_word }}
+          fail_interval = {{ baseline_faillock_fail_interval | one_word }}
+          unlock_time = {{ baseline_faillock_unlock_time | one_word }}
           silent
           audit
           {% if baseline_faillock_even_deny_root | default(false) | bool %}
           even_deny_root
-          root_unlock_time = {{ baseline_faillock_root_unlock_time | default(60) }}
+          root_unlock_time = {{ baseline_faillock_root_unlock_time | default(60) | one_word }}
           {% endif %}
 
     # This role is the only writer of the PAM stack (os-hardening switches
@@ -254,8 +254,8 @@
         - cis:accounts_password_pam_pwhistory_use_authtok
       ansible.builtin.lineinfile:
         path: /etc/pam.d/common-password
-        regexp: '^password requisite pam_pwhistory\.so remember={{ os_auth_pw_remember }} use_authtok enforce_for_root$'
-        line: 'password requisite pam_pwhistory.so remember={{ os_auth_pw_remember }} use_authtok enforce_for_root'
+        regexp: '^password requisite pam_pwhistory\.so remember={{ os_auth_pw_remember | regex_escape }} use_authtok enforce_for_root$'
+        line: 'password requisite pam_pwhistory.so remember={{ os_auth_pw_remember | one_word }} use_authtok enforce_for_root'
         insertbefore: '^password\s+\[success=1 default=ignore\]\s+pam_unix\.so'
 
 - name: Apply account and session policy
@@ -284,7 +284,7 @@
   ansible.builtin.lineinfile:
     path: /etc/default/useradd
     regexp: '^#?INACTIVE='
-    line: "INACTIVE={{ baseline_password_inactive_days }}"
+    line: "INACTIVE={{ baseline_password_inactive_days | one_word }}"
     create: true
     mode: "0644"
 
@@ -293,7 +293,7 @@
     dest: /etc/profile.d/99-vps-scaffold-session.sh
     mode: "0644"
     content: |
-      umask {{ baseline_shell_umask }}
+      umask {{ baseline_shell_umask | quote }}
 
 - name: Configure TMOUT in profile.d using benchmark-compatible format
   tags:
@@ -302,7 +302,7 @@
     dest: /etc/profile.d/tmout.sh
     mode: "0644"
     content: |
-      TMOUT={{ os_security_auto_logout }}
+      TMOUT={{ os_security_auto_logout | quote }}
       readonly TMOUT
       export TMOUT
 
@@ -313,7 +313,7 @@
     path: /etc/profile
     marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold umask"
     block: |
-      umask {{ baseline_shell_umask }}
+      umask {{ baseline_shell_umask | quote }}
 
 - name: Ensure /etc/bash.bashrc enforces umask
   tags:
@@ -323,7 +323,7 @@
     create: true
     marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold umask"
     block: |
-      umask {{ baseline_shell_umask }}
+      umask {{ baseline_shell_umask | quote }}
 
 # The chmod runs as the account that owns the home directory, never as root:
 # the files sit in a directory that account can write, so between the listing
@@ -348,7 +348,7 @@
       esac
       [ -d "$home" ] || continue
       find "$home" -maxdepth 1 -mindepth 1 \( -type f -o -type d \) -user "$user" -printf '%f\0' \
-        | grep -zP '{{ baseline_user_initialization_files_regex }}' \
+        | grep -zP {{ baseline_user_initialization_files_regex | quote }} \
         | while IFS= read -r -d '' file; do
             printf '%s\0%s\0' "$user" "$home/$file"
           done
@@ -547,9 +547,9 @@
       [Journal]
       Storage=persistent
       Compress=yes
-      SystemMaxUse={{ baseline_journald_system_max_use }}
-      SystemKeepFree={{ baseline_journald_system_keep_free }}
-      MaxFileSec={{ baseline_journald_max_file_sec }}
+      SystemMaxUse={{ baseline_journald_system_max_use | unit_value }}
+      SystemKeepFree={{ baseline_journald_system_keep_free | unit_value }}
+      MaxFileSec={{ baseline_journald_max_file_sec | unit_value }}
   notify: Restart systemd-journald
 
 - name: Configure journald sync interval
@@ -560,7 +560,7 @@
     mode: "0644"
     content: |
       [Journal]
-      SyncIntervalSec={{ baseline_journald_sync_interval }}
+      SyncIntervalSec={{ baseline_journald_sync_interval | unit_value }}
   notify: Restart systemd-journald
 
 - name: Apply audit and logging services on real hosts
@@ -615,11 +615,11 @@
         path: /etc/audit/auditd.conf
         marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold retention"
         block: |
-          max_log_file = {{ baseline_auditd_max_log_file_mb }}
-          num_logs = {{ baseline_auditd_num_logs }}
-          max_log_file_action = {{ baseline_auditd_max_log_file_action }}
-          space_left_action = {{ baseline_auditd_space_left_action }}
-          admin_space_left_action = {{ baseline_auditd_admin_space_left_action }}
+          max_log_file = {{ baseline_auditd_max_log_file_mb | one_word }}
+          num_logs = {{ baseline_auditd_num_logs | one_word }}
+          max_log_file_action = {{ baseline_auditd_max_log_file_action | one_word }}
+          space_left_action = {{ baseline_auditd_space_left_action | one_word }}
+          admin_space_left_action = {{ baseline_auditd_admin_space_left_action | one_word }}
       notify: Restart auditd
       when: os_auditd_enabled | bool
       register: baseline_pkgconf_7
@@ -995,8 +995,8 @@
       [Service]
       ExecStartPre=+/usr/local/bin/aide-wait-for-rebaseline
       ExecStartPost=/usr/local/bin/aide-fail-on-change
-      MemoryHigh={{ baseline_aide_memory_high }}
-      CPUQuota={{ baseline_aide_cpu_quota }}
+      MemoryHigh={{ baseline_aide_memory_high | unit_value }}
+      CPUQuota={{ baseline_aide_cpu_quota | unit_value }}
       # CPUQuota caps the scan but does not rank it below the apps, so a
       # request still waited behind AIDE for its share of the vCPU. The idle
       # policies let any other runnable process go first.
@@ -1076,8 +1076,8 @@
       # Managed by Ansible (baseline-hardening role)
       [Timer]
       OnCalendar=
-      OnCalendar={{ baseline_aide_check_schedule }}
-      RandomizedDelaySec={{ baseline_aide_check_random_delay }}
+      OnCalendar={{ baseline_aide_check_schedule | unit_text }}
+      RandomizedDelaySec={{ baseline_aide_check_random_delay | unit_value }}
   notify: Reload systemd daemon
   when: baseline_enable_aide | bool
 
@@ -1136,7 +1136,7 @@
     # forces no whole-host re-baseline. The checkout mode keeps watching /opt/deploy.
     block: |
       {% for p in baseline_aide_exclude_paths + (['/opt/deploy-releases', '/opt/deploy'] if deploy_release_tree | default(false) | bool else []) %}
-      !{{ p }}
+      !{{ p | one_line }}
       {% endfor %}
   register: baseline_aide_exclusions
   when:
@@ -1158,7 +1158,7 @@
     marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold AIDE rule overrides"
     block: |
       {% for r in baseline_aide_rule_overrides %}
-      {{ r }}
+      {{ r | one_line }}
       {% endfor %}
   register: baseline_aide_ruleoverrides
   when:
@@ -1334,8 +1334,8 @@
         # A whole-host scan peaked at 330-690 MB on a 2 GB box. MemoryHigh
         # makes it reclaim its own page cache rather than push others into
         # swap; CPUQuota leaves the vCPU to the apps.
-        MemoryHigh={{ baseline_aide_memory_high }}
-        CPUQuota={{ baseline_aide_cpu_quota }}
+        MemoryHigh={{ baseline_aide_memory_high | unit_value }}
+        CPUQuota={{ baseline_aide_cpu_quota | unit_value }}
     - name: aide-rebaseline-after-apt.timer
       content: |
         # Managed by Ansible (baseline-hardening role) -- started/reset by the
@@ -1430,7 +1430,7 @@
     group: root
     mode: "0644"
     content: |
-      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX audit=1 audit_backlog_limit={{ baseline_audit_backlog_limit }}"
+      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX audit=1 audit_backlog_limit={{ baseline_audit_backlog_limit | one_word }}"
   notify: Update grub
   when:
     - baseline_cis_l2_audit_rules | bool
@@ -1459,7 +1459,7 @@
   ansible.builtin.lineinfile:
     path: /etc/audit/rules.d/audit.rules
     regexp: '^-b\s+\d+'
-    line: "-b {{ baseline_audit_backlog_limit }}"
+    line: "-b {{ baseline_audit_backlog_limit | one_word }}"
   when:
     - baseline_cis_l2_audit_rules | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
@@ -1481,7 +1481,7 @@
     group: root
     mode: "0644"
     content: |
-      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX console=tty1 console={{ baseline_serial_console_port }},{{ baseline_serial_console_speed }}"
+      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX console=tty1 console={{ baseline_serial_console_port | one_word }},{{ baseline_serial_console_speed | one_word }}"
   notify: Update grub
   when:
     - baseline_enable_serial_console | bool
@@ -1570,8 +1570,8 @@
     group: root
     mode: "0644"
     content: |
-      install {{ item }} /bin/false
-      blacklist {{ item }}
+      install {{ item | one_word }} /bin/false
+      blacklist {{ item | one_word }}
   loop: "{{ baseline_disabled_kernel_modules }}"
 
 - name: Configure systemd-timesyncd NTP servers in main config
@@ -1583,8 +1583,8 @@
     marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold timesyncd"
     insertafter: '^\[Time\]'
     block: |
-      NTP={{ baseline_timesyncd_ntp_servers | join(' ') }}
-      FallbackNTP={{ baseline_timesyncd_fallback_ntp_servers | join(' ') }}
+      NTP={{ baseline_timesyncd_ntp_servers | map('one_word') | join(' ') }}
+      FallbackNTP={{ baseline_timesyncd_fallback_ntp_servers | map('one_word') | join(' ') }}
 
 # The MACs come from devsec's ssh_macs, rendered into /etc/ssh/sshd_config
 # itself. devsec writes that file without an Include line, so a drop-in under

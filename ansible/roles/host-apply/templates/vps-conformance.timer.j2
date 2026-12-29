@@ -3,7 +3,7 @@
 Description=Weekly conformance check, before the weekly digest
 
 [Timer]
-OnCalendar={{ host_conformance_schedule }}
+OnCalendar={{ host_conformance_schedule | unit_text }}
 RandomizedDelaySec=10min
 Persistent=true
 

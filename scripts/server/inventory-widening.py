@@ -15,7 +15,7 @@ deploy_verify_signature moved away from true (an absent key counts as true,
 the role default), or deploy_allow_direct_docker_for_admin moved to true, or a command added to
 deploy_allowed_app_manage_commands (deploy's sudo on vps-app-manage), or a new
 value for where root's own tools are downloaded from or the checksum they must
-have (SOURCES below), or any change to which repository and branch the server
+have (SOURCES below; the image of the vulnerability scanner is one of them), or any change to which repository and branch the server
 deploys or whether it trusts GitHub's merge commits (CHANGES below), or
 deploy_two_signature turned off, or a host_apply_release_wait_days that is lower
 than before or is not a plain whole number. The comparison is made for the
@@ -44,6 +44,7 @@ TWO_SIGNATURE = "deploy_two_signature"  # off by default
 RELEASE_WAIT, USUAL_WAIT = "host_apply_release_wait_days", 3
 # host_apply_* is the Ansible that root runs; the rest are other root tools.
 SOURCES = re.compile(r"host_apply_(ansible_core_[a-z0-9_]+|galaxy_artifacts|collections)"
+                     r"|(vuln_scan|audit_vuln)_trivy_image"
                      r"|[a-z0-9_]+_(checksums?|sha256|release_urls|binary_src)")
 
 
@@ -105,7 +106,8 @@ def by_host(doc):
         read(top, group)
     out = {}
     for host, own in host_vars.items():
-        above, todo = {"all"}, list(members[host])
+        # Ansible puts a host that is in no other group into "ungrouped".
+        above, todo = {"all"}, list(members[host] if members[host] - {"all"} else {"ungrouped"})
         while todo:
             name = todo.pop()
             if name not in above or name == "all":

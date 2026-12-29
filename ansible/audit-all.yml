@@ -85,7 +85,7 @@
 
     - name: Run evidence captures
       ansible.builtin.shell:
-        cmd: "( {{ item.cmd }} ) > {{ audit_evidence_work_dir }}/{{ item.name }}.txt 2>&1"
+        cmd: "( {{ item.cmd }} ) > {{ (audit_evidence_work_dir ~ '/' ~ item.name ~ '.txt') | quote }} 2>&1"
       loop: "{{ audit_evidence_captures }}"
       loop_control:
         label: "{{ item.name }}"

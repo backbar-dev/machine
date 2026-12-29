@@ -23,4 +23,4 @@ Description=Caddy and the auth gateway, ahead of the apps for CPU
 Before=slices.target
 
 [Slice]
-CPUWeight={{ docker_front_cpu_weight }}
+CPUWeight={{ docker_front_cpu_weight | unit_value }}

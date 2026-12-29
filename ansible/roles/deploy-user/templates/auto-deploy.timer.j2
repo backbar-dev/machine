@@ -3,7 +3,7 @@
 Description=Daily unattended application of CI-gated upstream changes
 
 [Timer]
-OnCalendar={{ deploy_auto_update_schedule }}
+OnCalendar={{ deploy_auto_update_schedule | unit_text }}
 RandomizedDelaySec=3600
 Persistent=true
 

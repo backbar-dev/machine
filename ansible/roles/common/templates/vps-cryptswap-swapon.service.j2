@@ -10,19 +10,19 @@
 # mkswaps the mapping and call swapon directly.
 
 [Unit]
-Description=Activate encrypted swap ({{ host_swap_crypt_name }})
-Requires=systemd-cryptsetup@{{ host_swap_crypt_name }}.service
-After=systemd-cryptsetup@{{ host_swap_crypt_name }}.service
+Description=Activate encrypted swap ({{ host_swap_crypt_name | one_word | unit_text }})
+Requires=systemd-cryptsetup@{{ host_swap_crypt_name | one_word | unit_text }}.service
+After=systemd-cryptsetup@{{ host_swap_crypt_name | one_word | unit_text }}.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 # swapon --show prints the canonical /dev/dm-N, never the mapper symlink —
 # resolve before comparing, or every start would retry an already-active
-# device and fail. Priority {{ host_swapfile_priority }} keeps this file beneath
-# the zram device (priority {{ host_swap_zram_priority }}), so it is the overflow,
+# device and fail. Priority {{ host_swapfile_priority | int }} keeps this file beneath
+# the zram device (priority {{ host_swap_zram_priority | int }}), so it is the overflow,
 # not the first stop.
-ExecStart=/bin/sh -c 'dev="$(readlink -f /dev/mapper/{{ host_swap_crypt_name }})"; swapon --show=NAME --noheadings | grep -qx "$dev" || exec swapon -p {{ host_swapfile_priority }} "$dev"'
+ExecStart=/bin/sh -c 'dev="$(readlink -f /dev/mapper/{{ host_swap_crypt_name | one_word | unit_text }})"; swapon --show=NAME --noheadings | grep -qx "$dev" || exec swapon -p {{ host_swapfile_priority | int }} "$dev"'
 
 [Install]
 WantedBy=multi-user.target

@@ -476,6 +476,8 @@ TRUST_FILES=(
   ansible/roles/deploy-user/files/vps-app-manage
   deployd/SHA256SUMS
   ansible/roles/deploy-user/templates/vps-deploy.j2
+  # The filters that write settings into these templates.
+  ansible/roles/written-values/filter_plugins/written_values.py
   ansible/roles/deploy-user/templates/release.env.j2
   ansible/roles/deploy-user/templates/allowed_signers.j2
   'ansible/roles/deploy-user/templates/sudoers*'
@@ -726,14 +728,12 @@ release_check() {
   local w_applied="" w_deployed="" w_status="" runs=0 young=0 status why="" until left
   local checker="$TRUSTED/scripts/server/machine-release.py" days=() recorded="$workdir/inventory-recorded.yml" agreed
   # A play that failed can have written its settings without being recorded as
-  # applied. A wait below the usual one therefore counts only as far as the
-  # inventory of the last recorded server commit gives it too.
-  if (( WAIT_DAYS < 3 )); then
-    agreed="$(rgit --git-dir="$REPO_GIT" show "$applied_repo:ansible/inventory.yml" 2>/dev/null > "$recorded" \
-      && python3 -I -B "$TRUSTED/scripts/server/inventory-widening.py" --release-wait "$INV_HOST" "$recorded" 2>/dev/null)" || agreed=3
-    [[ "$agreed" =~ ^([0-9]|[12][0-9]|30)$ ]] || agreed=3
-    if (( agreed > WAIT_DAYS )); then WAIT_DAYS="$agreed"; fi
-  fi
+  # applied. A wait shorter than the one in the inventory of the last recorded
+  # server commit therefore does not count yet.
+  agreed="$(rgit --git-dir="$REPO_GIT" show "$applied_repo:ansible/inventory.yml" 2>/dev/null > "$recorded" \
+    && python3 -I -B "$TRUSTED/scripts/server/inventory-widening.py" --release-wait "$INV_HOST" "$recorded" 2>/dev/null)" || agreed=3
+  [[ "$agreed" =~ ^([0-9]|[12][0-9]|30)$ ]] || agreed=3
+  if (( agreed > WAIT_DAYS )); then WAIT_DAYS="$agreed"; fi
   # The applied scaffold's checker can be older than this script, when a play
   # failed after installing it. It then keeps its own wait of 3 days.
   if [[ "$WAIT_DAYS" != 3 ]] && grep -qsF -e '"--wait-days"' "$checker"; then days=(--wait-days "$WAIT_DAYS"); fi

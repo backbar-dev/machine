@@ -39,6 +39,7 @@ def resolve(memtotal_mb, overrides=None):
 
 def render_slice(name, values):
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    env.filters["unit_value"] = str  # test_written_values.py tests the filter
     with open(os.path.join(ROLE, "templates", name), encoding="utf-8") as fh:
         return env.from_string(fh.read()).render(**values, docker_front_cpu_weight=400, docker_batch_cpu_weight=50)
 

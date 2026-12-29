@@ -27,6 +27,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -46,8 +47,8 @@ def export_destination():
         for line in open(ENV_FILE, encoding="utf-8"):
             k, _, v = line.strip().partition("=")
             if k == "LOG_EXPORT_S3_URI":
-                return v.strip().strip("'\"")
-    except OSError:
+                return "".join(shlex.split(v))  # quoted for the shell, as log-export.sh reads it
+    except (OSError, ValueError):
         pass
     return ""
 

@@ -1,0 +1,4 @@
+---
+# The filters that write settings into files (docs/05).
+dependencies:
+  - role: written-values

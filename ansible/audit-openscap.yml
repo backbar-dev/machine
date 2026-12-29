@@ -205,12 +205,12 @@
       ansible.builtin.command:
         cmd: >-
           oscap xccdf eval
-          --profile {{ openscap_tailoring_profile if (openscap_tailoring_file | length > 0) else openscap_profile }}
-          {{ ('--tailoring-file ' ~ remote_tailoring_path) if (openscap_tailoring_file | length > 0) else '' }}
-          --results {{ openscap_report_dir }}/results.xml
-          --report {{ openscap_report_dir }}/report.html
+          --profile {{ (openscap_tailoring_profile if (openscap_tailoring_file | length > 0) else openscap_profile) | quote }}
+          {{ ('--tailoring-file ' ~ (remote_tailoring_path | quote)) if (openscap_tailoring_file | length > 0) else '' }}
+          --results {{ (openscap_report_dir ~ '/results.xml') | quote }}
+          --report {{ (openscap_report_dir ~ '/report.html') | quote }}
           --oval-results
-          {{ scap_content_path }}
+          {{ scap_content_path | quote }}
       # oscap exits 2 when rules fail (expected on a non-fully-compliant system)
       # exit 1 means a real error; exit 0 means all rules passed
       register: oscap_result

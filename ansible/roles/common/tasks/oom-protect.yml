@@ -18,5 +18,5 @@
     content: |
       # Managed by Ansible (common role): kept off the kernel's OOM list.
       [Service]
-      OOMScoreAdjust={{ host_oom_protect_score }}
+      OOMScoreAdjust={{ host_oom_protect_score | unit_value }}
   notify: Reload systemd

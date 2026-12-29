@@ -805,7 +805,7 @@ real run is made under the access guard, as every unattended apply is.
 whole number of days from 0 to 30, and 3 when it is absent. Every other condition
 above still applies, and so do the check run and the access guard. The server
 uses the value that its last site play applied, so a push cannot shorten the
-wait for its own changes. A wait shorter than 3 days also has to be in the
+wait for its own changes. A shorter wait counts once it is also in the
 inventory of the last play that succeeded. When the value is missing or
 malformed, the server waits 3 days. A lower value needs a person once: read the change, then run
 `sudo vps-host-apply --notes-done` on the server. The commit that takes the

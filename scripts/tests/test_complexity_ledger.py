@@ -159,7 +159,7 @@ collections:
     "ansible/roles/b/templates/sudoers-deploy.j2": """# Managed
 {% if restricted %}
 {{ deploy_user }} ALL=(root) NOPASSWD:/usr/local/sbin/vps-deploy ""
-{{ deploy_user }} ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-logs *
+{{ deploy_user | user_name }} ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-logs *
 {% else %}
 {{ deploy_user }} ALL=(ALL) NOPASSWD:ALL
 {% endif %}

@@ -70,7 +70,8 @@ class Widening(unittest.TestCase):
     def test_a_new_source_or_checksum_for_a_root_tool_needs_a_person(self):
         for line in ("host_apply_galaxy_artifacts: https://example.org/a", "host_apply_ansible_core_artifacts: file:///srv/a",
                      "host_apply_ansible_core_wheel_sha256: abc", "host_apply_collections: [{name: a.b, version: '1', sha256: abc}]",
-                     "deploy_secrets_sops_checksums: {amd64: abc}", "deploy_engine_release_urls: [https://example.org/a]"):
+                     "deploy_secrets_sops_checksums: {amd64: abc}", "deploy_engine_release_urls: [https://example.org/a]",
+                     "vuln_scan_trivy_image: example.org/scanner:1", "audit_vuln_trivy_image: example.org/scanner:1"):
             with self.subTest(line):
                 new = BASE + f"      {line}\n"
                 self.assertEqual(judge(BASE, new)[0], 1)
@@ -148,6 +149,22 @@ class Widening(unittest.TestCase):
                 for host, want in (("myserver", days), ("unknown", "3")):
                     self.assertEqual(subprocess.run([sys.executable, TOOL, "--release-wait", host, f.name],
                                                     capture_output=True, text=True).stdout, want + "\n")
+
+
+    def test_a_host_in_no_group_has_the_values_of_ungrouped(self):
+        wait = "host_apply_release_wait_days: "
+        def alone(vars_, host="", group="ungrouped"):
+            return ("all:\n  hosts:\n    myserver: {" + host + "}\n  vars: {" + wait + "5}\n  children:\n    "
+                    + group + ":\n      vars: {" + vars_ + "}\n")
+        in_a_group = ("all:\n  children:\n    web:\n      hosts:\n        myserver: {}\n    ungrouped:\n      vars: {" + wait + "9}\n")
+        for text, days in ((alone(wait + "9"), "9"), (alone(""), "5"), (alone(wait + "9", wait + "1"), "1"), (alone(wait + "9", group="web"), "5"),
+                           (in_a_group, "3")):
+            with self.subTest(text=text), tempfile.NamedTemporaryFile("w", suffix=".yml") as f:
+                f.write(text)
+                f.flush()
+                self.assertEqual(subprocess.run([sys.executable, TOOL, "--release-wait", "myserver", f.name],
+                                                capture_output=True, text=True).stdout, days + "\n")
+        self.assertEqual(judge(alone(wait + "9"), alone(wait + "6"))[0], 1)
 
 
 class FromInventoryToServer(unittest.TestCase):

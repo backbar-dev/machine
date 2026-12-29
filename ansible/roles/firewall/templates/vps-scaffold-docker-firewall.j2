@@ -25,31 +25,31 @@ iptables -C DOCKER-USER -j VPS-SCAFFOLD-DOCKER-USER 2>/dev/null || iptables -I D
 iptables -F VPS-SCAFFOLD-DOCKER-USER
 iptables -A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
 {% for iface in docker_firewall_bridge_interfaces %}
-iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -o {{ iface }} -j RETURN
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -o {{ iface | one_word }} -j RETURN
 {% endfor %}
 # Link-local and cloud metadata addresses: never reachable from a container,
 # whatever the port (docker_firewall_blocked_destinations_v4).
 {% for iface in docker_firewall_bridge_interfaces %}
 {% for dest in docker_firewall_blocked_destinations_v4 %}
-iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -d {{ dest }} -j DROP
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -d {{ dest | one_word }} -j DROP
 {% endfor %}
 {% endfor %}
 {% for iface in docker_firewall_bridge_interfaces %}
 {% if not firewall_container_egress_blocked %}
 {% for port in docker_firewall_allowed_outbound_tcp_ports %}
-iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -p tcp --dport {{ port }} -j RETURN
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -p tcp --dport {{ port | one_word }} -j RETURN
 {% endfor %}
 {% for port in docker_firewall_allowed_outbound_udp_ports %}
-iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -p udp --dport {{ port }} -j RETURN
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -p udp --dport {{ port | one_word }} -j RETURN
 {% endfor %}
 {% endif %}
-iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -j DROP
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -j DROP
 {% endfor %}
 {% for port in firewall_allowed_tcp_ports %}
-iptables -A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ port }} -j RETURN
+iptables -A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ port | one_word }} -j RETURN
 {% endfor %}
 {% for port in firewall_allowed_udp_ports %}
-iptables -A VPS-SCAFFOLD-DOCKER-USER -p udp -m conntrack --ctorigdstport {{ port }} -j RETURN
+iptables -A VPS-SCAFFOLD-DOCKER-USER -p udp -m conntrack --ctorigdstport {{ port | one_word }} -j RETURN
 {% endfor %}
 iptables -A VPS-SCAFFOLD-DOCKER-USER -j DROP
 
@@ -59,29 +59,29 @@ if command -v ip6tables >/dev/null 2>&1 && ip6tables -S DOCKER-USER >/dev/null 2
   ip6tables -F VPS-SCAFFOLD-DOCKER-USER
   ip6tables -A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
 {% for iface in docker_firewall_bridge_interfaces %}
-  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -o {{ iface }} -j RETURN
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -o {{ iface | one_word }} -j RETURN
 {% endfor %}
 {% for iface in docker_firewall_bridge_interfaces %}
 {% for dest in docker_firewall_blocked_destinations_v6 %}
-  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -d {{ dest }} -j DROP
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -d {{ dest | one_word }} -j DROP
 {% endfor %}
 {% endfor %}
 {% for iface in docker_firewall_bridge_interfaces %}
 {% if not firewall_container_egress_blocked %}
 {% for port in docker_firewall_allowed_outbound_tcp_ports %}
-  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -p tcp --dport {{ port }} -j RETURN
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -p tcp --dport {{ port | one_word }} -j RETURN
 {% endfor %}
 {% for port in docker_firewall_allowed_outbound_udp_ports %}
-  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -p udp --dport {{ port }} -j RETURN
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -p udp --dport {{ port | one_word }} -j RETURN
 {% endfor %}
 {% endif %}
-  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -j DROP
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface | one_word }} -j DROP
 {% endfor %}
 {% for port in firewall_allowed_tcp_ports %}
-  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ port }} -j RETURN
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ port | one_word }} -j RETURN
 {% endfor %}
 {% for port in firewall_allowed_udp_ports %}
-  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -p udp -m conntrack --ctorigdstport {{ port }} -j RETURN
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -p udp -m conntrack --ctorigdstport {{ port | one_word }} -j RETURN
 {% endfor %}
   ip6tables -A VPS-SCAFFOLD-DOCKER-USER -j DROP
 fi

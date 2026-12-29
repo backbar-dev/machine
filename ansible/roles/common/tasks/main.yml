@@ -158,7 +158,7 @@
       // Managed by Ansible (common role). vps-boot-check (notify role)
       // reports the post-reboot stack state via ntfy.
       Unattended-Upgrade::Automatic-Reboot "true";
-      Unattended-Upgrade::Automatic-Reboot-Time "{{ common_automatic_reboot_time }}";
+      Unattended-Upgrade::Automatic-Reboot-Time "{{ common_automatic_reboot_time | one_word }}";
       Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
     mode: "0644"
   when: common_automatic_reboot_enabled | bool
@@ -184,8 +184,8 @@
       # Managed by Ansible (common role). See common_apt_upgrade_schedule.
       [Timer]
       OnCalendar=
-      OnCalendar={{ common_apt_upgrade_schedule }}
-      RandomizedDelaySec={{ common_apt_upgrade_random_delay }}
+      OnCalendar={{ common_apt_upgrade_schedule | unit_text }}
+      RandomizedDelaySec={{ common_apt_upgrade_random_delay | unit_value }}
     owner: root
     group: root
     mode: "0644"
@@ -546,7 +546,7 @@
     # of a production server's journal and cut its retention to about 31 hours.
     # Kills are still logged when they happen.
     content: |
-      EARLYOOM_ARGS="-m {{ host_earlyoom_min_free_mem_percent }} -s {{ host_earlyoom_min_free_swap_percent }} -r {{ host_earlyoom_report_interval | default(3600) }}"
+      EARLYOOM_ARGS="-m {{ host_earlyoom_min_free_mem_percent | one_word }} -s {{ host_earlyoom_min_free_swap_percent | one_word }} -r {{ host_earlyoom_report_interval | default(3600) | one_word }}"
   notify: Restart earlyoom
   when: host_earlyoom_enabled | bool
 
@@ -621,7 +621,7 @@
 
 - name: Allocate managed swapfile
   ansible.builtin.command:
-    cmd: "fallocate -l {{ common_swapfile_size_mb_effective }}M {{ host_swapfile_path }}"
+    argv: [fallocate, -l, "{{ common_swapfile_size_mb_effective }}M", "{{ host_swapfile_path }}"]
   when:
     - host_swapfile_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
@@ -639,7 +639,7 @@
 
 - name: Format managed swapfile
   ansible.builtin.command:
-    cmd: "mkswap {{ host_swapfile_path }}"
+    argv: [mkswap, "{{ host_swapfile_path }}"]
   when:
     - host_swapfile_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
@@ -662,7 +662,7 @@
   ansible.builtin.lineinfile:
     path: /etc/fstab
     regexp: "^{{ host_swapfile_path | regex_escape() }}\\s+none\\s+swap\\s+"
-    line: "{{ host_swapfile_path }} none swap sw,pri={{ host_swapfile_priority }} 0 0"
+    line: "{{ host_swapfile_path | one_word }} none swap sw,pri={{ host_swapfile_priority | int }} 0 0"
     state: present
   when:
     - host_swapfile_enabled | bool
@@ -670,7 +670,7 @@
 
 - name: Ensure managed swapfile is active
   ansible.builtin.command:
-    cmd: "swapon -p {{ host_swapfile_priority }} {{ host_swapfile_path }}"
+    argv: [swapon, -p, "{{ host_swapfile_priority }}", "{{ host_swapfile_path }}"]
   when:
     - host_swapfile_enabled | bool
     - not (host_swap_encrypted | bool)
@@ -710,8 +710,8 @@
     - name: Configure random-key encrypted swap in crypttab
       ansible.builtin.lineinfile:
         path: /etc/crypttab
-        regexp: "^{{ host_swap_crypt_name }}\\s"
-        line: "{{ host_swap_crypt_name }} {{ host_swapfile_path }} /dev/urandom swap,cipher=aes-xts-plain64,size=512,plain,nofail"
+        regexp: "^{{ host_swap_crypt_name | regex_escape }}\\s"
+        line: "{{ host_swap_crypt_name | one_word }} {{ host_swapfile_path | one_word }} /dev/urandom swap,cipher=aes-xts-plain64,size=512,plain,nofail"
         create: true
         owner: root
         group: root
@@ -728,7 +728,7 @@
     - name: Remove legacy fstab entry for encrypted swap
       ansible.builtin.lineinfile:
         path: /etc/fstab
-        regexp: "^/dev/mapper/{{ host_swap_crypt_name }}\\s+none\\s+swap\\s+"
+        regexp: "^/dev/mapper/{{ host_swap_crypt_name | regex_escape }}\\s+none\\s+swap\\s+"
         state: absent
 
     # A provider image often ships a plain swap PARTITION (e.g. /dev/vda3) with
@@ -740,7 +740,7 @@
     - name: Disable plain swap partition entries in fstab
       ansible.builtin.replace:
         path: /etc/fstab
-        regexp: '^((?:/dev/(?!mapper/{{ host_swap_crypt_name }}\s)\S+|UUID=\S+|LABEL=\S+|PARTUUID=\S+)\s+none\s+swap\s+.*)$'
+        regexp: '^((?:/dev/(?!mapper/{{ host_swap_crypt_name | regex_escape }}\s)\S+|UUID=\S+|LABEL=\S+|PARTUUID=\S+)\s+none\s+swap\s+.*)$'
         replace: '# \1  # plain swap disabled by the common role: encrypted swap replaces it'
 
     # `swapon --show=NAME` reports the encrypted mapping by its resolved node
@@ -750,10 +750,10 @@
     - name: Deactivate plain swap partitions still active
       ansible.builtin.shell: |
         set -u
-        mapper="$(readlink -f /dev/mapper/{{ host_swap_crypt_name }} 2>/dev/null || true)"
+        mapper="$(readlink -f /dev/mapper/{{ host_swap_crypt_name | quote }} 2>/dev/null || true)"
         changed=0
         for dev in $(swapon --show=NAME --noheadings); do
-          [ "$dev" = "{{ host_swapfile_path }}" ] && continue
+          [ "$dev" = {{ host_swapfile_path | quote }} ] && continue
           [ -n "$mapper" ] && [ "$(readlink -f "$dev")" = "$mapper" ] && continue
           [ "$(lsblk -no TYPE "$dev" 2>/dev/null | head -n1)" = "part" ] || continue
           swapoff "$dev" && changed=1
@@ -785,7 +785,7 @@
     # next reboot instead.
     - name: Deactivate plain swapfile before encrypting
       ansible.builtin.command:
-        cmd: "swapoff {{ host_swapfile_path }}"
+        argv: [swapoff, "{{ host_swapfile_path }}"]
       register: common_plain_swapoff
       failed_when: false
       changed_when: common_plain_swapoff.rc == 0

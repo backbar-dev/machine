@@ -272,7 +272,7 @@
             notify_crash_record_cmdline: >-
               memmap={{ notify_crash_record_size_mib | int }}M\\\${{ notify_crash_record_addr }}
               pstore.kmsg_bytes={{ notify_crash_record_kmsg_bytes | int }}{{
-              (' log_buf_len=' ~ notify_crash_record_log_buf_len)
+              (' log_buf_len=' ~ (notify_crash_record_log_buf_len | one_word))
               if (notify_crash_record_log_buf_len | default('') | length > 0) else '' }}
 
         - name: Reserve the crash record region on the kernel command line

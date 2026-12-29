@@ -64,13 +64,13 @@
     - name: Run container runtime (§5) audit
       ansible.builtin.command:
         cmd: >-
-          python3 {{ compose_audit_dir }}/check-compose-hardening.py
-          --json {{ compose_audit_dir }}/compose-audit.json
-          --md {{ compose_audit_dir }}/compose-audit.md
-          --exceptions {{ compose_audit_dir }}/exceptions.json
+          python3 {{ (compose_audit_dir ~ '/check-compose-hardening.py') | quote }}
+          --json {{ (compose_audit_dir ~ '/compose-audit.json') | quote }}
+          --md {{ (compose_audit_dir ~ '/compose-audit.md') | quote }}
+          --exceptions {{ (compose_audit_dir ~ '/exceptions.json') | quote }}
           --app-services /opt/deploy/.generated/caddy/app-services.tsv
           --app-links /opt/deploy/.generated/caddy/app-links.tsv
-          {% for u in audit_compose_forbidden_uids %}--forbid-uid {{ u }} {% endfor %}
+          {% for u in audit_compose_forbidden_uids %}--forbid-uid {{ u | quote }} {% endfor %}
       register: compose_audit
       changed_when: false
       # Script exits 1 on any non-excepted finding; surface output regardless.

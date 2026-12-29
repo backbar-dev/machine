@@ -34,7 +34,7 @@ MemoryMax=64M
 # in group_vars/all.yml). Only this resident watcher: it starts the deploy with
 # `systemctl start`, so the deploy itself and its hooks do not inherit the value
 # (auto-deploy and vps-deploy-poll run hooks, and would pass it to them).
-OOMScoreAdjust={{ host_oom_protect_score | default(-900) }}
+OOMScoreAdjust={{ host_oom_protect_score | default(-900) | unit_value }}
 
 [Install]
 WantedBy=multi-user.target
