@@ -2,7 +2,7 @@
 # Installed by the notify role.
 
 [Unit]
-Description=Container health watch (every {{ notify_container_watch_interval_min }} min)
+Description=Container health watch (every {{ notify_container_watch_interval_min | unit_text }} min)
 # NO Requires=<service> here: timers.target starts every timer at each boot, and
 # Requires= would start the service along with it — running the job on EVERY
 # boot (the actual boot-storm trigger). The Unit= line in [Timer] is the only
@@ -10,7 +10,7 @@ Description=Container health watch (every {{ notify_container_watch_interval_min
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec={{ notify_container_watch_interval_min }}min
+OnUnitActiveSec={{ notify_container_watch_interval_min | unit_text }}min
 Unit=vps-container-watch.service
 
 [Install]

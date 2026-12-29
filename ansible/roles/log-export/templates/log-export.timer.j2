@@ -7,7 +7,7 @@
 # Installed by the log-export role.
 
 [Unit]
-Description=Off-host log export — {{ log_export_schedule }} schedule
+Description=Off-host log export — {{ log_export_schedule | unit_text }} schedule
 # NO Requires=<service> here: timers.target starts every timer at each boot, and
 # Requires= would start the service along with it — running the job on EVERY
 # boot (the actual boot-storm trigger). The Unit= line in [Timer] is the only
@@ -17,7 +17,7 @@ Description=Off-host log export — {{ log_export_schedule }} schedule
 ConditionPathExists=!/etc/vps-scaffold/drill-box
 
 [Timer]
-OnCalendar={{ log_export_schedule }}
+OnCalendar={{ log_export_schedule | unit_text }}
 Persistent=true
 RandomizedDelaySec=1800
 Unit=log-export.service

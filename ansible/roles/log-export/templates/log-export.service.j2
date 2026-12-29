@@ -13,8 +13,8 @@ ConditionPathExists=!/etc/vps-scaffold/drill-box
 
 [Service]
 Type=oneshot
-Environment=STATE_DIR={{ log_export_state_dir }}
-Environment=EXTRA_PATHS={{ log_export_extra_paths | join(':') }}
+Environment={{ log_export_state_dir | unit_env('STATE_DIR') }}
+Environment={{ log_export_extra_paths | joined_by(':') | unit_env('EXTRA_PATHS') }}
 ExecStart=/usr/local/bin/log-export.sh
 TimeoutStartSec=30m
 

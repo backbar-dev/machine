@@ -3,5 +3,5 @@
 # The command runs via `docker compose exec <service> <command...>` from
 # /opt/deploy. Empty file = nothing allowed.
 {% for verb, cmd in deploy_allowed_app_manage_commands.items() %}
-{{ verb }} {{ cmd }}
+{{ verb | one_word }} {{ cmd | one_line }}
 {% endfor %}

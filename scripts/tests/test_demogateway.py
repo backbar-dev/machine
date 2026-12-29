@@ -812,5 +812,17 @@ class Tests(unittest.TestCase):
         self.refused("list the same key")
 
 
+class Input(unittest.TestCase):
+    def test_a_server_without_a_demonstration_reads_its_whole_input(self):
+        """Docker Compose writes the stack into a pipe, and fails when nobody reads it."""
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "apps").mkdir()
+            check = [sys.executable, "-I", str(REPO / "scripts/server/demogateway.py"), "--verify", root]
+            with subprocess.Popen(check, stdin=subprocess.PIPE) as p:
+                p.stdin.write(b" " * 4_000_000)  # more than any pipe holds
+                p.stdin.close()
+            self.assertEqual(p.returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

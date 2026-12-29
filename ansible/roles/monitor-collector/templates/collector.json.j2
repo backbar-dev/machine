@@ -5,9 +5,18 @@
     (COMPOSE_PROJECT_NAME), so Caddy's caddy_logs volume is
     <project>_caddy_logs on the host; both settings come from this one name. -#}
 {%- set project = 'deploy' -%}
+{#- What explains each check and each app. A collector before v0.7.0 refuses
+    these settings. -#}
+{%- set explained = (monitor_collector_publish_details | bool) and monitor_collector_version is version('0.7.0', '>=') -%}
 {%- set apps = [] -%}
 {%- for a in monitor_collector_apps -%}
-{%-   set _ = apps.append({'name': a.name, 'title': a.title, 'services': a.services | default([a.name]), 'hosts': a.hosts | default([])}) -%}
+{%-   set row = {'name': a.name, 'title': a.title, 'services': a.services | default([a.name]), 'hosts': a.hosts | default([])} -%}
+{%-   if explained -%}
+{%-     for k in ['purpose', 'backup', 'identity'] if k in a -%}
+{%-       set _ = row.update({k: a[k]}) -%}
+{%-     endfor -%}
+{%-   endif -%}
+{%-   set _ = apps.append(row) -%}
 {%- endfor -%}
 {%- set backups = [] -%}
 {%- for b in monitor_collector_backups -%}
@@ -36,6 +45,10 @@
 {%- if availability_fetch_enabled | default(false) | bool -%}
 {%-   set _ = sources.update({'external_records_dir': '/var/lib/backbar-monitor/external-records'}) -%}
 {%- endif -%}
+{%- if explained -%}
+{%-   set _ = sources.update({'catalogue': '/opt/deploy/scaffold/ansible/cis/catalogue',
+                               'gateway_checks': '/opt/deploy/evidence/gateway-checks.json'}) -%}
+{%- endif -%}
 {%- if notify_cis_scan_enabled | default(false) | bool -%}
 {%-   set _ = sources.xccdf.append({
   'suite': 'cis-host',
@@ -53,7 +66,12 @@
 {%- if monitor_collector_publish_details | bool -%}
 {%-   set _ = publish.update({'details': true}) -%}
 {%- endif -%}
-{{ {
+{#- Whether the settings that some of the texts depend on are on for this
+    server (NEEDS in scripts/cis/catalogue.py). -#}
+{%- set settings = {'settings': {
+  'baseline_cis_l2_audit_rules': (os_auditd_enabled | default(true) | bool) and (baseline_cis_l2_audit_rules | default(false) | bool),
+}} if explained else {} -%}
+{{ (settings | combine({
   'schema': 'backbar.monitor.collector-config/1',
   'out_dir': '/var/lib/backbar-monitor/public',
   'state_dir': '/var/lib/backbar-monitor/state',
@@ -68,4 +86,4 @@
   'sources': sources,
   'publish': publish,
   'traffic': {'low_volume_threshold': monitor_collector_low_volume_threshold | int},
-} | to_nice_json(indent=1) }}
+})) | to_nice_json(indent=1) }}

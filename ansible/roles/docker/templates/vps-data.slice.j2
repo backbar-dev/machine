@@ -21,4 +21,4 @@ Description=Data-tier containers sharing one memory ceiling
 Before=slices.target
 
 [Slice]
-MemoryMax={{ docker_data_memory_max }}
+MemoryMax={{ docker_data_memory_max | unit_value }}

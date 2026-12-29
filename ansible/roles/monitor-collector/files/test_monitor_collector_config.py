@@ -98,6 +98,20 @@ GOOD = {
     "details": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
                     monitor_collector_publish_details="true", monitor_collector_version="0.6.1",
                     monitor_collector_checksums={"0.6.1": {"amd64": "sha256:" + "a" * 64}}),
+    "explained": dict(monitor_collector_apps=[dict(app("web", "Web", ["web"]), purpose="People book a room here.",
+                                                   backup={"applies": False, "note": "It holds no data."}, identity={"applies": True})],
+                      ansible_architecture="x86_64", monitor_collector_publish_details=True, monitor_collector_version="0.7.0",
+                      monitor_collector_checksums={"0.7.0": {"amd64": "sha256:" + "a" * 64}}),
+    # An older collector would refuse what explains an app, so it is not written.
+    "audit-rules": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
+                        monitor_collector_publish_details=True, monitor_collector_version="0.7.0", baseline_cis_l2_audit_rules=True,
+                        monitor_collector_checksums={"0.7.0": {"amd64": "sha256:" + "a" * 64}}),
+    "audit-rules-no-auditd": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
+                                  monitor_collector_publish_details=True, monitor_collector_version="0.7.0", baseline_cis_l2_audit_rules=True,
+                                  os_auditd_enabled=False, monitor_collector_checksums={"0.7.0": {"amd64": "sha256:" + "a" * 64}}),
+    "explained-old-collector": dict(monitor_collector_apps=[dict(app("web", "Web", ["web"]), purpose="People book a room here.")],
+                                    ansible_architecture="x86_64", monitor_collector_publish_details=True, monitor_collector_version="0.6.1",
+                                    monitor_collector_checksums={"0.6.1": {"amd64": "sha256:" + "a" * 64}}),
     # An INI inventory gives the hours as a string; the config holds a number.
     "string-hours": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
                          monitor_collector_backups=[{"service": "planka", "limit_hours": "26"}]),
@@ -144,6 +158,11 @@ BAD = {
     "service-upper": with_app(services=["Web"]),
     "services-string": with_app(services="web"),
     "services-empty": with_app(services=[]),
+    "purpose-fragment": with_app(purpose="rooms"),
+    "purpose-markup": with_app(purpose="People <b>book</b>."),
+    "backup-no-reason": with_app(backup={"applies": False}),
+    "backup-word": with_app(backup={"applies": "sometimes"}),
+    "identity-extra": with_app(identity={"applies": True, "mode": "x"}),
     "host-ipv4": with_app(hosts=["203.0.113.7"]),
     "host-private-ip": with_app(hosts=["10.0.0.5"]),
     "host-ipv6": with_app(hosts=["::1"]),
@@ -300,6 +319,11 @@ class Rendered(unittest.TestCase):
         # Written only when it is on: a collector before 0.6.0 refuses the field.
         self.assertEqual(self.cfg("details")["publish"], dict(off, details=True))
 
+    def test_the_settings_that_texts_depend_on(self):
+        for name, on in (("explained", False), ("audit-rules", True), ("audit-rules-no-auditd", False)):
+            self.assertEqual(self.cfg(name)["settings"], {"baseline_cis_l2_audit_rules": on}, name)
+        self.assertNotIn("settings", self.cfg("explained-old-collector"))
+
     def test_low_volume_threshold(self):
         self.assertEqual(self.cfg("server-a")["traffic"]["low_volume_threshold"], 10)
         self.assertEqual(self.cfg("demo")["traffic"]["low_volume_threshold"], 20)
@@ -438,8 +462,10 @@ class MirrorMatchesTheCollector(unittest.TestCase):
         for struct, keys in lib.KEYS.items():
             m = re.search(r"type " + struct + r" struct \{(.*?)\n\}", self.go, re.S)
             self.assertTrue(m, struct)
-            tags = set(re.findall(r'json:"([a-z_]+)"', m.group(1)))
-            self.assertEqual(tags, set(keys), struct)
+            tags = re.findall(r'json:"([a-z_]+)(,omitempty)?"', m.group(1))
+            # The mirror may leave out a field that the collector does not need.
+            self.assertLessEqual({t for t, optional in tags if not optional}, set(keys), struct)
+            self.assertLessEqual(set(keys), {t for t, _ in tags}, struct)
 
     def test_target_classes(self):
         m = re.search(r"TargetClasses = map\[string\]bool\{(.*?)\}", self.go, re.S)

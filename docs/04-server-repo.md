@@ -377,13 +377,14 @@ of every profile, and refuses a setting that it does not know. It does so in
 warn mode as well. For a rollback that a person runs, the gate sends an alert
 instead, because that release has already run. The refusal names the service
 and the setting. `python3 scripts/server-push check` makes the same check
-before you push.
+before you push. It pulls no image. A user that it cannot read on your computer
+is a warning, because the server decides.
 
 | Settings of a service | How the gate judges them |
 |---|---|
 | `command`, `cpus`, `entrypoint`, `environment`, `expose`, `extra_hosts`, `hostname`, `image`, `init`, `labels`, `mem_limit`, `mem_reservation`, `pids_limit`, `profiles`, `read_only`, `restart`, `shm_size`, `stop_grace_period`, `stop_signal`, `tmpfs`, `working_dir` | Every value is accepted. `env_file` is accepted too, because Compose turns it into `environment`. |
 | `cap_add`, `cap_drop`, `cgroup_parent`, `network_mode`, `oom_score_adj`, `security_opt`, `sysctls` | Refused when the value gives the container more privilege than it may have. For some, the inventory can have an exception (docs/08). |
-| `user` | The root user is refused in enforce mode. In warn mode the server sends an alert (docs/08). |
+| `user` | User and group must be plain numbers or names, for example `10001:10001` or `node`. A number has no sign and no leading zero. The root user is refused in enforce mode. In warn mode the server sends an alert (docs/08). A user name that stands for root in the image is judged like root, and so is a name that the server cannot look up in the image. |
 | `depends_on`, `deploy`, `healthcheck`, `logging`, `networks`, `ports`, `pull_policy`, `volumes` | Only the parts below are accepted. |
 | `cgroup`, `device_cgroup_rules`, `devices`, `group_add`, `ipc`, `oom_kill_disable`, `pid`, `privileged`, `userns_mode`, `uts`, `volumes_from` | Refused when the value reaches the host or another container. For `privileged`, `devices` and `device_cgroup_rules`, the inventory can have an exception (docs/08). |
 

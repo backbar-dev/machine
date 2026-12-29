@@ -12,8 +12,11 @@
 monitor_collector_enabled: false
 
 # The release to install, and the SHA-256 of each architecture's binary.
-monitor_collector_version: "0.6.1"
+monitor_collector_version: "0.7.0"
 monitor_collector_checksums:
+  "0.7.0":
+    amd64: "sha256:b4eb90705ebcdab7f6a7a95bb0fdbf084aa32b6126a9b83826d98257aba96a17"
+    arm64: "sha256:fa4b3e1da2e75db66104dcb0e7e744164689a5886fc02e96ba758e1576e84e00"
   "0.6.1":
     amd64: "sha256:3dc518e3a85d352525a6220d47061e153f190f85c009fbbf05da7e34c9ea02f4"
     arm64: "sha256:006ca35fcd96af306abb9e9d87d659fea1e125db4ff2b550940d8e9e624d5fd0"
@@ -35,6 +38,10 @@ monitor_collector_checksums:
 #     title: Bookings          # the name people see
 #     services: [bookings]     # the Compose services that belong to it
 #     hosts: [bookings.example.org]   # its public host names, for request figures
+#     # With the details, Monitor also shows these, where they are given:
+#     purpose: "People book a room here."
+#     backup: {applies: false, note: "It holds no data of its own."}
+#     identity: {applies: true}   # the gateway's signed identity check
 # Required when the role is on: the collector never guesses the apps.
 monitor_collector_apps: []
 

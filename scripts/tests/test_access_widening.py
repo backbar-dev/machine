@@ -2,6 +2,8 @@
 """Tests for scripts/host/access-widening.py: a change to the host layer that
 adds access is named, one that does not is silent, and an unreadable one is
 never taken for silent. Run: python3 scripts/tests/test_access_widening.py"""
+import copy
+import json
 import os
 import subprocess
 import sys
@@ -224,6 +226,78 @@ class AccessWidening(unittest.TestCase):
         tool = "ansible/roles/x/files/tool"
         self.adds("changes an account", {tool: "#!/bin/bash\n"}, {tool: "#!/bin/bash\nuseradd eve\n"})
         self.silent({tool: "#!/bin/bash\n"}, {tool: "#!/bin/bash\necho hello\n"})
+
+    def test_the_texts_beside_the_checks(self):
+        folder = "ansible/cis/catalogue/"
+        check = {"title": "t", "section": "1", "severity": None, "requires": "Watch usermod.", "why": "w",
+                 "fix": "useradd eve", "met_by": None, "met_by_text": None}
+        doc = {"schema": "backbar.check-catalogue/1", "suite": "cis-host", "version": "1",
+               "source": {"name": "n", "version": "1", "licence": "l", "notice": "c", "url": "u"},
+               "sections": {"1": "s"}, "checks": {"a": check}, "left_out": [
+                   {"id": "b", "title": "t", "section": "1", "severity": "low", "reason": "groupadd"}]}
+
+        def written(suite="cis-host", change=None):
+            d = copy.deepcopy({**doc, "suite": suite})
+            if change:
+                change(d)
+            return json.dumps(d, indent=1) + "\n"
+
+        says = "has a new line that changes an account"
+        for suite in ("cis-host", "docker-host"):
+            path = f"{folder}{suite}.json"
+            self.silent({}, {path: written(suite)})
+            self.silent({}, {path: written(suite, lambda d: d["checks"]["a"].update(needs="a_setting", when_off="useradd is not watched."))})
+            self.silent({}, {path: written(suite, lambda d: d["checks"]["a"].update(fix="gpasswd -a eve docker"))})
+            self.git("rm", "-q", path)
+        # The same words anywhere else, also in a new file in that folder.
+        for path in ("container-policy.json", "ssh.json", "new.json", "cis-host.json.bak", "x/cis-host.json", "../cis-host.json",
+                     "../../roles/x/files/cis-host.json"):
+            path = os.path.normpath(folder + path)
+            with self.subTest(path=path):
+                self.adds(f"{path} {says}", {}, {path: written()})
+                self.git("rm", "-q", path)
+        # Anything but plain data in the named file.
+        path = folder + "cis-host.json"
+        for name, content in {
+                "a script": "#!/bin/sh\nuseradd eve\n",
+                "not whole": written()[:-3],
+                "a second object": written() + written(),
+                "a name given twice": written().replace('"version": "1",', '"version": "useradd eve",\n "version": "1",', 1),
+                "another schema": written(change=lambda d: d.update(schema="x")),
+                "another suite": written("docker-host"),
+                "one more field": written(change=lambda d: d.update(tasks=[])),
+                "one more field in a check": written(change=lambda d: d["checks"]["a"].update(run="useradd eve")),
+                "a list for a text": written(change=lambda d: d["checks"]["a"].update(fix=["useradd eve"])),
+                "an object for a text": written(change=lambda d: d["left_out"][0].update(reason={"shell": "useradd eve"})),
+                "a missing field": written(change=lambda d: d["checks"]["a"].pop("why")),
+                "a list for the setting it needs": written(change=lambda d: d["checks"]["a"].update(needs=["useradd eve"])),
+                "null for a text": written(change=lambda d: d["checks"]["a"].update(why=None)),
+                "a list of tasks": json.dumps([{"shell": "useradd eve"}])}.items():
+            with self.subTest(content=name):
+                self.adds(f"{path} {says}", {path: written()}, {path: content})
+        # The same texts, once the file can be run.
+        self.commit({path: written()})
+        old = self.git("rev-parse", "HEAD")
+        self.git("update-index", "--chmod=+x", path)
+        self.git("commit", "-q", "-m", "c")
+        run = subprocess.run([sys.executable, "-I", SCRIPT, "--git-dir", os.path.join(self.dir.name, ".git"), old, "HEAD"],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1, run.stdout)
+        self.assertIn(says, run.stdout)
+        self.git("reset", "-q", "--hard", old)
+        # The texts move into a script.
+        self.adds(f"ansible/roles/x/files/tool {says}", {}, {path: None, "ansible/roles/x/files/tool": written()})
+        # A link in its place is judged by what it holds, which is its target.
+        self.commit({path: written()})
+        self.git("rm", "-q", path)
+        os.makedirs(os.path.join(self.dir.name, folder), exist_ok=True)
+        os.symlink("/usr/sbin/useradd", os.path.join(self.dir.name, path))
+        old = self.git("rev-parse", "HEAD")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        run = subprocess.run([sys.executable, "-I", SCRIPT, "--git-dir", os.path.join(self.dir.name, ".git"), old, "HEAD"],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1, run.stdout)
 
     def test_the_rules_themselves(self):
         for path in ("scripts/server/inventory-widening.py", "scripts/server/machine-release.py",

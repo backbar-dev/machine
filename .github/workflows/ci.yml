@@ -450,6 +450,7 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 scripts/tests/test_backbar_yaml_spec.py
           python3 scripts/tests/test_backbar_check.py
+          python3 scripts/tests/test_passwd_uid.py
           python3 scripts/tests/test_render_backbar_compose.py
           python3 scripts/tests/test_backbar_proxy.py
           python3 scripts/tests/test_backbar_report.py
@@ -685,6 +686,7 @@ jobs:
       - name: CIS rule map
         run: |
           python3 scripts/cis/test_rule_map.py
+          python3 scripts/cis/test_catalogues.py
           python3 scripts/cis/test_cis_results.py
           bash scripts/cis/test_live_state.sh
           python3 scripts/tests/test_audit_rules_filter.py

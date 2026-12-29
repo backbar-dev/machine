@@ -24,6 +24,11 @@ Exit code: 0 if every (non-excepted) control passes, 1 otherwise — so the audi
 playbook fails loudly on a regression. Finding nothing to audit is also a
 failure: a filter that matches no container, or a config with no services,
 means the audit did not look at the stack it was asked about.
+
+A control that this run cannot judge gives None and is listed as NOT CHECKED,
+never as passed: a stopped container has no processes to look at, and a running
+one does not show what only its Compose file says. It does not change the exit
+code, because nothing was found wrong.
 """
 import argparse
 import ipaddress
@@ -259,9 +264,10 @@ def bind_sources(c):
 def binds_in_release(c):
     """With --release, every bind source resolves, links followed, inside the
     release directory, apart from Monitor's evidence mount. Without it (the
-    audit of running containers) the sensitive-mount control stands alone."""
+    audit of running containers) nothing says where the release is, and the
+    sensitive-mount control stands alone."""
     if not RELEASE:
-        return True
+        return None
     root = os.path.realpath(RELEASE[0])
     service = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service", "")
     ro = {m.get("Source", ""): m.get("RW") is False for m in c.get("Mounts") or []}
@@ -480,7 +486,8 @@ def evaluate_db(c, proxy_networks):
     networks = set(((c.get("NetworkSettings") or {}).get("Networks") or {}).keys())
     return {
         "db_no_published_ports": not published,
-        "db_off_proxy_network": not (networks & proxy_networks),
+        # With no Caddy to look at, nothing says which networks are its own.
+        "db_off_proxy_network": not (networks & proxy_networks) if proxy_networks else None,
     }
 
 
@@ -503,15 +510,32 @@ def docker(args):
 
 
 def image_user(image):
-    """Effective USER baked into the image (for containers that don't override it)."""
+    """Effective USER baked into the image (for containers that don't override
+    it), or None when the image is not here."""
     try:
         out = docker(["image", "inspect", image])
         return (json.loads(out)[0].get("Config") or {}).get("User", "") or ""
     except Exception:
-        return ""
+        return None
 
 
 FORBIDDEN_UIDS = set()
+LOOK_UP = []   # --images: look up in its image a user name that a compose file gives
+NOT_THE_SERVER = []   # --not-the-server: a look-up that Docker did not answer is no finding
+SERVER_DECIDES = "The server looks it up when it deploys."
+NAMED_UIDS = {}
+
+# A user is uid, uid:gid, name or name:group. Docker reads a number more
+# freely than this check does: it takes a sign and leading zeros. So a number
+# has the one spelling that reads the same everywhere.
+PLAIN_ID = r"(?:0|[1-9][0-9]*)"
+PLAIN_USER = re.compile(rf"(?:{PLAIN_ID}|[A-Za-z_][A-Za-z0-9_.-]*)(?::(?:{PLAIN_ID}|[A-Za-z_][A-Za-z0-9_.-]*))?")
+
+
+def user_spelt_plainly(user):
+    """Whether the user and group are plain numbers or names. An empty user
+    is none at all: the image's applies."""
+    return not user or PLAIN_USER.fullmatch(user) is not None
 
 
 def is_root(user):
@@ -533,9 +557,21 @@ def real_uid(c):
         return None
 
 
-def is_forbidden_uid(user, c=None):
+def named_uid(user, c):
+    """The uid that a user name stands for in the service's image, or None,
+    then the reason, and whether the image itself is the reason. Each name is
+    looked up once."""
+    key = (str((c.get("Config") or {}).get("Image") or ""), user.split(":")[0])
+    if key not in NAMED_UIDS:
+        lib = _backbarlib()
+        uid, why = lib.passwd_uid(*key)
+        NAMED_UIDS[key] = None if uid is None else str(uid), why, why == lib.NO_PLAIN_UID
+    return NAMED_UIDS[key]
+
+
+def is_forbidden_uid(user, c=None, real=None):
     """True when the container's uid is one the deployment has reserved for a
-    host account (typically 1000, the deploy user). Sharing a uid with a host
+    host account, and None when only a name is known (typically 1000, the deploy user). Sharing a uid with a host
     account means the container's processes own that account's files. Checks
     the configured user string and, when available, the real uid of the
     running process, since a named user hides the number."""
@@ -544,8 +580,41 @@ def is_forbidden_uid(user, c=None):
     u = (user or "").split(":")[0].strip()
     if u in FORBIDDEN_UIDS:
         return True
-    r = real_uid(c) if c is not None else None
+    r = real or (real_uid(c) if c is not None else None)
+    if r is None and not u.isdigit() and not is_root(u):
+        return None  # a name, and nothing says which uid it stands for
     return r is not None and r in FORBIDDEN_UIDS
+
+
+def user_ok(user, granted, c):
+    """Whether the container runs neither as root nor as a reserved uid, or
+    None when it cannot be told which uid it runs as. A name says nothing
+    about the number: an image may give the name `app` the uid 0. A user that
+    is not spelt plainly is refused, whatever the service is granted. With
+    --images the name is looked up in the image: one that stands for root is
+    judged like root, and so is one that cannot be looked up."""
+    if not user_spelt_plainly(user):
+        return False
+    real = None
+    if "root" not in granted:
+        uid = (user or "").split(":")[0].strip()
+        real = real_uid(c)
+        if real is None and LOOK_UP and "_compose" in c and not is_root(user) and not uid.isdigit():
+            real, why, by_image = named_uid(user, c)
+            if real is None and NOT_THE_SERVER and not by_image:
+                c["_user_note"] = f'its user "{uid}" was not looked up, because {why}. {SERVER_DECIDES}'
+                return None
+            if real in (None, "0"):
+                c["_user_note"] = f'its user "{uid}" ' + (
+                    "stands for root in the image" if real else
+                    f"could not be looked up: {why}. Give a number, for example 10001:10001")
+                return False
+        if is_root(user) or real == "0":
+            return False
+        if real is None and not uid.isdigit():
+            return None
+    forbidden = is_forbidden_uid(user, c, real)
+    return None if forbidden is None else not forbidden
 
 
 def no_new_privileges(sec):
@@ -640,7 +709,17 @@ def volumes_owned(c):
     n = foreign_volume(c)
     if n:
         c["_volume_refusal"] = f"the volume {n}, which belongs to another copy or to Caddy"
-    return not n
+        return False
+    # Which names are copies is only known from the release. A volume that is
+    # named after another service may then be a copy's.
+    if not RELEASE:
+        own = (compose_service(c) or "").split("--", 1)[0].removesuffix("-uid-init")
+        project = _project(c)
+        for v in named_volumes(c):
+            key = v[len(project) + 1:] if project and v.startswith(project + "_") else v
+            if "_" in key and key.split("_", 1)[0] not in (own, "caddy"):
+                return None
+    return True
 
 
 def shares_namespace(mode):
@@ -912,7 +991,7 @@ def copy_compose_refusal(c):
     for key in ("command", "entrypoint"):
         if svc.get(key) is not None and not _strings(svc.get(key)):
             return f"{key} that is not a list of strings"
-    if not re.fullmatch(r"[0-9]+:[0-9]+", str(svc.get("user") or "")):
+    if not re.fullmatch(rf"{PLAIN_ID}:{PLAIN_ID}", str(svc.get("user") or "")):
         return "a user that is not uid:gid"
     if svc.get("cap_drop") != ["ALL"]:
         return "cap_drop other than [ALL]"
@@ -1072,6 +1151,8 @@ def init_shape_refusal(c):
 
 
 def init_shape_ok(c):
+    if "_compose" not in c and is_init_container(c):
+        return None  # only the Compose file has the shape
     why = init_shape_refusal(c)
     if why:
         c["_copy_refusal"] = why
@@ -1079,6 +1160,8 @@ def init_shape_ok(c):
 
 
 def copy_compose_allowed(c):
+    if not RELEASE or "_compose" not in c:
+        return None  # which services are copies, and what their file says, is not known
     why = copy_compose_refusal(c)
     if why:
         c["_copy_refusal"] = why
@@ -1096,7 +1179,8 @@ SETTINGS_PLAIN = frozenset({
     "mem_limit", "mem_reservation", "pids_limit", "profiles", "read_only", "restart", "shm_size",
     "stop_grace_period", "stop_signal", "tmpfs", "working_dir",
 })
-# Judged by the controls above, in every mode but for a service's user:
+# Judged by the controls above, in every mode but for a service's user, whose
+# spelling alone settings_refusals() judges:
 SETTINGS_CONTROLLED = frozenset({
     "cap_add", "cap_drop", "cgroup_parent", "network_mode", "oom_score_adj", "security_opt", "sysctls", "user",
 })
@@ -1175,12 +1259,15 @@ def settings_refusals(c, results, excepted=frozenset()):
     if svc is None:
         return []
     out = []
+    if not user_spelt_plainly(str(svc.get("user") or "")):
+        out.append((f"user {json.dumps(str(svc['user']))} (user and group must be plain numbers or names, "
+                    "for example 10001:10001)", None))
     for key, value in sorted(svc.items()):
         if key in SETTINGS_PLAIN or key in SETTINGS_CONTROLLED or _empty(value):
             continue
         if key in SETTINGS_EXCEPTABLE:
             control = SETTINGS_EXCEPTABLE[key]
-            if not results[control] and control not in excepted:
+            if results[control] is not None and not results[control] and control not in excepted:
                 out.append((key, control))
         elif key in SETTINGS_NESTED:
             out += [(p, None) for p in unknown_settings(value, SETTINGS_NESTED[key], key)]
@@ -1246,22 +1333,29 @@ def allowed_capabilities(host):
 
 def processes_confined(c):
     """For a running container: no process in it may hold a capability that
-    the container was not given."""
+    the container was not given. None when the container does not run, or when
+    its processes could not be read."""
     if not (c.get("State") or {}).get("Pid"):
-        return True
-
-    def bounding(pid):
-        try:
-            with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as fh:
-                return next(int(line.split()[1], 16) for line in fh if line.startswith("CapBnd:"))
-        except (OSError, StopIteration):
-            return 0  # the process has ended
+        return None
     try:
         pids = docker(["top", (c.get("Name") or "").lstrip("/"), "-eo", "pid"]).split()[1:]
     except (OSError, subprocess.CalledProcessError):
-        return True  # the container has stopped
+        return None
     allowed = allowed_capabilities(c.get("HostConfig") or {})
-    return not any(bounding(p) & ~allowed for p in pids)
+    read, unread = 0, 0
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as fh:
+                held = next(int(line.split()[1], 16) for line in fh if line.startswith("CapBnd:"))
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the process has ended
+        except (OSError, StopIteration, ValueError, IndexError):
+            unread += 1
+            continue
+        if held & ~allowed:
+            return False
+        read += 1
+    return True if read and not unread else None
 
 
 def evaluate(c):
@@ -1270,6 +1364,12 @@ def evaluate(c):
     sec = host.get("SecurityOpt") or []
     cap_drop = [x.upper() for x in (host.get("CapDrop") or [])]
     user = cfg.get("User") or image_user(cfg.get("Image", ""))
+    if user is None and "_compose" in c:
+        c["_user_note"] = "its compose file sets no user:, and the image is not on this computer. " + (
+            SERVER_DECIDES if NOT_THE_SERVER else "Declare user: in the compose file")
+    elif user == "" and "_compose" in c:
+        c["_user_note"] = "its compose file sets no user:, and the image runs as root"
+    user_absent, user = user is None, user or ""
     hc = cfg.get("Healthcheck") or {}
     hc_test = hc.get("Test") or []
     granted = relax_granted(c)
@@ -1282,7 +1382,7 @@ def evaluate(c):
         "read_only": bool(host.get("ReadonlyRootfs", False)) or "writable_root" in granted,
         "mem_limit": (host.get("Memory") or 0) > 0,
         "pids_limit": (host.get("PidsLimit") or 0) > 0,
-        "non_root": (not is_root(user) or "root" in granted) and not is_forbidden_uid(user, c),
+        "non_root": None if user_absent and NOT_THE_SERVER else user_ok(user, granted, c),
         "healthcheck": len([t for t in hc_test if t not in ("", "NONE")]) > 0 or declared_without_health(c),
         "network_none": host.get("NetworkMode") == "none",
         "no_sensitive_mounts": not sensitive_mounts(c),
@@ -1292,7 +1392,8 @@ def evaluate(c):
         "no_group_add": not host.get("GroupAdd"),
         "sysctls_minimal": sysctls_minimal(c),
         "no_volumes_from": not host.get("VolumesFrom"),
-        "granted_no_binds": not (granted and (bind_sources(c) or host.get("GroupAdd"))),
+        # Without --release no grant is known, so nothing was looked at.
+        "granted_no_binds": not (granted and (bind_sources(c) or host.get("GroupAdd"))) if RELEASE else None,
         "confined": confined(sec),
         "no_devices": devices_ok(c),
         "no_host_namespaces": not any(
@@ -1308,7 +1409,7 @@ def evaluate(c):
         "default_runtime": (host.get("Runtime") or "") in DEFAULT_RUNTIMES,
         "processes_confined": processes_confined(c),
     }
-    results["settings_known"] = not settings_refusals(c, results)
+    results["settings_known"] = not settings_refusals(c, results) if "_compose" in c else None
     return results
 
 
@@ -1406,6 +1507,8 @@ def network_name_refusal(c):
 
 
 def networks_own_names(c):
+    if "_compose" not in c:
+        return None  # a running container shows only the networks' final names
     why = network_name_refusal(c)
     if why:
         c["_network_refusal"] = why
@@ -1617,9 +1720,19 @@ def uid_matches_app(c, uids, moved=None):
     runs as root and is checked by its label alone. With the rendered
     app-services.tsv (moved), a container that runs as an app's uid or carries
     its label must also be a service that file moved for that app, or that
-    app's init: a service that copies both uid and label is still refused."""
-    user = str((c.get("Config") or {}).get("User") or "").split(":", 1)[0]
+    app's init: a service that copies both uid and label is still refused.
+    A user name is looked up in the running process, and the answer is None
+    when nothing says which uid it stands for. An app's label needs the
+    number itself in the compose file, so a name there is refused."""
+    user = str((c.get("Config") or {}).get("User") or "")
+    if not user_spelt_plainly(user):
+        return False
+    user = user.split(":", 1)[0]
     label = app_label(c)
+    named = not user.isdigit()
+    if named:
+        # An empty user is root on a container, and the image's in a file.
+        user = real_uid(c) or ("0" if is_root(user) and (user or "_compose" not in c) else "")
     claimed = label if label is not None else (uids.get(int(user)) if user.isdigit() else None)
     if moved is not None and claimed is not None and moved.get(compose_service(c) or "") != claimed:
         return False
@@ -1627,10 +1740,10 @@ def uid_matches_app(c, uids, moved=None):
     if user.isdigit() and int(user) in uids and uids[int(user)] != label:
         return False
     if label is not None and not is_init_container(c):
-        return user.isdigit() and app_uid.get(label) == int(user)
+        return not named and app_uid.get(label) == int(user)
     if label is not None and label not in app_uid:
         return False
-    return True
+    return True if user.isdigit() else None
 
 
 def network_controls(inspected, links=None):
@@ -1692,9 +1805,10 @@ def network_controls(inspected, links=None):
             continue
         nets = container_networks(c)
         out[name] = {
+            # With no Caddy to look at, nothing says which networks are its own.
             "proxy_network_exclusive": not any(
                 apps_per_net.get(net, 0) > 1 for net in nets & proxy_networks
-            ),
+            ) if proxy_networks else None,
             "internal_network_isolated": not any(
                 nondb_apps_per_net.get(net, 0) > 1 for net in nets - proxy_networks
             ),
@@ -2083,7 +2197,7 @@ def report_settings(inspected, stack_refused, exceptions, exception_key):
         # The user is not judged here: when the file names none, only the
         # image says which it is. The gate's mode governs that one.
         for label, control in INIT_CONTROLS if is_scaffold_init(c) else CONTROLS:
-            if control in PRIVILEGE_KEYS - {"non_root"} - excepted - named and not results[control]:
+            if control in PRIVILEGE_KEYS - {"non_root"} - excepted - named and results[control] is not None and not results[control]:
                 why = c.get(REFUSAL_REASONS.get(control, ""))
                 refused.append((f"{label} ({control})" + (f": {why}" if why else ""), control))
         for setting, control in refused:
@@ -2149,10 +2263,21 @@ def main():
         help="uid that no container may run as (repeatable), e.g. the deploy user's 1000; "
         "fails the non-root control for containers using it",
     )
+    ap.add_argument("--images", action="store_true",
+                    help="with --compose-config: look up in the service's image, which must be here, a user given by name")
+    ap.add_argument("--not-the-server", action="store_true",
+                    help="this computer may lack an image that the server has: a user that cannot be read here is noted and "
+                    "not judged")
     args = ap.parse_args()
+    NOT_THE_SERVER[:] = [True] if args.not_the_server else []
+    LOOK_UP[:] = [True] if args.images else []
+    args.forbid_uid = [u.strip() for u in args.forbid_uid]
+    for u in args.forbid_uid:
+        if not re.fullmatch(PLAIN_ID, u):
+            ap.error(f"--forbid-uid {u!r}: a uid must be a plain number, for example 1000")
     if args.release:
         RELEASE.append(args.release)
-    FORBIDDEN_UIDS.update(str(u).strip() for u in args.forbid_uid)
+    FORBIDDEN_UIDS.update(args.forbid_uid)
 
     exceptions = {}
     if args.exceptions:
@@ -2200,7 +2325,7 @@ def main():
     if args.only == "settings":
         paths = path_refusals(args.release, inspected) if args.release else []
         return report_settings(inspected, paths + top_refused, exceptions, args.exception_key)
-    report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
+    report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0, "not_checked": 0}, "advice": {}}
     failed = bool(top_refused)
     for setting in top_refused:
         print(f"[WARN] the stack: the setting {setting}, which this check does not accept")
@@ -2220,9 +2345,6 @@ def main():
     for name in names:
         c = inspected[name]
         results = evaluate(c)
-        if args.compose_config and not (c.get("Config") or {}).get("User") and not results["non_root"]:
-            print(f"[NOTE] {name}: its compose file sets no user: and the image is not present "
-                  "locally, so the image USER cannot be read; declare user: in the compose file")
         controls = list(INIT_CONTROLS if is_scaffold_init(c) else CONTROLS)
         if not is_scaffold_init(c):
             results.update(evaluate_tier(c))
@@ -2260,13 +2382,16 @@ def main():
         excepted = set(exceptions.get(ekey, []))
         if args.only != "privilege":
             refused = settings_refusals(c, results, excepted)
-            results["settings_known"] = not refused
+            results["settings_known"] = not refused if "_compose" in c else None
             for setting, _ in refused:
                 print(f"[NOTE] {name}: the setting {setting}, which this check does not accept")
         report["containers"][name] = {}
         for label, key in controls:
             ok = results[key]
-            if ok:
+            if ok is None:
+                status = "NOT CHECKED"
+                report["summary"]["not_checked"] += 1
+            elif ok:
                 status = "PASS"
                 report["summary"]["pass"] += 1
             elif key in excepted:
@@ -2279,6 +2404,8 @@ def main():
                 need.setdefault(ekey, []).append(key)
             report["containers"][name][key] = status
             print(f"[{status}] {name}: {label}")
+            if key == "non_root" and status in ("WARN", "NOT CHECKED") and "_user_note" in c:
+                print(f"[NOTE] {name}: {c['_user_note']}")
             if key in ("copy_compose_allowed", "init_shape") and status == "WARN":
                 print(f"[NOTE] {name}: its compose file holds {c.get('_copy_refusal', 'something')}")
             if key == "networks_own_names" and status == "WARN":
@@ -2293,7 +2420,7 @@ def main():
                 continue
             print(f'[NEED] {json.dumps(ekey)}: [{", ".join(keys)}]')
     s = report["summary"]
-    print(f"\nSummary: {s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted")
+    print(f"\nSummary: {s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted, {s['not_checked']} not checked")
 
     if args.json:
         with open(args.json, "w") as fh:
@@ -2301,7 +2428,7 @@ def main():
     if args.md:
         with open(args.md, "w") as fh:
             fh.write("# Container runtime (CIS Docker §5) audit\n\n")
-            fh.write(f"{s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted\n\n")
+            fh.write(f"{s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted, {s['not_checked']} not checked\n\n")
             cols = []
             for _, k in (
                 CONTROLS + INIT_CONTROLS + TIER_CONTROLS + PROXY_CONTROLS

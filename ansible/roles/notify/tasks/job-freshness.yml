@@ -47,7 +47,8 @@
   ansible.builtin.meta: flush_handlers
 
 - name: Detect which job record units exist
-  ansible.builtin.command: "systemctl cat {{ item }}"  # noqa: command-instead-of-module
+  ansible.builtin.command:  # noqa: command-instead-of-module
+    argv: [systemctl, cat, "{{ item }}"]
   loop: "{{ notify_job_result_units }}"
   register: notify_job_result_checks
   changed_when: false

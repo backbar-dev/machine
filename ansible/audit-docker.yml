@@ -55,7 +55,7 @@
         cmd: >-
           bash docker-bench-security.sh
           -l /tmp/docker-bench.log
-          {% if docker_bench_trusted_users | length > 0 %}-u {{ docker_bench_trusted_users | join(',') }}{% endif %}
+          {% if docker_bench_trusted_users | length > 0 %}-u {{ docker_bench_trusted_users | map('quote') | join(',') }}{% endif %}
           2>/dev/null
         chdir: /opt/docker-bench-security
       register: bench_result

@@ -1,10 +1,17 @@
 #!/bin/bash
-# vps-host-audit — the weekly audit of this server with Lynis and with Docker's
-# own benchmark (docker-bench-security, at the commit the scaffold pins).
+# vps-host-audit — the weekly audit of this server: Lynis, Docker's own benchmark
+# (docker-bench-security, at the commit the scaffold pins), the scaffold's check
+# of each running container (ansible/audit-compose.yml runs the same one), and
+# ssh-audit against the server's own SSH port.
 #
 # Writes, each only when that tool finished:
 #   /var/lib/vps-notify/host-audit/lynis-report.dat
 #   /var/lib/vps-notify/host-audit/docker-bench.json
+#   /var/lib/vps-notify/host-audit/container-policy.json
+#   /var/lib/vps-notify/host-audit/ssh-audit.json
+#
+# The last two are wrapped with when the tool started and ended, which neither
+# says itself.
 #
 # Findings are for reading (docs/06) and raise no alert. Exits 1 when a tool
 # gave no result, and the last result then stays. Runs from
@@ -14,6 +21,9 @@ umask 077
 
 STATE="${VPS_HOST_AUDIT_DIR:-/var/lib/vps-notify/host-audit}"
 BENCH="${VPS_HOST_AUDIT_BENCH:-/usr/local/lib/vps-scaffold/docker-bench-security}"
+POLICY="${VPS_HOST_AUDIT_POLICY:-/usr/local/lib/vps-scaffold/check-compose-hardening.py}"
+ROUTES="${VPS_HOST_AUDIT_ROUTES:-/opt/deploy/.generated/caddy}"
+EXCEPTIONS="${VPS_HOST_AUDIT_EXCEPTIONS:-/opt/deploy/ansible/audit-exceptions.yml}"
 mkdir -p "$STATE"
 work="$(mktemp -d "$STATE/.run.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -58,6 +68,60 @@ if docker_answers && jq -e '(.end | type) == "number" and (.tests | length) > 0'
   mv -f "$work/bench.log.json" "$STATE/docker-bench.json"
 else
   echo "host audit: the Docker benchmark gave no result" >&2
+  bad=1
+fi
+
+# keep NAME START FILTER: publish $work/raw.json as NAME.json when it passes FILTER.
+keep() {
+  jq -e "$3" "$work/raw.json" >/dev/null 2>&1 &&
+    jq --argjson start "$2" --argjson end "$(date +%s)" '{schema: "backbar.host-audit/1", start: $start, end: $end, report: .}' \
+      "$work/raw.json" >"$work/$1.json" &&
+    mv -f "$work/$1.json" "$STATE/$1.json"
+}
+
+# The server's own register of accepted exceptions, as audit-compose.yml reads
+# it. Prints one reserved uid a line. Without the file there are none, and a file
+# that cannot be read gives no result: its exceptions would show as failures.
+register() {
+  python3 -I - "$EXCEPTIONS" "$work/exceptions.json" <<'PY'
+import json, os, sys
+import yaml
+path, out = sys.argv[1:]
+doc = {}
+if os.path.lexists(path):
+    with open(path, encoding="utf-8") as f:
+        doc = yaml.safe_load(f) or {}
+accepted, uids = doc.get("audit_compose_exceptions") or {}, doc.get("audit_compose_forbidden_uids") or []
+if not all(isinstance(v, list) and all(isinstance(k, str) for k in v) for v in accepted.values()):
+    sys.exit("each entry of audit_compose_exceptions lists controls")
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(accepted, f)
+print("\n".join(str(int(u)) for u in uids))
+PY
+}
+
+# Every container on the server, and not only those of the apps' project. Both
+# tools exit with an error for a finding, so again the result itself decides.
+started="$(date +%s)"
+rm -f "$work/raw.json"
+if uids="$(register 2>/dev/null)"; then
+  args=()
+  for uid in $uids; do args+=(--forbid-uid "$uid"); done
+  python3 -I "$POLICY" --json "$work/raw.json" --exceptions "$work/exceptions.json" ${args[@]+"${args[@]}"} \
+    --app-services "$ROUTES/app-services.tsv" --app-links "$ROUTES/app-links.tsv" >/dev/null 2>&1
+else
+  echo "host audit: $EXCEPTIONS could not be read" >&2
+fi
+if ! keep container-policy "$started" '(.containers | length) > 0'; then
+  echo "host audit: the container check gave no result" >&2
+  bad=1
+fi
+
+port="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2; exit}')"
+started="$(date +%s)"
+ssh-audit -j -p "${port:-22}" 127.0.0.1 >"$work/raw.json" 2>/dev/null
+if ! keep ssh-audit "$started" '(.kex | length) > 0 and (.enc | length) > 0'; then
+  echo "host audit: ssh-audit gave no result" >&2
   bad=1
 fi
 exit "$bad"

@@ -70,7 +70,8 @@ class Widening(unittest.TestCase):
     def test_a_new_source_or_checksum_for_a_root_tool_needs_a_person(self):
         for line in ("host_apply_galaxy_artifacts: https://example.org/a", "host_apply_ansible_core_artifacts: file:///srv/a",
                      "host_apply_ansible_core_wheel_sha256: abc", "host_apply_collections: [{name: a.b, version: '1', sha256: abc}]",
-                     "deploy_secrets_sops_checksums: {amd64: abc}", "deploy_engine_release_urls: [https://example.org/a]"):
+                     "deploy_secrets_sops_checksums: {amd64: abc}", "deploy_engine_release_urls: [https://example.org/a]",
+                     "vuln_scan_trivy_image: example.org/scanner:1", "audit_vuln_trivy_image: example.org/scanner:1"):
             with self.subTest(line):
                 new = BASE + f"      {line}\n"
                 self.assertEqual(judge(BASE, new)[0], 1)
@@ -148,6 +149,84 @@ class Widening(unittest.TestCase):
                 for host, want in (("myserver", days), ("unknown", "3")):
                     self.assertEqual(subprocess.run([sys.executable, TOOL, "--release-wait", host, f.name],
                                                     capture_output=True, text=True).stdout, want + "\n")
+
+
+    def test_the_account_names_and_the_settings_that_hold_rules_need_a_person(self):
+        for name, one, other in (("deploy_user", "deploy", "ops"), ("deploy_admin_user", "admin", "ops"), ("sshd_custom_options", "[A yes]", "[A yes, B no]"),
+                                 ("sysctl_overwrite", "{a.b: 1}", "{a.b: 0}"), ("baseline_host_sysctls", "{a.b: 1}", "{a.b: 0}"),
+                                 ("baseline_aide_rule_overrides", "[/a R]", "[/b R]"), ("firewall_ufw_drop_default_lines", "[]", "[{line: a}]")):
+            with self.subTest(name):
+                a, b = (BASE + f"      {name}: {v}\n" for v in (one, other))
+                self.assertEqual(judge(a, b), (1, f"{name} changes\n"))
+                self.assertEqual(judge(a, a)[0], 0)
+                self.assertEqual(judge(BASE, b)[0], 1)
+        self.assertEqual(judge(BASE, BASE + "      deploy_user: deploy\n      deploy_admin_user: admin\n")[0], 0)
+
+    def one(self, name, old, new):
+        a, b = (BASE + ("" if v is None else f"      {name}: {v}\n") for v in (old, new))
+        rc, out = judge(a, b)
+        self.assertEqual(out, f"{name} {'is turned off' if name == 'deploy_auto_update' else 'changes'}\n" if rc else "")
+        return rc
+
+    def test_a_guard_that_is_loosened_needs_a_person_and_one_that_is_tightened_does_not(self):
+        for name, loose, tight in (("docker_firewall_enabled", "false", "true"), ("baseline_enable_aide", "false", "true"),
+                                   ("lock_root_password", "false", "true"), ("host_apply_check_first", "false", "true"),
+                                   ("firewall_default_incoming_policy", "allow", "deny"), ("firewall_default_outgoing_policy", "allow", "deny"),
+                                   ("firewall_default_routed_policy", "allow", "deny"), ("ssh_permit_root_login", '"yes"', '"no"'),
+                                   ("ssh_server_password_login", "true", "false"), ("sshd_strict_modes", "false", "true"),
+                                   ("os_auditd_enabled", "false", "true")):
+            with self.subTest(name):
+                self.assertEqual([self.one(name, *v) for v in ((tight, loose), (None, loose), (loose, '"{{ other }}"'))], [1, 1, 1])
+                self.assertEqual([self.one(name, *v) for v in ((loose, tight), (loose, None), (None, tight), (tight, None), (loose, loose))], [0] * 5)
+
+    def test_the_stack_gate_may_only_become_stricter(self):
+        self.assertEqual([self.one("deploy_stack_gate", *v) for v in (("enforce", "warn"), ("enforce", None))], [1, 1])
+        self.assertEqual([self.one("deploy_stack_gate", *v) for v in (("warn", "enforce"), (None, "enforce"), (None, "warn"))], [0] * 3)
+
+    def test_settings_without_a_stricter_value_and_unknown_names_with_a_prefix_need_a_person(self):
+        for name in ("docker_daemon_config", "docker_apt_key_fingerprint", "deploy_release_key_source", "ssh_new", "sshd_new", "os_new",
+                     "sftp_new", "ufw_new", "sysctl_new"):
+            with self.subTest(name):
+                self.assertEqual([self.one(name, *v) for v in ((None, "a"), ("a", "b"), ("a", None), ("a", "a"))], [1, 1, 1, 0])
+
+    def test_a_list_of_accounts_or_signers_may_lose_an_entry_but_not_gain_one(self):
+        for old, new, rc in ((None, "admin", 0), ("deploy admin", "admin", 0), ("admin", "deploy admin", 1), ("admin", None, 1), ("admin", '""', 1),
+                             (None, "admin ops", 1), (None, "'*'", 1), ("deploy admin", "admin deploy", 0)):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.one("ssh_allow_users", old, new), rc)
+        name, usual, other = "deploy_github_webflow_fingerprints", "968479A1AFF927E37D1A566BB5690EEEBB952194", "A" * 40
+        for old, new, rc in ((None, f"[{other}]", 1), (f"[{usual}, {other}]", f"[{usual}]", 0), (f"[{usual}]", f"[{usual}, {other}]", 1), (None, f"[{usual}]", 0)):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.one(name, old, new), rc)
+
+    def test_automatic_deploys_turned_off_need_a_person_and_on_do_not(self):
+        self.assertEqual([self.one("deploy_auto_update", *v) for v in (("true", "false"), ("true", None))], [1, 1])
+        self.assertEqual([self.one("deploy_auto_update", *v) for v in ((None, "true"), ("false", "true"), (None, "false"), ("true", "true"))], [0] * 4)
+
+    def test_guards_are_judged_for_each_host(self):
+        def two(a, b, first="one"):
+            return f"all:\n  hosts:\n    {first}:\n      docker_firewall_enabled: {a}\n      ssh_allow_users: {b}\n    two:\n      docker_firewall_enabled: false\n      ssh_allow_users: ops\n"
+        self.assertEqual(judge(two("false", "admin deploy"), two("true", "admin"))[0], 0)
+        self.assertEqual(judge(two("true", "admin"), two("false", "admin"))[0], 1)
+        self.assertEqual(judge(two("true", "admin"), two("true", "ops"))[0], 1)
+        # A host may have a name that begins like a setting.
+        self.assertEqual(judge(two("true", "admin", "os_one"), two("true", "admin", "os_one") + "      provision_data_class: personal\n")[0], 0)
+        self.assertEqual(judge(two("true", "admin", "ssh_one"), two("true", "admin", "ssh_one").replace("one:\n", "one:\n      notify_phone_titles: true\n"))[0], 0)
+
+    def test_a_host_in_no_group_has_the_values_of_ungrouped(self):
+        wait = "host_apply_release_wait_days: "
+        def alone(vars_, host="", group="ungrouped"):
+            return ("all:\n  hosts:\n    myserver: {" + host + "}\n  vars: {" + wait + "5}\n  children:\n    "
+                    + group + ":\n      vars: {" + vars_ + "}\n")
+        in_a_group = ("all:\n  children:\n    web:\n      hosts:\n        myserver: {}\n    ungrouped:\n      vars: {" + wait + "9}\n")
+        for text, days in ((alone(wait + "9"), "9"), (alone(""), "5"), (alone(wait + "9", wait + "1"), "1"), (alone(wait + "9", group="web"), "5"),
+                           (in_a_group, "3")):
+            with self.subTest(text=text), tempfile.NamedTemporaryFile("w", suffix=".yml") as f:
+                f.write(text)
+                f.flush()
+                self.assertEqual(subprocess.run([sys.executable, TOOL, "--release-wait", "myserver", f.name],
+                                                capture_output=True, text=True).stdout, days + "\n")
+        self.assertEqual(judge(alone(wait + "9"), alone(wait + "6"))[0], 1)
 
 
 class FromInventoryToServer(unittest.TestCase):

@@ -21,4 +21,4 @@ if [[ -L /opt/deploy && -d /var/lib/vps-deploy/repo.git ]]; then
 fi
 
 REPO="${VPS_DEPLOY_REPO:-/opt/deploy}"
-exec runuser -u "{{ deploy_user }}" -- env GIT_OPTIONAL_LOCKS=0 git -C "$REPO" "$@"
+exec runuser -u '{{ deploy_user | string | trim | replace("'", "'\\''") }}' -- env GIT_OPTIONAL_LOCKS=0 git -C "$REPO" "$@"

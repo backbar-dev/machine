@@ -66,8 +66,8 @@
           lynis audit system
           --quiet
           --no-colors
-          --report-file {{ lynis_report_dir }}/report.dat
-          --logfile {{ lynis_report_dir }}/lynis.log
+          --report-file {{ (lynis_report_dir ~ '/report.dat') | quote }}
+          --logfile {{ (lynis_report_dir ~ '/lynis.log') | quote }}
       changed_when: true  # lynis always writes new output
 
     - name: Fetch Lynis log
@@ -85,7 +85,7 @@
     # --quiet keeps the result off the screen, so it is read from the report.
     - name: Read the hardening index and the warnings
       ansible.builtin.command:
-        cmd: grep -aE '^(hardening_index|warning\[\])=' {{ lynis_report_dir }}/report.dat
+        cmd: grep -aE '^(hardening_index|warning\[\])=' {{ (lynis_report_dir ~ '/report.dat') | quote }}
       register: lynis_result
       changed_when: false
       failed_when: false

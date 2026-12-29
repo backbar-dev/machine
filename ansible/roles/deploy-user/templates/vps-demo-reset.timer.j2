@@ -7,7 +7,7 @@ Description=Reset the demonstration at fixed times
 
 [Timer]
 {% for time in deploy_demo_reset_times %}
-OnCalendar=*-*-* {{ time }}:00 UTC
+OnCalendar=*-*-* {{ time | one_word | unit_text }}:00 UTC
 {% endfor %}
 OnCalendar=*-*-* *:0/5:00
 AccuracySec=1s

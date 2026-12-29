@@ -355,11 +355,16 @@ def static_results(svc):
 
 def main():
     fails = 0
-    for name, svc, key, want in STATIC_CASES:
+    for name, svc, key, expected in STATIC_CASES:
         results = static_results(svc)
         keys = [k for _, k in cch.CONTROLS + cch.TIER_CONTROLS + cch.WEB_CONTROLS] if key is None else [key]
         for k in keys:
             got = results[k]
+            # A file alone has no processes, and without --release no copies.
+            if key is None and k in ("binds_in_release", "granted_no_binds", "copy_compose_allowed", "processes_confined"):
+                want = None
+            else:
+                want = expected
             if got is not want:
                 fails += 1
                 print(f"[FAIL] static {name}: {k}={got} (want {want})")
@@ -527,6 +532,148 @@ def main():
         else:
             print(f"[OK] uid_matches_app with app-users.yml: {label}")
 
+    # A user name says nothing about the uid: only the running process does.
+    old_real, by_name = cch.real_uid, []
+    def running(uid, c):
+        cch.real_uid = lambda _: uid
+        return c
+    def compose(c):
+        return dict(c, _compose={})
+    for label, uid, c, want in [
+        ("a name, on a stopped container", None, uc("node"), None),
+        ("a name that runs as an unlisted uid", "1001", uc("node"), True),
+        ("a name that runs as an app's uid", "60579", uc("node"), False),
+        ("a name with an app's label, on a stopped container", None, uc("node", "beta"), False),
+        ("a name with an app's label, as the app's uid", "60579", uc("node", "beta"), False),
+        ("a name in a compose file", None, compose(uc("node")), None),
+        ("a name with an app's label in a compose file", None, compose(uc("node", "beta")), False),
+        ("no user in a compose file", None, compose(uc("")), None),
+        ("no user on a container, which is root", None, uc(""), True),
+        ("an init as a name nobody can look up", None, uc("node", "beta", init=True), None),
+        ("an init as root by name", None, uc("root", "beta", init=True), True),
+    ]:
+        by_name.append((f"uid_matches_app: {label}", cch.uid_matches_app(running(uid, c), uids), want))
+    for uid, name, want in [("60579", "alpha-x", False), (None, "alpha-x", None), ("60579", "beta", False)]:
+        got = cch.uid_matches_app(running(uid, svc(uc("node"), name)), uids, {"beta": "beta"})
+        by_name.append((f"uid_matches_app with app-users.yml: a name as {uid} in {name}", got, want))
+    for label, uid, user, granted, want in [
+        ("a name nobody can look up", None, "node", (), None),
+        ("a name that runs as root", "0", "node", (), False),
+        ("a name that runs as an ordinary uid", "1001", "node:node", (), True),
+        ("a number whose process runs as root", "0", "10001", (), False),
+        ("a number, on a stopped container", None, "10001:10001", (), True),
+        ("root, on a stopped container", None, "root", (), False),
+        ("a name that runs as root, where root is allowed", "0", "node", ("root",), True),
+    ]:
+        by_name.append((f"user_ok: {label}", cch.user_ok(user, granted, running(uid, {})), want))
+    # Docker reads a sign and leading zeros in a number, so only plain numbers
+    # and names pass, in a compose file and on a stopped container alike.
+    running(None, {})
+    for user, plain in [
+        ("", True), ("0", True), ("0:0", True), ("1000", True), ("65532:65532", True), ("node", True), ("root:root", True),
+        ("nonroot:nonroot", True), ("www-data", True), ("_apt:nogroup", True), ("1000:staff", True), ("app.v2", True),
+        ("00", False), ("+0", False), ("-0", False), ("-1", False), (" 0", False), ("0 ", False), ("0x0", False), ("0o0", False),
+        ("01000", False), ("+1000", False), ("00:0", False), ("1000:00", False), ("1000:+0", False), ("1000:", False),
+        (":1000", False), (":", False), ("1000:1000:0", False), ("\u0660", False), ("\u00b2", False), ("1000\n", False), (" node", False),
+    ]:
+        by_name.append((f"the spelling of user {user!r}", cch.user_spelt_plainly(user), plain))
+        if not plain:
+            by_name.append((f"user_ok: {user!r}", cch.user_ok(user, (), {}), False))
+            by_name.append((f"user_ok: {user!r}, where root is allowed", cch.user_ok(user, ("root",), {}), False))
+            by_name.append((f"uid_matches_app: {user!r}", cch.uid_matches_app(uc(user), uids), False))
+        said = [s for s, _ in cch.settings_refusals(dict(uc(user), _compose={"user": user}), {"no_sensitive_mounts": True})]
+        by_name.append((f"the setting user: {user!r}", all("must be plain numbers or names" in s for s in said) and len(said) == (not plain), True))
+    old_argv, sys.argv = sys.argv, ["x", "--forbid-uid", "01000", "--compose-config", "/nonexistent"]
+    old_err, sys.stderr = sys.stderr, __import__("io").StringIO()
+    try:
+        cch.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code
+    except OSError:
+        code = "read the file"
+    said = sys.stderr.getvalue()
+    sys.argv, sys.stderr = old_argv, old_err
+    by_name.append(("a reserved uid that is not a plain number stops the check", code == 2 and "plain number" in said, True))
+    # --images: a compose file's user name is looked up in the image.
+    asked, there = [], {"zero": 0, "app": 1500, "deploy": 1000}
+    class Lib:
+        NO_PLAIN_UID = "the image does not say"
+        @staticmethod
+        def passwd_uid(image, name):
+            asked.append((image, name))
+            if name == "slow":
+                return None, "Docker did not answer in time"
+            return there.get(name), "" if name in there else Lib.NO_PLAIN_UID
+    old_lib, cch._backbarlib = cch._backbarlib, lambda: Lib
+    def looked_up(user, granted=(), images=True, forbid=(), server=True, **more):
+        cch.LOOK_UP[:] = [True] if images else []
+        cch.NOT_THE_SERVER[:] = [] if server else [True]
+        cch.NAMED_UIDS.clear()
+        cch.FORBIDDEN_UIDS.update(forbid)
+        c = {"Config": {"Image": "x:1", "User": user}, "_compose": {}, **more}
+        got = cch.user_ok(user, granted, c)
+        cch.FORBIDDEN_UIDS.clear()
+        cch.LOOK_UP.clear()
+        cch.NOT_THE_SERVER.clear()
+        return got, c.get("_user_note", "")
+    for label, got, want in [
+        ("a name for root", looked_up("zero")[0], False),
+        ("a name for root, with a group", looked_up("zero:1000")[0], False),
+        ("a name for root, where root is allowed", looked_up("zero", ("root",))[0], True),
+        ("a name for an ordinary uid", looked_up("app")[0], True),
+        ("a name for a reserved uid", looked_up("deploy", forbid=["1000"])[0], False),
+        ("a name the image does not have", looked_up("ghost")[0], False),
+        ("a name for root, without --images", looked_up("zero", images=False)[0], None),
+        ("a look-up that Docker did not answer", looked_up("slow")[0], False),
+        ("a look-up that Docker did not answer, away from the server", looked_up("slow", server=False)[0], None),
+        ("its note says why", "Docker did not answer in time" in looked_up("slow", server=False)[1], True),
+        ("a name for root, away from the server", looked_up("zero", server=False)[0], False),
+        ("a name the image does not have, away from the server", looked_up("ghost", server=False)[0], False),
+        ("the note for root", looked_up("zero")[1], 'its user "zero" stands for root in the image'),
+        ("the note for a missing name", "could not be looked up" in looked_up("ghost")[1], True),
+    ]:
+        by_name.append((f"--images: {label}", got if isinstance(got, bool) or got is None else got == want,
+                        want if isinstance(want, bool) or want is None else True))
+    # No user: in the file, so the image decides, if it is here.
+    old_docker = cch.docker
+    def by_image(user, server=True):
+        def inspect(_):
+            if user is None:
+                raise OSError
+            return __import__("json").dumps([{"Config": {"User": user}}])
+        cch.docker = inspect
+        cch.NOT_THE_SERVER[:] = [] if server else [True]
+        cch.NAMED_UIDS.clear()
+        cch.LOOK_UP[:] = [True]
+        c = {"Name": "/x", "Config": {"Image": "x:1"}, "HostConfig": {}, "State": {}, "_compose": {}}
+        got = cch.evaluate(c)["non_root"], c.get("_user_note", "")
+        cch.LOOK_UP.clear(), cch.NOT_THE_SERVER.clear()
+        cch.docker = old_docker
+        return got
+    for label, got, want, note in [
+        ("an absent image", by_image(None), False, "not on this computer"),
+        ("an absent image, away from the server", by_image(None, server=False), None, "The server looks it up"),
+        ("an image with no user", by_image(""), False, "the image runs as root"),
+        ("an image whose name stands for root", by_image("zero"), False, "stands for root"),
+        ("an image with an ordinary name", by_image("app"), True, ""),
+    ]:
+        by_name += [(f"no user: {label}", got[0], want),
+                    (f"no user: the note for {label}", note in got[1] and (bool(note) or not got[1]), True)]
+    asked.clear()
+    for user in ("10001:10001", "0", "root", ""):
+        looked_up(user)
+    looked_up("zero", ("root",))
+    by_name.append(("--images: a number, root and a service with the grant are not looked up", asked == [], True))
+    cch._backbarlib = old_lib
+    cch.real_uid = old_real
+    for label, got, want in by_name:
+        if got is want:
+            print(f"[OK] {label}")
+        else:
+            fails += 1
+            print(f"[FAIL] {label}: {got} (want {want})")
+
     # The gateway's members network is not a peer app on the app's internal network.
     members = cch.inspected_from_compose(compose_cfg(
         app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),
@@ -567,7 +714,7 @@ def main():
         else:
             print(f"[OK] {name}: {key}={got}")
 
-    total = len(CASES) + 3
+    total = len(CASES) + 3 + len(by_name)
     for name, _, key, _ in STATIC_CASES:
         total += len(cch.CONTROLS + cch.TIER_CONTROLS + cch.WEB_CONTROLS) if key is None else 1
     for name, container, want in WEB_CASES:
@@ -782,6 +929,8 @@ def main():
             ("extra_hosts to the host", copy_cfg(extra_hosts=["x=host-gateway"]), False),
             ("a label of its own", copy_cfg(labels={"traefik.enable": "true"}), False),
             ("a shm_size", copy_cfg(shm_size="1g"), False),
+            ("a uid with a leading zero", copy_cfg(user="065532:65532"), False),
+            ("a gid with a leading zero", copy_cfg(user="65532:065532"), False),
         ]
         # The raw renderer writes only internal. Compose resolves the name
         # and may add an empty ipam map. Neither form permits a custom network.
@@ -971,11 +1120,11 @@ def main():
                 print(f"[OK] scaffold init: {label}")
         cch.RELEASE[:] = []
         total += 1
-        if not cch.evaluate(copy_cfg(volumes=steal))["copy_compose_allowed"]:
+        if cch.evaluate(copy_cfg(volumes=steal))["copy_compose_allowed"] is not None:
             fails += 1
-            print("[FAIL] copy allow-list: applies without --release")
+            print("[FAIL] copy allow-list: judged without --release, which names the copies")
         else:
-            print("[OK] copy allow-list: applies only with --release")
+            print("[OK] copy allow-list: not checked without --release")
 
     # Each network a container joins is its own by its effective name, not
     # only by its compose key: no name: that takes another key's name in the
@@ -1022,9 +1171,9 @@ def main():
             print(f"[OK] network names: {label}")
     total += 1
     live = {"Name": "/x", "Config": {}, "HostConfig": {}, "NetworkSettings": {"Networks": {"deploy_cat_members": {}}}}
-    if not cch.networks_own_names(live):
+    if cch.networks_own_names(live) is not None:
         fails += 1
-        print("[FAIL] network names: a live container, whose names Docker reports, is refused")
+        print("[FAIL] network names: a live container, which shows no keys, is judged")
     else:
         print("[OK] network names: a live container is judged by the isolation controls")
 
@@ -1160,6 +1309,80 @@ def main():
     else:
         fails += 1
         print(f"[FAIL] a running container's processes and runtime: {results}")
+
+    # What could not be read is None, and never a pass.
+    def unread(status_of, pids="10", pid=12):
+        def fake_open(path, **_):
+            if isinstance(status_of, Exception):
+                raise status_of
+            return io.StringIO(status_of)
+        cch.open = fake_open
+        cch.docker = lambda _: "PID\n" + pids
+        c = {"Name": "/web", "State": {"Pid": pid}, "Config": {}, "HostConfig": {"CapDrop": ["ALL"]}}
+        try:
+            return cch.evaluate(c)["processes_confined"]
+        finally:
+            cch.docker = old
+            del cch.open
+
+    def top_fails(_):
+        raise cch.subprocess.CalledProcessError(1, "docker top")
+    unread_cases = [
+        ("a stopped container's processes", unread("CapBnd:\t0\n", pid=0), None),
+        ("a process that may not be read", unread(PermissionError()), None),
+        ("a process whose file has no such line", unread("Name: x\n"), None),
+        ("processes that have all ended", unread(FileNotFoundError()), None),
+        ("no processes listed", unread("CapBnd:\t0\n", pids=""), None),
+        ("a process with no capability", unread("CapBnd:\t0000000000000000\n"), True),
+        ("a process with one too many", unread("CapBnd:\t0000000000000001\n"), False),
+    ]
+    cch.docker = top_fails
+    unread_cases.append(("docker top fails", cch.processes_confined({"State": {"Pid": 1}}), None))
+    cch.docker = old
+    bare = {"Name": "/x", "Config": {"User": "node", "Image": "x"}, "HostConfig": {}, "State": {}}
+    cch.FORBIDDEN_UIDS.add("1000")
+    unread_cases.append(("a user known by name alone, with a reserved uid", cch.evaluate(bare)["non_root"], None))
+    cch.FORBIDDEN_UIDS.clear()
+    r = cch.evaluate(bare)
+    unread_cases += [(f"{k} of a running container", r[k], None) for k in (
+        "binds_in_release", "networks_own_names", "settings_known", "granted_no_binds", "copy_compose_allowed")]
+    label = {"com.docker.compose.service": "web", "com.docker.compose.project": "deploy"}
+    for vol, want in (("deploy_web_data", True), ("deploy_cat_data", None), ("deploy_caddy_data", False)):
+        c = {"Config": {"Labels": label}, "HostConfig": {}, "Mounts": [{"Type": "volume", "Name": vol}]}
+        unread_cases.append((f"the volume {vol}, with no release to name the copies", cch.volumes_owned(c), want))
+    init = {"Config": {"Labels": {"vps-scaffold.audit": "init-volume-owner"}}, "HostConfig": {}}
+    unread_cases.append(("the shape of a running init", cch.init_shape_ok(init), None))
+    alone = {"db": {"Config": {"Image": "postgres:17"}, "HostConfig": {}, "NetworkSettings": {"Networks": {"n": {}}}}}
+    unread_cases += [("proxy networks without a Caddy", cch.network_controls(alone)["db"]["proxy_network_exclusive"], None),
+                     ("a database's networks without a Caddy", cch.evaluate_db(alone["db"], set())["db_off_proxy_network"], None)]
+    for label, got, want in unread_cases:
+        total += 1
+        if got is want:
+            print(f"[OK] not read: {label}")
+        else:
+            fails += 1
+            print(f"[FAIL] not read: {label}: {got} (want {want})")
+
+    # The report says so, and an unread control alone is no finding.
+    import contextlib
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        cfg_file, out_file = Path(d, "c.json"), Path(d, "o.json")
+        cfg_file.write_text(__import__("json").dumps(compose_cfg(web=dict(HARDENED))))
+        argv, sys.argv = sys.argv, ["x", "--compose-config", str(cfg_file), "--compose-project", "ci", "--json", str(out_file)]
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            cch.main()
+        sys.argv = argv
+        doc = __import__("json").loads(out_file.read_text())
+        got = doc["containers"]["ci-web-1"]["processes_confined"], doc["summary"]["not_checked"] > 0, \
+            "[NOT CHECKED] ci-web-1: 5.x no process" in said.getvalue(), "processes_confined" in str(said.getvalue().split("[NEED]")[1:])
+    total += 1
+    if got == ("NOT CHECKED", True, True, False):
+        print("[OK] not read: the report lists it as not checked")
+    else:
+        fails += 1
+        print(f"[FAIL] not read: the report: {got}")
 
     # The play lets the inventory name what this check can excuse, no more and no less.
     defaults = (Path(__file__).resolve().parents[2] / "roles/deploy-user/defaults/main.yml").read_text()

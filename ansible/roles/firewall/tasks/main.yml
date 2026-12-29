@@ -113,7 +113,7 @@
     - cisv2:2.1.4
   community.general.ufw:
     rule: allow
-    port: "{{ item }}"
+    port: "{{ item | one_word }}"
     proto: tcp
   loop: "{{ firewall_allowed_tcp_ports }}"
   register: firewall_ufw_7
@@ -126,7 +126,7 @@
 - name: Allow UDP ports
   community.general.ufw:
     rule: allow
-    port: "{{ item }}"
+    port: "{{ item | one_word }}"
     proto: udp
   loop: "{{ firewall_allowed_udp_ports }}"
   register: firewall_ufw_8
@@ -171,7 +171,7 @@
   community.general.ufw:
     rule: allow
     direction: out
-    port: "{{ item }}"
+    port: "{{ item | one_word }}"
     proto: tcp
   loop: "{{ firewall_allowed_outbound_tcp_ports }}"
   register: firewall_ufw_10
@@ -185,7 +185,7 @@
   community.general.ufw:
     rule: allow
     direction: out
-    port: "{{ item }}"
+    port: "{{ item | one_word }}"
     proto: udp
   loop: "{{ firewall_allowed_outbound_udp_ports }}"
   register: firewall_ufw_11
@@ -204,9 +204,9 @@
 # user rules, which this does not touch.
 - name: Comment out UFW's shipped allows that a server does not need
   ansible.builtin.replace:
-    path: "{{ item.file }}"
+    path: "{{ item.file | one_of(['/etc/ufw/before.rules', '/etc/ufw/before6.rules']) }}"
     regexp: "^{{ item.line | regex_escape }}$"
-    replace: "# vps-scaffold (firewall role): {{ item.why }}\n# {{ item.line }}"
+    replace: "# vps-scaffold (firewall role): {{ item.why | re_text }}\n# {{ item.line | re_text }}"
   loop: "{{ firewall_ufw_drop_default_lines }}"
   loop_control:
     label: "{{ item.file | basename }}: {{ item.line }}"
@@ -231,8 +231,8 @@
     insertafter: '^-A {{ item.chain }} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT$'
     block: |
       {% for iface in docker_firewall_bridge_interfaces %}
-      -A {{ item.chain }} -i {{ iface }} -p tcp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_tcp_ports | join(','))) if firewall_container_to_host_tcp_ports else '' }} -j REJECT --reject-with tcp-reset
-      -A {{ item.chain }} -i {{ iface }} -p udp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_udp_ports | join(','))) if firewall_container_to_host_udp_ports else '' }} -j REJECT --reject-with {{ item.unreach }}
+      -A {{ item.chain }} -i {{ iface | one_word }} -p tcp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_tcp_ports | map('one_word') | join(','))) if firewall_container_to_host_tcp_ports else '' }} -j REJECT --reject-with tcp-reset
+      -A {{ item.chain }} -i {{ iface | one_word }} -p udp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_udp_ports | map('one_word') | join(','))) if firewall_container_to_host_udp_ports else '' }} -j REJECT --reject-with {{ item.unreach }}
       {% endfor %}
   loop:
     - {file: before.rules, chain: ufw-before-input, unreach: icmp-port-unreachable}
@@ -337,7 +337,7 @@
 
 - name: Re-apply martian and rp_filter sysctls on live IPv4 interfaces (runtime only)
   ansible.builtin.command:
-    cmd: "sysctl -w net.ipv4.conf.{{ item.0 }}.{{ item.1.key }}={{ item.1.value }}"
+    argv: [sysctl, -w, "net.ipv4.conf.{{ item.0 }}.{{ item.1.key }}={{ item.1.value }}"]
   register: firewall_sysctl_apply
   changed_when: false
   # An interface enumerated a moment ago may already be gone (veths churn

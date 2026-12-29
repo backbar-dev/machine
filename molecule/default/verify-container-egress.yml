@@ -9,6 +9,8 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  roles:
+    - written-values  # the filters that the script's template uses
   vars:
     firewall_egress_template: "{{ playbook_dir }}/../../ansible/roles/firewall/templates/vps-scaffold-docker-firewall.j2"
   tasks:

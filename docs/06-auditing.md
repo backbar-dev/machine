@@ -266,22 +266,53 @@ The expected results assume the CIS Level 2 audit rules
 (`baseline_cis_l2_audit_rules: true`), as the production servers have; on a
 server without them, the audit rules show as differences every week.
 
-### The weekly Lynis and Docker audit on a server
+### The weekly host audit on a server
 
-A server can also run Lynis and Docker's own benchmark once a week. Set
+A server can also run four checks of itself once a week: Lynis, Docker's own
+benchmark, the container check of `audit-compose.yml`, and ssh-audit. Set
 `notify_host_audit_enabled: true` for the server in the inventory and run the
 site play. `vps-host-audit.timer` starts the audit on Wednesday at 18:20 UTC
 (Thursday 05:20 in Melbourne), with the same low priority as the CIS scan. In
-a test container it took about 40 seconds.
+a test container Lynis and the Docker benchmark took about 40 seconds.
 
-The results are in `/var/lib/vps-notify/host-audit/`: `lynis-report.dat` and
-`docker-bench.json`. The findings raise no alert, because many of them are
-suggestions or accepted choices. Monitor shows both results when its details
+The results are in `/var/lib/vps-notify/host-audit/`: `lynis-report.dat`,
+`docker-bench.json`, `container-policy.json` and `ssh-audit.json`. The findings raise no alert, because many of them are
+suggestions or accepted choices. Monitor shows the results when its details
 are on. If one of the tools gives no result, its last result stays and the job
 is recorded as failed. The Docker result counts only when Docker answers before
 and after the benchmark, because the benchmark passes many checks when Docker is
 silent. Switching the audit off removes its
 results, and leaves Lynis installed with Ubuntu's own timer masked.
+
+### The texts beside each check
+
+Monitor explains every check: what it asks for, why, how to correct it, and how
+Machine meets it. The texts are in `ansible/cis/catalogue`, one file for each
+suite, and ship with a release.
+
+| File | Where the texts come from |
+|---|---|
+| `cis-host.json` | ComplianceAsCode, the content the scan uses, and the rule map. After a change of either, run `python3 scripts/cis/catalogue.py write <datastream>`. |
+| `docker-host.json` | the pinned docker-bench-security, and Machine's own reasons. After a change of the pin, run `python3 scripts/cis/docker_catalogue.py write <checkout>`. |
+| `container-policy.json`, `ssh.json` | written by hand |
+
+Some rules are met only with a setting that is off by default, such as the 59
+audit rules that need `baseline_cis_l2_audit_rules`. Their texts say so, and
+Monitor shows what holds on its own server: set, or not set with the reason.
+
+The container check looks at every container on the server, and takes the
+accepted exceptions from `ansible/audit-exceptions.yml` in the server's
+repository. A check that could not be carried out, such as one on a stopped
+container's processes, is listed as not checked and never as passed.
+
+CI fails when a file no longer matches its source, or when the container check
+gains a control without a text. The CIS benchmark's own text is not used, because
+its licence does not allow it to be republished.
+
+The sign-in gateway's tests run on GitHub and never on a server. After an update
+of the gateway, run `python3 scaffold/scripts/server/gateway-checks.py <commit>`
+in the server's repository and commit `evidence/gateway-checks.json`. Monitor
+marks the results as tested on GitHub, and shows them only while that commit runs.
 
 Ubuntu's Lynis package comes with a daily timer that has no memory or CPU
 limit. The play stops and masks it, and so does `audit-lynis.yml`.

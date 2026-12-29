@@ -36,6 +36,10 @@ A change adds access when it does any of these:
 It reads what the files declare, and only under ansible/. It does not judge
 whether a program became more permissive, nor whether a value reaches a grant
 through another variable, a loop or an include.
+
+The two files in EXPLAINS are not judged by their words, because they explain
+the benchmarks' checks and so name commands such as useradd. That holds only
+while such a file is plain data (explains_only below).
 """
 import json
 import re
@@ -50,6 +54,10 @@ except ImportError:
 
 RULES = ("scripts/server/inventory-widening.py", "scripts/server/machine-release.py", "scripts/host/access-widening.py")
 NOT_APPLIED = re.compile(r"^ansible/(audit-[^/]*\.yml$|files/|inventory/|cis/[^/]*\.tsv$|roles/[^/]+/files/test_)")
+# The texts beside each check, which only the Monitor collector reads. Each file
+# is named, so a new one is judged like any other until it is added here.
+# scripts/cis/test_catalogues.py fails when anything else uses them.
+EXPLAINS = {"ansible/cis/catalogue/cis-host.json": "cis-host", "ansible/cis/catalogue/docker-host.json": "docker-host"}
 MODULES = {"user", "group", "authorized_key"}
 # Text that marks any other task as one about access.
 TASK = re.compile(r"sudoers|visudo|nopasswd|authorized_?keys|allowed_signers|polkit|gpasswd|chpasswd|"
@@ -285,6 +293,41 @@ class Access:
                 self.grants[line] = f"{path} has a new line that changes an account ({line[:60]})"
 
 
+def once(pairs):
+    """An object of a JSON file, refused when it gives one name twice."""
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise ValueError("a name is given twice")
+    return dict(pairs)
+
+
+def texts(node, names, empty=(), also=()):
+    """Whether NODE holds exactly NAMES, each a string. Those in EMPTY may be
+    null, and those in ALSO may be missing."""
+    return isinstance(node, dict) and set(node) - set(also) == set(names) and all(
+        isinstance(v, str) or v is None and k in empty for k, v in node.items())
+
+
+def explains_only(path, mode, content):
+    """Whether PATH is one of EXPLAINS and is plain data: an ordinary file that is
+    neither executable nor a link, and holds the catalogue's fields and no other."""
+    if path not in EXPLAINS or mode != "100644":
+        return False
+    try:
+        doc = json.loads(content, object_pairs_hook=once)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(doc, dict) and set(doc) == {"schema", "suite", "version", "source", "sections", "checks", "left_out"}
+            and doc["schema"] == "backbar.check-catalogue/1" and doc["suite"] == EXPLAINS[path]
+            and isinstance(doc["version"], str)
+            and texts(doc["source"], ("name", "version", "licence", "notice", "url"))
+            and isinstance(doc["sections"], dict) and texts(doc["sections"], doc["sections"])
+            and isinstance(doc["checks"], dict) and all(
+                texts(c, ("title", "section", "severity", "requires", "why", "fix", "met_by", "met_by_text"),
+                      ("severity", "fix", "met_by", "met_by_text"), ("needs", "when_off")) for c in doc["checks"].values())
+            and isinstance(doc["left_out"], list) and all(
+                texts(x, ("id", "title", "section", "severity", "reason"), ("severity",)) for x in doc["left_out"]))
+
+
 def allows_less(name, old, new):
     """Whether the change only takes entries out of a list of what is allowed."""
     if not ALLOWS.match(name) or len(old) != 1 or len(new) != 1:
@@ -321,10 +364,14 @@ def compare(git_dir, old, new):
             continue
         if NOT_APPLIED.match(path):
             continue
-        old_blob, new_blob = meta.split()[2:4]
-        for side, blob in ((before, old_blob), (after, new_blob)):
+        old_mode, new_mode, old_blob, new_blob = meta.split()[:4]
+        for side, mode, blob in ((before, old_mode, old_blob), (after, new_mode, new_blob)):
             if set(blob) != {"0"}:
-                side.file(path, git(git_dir, "cat-file", "blob", blob))
+                content = git(git_dir, "cat-file", "blob", blob)
+                # Texts that were not judged before do not count as known
+                # either, so they are reported once the file is more than data.
+                if not explains_only(path, mode, content):
+                    side.file(path, content)
     reasons += [why for key, why in after.grants.items() if key not in before.grants]
     reasons += [why for key, why in before.guards.items() if key not in after.guards]
     for path, name in sorted({**before.settings, **after.settings}):

@@ -3,7 +3,7 @@
 Description=Weekly check that the scaffold submodule tracks upstream
 
 [Timer]
-OnCalendar={{ scaffold_drift_schedule }}
+OnCalendar={{ scaffold_drift_schedule | unit_text }}
 RandomizedDelaySec=3600
 Persistent=true
 

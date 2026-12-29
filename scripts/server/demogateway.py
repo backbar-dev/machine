@@ -579,8 +579,9 @@ def main(argv):
         raise SystemExit("usage: demogateway.py --verify ROOT < config.json")
     root = Path(argv[2]).resolve()
     split = Split(root)
+    text = sys.stdin.read()  # always, or Docker Compose fails on the closed pipe
     if split.name:
-        config = json.load(sys.stdin)
+        config = json.loads(text)
         split.stack(config, owners(root, config), values=False)
     faults = [f"{app}: {why}" for app, why in split.refusals + split.faults] + ([split.problem] if split.problem else [])
     for f in faults:

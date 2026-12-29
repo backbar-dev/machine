@@ -5,7 +5,7 @@
 Description=Weekly trim report
 
 [Timer]
-OnCalendar={{ trim_report_schedule }}
+OnCalendar={{ trim_report_schedule | unit_text }}
 RandomizedDelaySec=5min
 Unit=vps-trim-report.service
 

@@ -12,14 +12,14 @@
 # Installed by the vuln-scan Ansible role.
 
 [Unit]
-Description=Container image CVE scan — {{ vuln_scan_schedule }} schedule
+Description=Container image CVE scan — {{ vuln_scan_schedule | unit_text }} schedule
 # NO Requires=<service> here: timers.target starts every timer at each boot, and
 # Requires= would start the service along with it — running the job on EVERY
 # boot (the actual boot-storm trigger). The Unit= line in [Timer] is the only
 # service link a timer needs.
 
 [Timer]
-OnCalendar={{ vuln_scan_schedule }}
+OnCalendar={{ vuln_scan_schedule | unit_text }}
 Persistent=true
 RandomizedDelaySec=1800
 Unit=vuln-scan.service

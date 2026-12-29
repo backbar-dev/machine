@@ -3,6 +3,7 @@
 
     python3 docker/tests/test_render_app_uids.py
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -13,6 +14,9 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RENDER = os.path.join(HERE, "..", "render-app-uids.py")
+spec = importlib.util.spec_from_file_location("backbarlib", os.path.join(HERE, "..", "..", "scripts", "server", "backbarlib.py"))
+lib = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lib)
 
 KIT = """services:
   {app}:
@@ -402,13 +406,13 @@ class ImageUsers(unittest.TestCase):
         rows = dict(l.split("\t") for l in self.r.read("app-uids.tsv").splitlines() if l and not l.startswith("#"))
         self.assertEqual(rows["beta"], "60579")
 
-    def verify(self, extra):
+    def verify(self, extra, *args):
         c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=self.r.dir,
                            capture_output=True, text=True)
         self.assertEqual(c.returncode, 0, c.stderr)
         cfg_ = json.loads(c.stdout)
         cfg_["services"].update(extra)
-        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir, "--images"], input=json.dumps(cfg_),
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir, "--images", *args], input=json.dumps(cfg_),
                            capture_output=True, text=True)
         return p.returncode, p.stderr
 
@@ -421,6 +425,48 @@ class ImageUsers(unittest.TestCase):
         rc, err = self.verify({"alpha-x": {"image": "vps-scaffold-test-users:named", "user": "sneak"}})
         self.assertEqual(rc, 1)
         self.assertIn("60579", err)
+
+    def look_up(self, passwd, name="app", *changes):
+        """What passwd_uid says of an image with this file, and what is left behind."""
+        import io
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as t:
+            ti = tarfile.TarInfo("etc/passwd")
+            ti.size = len(passwd)
+            t.addfile(ti, io.BytesIO(passwd))
+        tag = "vps-scaffold-test-users:look-up"
+        change = [x for c in changes for x in ("--change", c)]
+        subprocess.run(["docker", "import", *change, "-", tag], input=buf.getvalue(), capture_output=True, check=True)
+        def left(*args):
+            return set(subprocess.run(["docker", *args], capture_output=True, text=True, check=True).stdout.split())
+        volumes = left("volume", "ls", "-q")
+        try:
+            got = lib.passwd_uid(tag, name)
+            self.assertEqual(left("ps", "-aq", "--filter", "name=vps-name-look-up-"), set())
+            return got, left("volume", "ls", "-q") - volumes
+        finally:
+            subprocess.run(["docker", "image", "rm", "-f", tag], capture_output=True)
+
+    def test_a_look_up_leaves_no_container_and_no_volume(self):
+        self.assertEqual(self.look_up(b"app:x:1500:1500::/:/x\n", "app", "VOLUME /data"), ((1500, ""), set()))
+
+    def test_a_large_file_is_not_read(self):
+        (uid, why), _ = self.look_up(b"app:x:1500:1500::/:/x\n" + b"#" * (2 << 20))
+        self.assertEqual((uid, why), (None, lib.NO_PLAIN_UID))
+
+    def test_an_image_that_is_not_here_is_not_pulled(self):
+        self.assertEqual(lib.passwd_uid("vps-scaffold-test-users:absent", "app"), (None, lib.IMAGE_ABSENT))
+
+    def test_a_name_that_cannot_be_looked_up(self):
+        absent = {"alpha-x": {"image": "vps-scaffold-test-users:absent", "user": "sneak"}}
+        for args, want in (((), 1), (("--not-the-server",), 0)):
+            rc, err = self.verify(absent, *args)
+            self.assertEqual(rc, want, err)
+            self.assertIn("alpha-x: runs as \"sneak\", and the image is not on this computer", err)
+        rc, err = self.verify({"alpha-x": {"image": "vps-scaffold-test-users:named", "user": "ghost"}}, "--not-the-server")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("does not give it a plain number", err)
 
     def test_an_app_service_left_on_the_image_default_65532_is_refused(self):
         body = open(os.path.join(self.r.dir, "apps", "alpha", "docker-compose.yml")).read()

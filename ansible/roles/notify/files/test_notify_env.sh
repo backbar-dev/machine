@@ -134,5 +134,43 @@ got="$(set -u; . "$TMP/trigger.env"; printf '%s\n%s' "$DEPLOY_TRIGGER_URL" "$DEP
 ran="$(cd "$TMP" && ls ran-* 2>/dev/null || true)"
 [[ -z "$ran" ]] && ok "deploy-trigger.env ran nothing" || bad "deploy-trigger.env ran a command: $ran"
 
+# log-export.env, which log-export.sh sources, with values as a secrets file can give them.
+python3 - "$TMP/export.json" <<'PY'
+import json, sys
+json.dump({"log_export_s3_uri": "s3://bucket/a b/$(x)", "log_export_aws_access_key_id": "id;'x'",
+           "log_export_aws_secret_access_key": "se#cret `y` \\", "log_export_aws_region": "region \"z\" \\"}, open(sys.argv[1], "w"))
+PY
+sed -e "s#deploy-user/templates/deploy-trigger.env.j2#log-export/templates/log-export.env.j2#" -e "s#$TMP/trigger.env#$TMP/export.env#" "$TMP/trigger.yml" > "$TMP/export.yml"
+ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+  ansible-playbook -i localhost, -c local -e "@$TMP/export.json" "$TMP/export.yml" >"$TMP/render.log" 2>&1 \
+  || { cat "$TMP/render.log"; exit 1; }
+# shellcheck disable=SC1091
+got="$(set -u; . "$TMP/export.env"; python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' \
+  "$LOG_EXPORT_S3_URI" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_DEFAULT_REGION")"
+[[ "$got" == "$(python3 -c 'import json, sys; print(json.dumps(list(json.load(open(sys.argv[1])).values())))' "$TMP/export.json")" ]] \
+  && ok "log-export.env sources unchanged" || bad "log-export.env sourced as: $got"
+
+# A panic guard needs at least one second before it restarts the server.
+python3 - "$ROLE/tasks/main.yml" > "$TMP/panic.yml" <<'PY'
+import sys, yaml
+tasks = [t for t in yaml.safe_load(open(sys.argv[1])) if "panic guard that would never" in t["name"]]
+assert len(tasks) == 1
+print(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": tasks}]))
+PY
+for case in 10:0 1:0 0:2 -5:2 10s:2; do
+  rc=0
+  ansible-playbook -i localhost, -c local -e notify_panic_guard_enabled=true -e "notify_panic_guard_reboot_secs=${case%:*}" "$TMP/panic.yml" >"$TMP/render.log" 2>&1 || rc=$?
+  [[ $rc -eq ${case#*:} ]] && ok "the panic guard's wait ${case%:*} is judged" || bad "the panic guard's wait ${case%:*}: exit $rc, expected ${case#*:}"
+done
+
+# vps-image-age calculates with its hours, so it takes nothing but digits.
+rc=0; said="$(IMAGE_AGE_HOURS='two words' IMAGE_AGE_TREE="$TMP/none" bash "$ROLE/files/vps-image-age" --dry-run 2>&1)" || rc=$?
+[[ $rc -eq 2 && "$said" == *IMAGE_AGE_HOURS* && "$said" != *"two words"* ]] && ok "vps-image-age refuses hours that are not a number" \
+  || bad "vps-image-age took hours that are not a number (rc $rc)"
+
+# Every other template and task that writes a setting.
+python3 -B "$ROLE/../../../scripts/tests/test_written_values.py" && ok "every setting is written as one value" \
+  || bad "a setting is not written as one value"
+
 if (( fails )); then echo "$fails failure(s)"; exit 1; fi
 echo "all notify.env checks passed"

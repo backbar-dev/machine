@@ -19,7 +19,7 @@
 
     - name: Install the audit's tools
       ansible.builtin.apt:
-        name: [lynis, git, jq]
+        name: [lynis, git, jq, ssh-audit]
         state: present
       register: notify_host_audit_tools
 

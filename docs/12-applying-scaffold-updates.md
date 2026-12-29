@@ -310,7 +310,16 @@ maintenance window. In order, it:
      `deploy_access_exceptions` or `deploy_allowed_signers`,
      `deploy_restricted_mode`, `deploy_verify_signature` or
      `deploy_two_signature` turned off, any change to `deploy_repo_url`,
-     `deploy_branch` or `deploy_trust_github_merges`, a lower
+     `deploy_branch`, `deploy_trust_github_merges`, `deploy_user`,
+     `deploy_admin_user`, `baseline_host_sysctls`, `baseline_aide_rule_overrides` or
+     `firewall_ufw_drop_default_lines`, `deploy_auto_update` turned off, a
+     change that does not tighten a setting whose name begins with `ssh_`,
+     `sshd_`, `os_`, `sftp_`, `ufw_` or `sysctl_`, or one of
+     `docker_daemon_config`, `docker_apt_key_fingerprint`,
+     `docker_firewall_enabled`, `deploy_github_webflow_fingerprints`,
+     `deploy_stack_gate`, `deploy_release_key_source`,
+     `firewall_default_*_policy`, `baseline_enable_aide`, `lock_root_password`
+     or `host_apply_check_first`, a lower
      `host_apply_release_wait_days`, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
      to `deploy_allowed_app_manage_commands`, or a new address or checksum for
@@ -805,7 +814,7 @@ real run is made under the access guard, as every unattended apply is.
 whole number of days from 0 to 30, and 3 when it is absent. Every other condition
 above still applies, and so do the check run and the access guard. The server
 uses the value that its last site play applied, so a push cannot shorten the
-wait for its own changes. A wait shorter than 3 days also has to be in the
+wait for its own changes. A shorter wait counts once it is also in the
 inventory of the last play that succeeded. When the value is missing or
 malformed, the server waits 3 days. A lower value needs a person once: read the change, then run
 `sudo vps-host-apply --notes-done` on the server. The commit that takes the
@@ -854,6 +863,19 @@ and asks for a person when a change under `ansible/` does any of these:
 - alters a sudoers file, or the trusted signer, app command or `release.env`
   template, in any way;
 - alters the rules that decide when a person is asked.
+
+Two files are not judged by their words: `cis-host.json` and `docker-host.json` in
+`ansible/cis/catalogue`. They hold the texts that Monitor shows beside each check,
+and some of those texts name commands such as `useradd`. The exception holds only
+while the file is ordinary JSON with the catalogue's fields, is not a link and is
+not executable. `scripts/cis/test_catalogues.py` fails when a line that names the
+folder or one of the two files appears anywhere but in the Monitor collector's
+role and the scripts that write and check the texts. That test does not see:
+
+- a path that is put together from variables or from pieces on several lines;
+- a task or script that copies or reads a folder above, such as the whole of
+  `ansible/`, and then uses what is in it;
+- anything outside this repository, such as a server's own playbook.
 
 The rule guards against an honest mistake, such as a grant that nobody noticed in
 review. It is not a defence against a malicious official release. It does not

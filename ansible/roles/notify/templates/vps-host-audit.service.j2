@@ -1,21 +1,22 @@
-# vps-host-audit.service — Lynis and Docker's own benchmark, once a week.
+# vps-host-audit.service — Lynis, the Docker benchmark, the container
+# check and ssh-audit, once a week.
 # Triggered by vps-host-audit.timer. Installed by the notify role when
 # notify_host_audit_enabled is true. Its limits are those of vps-cis-scan, and
-# there is no filesystem sandboxing for the same reason: both tools read the
+# there is no filesystem sandboxing for the same reason: the tools read the
 # whole host.
 
 [Unit]
-Description=Weekly host audit (Lynis and the Docker benchmark)
+Description=Weekly host audit (Lynis, Docker, containers and SSH)
 
 [Service]
 Type=oneshot
-Environment="DOCKER_BENCH_USERS={{ notify_docker_bench.docker_bench_trusted_users | join(',') }}"
+Environment={{ notify_docker_bench.docker_bench_trusted_users | map('user_name') | joined_by(',') | unit_env('DOCKER_BENCH_USERS') }}
 ExecStart=/usr/local/bin/vps-host-audit
 Slice=background.slice
 Nice=19
 CPUSchedulingPolicy=idle
 IOSchedulingClass=idle
-MemoryHigh={{ notify_host_audit_memory_high }}
-MemoryMax={{ notify_host_audit_memory_max }}
+MemoryHigh={{ notify_host_audit_memory_high | unit_value }}
+MemoryMax={{ notify_host_audit_memory_max | unit_value }}
 NoNewPrivileges=true
 TimeoutStartSec=1h

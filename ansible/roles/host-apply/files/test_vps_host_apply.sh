@@ -865,6 +865,15 @@ waits_days; fresh; run; still_waits "no setting"
 for days in 3 "" none False -1 0.5 00 0x0 "0 days" 31 '{{ 0 }}'; do
   waits_days "$days"; fresh; run; still_waits "a wait of '$days'"
 done
+# A play that lowered the wait from 14 to 3 days failed and was not recorded.
+no_wait="$settled"; g "$repo" checkout -q -B long-wait "$usual"
+sed -i 's/^          ansible_user: admin/&\n          host_apply_release_wait_days: 14/' "$repo/ansible/inventory.yml"
+settle "a long wait"; r2="$settled"
+waits_days 3; publish 5; fresh; run
+[[ ! -s "$PLAYLOG" && "$($HA --status)" == *"less than 14 days old"* ]] && ok || bad "a wait lowered to 3 days by a play that was not recorded: $($HA --status) $(cat "$NOTES")"
+publish 14.1; run; applied_now && ok || bad "a wait of 14 days did not end: $($HA --status)"
+g "$repo" checkout -q no-wait; g "$repo" push -q -f /var/lib/vps-deploy/repo.git HEAD:main
+settled="$no_wait"; publish 0
 r2="$usual"
 # The play that wrote 0 failed and was not recorded, and the inventory of the
 # last recorded play has no such setting.

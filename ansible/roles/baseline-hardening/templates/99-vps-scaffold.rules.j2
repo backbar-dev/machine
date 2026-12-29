@@ -1,5 +1,5 @@
 {% for path in baseline_existing_docker_audit_paths %}
--w {{ path }} -p wa -k docker
+-w {{ path | one_word }} -p wa -k docker
 {% endfor %}
 # No watch on /run/containerd/containerd.sock or /var/run/docker.sock: those
 # paths do not exist when augenrules loads at boot, the load aborts at the

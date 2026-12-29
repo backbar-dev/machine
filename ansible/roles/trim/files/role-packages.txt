@@ -41,6 +41,7 @@ python3-venv
 python3-yaml
 rsyslog
 rsyslog-gnutls
+ssh-audit
 sysstat
 systemd-timesyncd
 systemd-zram-generator

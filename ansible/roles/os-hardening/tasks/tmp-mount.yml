@@ -28,8 +28,8 @@
         case ",$options," in *",$o,"*) ;; *) act=remount ;; esac
       done
       if [ "$fstype" = tmpfs ]; then
-        opts="$opts,size={{ oshardening_tmp_tmpfs_size }}"
-        want="{{ oshardening_tmp_bytes }}"
+        opts="$opts,size={{ oshardening_tmp_tmpfs_size | size_limit }}"
+        want={{ oshardening_tmp_bytes | quote }}
         if [ -n "$want" ] && [ "$size" != "$want" ]; then act=remount; fi
       fi
     fi

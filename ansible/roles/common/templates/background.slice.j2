@@ -17,4 +17,4 @@ Description=Scheduled host jobs, behind the apps for CPU
 Before=slices.target
 
 [Slice]
-CPUWeight={{ common_background_cpu_weight }}
+CPUWeight={{ common_background_cpu_weight | unit_value }}

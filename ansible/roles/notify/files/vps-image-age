@@ -26,6 +26,11 @@ TREE="${IMAGE_AGE_TREE:-/opt/deploy}"
 NAMESPACES="${IMAGE_AGE_NAMESPACES:-}"
 EXCLUDE="${IMAGE_AGE_EXCLUDE:-ghcr.io/uppertoe/vps-scaffold-auth ghcr.io/backbar-dev/interlock}"
 HOURS="${IMAGE_AGE_HOURS:-6}"
+if [[ ! "$HOURS" =~ ^[0-9]{1,6}$ ]]; then
+  echo "vps-image-age: IMAGE_AGE_HOURS must be a whole number of hours" >&2
+  exit 2
+fi
+HOURS=$((10#$HOURS))
 STATE_DIR="${IMAGE_AGE_STATE_DIR:-/var/lib/vps-notify}"
 STATE="$STATE_DIR/image-age.last"
 NOTIFY="${IMAGE_AGE_NOTIFY:-/usr/local/bin/vps-notify}"
