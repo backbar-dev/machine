@@ -42,6 +42,7 @@ apps, containers and volumes come from the live release each time, by the same
 rules that admitted it (demogateway.py), and are looked at again before each
 step. Any doubt ends the run. Closing needs only the containers' own labels.
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -63,10 +64,13 @@ TIMES = Path("/etc/vps-scaffold/demo-reset-times")  # "HH:MM" in UTC, one per li
 #   at         when the last successful reset closed the demonstration
 #   closed     a reset has begun to replace the data, or could not in time
 #   renew      a deploy brought new images or settings, which the reset applies
-#   refused    {service: image} that a deploy held back for another reason
+#   refused    {service: image} that a deploy held back for another reason.
+#              vps-deploy-precheck writes it too. Without it, nothing new starts.
 #   tried, tries, next   the last attempt, the failed ones, and when to try again
-#   told       what the one alert said, "open" or "closed"
+#   told       what the last alert said, one of TOLD
 RECORD = Path("/var/lib/vps-deploy/demo-reset.json")
+RECORD_LOCK = "/run/vps-demo-reset.lock"  # see alone()
+RECORD_LOCK_SECONDS = 20
 JOURNAL = Path("/var/lib/vps-deploy/journal/current")
 RESTORES = Path("/var/lib/vps-backup/restore-unfinished")
 LOCKS = ("/run/vps-deploy.lock", "/run/vps-backup.lock")
@@ -85,6 +89,10 @@ TRIES, AGAIN_SECONDS, GRACE_SECONDS, CLOSED_SECONDS = 3, 9 * 60, 30 * 60, 58 * 6
 
 class Stop(Exception):
     """The run ends here, and the message says why."""
+
+
+class Busy(Stop):
+    """Another job has a lock."""
 
 
 class NoImage(Stop):
@@ -236,8 +244,9 @@ class Service:
         self.check()
         c = inspect("container", self.id)
         image = inspect("image", self.spec["image"])
-        if c["Image"] != image["Id"] and demo.refused.get(name) == self.spec["image"]:
-            raise Stop(f"a deploy held back the live release's image of {name}")
+        if c["Image"] != image["Id"] and (demo.unknown or demo.refused.get(name) == self.spec["image"]):
+            raise Stop(f"a deploy held back the live release's image of {name}" if not demo.unknown else
+                       f"it is not known whether a deploy refused the live release's image of {name}. The next deploy settles that")
         test = (c["Config"].get("Healthcheck") or {}).get("Test") or []
         self.probe = test[1:] if test[:1] == ["CMD"] else ["/bin/sh", "-c", *test[1:]] if test[:1] == ["CMD-SHELL"] else None
         if not self.probe:
@@ -393,16 +402,26 @@ class Demo:
         faults = split.refusals + split.faults
         if faults or self.config.get("name") != PROJECT:
             raise Stop(f"the live release does not keep its demonstration apart: {(faults or [('', 'another project')])[0][1]}")
-        self.refused = load().get("refused") or {}
+        known = load().get("refused")
+        self.refused = known or {}
+        self.unknown = known is None  # the record is lost, or could not be written
         self.ours = {split.name} | {service for service, *_ in split.resets.values()}
         for name in sorted(self.ours):
+            missing = not containers("-a", "--filter", f"label=com.docker.compose.service={name}")
+            if missing and name in self.refused and name != split.name:
+                # Nobody can use it. The deploy that accepts it leaves it to a reset, which removes what its volume holds.
+                say(f"{name} is left out, because the last deploy held it back and it has no container")
+                self.ours.remove(name)
+                continue
+            if missing and self.unknown:
+                raise Stop(f"{name} has no container, and it is not known whether a deploy refused it. The next deploy settles that")
             if absent(self.config, name):
                 raise NoImage(f"the image of {name} is not on the server")
-            if not containers("-a", "--filter", f"label=com.docker.compose.service={name}") and name not in self.refused:
+            if missing and name not in self.refused:
                 self.compose("up", "--no-start", "--no-deps", name)
         self.gateway = Service(self, split.name)
         self.apps = [Service(self, service, volume, folder, argument)
-                     for _, (service, argument, volume, folder) in sorted(split.resets.items())]
+                     for _, (service, argument, volume, folder) in sorted(split.resets.items()) if service in self.ours]
 
     def compose(self, *words):
         r = run(COMPOSE, "compose", *words, cwd=self.root, env=environment())
@@ -470,6 +489,53 @@ def save(record, **changes):
         os.close(fd)
 
 
+def lock_file(path):
+    """Opens a lock that root alone can open, since a reader can hold it too.
+    One that a shell or an earlier version made can be readable by everyone."""
+    f = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+")
+    os.fchmod(f.fileno(), 0o600)
+    return f
+
+
+@contextlib.contextmanager
+def alone():
+    """The record's own lock, from reading the record to replacing it, so that
+    nobody writes an old one over what a deploy refused. vps-deploy-precheck
+    takes it too. It is always the last lock: whoever has it waits for no other
+    lock and runs no program. Gives False when it cannot be had, and then the
+    record stays as it is."""
+    end, lock, mine = time.monotonic() + RECORD_LOCK_SECONDS, None, False
+    try:
+        lock = lock_file(RECORD_LOCK)
+        while not mine:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mine = True
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.05)
+    except OSError as e:
+        print(f"vps-demo-reset: {RECORD_LOCK} could not be used: {e}", file=sys.stderr)
+    try:
+        yield mine
+    finally:
+        if lock:
+            lock.close()
+
+
+def change(anew=False, **changes):
+    """Changes the record as it is now. With anew, only what a deploy refused stays of it."""
+    with alone() as mine:
+        if not mine:
+            raise Busy(f"another job held {RECORD_LOCK}")
+        record = load()
+        if anew:
+            record = {"refused": record.get("refused") or {}}
+        save(record, **changes)
+    return record
+
+
 def keep(record, **changes):
     """Saves the record where that can be done. A full disk must not stop the
     demonstration from being closed."""
@@ -514,29 +580,36 @@ def shut():
 
 def hold(services, refused):
     """Before a deploy: which services it leaves as they are."""
-    record, now = load(), time.time()
+    now = time.time()
     mine = {n: s for n, s in services.items() if (s.get("labels") or {}).get(SIDE[0]) == SIDE[1]}
     here = {}
     for cid in ours("-a", "--filter", "label=com.docker.compose.oneoff=False"):
         c = inspect("container", cid)
         here[c["Config"]["Labels"]["com.docker.compose.service"]] = c
-    if not record and not here:
-        return []  # the first deploy, for which each app writes its data as it starts
     up = lambda n: n in here and here[n]["State"]["Running"]
     # One that is not here may find data of an earlier time in its volume.
     held = {n for n, s in mine.items() if n not in refused
             and (n not in here or inspect("image", s["image"])["Id"] != here[n]["Image"])}
-    if record.get("closed") or missed(record, now) or not all(map(up, held)):
-        held = set(mine)  # it stays closed, or closes now, as a whole
-    closed = not all(map(up, held))
-    # The reset sets the owner of an app's new data. The gateway's volume keeps the deploy's own step for that.
-    held |= {f"{n}-uid-init" for n in held if "vps-scaffold.demo.prepare" in mine[n]["labels"]} & set(services)
-    record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
-    if held:
-        record.update(renew=True, next=0)
-        if closed:
-            record["closed"] = True
-    keep(record)
+    with alone() as locked:
+        if not locked:  # the deploy then leaves all of these, and does not go on until it can write what it refused
+            raise Busy(f"another job held {RECORD_LOCK}")
+        record = load()
+        before = record.get("refused") or {}
+        record["refused"] = {n: mine[n]["image"] for n in refused if n in mine}
+        if not set(record) - {"refused"} and not here:
+            held = set()  # the first deploy, for which each app writes its data as it starts
+        elif record.get("closed") or missed(record, now) or not all(map(up, held)):
+            held = set(mine)  # it stays closed, or closes now, as a whole
+        closed = not all(map(up, held))
+        # The reset sets the owner of an app's new data. The gateway's volume keeps the deploy's own step for that.
+        held |= {f"{n}-uid-init" for n in held if "vps-scaffold.demo.prepare" in mine[n]["labels"]} & set(services)
+        if held:
+            record.update(renew=True, next=0)
+            if closed:
+                record["closed"] = True
+        # The old record would let the reset start what this deploy refuses.
+        if not keep(record) and any(before.get(n) != image for n, image in record["refused"].items()):
+            RECORD.unlink(missing_ok=True)
     if record.get("closed"):
         shut()  # the recovery of an interrupted deploy may have started some
     if held:  # it waits for the lock that this deploy holds
@@ -568,7 +641,7 @@ def renew(back):
         raise
     os.sync()
     began, clock = time.time(), time.monotonic()
-    save(record, closed=True, next=0)
+    record = change(closed=True, next=0)
     step("closing")
     demo.gateway.check()
     docker("stop", "-t", "10", demo.gateway.id)
@@ -613,12 +686,11 @@ def renew(back):
         raise Stop(f"{demo.gateway.name} could not end the old sessions: {last_line(marked)}")
     if sick and not back:
         raise Stop(f"not healthy with new data: {names}")
-    record = {"at": began, "refused": record.get("refused") or {}}
-    save(record)
+    change(anew=True, at=began)
     step("open")
     demo.gateway.start()
     if not demo.gateway.healthy():
-        keep(record, closed=True)
+        change(closed=True)
         raise Stop("the demonstration gateway did not become healthy")
     say(f"the demonstration was away for {time.monotonic() - clock:.1f} seconds")
     forget_snapshots(demo)
@@ -660,7 +732,7 @@ HELD = {}
 def take(path, seconds):
     if path in HELD:
         return True
-    f = open(path, "a")
+    f = lock_file(path)
     end = time.monotonic() + seconds
     while path not in HELD:
         try:
@@ -677,7 +749,7 @@ def take(path, seconds):
 def begin():
     for path in LOCKS:
         if not take(path, OTHER_LOCK_SECONDS):
-            raise Stop(f"another job held {path} for {OTHER_LOCK_SECONDS // 60} minutes")
+            raise Busy(f"another job held {path} for {OTHER_LOCK_SECONDS // 60} minutes")
     if JOURNAL.exists():
         raise Stop("a deploy did not finish, and a reset waits until it has")
     if RESTORES.is_dir() and any(RESTORES.iterdir()):
@@ -691,17 +763,24 @@ def reason(e):
 def alert(why, closed):
     run(NOTIFY, "The demonstration is closed" if closed else "The demonstration was not reset",
         f"The reset of the demonstration did not succeed: {why}.\n\n"
-        + ("The demonstration is closed, and the server tries the reset again every hour. " if closed else
+        + ("The demonstration is closed, and the server keeps trying the reset. " if closed else
            "The demonstration is open, with visitors' entries still in it. ")
         + "The rest of the server is not affected.\n\nTo try again now, run: sudo vps-demo-reset", "high", "warning")
 
 
-def tell(why, closed, now=True):
-    """One alert, until a reset succeeds or an open demonstration closes."""
-    record, state = load(), "closed" if closed else "open"
-    if now and record.get("told") not in (state, "closed"):
-        alert(why, closed)
-        keep(record, told=state)
+TOLD = (None, "open", "busy", "closed")  # "busy": closed, because another job had a lock
+
+
+def tell(why, closed, now=True, busy=False):
+    """One alert, until a reset succeeds, an open demonstration closes, or a
+    fault follows on a lock that was only busy."""
+    record, state = load(), "open" if not closed else "busy" if busy else "closed"
+    if now and TOLD.index(state) > TOLD.index(record.get("told")):
+        alert(why, closed)  # it can take minutes, in which a deploy may write
+        with alone() as mine:
+            new = load()
+            if mine and new.get("at") == record.get("at"):  # else a reset has succeeded since
+                keep(new, told=state)
 
 
 def due(record, now):
@@ -710,18 +789,22 @@ def due(record, now):
     return now >= past(record, "next", now, CLOSED_SECONDS + 60) or scheduled(now) > past(record, "tried", now)
 
 
-def failed(why):
+def failed(why, busy=False):
     """After an attempt of the timer: when to try again, and whether the
-    demonstration may stay open until then."""
-    record, now = load(), time.time()
-    slot = scheduled(now)
-    tries = 1 if slot > past(record, "tried", now) else (record.get("tries") or 0) + 1
-    late = missed(record, now) and (tries >= TRIES or now >= slot + GRACE_SECONDS)
-    # Never while a deploy is waiting for these containers: the next run, in five minutes, closes it then.
-    close = bool(record.get("closed")) or (late and take(LOCKS[0], 0))
-    gives_up = close or (tries >= TRIES and not late)
-    wait = CLOSED_SECONDS if gives_up else 0 if late else AGAIN_SECONDS
-    kept = keep(record, closed=close, tried=now, tries=tries, next=now + wait)
+    demonstration may stay open until then. An attempt that only found a lock
+    busy says nothing of the next one, so a closed demonstration does not wait
+    the hour for it."""
+    now = time.time()
+    with alone() as mine:
+        record = load()
+        slot = scheduled(now)
+        tries = 1 if slot > past(record, "tried", now) else (record.get("tries") or 0) + 1
+        late = missed(record, now) and (tries >= TRIES or now >= slot + GRACE_SECONDS)
+        # Never while a deploy is waiting for these containers: the next run, in five minutes, closes it then.
+        close = bool(record.get("closed")) or (late and take(LOCKS[0], 0))  # which does not wait
+        gives_up = close or (tries >= TRIES and not late)
+        wait = CLOSED_SECONDS if gives_up and not busy else 0 if late or close else AGAIN_SECONDS
+        kept = mine and keep(record, closed=close, tried=now, tries=tries, next=now + wait)
     step("giving up" if close else "to be tried again")
     stopped = False
     if close:
@@ -731,7 +814,7 @@ def failed(why):
             why, stopped = f"{why}. Its containers could not be stopped either ({reason(e)})", True
     say(f"{why}. The demonstration is {'closed' if close else 'open'}.")
     if kept or stopped:  # with no record, each run would send the alert again
-        tell(why, close, gives_up or tries > TRIES + 1)
+        tell(why, close, gives_up or tries > TRIES + 1, busy)
 
 
 def locked(*words, wait, more=()):
@@ -769,7 +852,7 @@ def main(argv):
                 say(f"{reason(e)}. The demonstration was not started again.")
             return 1
         if code == 75 and due(load(), time.time()):
-            failed("another job held the server's lock")
+            failed("another job held the server's lock", busy=True)
         return code
     if argv not in (["--locked"], ["--locked", "--scheduled"]):
         print(__doc__, file=sys.stderr)
@@ -793,7 +876,7 @@ def main(argv):
     except Exception as e:
         why = reason(e)
         if argv != ["--locked"] and due(record, now):
-            failed(why)
+            failed(why, busy=isinstance(e, Busy))
         elif argv != ["--locked"]:
             say(f"{why}. The demonstration was not started again.")
         else:
@@ -801,7 +884,7 @@ def main(argv):
             if closed:
                 shut()
             say(f"{why}. The demonstration is {'closed' if closed else 'open'}.")
-            tell(why, closed)
+            tell(why, closed, busy=isinstance(e, Busy))
         return 1
     return 0
 

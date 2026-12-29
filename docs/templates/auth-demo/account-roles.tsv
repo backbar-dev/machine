@@ -1,0 +1,11 @@
+# The roles of the two accounts that every visitor shares: the account (admin or
+# member), the app's folder and the role. Each account needs at least one line,
+# and the app's snippet must declare the role. "user" is always there. The lines
+# below are examples: the gateway does not start while one names an app that the
+# server does not have.
+admin	club	admin
+admin	club	user
+member	club	user
+admin	requests	admin
+admin	requests	user
+member	requests	user

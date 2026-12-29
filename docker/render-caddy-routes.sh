@@ -252,6 +252,23 @@ function gw_upstream(line,    n, i) {
   }
   return 0
 }
+# gw_own_sites: fills gw_own with the first line of each site of a gateway
+# itself: a site in its folder that is a sign-in host, auth.<domain>, or that
+# passes requests to a gateway.
+function gw_own_sites(file, dir,    l, n, at, open) {
+  if (dir !~ /^auth(-[a-z0-9][a-z0-9-]*)?$/) { return }
+  while ((getline l < file) > 0) {
+    n++
+    if (l ~ /^[[:space:]]*#/) { continue }
+    if (!open && l ~ /^[^[:space:](].*\{[[:space:]]*$/) {
+      at = n
+      if (tolower(l) ~ /^(https?:\/\/)?auth\./) { gw_own[at] = 1 }
+    }
+    if (open && l ~ /^[[:space:]]*reverse_proxy[[:space:]]/ && gw_upstream(l)) { gw_own[at] = 1 }
+    open += gsub(/\{/, "{", l) - gsub(/\}/, "}", l)
+  }
+  close(file)
+}
 '
 
 gateway_files=()
@@ -280,6 +297,11 @@ if [[ -f "$repo_root/docker-compose.yml" ]]; then
              "$repo_root/docker-compose.yml" \
            | sed -E 's|.*apps/([^/]+)/docker-compose\.yml.*|\1|')
 fi
+
+# The demonstration gateway that the inventory names, or nothing. Whether the
+# declaration counts is for scripts/server/demogateway.py to say.
+demo_gateway="$(sed -nE "s/^[[:space:]]*provision_demo_gateway[[:space:]]*:[[:space:]]*[\"']?(auth-[a-z0-9-]+).*/\1/p" \
+  "$repo_root/ansible/inventory.yml" 2>/dev/null | head -n1 || true)"
 
 is_enabled() {
   local a
@@ -338,7 +360,8 @@ if [[ -d "$repo_root/apps" ]]; then
     fi
     awk -v snip="$snippets" -v site="$site_target" -v gw_map="$gateway_map" -v gw_default=auth \
         -v backbar_copy="$backbar_copy" \
-        -v gw_services="${gateways[*]}" -v gw_out="$site_gateways" -v app_dir="$snippet_app" "$gateway_awk"'
+        -v gw_services="${gateways[*]}" -v gw_out="$site_gateways" -v app_dir="$snippet_app" -v demo_gw="$demo_gateway" "$gateway_awk"'
+      FNR == 1 { gw_own_sites(FILENAME, app_dir) }
       {
         line = $0
         trimmed = line
@@ -519,6 +542,31 @@ if [[ -d "$repo_root/apps" ]]; then
           # The gateway this site asks: the guard snippets in
           # apps/auth/auth.caddy send their check to {vars.scaffold_gateway}.
           print "    vars scaffold_gateway " site_gw ":8080" >> target
+          if (demo_gw != "" && site_gw == demo_gw) { print "    import demonstration_updating" >> target }
+          # Which Cross-Origin-Opener-Policy a page keeps: in a browser built
+          # on Chromium, which names its engine in Sec-CH-UA, the one its app
+          # sends, and in every other browser the default. The lines hold for
+          # the whole site, a public or a static one included. They come before
+          # every other header line, because Caddy lets the first deferred one
+          # decide. Vary goes only on an answer that has the policy: on every
+          # answer, it would keep the service worker of a static site from
+          # finding, and so from deleting, the pages that it saved.
+          # The sites of a gateway itself are left out: their pages name no
+          # such policy.
+          if (!(FNR in gw_own)) {
+            print "    @scaffold_opener_default not header_regexp Sec-CH-UA \"\\\"Chromium\\\";v=\\\"\"" >> target
+            print "    header {" >> target
+            print "        match {" >> target
+            print "            header Cross-Origin-Opener-Policy *-*" >> target
+            print "        }" >> target
+            print "        +Vary Sec-CH-UA" >> target
+            print "    }" >> target
+            print "    header @scaffold_opener_default Cross-Origin-Opener-Policy unsafe-none" >> target
+            print "    header @scaffold_opener_default {" >> target
+            print "        Cross-Origin-Opener-Policy unsafe-none" >> target
+            print "        defer" >> target
+            print "    }" >> target
+          }
           # Bearer tokens in URLs stay out of the access log. A magic link, an
           # unsubscribe link, a guest pass: any run of 16+ URL-safe base64
           # characters standing as a whole path segment or a query value is
@@ -526,9 +574,10 @@ if [[ -d "$repo_root/apps" ]]; then
           # referring page (Referer, and Hx-Current-Url from htmx) and in the
           # Location header of a redirect, which carries the gated URL a
           # signed-out person asked for and, after sign-in, where they were
-          # sent. A token that carries a file extension (a per-user calendar
-          # feed, a signed file URL) is caught by the second alternative, which
-          # asks for 32+ characters so ordinary long file names stay readable.
+          # sent. A Refresh header may carry such an address too. A token that
+          # carries a file extension (a per-user calendar feed, a signed file
+          # URL) is caught by the second alternative, which asks for 32+
+          # characters so ordinary long file names stay readable.
           # The delimiters are accepted percent-encoded as well (%2F %3D before,
           # %2F %3F %26 after), because the login redirect carries the asked-for
           # URL encoded inside its rd= value. Fingerprinted asset names have a
@@ -562,6 +611,7 @@ if [[ -d "$repo_root/apps" ]]; then
           print "                request>headers>Referer regexp ([/=]|%2[Ff]|%3[Dd])(?:[A-Za-z0-9_-]{16,}([/?&]|%2[Ff]|%3[Ff]|%26|$)|[A-Za-z0-9_-]{32,}(\\.[A-Za-z0-9]{1,8}(?:[/?&]|%2[Ff]|%3[Ff]|%26|$))) ${1}REDACTED${2}${3}" >> target
           print "                request>headers>Hx-Current-Url regexp ([/=]|%2[Ff]|%3[Dd])(?:[A-Za-z0-9_-]{16,}([/?&]|%2[Ff]|%3[Ff]|%26|$)|[A-Za-z0-9_-]{32,}(\\.[A-Za-z0-9]{1,8}(?:[/?&]|%2[Ff]|%3[Ff]|%26|$))) ${1}REDACTED${2}${3}" >> target
           print "                resp_headers>Location regexp ([/=]|%2[Ff]|%3[Dd])(?:[A-Za-z0-9_-]{16,}([/?&]|%2[Ff]|%3[Ff]|%26|$)|[A-Za-z0-9_-]{32,}(\\.[A-Za-z0-9]{1,8}(?:[/?&]|%2[Ff]|%3[Ff]|%26|$))) ${1}REDACTED${2}${3}" >> target
+          print "                resp_headers>Refresh regexp ([/=]|%2[Ff]|%3[Dd])(?:[A-Za-z0-9_-]{16,}([/?&]|%2[Ff]|%3[Ff]|%26|$)|[A-Za-z0-9_-]{32,}(\\.[A-Za-z0-9]{1,8}(?:[/?&]|%2[Ff]|%3[Ff]|%26|$))) ${1}REDACTED${2}${3}" >> target
           print "            }" >> target
           print "        }" >> target
           print "    }" >> target
@@ -671,6 +721,60 @@ if [[ -d "$repo_root/apps" ]]; then
     printf '\n' >> "$snippets"
     printf '\n' >> "$sites"
   done < <(find "$repo_root/apps" -mindepth 2 -maxdepth 2 -type f -name '*.caddy' | sort)
+fi
+
+# --- a site that sets Cross-Origin-Opener-Policy itself -----------------------
+# The lines written above decide the header for every site. A header line of the
+# site would decide it instead in the answers that Caddy writes after an error,
+# such as the 404 of file_server. So no site may hold one with another value than
+# unsafe-none, itself or through a snippet. A header_down line in a proxy names
+# what the app sends, as the app could itself, and is refused only inside
+# handle_errors and intercept, which the lines above do not reach. The files are
+# read twice, since a snippet may be defined after its use.
+caddy_files=()
+if [[ -d "$repo_root/apps" ]]; then
+  while IFS= read -r snippet; do caddy_files+=("$snippet"); done \
+    < <(find "$repo_root/apps" -mindepth 2 -maxdepth 2 -type f -name '*.caddy' | sort)
+fi
+if [[ ${#caddy_files[@]} -gt 0 ]]; then
+  awk '
+    FNR == 1 { depth = 0; inside = 0; name = ""; if (seen[FILENAME]++) { second = 1 } }
+    second && !closed {
+      closed = 1
+      do {
+        more = 0
+        for (k in uses) {
+          split(k, u, SUBSEP)
+          if ((u[2] in names) && !(u[1] in names)) { names[u[1]] = 1; more = 1 }
+          if ((u[2] in downs) && !(u[1] in downs)) { downs[u[1]] = 1; more = 1 }
+        }
+      } while (more)
+    }
+    {
+      line = tolower($0)
+      if (line ~ /^[[:space:]]*#/) { next }
+      gsub(/["`]/, "", line); sub(/[[:space:]]+#.*$/, "", line); sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
+      opens = gsub(/\{/, "{", line); closes = gsub(/\}/, "}", line)
+      if (depth == 0) { name = ""; if (line ~ /^\([^)]*\)/) { name = line; sub(/^\(/, "", name); sub(/\).*/, "", name) } }
+      used = ""
+      if (line ~ /^import[[:space:]]/) { split(line, w, /[[:space:]]+/); used = w[2] }
+      sets = line ~ /cross-origin-opener-policy([^a-z-]|$)/ && line !~ /cross-origin-opener-policy[[:space:]]+unsafe-none$/
+      down = line ~ /^header_down[[:space:]]/
+      if (!second && name != "") {
+        if (sets && !down) { names[name] = 1 }
+        if (sets && down) { downs[name] = 1 }
+        if (used != "") { uses[name, used] = 1 }
+      }
+      if (!inside && line ~ /^(handle_errors|intercept)([[:space:]{]|$)/ && opens > closes) { inside = depth + 1 }
+      if (second && ((name == "" && ((sets && !down) || (used in names))) || (inside && (sets || (used in names) || (used in downs))))) {
+        printf "ERROR: %s:%d: remove Cross-Origin-Opener-Policy from this line, or from the snippet it imports, because the renderer writes that header for every site and an app may send its own value\n", FILENAME, FNR > "/dev/stderr"
+        bad = 1
+      }
+      depth += opens - closes
+      if (inside && depth < inside) { inside = 0 }
+    }
+    END { if (bad) { exit 1 } }
+  ' "${caddy_files[@]}" "${caddy_files[@]}"
 fi
 
 # --- enabled apps: checked against their compose files ------------------------
@@ -994,6 +1098,8 @@ if [[ $backbar_sites -eq 1 ]]; then
 fi
 {
   printf '# Generated by scaffold/docker/render-caddy-routes.sh; do not edit.\n\n'
+  # The page for the sites of a demonstration that is closed or being reset.
+  if [[ -n "$demo_gateway" ]]; then cat "$script_dir/demonstration-updating.caddy"; echo; fi
   cat "$snippets" "$sites"
 } > "$routes_file.tmp"
 mv "$routes_file.tmp" "$routes_file"

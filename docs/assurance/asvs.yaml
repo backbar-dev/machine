@@ -144,7 +144,7 @@ kit:
     status: construction
     evidence:
       - kit secure.Headers, TestHeadersAndNonce
-    note: Every response carries Cross-Origin-Opener-Policy same-origin, and Cross-Origin-Resource-Policy same-origin as well.
+    note: The app sends Cross-Origin-Opener-Policy same-origin on every response, and Cross-Origin-Resource-Policy same-origin as well. The web layer's entry says which browsers receive the first.
   - id: V3.5.1
     status: construction
     evidence:
@@ -344,6 +344,12 @@ scaffold:
       - file docker/render-caddy-routes.sh
     note: The renderer adds X-Frame-Options DENY to every site, which browsers still honour, but the requirement asks for the CSP directive, which comes from the app.
     duty: Include frame-ancestors in the app's content security policy.
+  - id: V3.4.8
+    status: excepted
+    evidence:
+      - file docker/render-caddy-routes.sh
+      - file docker/tests/test-render-caddy-routes.sh
+    note: Caddy passes an app's Cross-Origin-Opener-Policy on to browsers built on Chromium, and sends the header's default, unsafe-none, to every other browser. The route renderer makes this choice for every site of an app.
   - id: V4.1.3
     status: tested
     evidence:

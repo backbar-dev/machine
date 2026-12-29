@@ -13,7 +13,16 @@ cmd="$(eval "printf '%s' ${*: -1}")"
 data=/var/lib/docker/volumes/deploy_auth_data/_data
 case "$cmd" in
   clinic) ;;  # ssh -G and -O exit
-  *"apps/auth(-"*) [[ -z "${SIGN_IN_OFF:-}" ]] && echo auth; true ;;
+  *"apps/auth(-"*) [[ -z "${SIGN_IN_OFF:-}" ]] && echo auth; [[ -z "${SECOND:-}" ]] || echo auth-demo; true ;;
+  # The real check of what the release declares runs, on a throwaway tree.
+  *demogateway*) [[ -n "${SECOND:-}" ]] || exit 1
+    sudo() { "$@"; }; systemctl() { [[ "$1" != "${RESET_OFF:-}" ]]; }; export -f sudo systemctl
+    bash -c "$(sed "s|/opt/deploy|$SECOND|g; s|/usr/local/sbin|$SECOND|g; s|/usr/bin/python3|python3|" <<<"${cmd#bash-lc}")" ;;
+  *"docker ps"*vps-scaffold.side*) for l in "${LABEL-demonstration}" ${OLDER+"$OLDER"}; do
+    [[ "$cmd" != *side={{* ]] || l="side=$l"; echo "$l"; done ;;  # one line for each container, the newest first
+  *"docker ps"*service=auth-demo*) echo ba9876543210 ;;
+  *"docker inspect"*Mounts*ba9876543210*) echo "${data/auth/auth_demo}" ;;
+  *TOTP_ENABLED*ba9876543210*|*ba9876543210*TOTP_ENABLED*) false ;;
   *"/opt/backup/backup.sh || -f"*) [[ -z "${NO_STORAGE:-}" ]] ;;
   *"docker ps"*service=auth*) echo 0123456789ab ;;
   *"docker inspect"*Mounts*) echo "$data" ;;
@@ -70,6 +79,36 @@ check "sign-in is off" "[PASS] Backup service configs exist" "sign-in data" SIGN
 check "no backup settings" "[FAIL] Nothing on this server is backed up yet" "$yes" NO_SERVICES=1
 check "no backup storage" "scripts/new-server run --aws-profile NAME" "" NO_STORAGE=1
 check "without --require-backup it is a warning" "[WARN] The sign-in data of apps/auth is not backed up yet." "[FAIL] The sign-in" "PATHS=/srv" --
+
+# A second gateway is checked like the first, unless the server resets it.
+d="$work/second"
+mkdir -p "$d/scaffold/scripts" "$d/ansible" "$d/apps/auth-demo" "$d/.generated/caddy"
+ln -s "$here/scripts/server" "$d/scaffold/scripts/server"
+printf '#!/bin/sh\n' > "$d/vps-demo-reset"; chmod +x "$d/vps-demo-reset"
+printf 'include:\n  - apps/auth-demo/docker-compose.yml\n' > "$d/docker-compose.yml"
+echo '# scaffold-gateway-domains: show.demo.test' > "$d/apps/auth-demo/auth-demo.caddy"
+printf 'auth-demo\tauth-demo\tauth.show.demo.test\n' > "$d/.generated/caddy/site-gateways.tsv"
+printf 'auth.show.demo.test {\n    vars scaffold_gateway auth-demo:8080\n}\n' > "$d/.generated/caddy/apps.caddy"
+printf 'all:\n  hosts:\n    clinic:\n      provision_demo_gateway: auth-demo\n' > "$d/ansible/inventory.yml"
+second=("PATHS=$v/deploy_auth_data/_data" "SECOND=$d")
+code="(TOTP_ENABLED=true in the running gateway auth-demo)"
+lost="[FAIL] The sign-in data of apps/auth-demo is not backed up yet."
+check "a demonstration needs no backup" "[PASS] apps/auth-demo is the demonstration gateway" "$lost" "${second[@]}"
+check "a demonstration needs no second step" "$yes" "$code" "${second[@]}"
+second_is_checked() {  # NAME [VAR=VALUE...]: both checks fail
+  check "$1: its backup is checked" "$lost" "is the demonstration gateway" "${second[@]}" "${@:2}"
+  check "$1: its second step is checked" "[FAIL] Administrators take a second step at the admin door $code" "" "${second[@]}" "${@:2}"
+}
+second_is_checked "a gateway without the label" LABEL=
+second_is_checked "an older container without the label" OLDER=
+second_is_checked "a second container with the label" OLDER=demonstration
+second_is_checked "a reset that is switched off" RESET_OFF=is-enabled
+second_is_checked "a reset that is stopped" RESET_OFF=is-active
+mv "$d/vps-demo-reset" "$d/gone"
+second_is_checked "no reset on the server"
+mv "$d/gone" "$d/vps-demo-reset"
+printf 'all:\n  hosts:\n    clinic: {}\n' > "$d/ansible/inventory.yml"
+second_is_checked "a label that the release does not declare"
 
 # A backup counts only once it is in storage. A dry run always succeeds here.
 none="[FAIL] The server could not make a backup of auth. To see why, run: ssh clinic sudo journalctl"

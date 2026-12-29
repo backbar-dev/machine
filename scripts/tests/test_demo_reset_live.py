@@ -25,6 +25,7 @@ import test_demogateway_live as live  # noqa: E402
 REPO = live.repo.REPO
 FILES = REPO / "scripts/tests/fixtures/demo-reset"
 SCRIPT = REPO / "ansible/roles/deploy-user/files/vps-demo-reset"
+PRECHECK = SCRIPT.with_name("vps-deploy-precheck")
 CLUB, STAFF, DEMO, AUTH = live.CLUB, live.STAFF, live.DEMO, live.AUTH
 VOLUMES = "/var/lib/docker/volumes"
 NOW, TIMER = ("--locked",), ("--locked", "--scheduled")  # an administrator's reset, and the timer's
@@ -104,7 +105,7 @@ class Reset(live.Live):
         """The last successful reset, and the last scheduled time."""
         now = time.time()
         (self.state / "times").write_text(time.strftime("%H:%M\n", time.gmtime(now - scheduled)))
-        self.record(new={"at": now - seconds_ago})
+        self.record(new={"at": now - seconds_ago, "refused": {}})
 
     def record(self, new=None, **changes):
         path = self.state / "demo-reset.json"
@@ -179,7 +180,10 @@ class Reset(live.Live):
         """Closed for visitors, and nothing but a successful reset opens it."""
         self.assertTrue(self.record()["closed"])
         self.assertEqual(self.running(), [])
-        self.assertGreaterEqual(live.Browser(self.port).ask("GET", f"https://{DEMO}/login", cookies={})[0], 500)
+        for host in (DEMO, CLUB):
+            answer = live.Browser(self.port).ask("GET", f"https://{host}/", cookies={})
+            self.assertEqual(answer[0], 503)
+            self.assertIn("This site is being updated", str(answer))
         for name in ("auth-demo", "club"):  # not with the server either
             self.assertEqual(sh("docker", "inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}",
                                 self.compose("ps", "-aq", name)).stdout.strip(), "no")
@@ -389,9 +393,10 @@ class Reset(live.Live):
         self.reset_was(9999, scheduled=2400)
         self.host("--scheduled", BUSY="deploy")
         self.assertEqual((self.running(), self.alerts()), (["auth-demo", "club"], []))
-        self.host("--scheduled", BUSY="backup")  # five minutes later, and it is due
-        self.closed()
-        self.record(next=0)
+        for _ in range(2):  # five minutes later, and again, because only the lock was busy
+            self.host("--scheduled", BUSY="backup")
+            self.closed()
+            self.assertEqual(len(self.alerts()), 1)
         self.assertEqual(self.host("--scheduled").returncode, 0)
         self.fresh(dataset)
         self.open()
@@ -582,6 +587,104 @@ class Reset(live.Live):
         self.closed()
         path.write_text(text)
         self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.open()
+        self.assertEqual(self.standard(), before)
+
+    def test_an_app_that_a_deploy_refused_and_that_never_ran(self):
+        """The reset goes on without it. Once a deploy accepts the app, it
+        starts with new data, whatever its volume held."""
+        before, dataset = self.standard(), self.club()[0]
+        self.club("post")
+        self.compose("rm", "-sf", "club")
+        self.assertEqual(self.hold("club"), [])
+        for scheduled in ((), ("--scheduled",)):
+            self.reset_was(9999)
+            self.record(refused={"club": self.image}, renew=bool(scheduled))
+            r = self.host(*scheduled)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("club is left out", r.stdout)
+            self.assertEqual((self.running(), self.compose("ps", "-aq", "club")), (["auth-demo"], ""))
+            self.open()
+        held = self.hold()
+        self.assertEqual(held, EVERYTHING)
+        self.deploy(held)
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.fresh(dataset)
+        self.open()
+        self.assertEqual(self.standard(), before)
+
+    def without_reset(self, *refused):
+        """What a deploy leaves as it is while the server has no reset yet."""
+        r = sh(sys.executable, "-I", PRECHECK, "--commit", "c", *(a for app in refused for a in ("--skip", app)), cwd=self.root,
+               env={**os.environ, "COMPOSE_PROJECT_NAME": self.project, "COMPOSE_FILE": "docker-compose.yml:test.yml",
+                    "VPS_DEPLOY_PRECHECK_NOTIFY": "", "VPS_DEPLOY_PRECHECK_DEMO": str(self.state / "none"),
+                    "VPS_DEPLOY_PRECHECK_RECORD": str(self.state / "prechecks.jsonl"),
+                    "VPS_DEPLOY_PRECHECK_DEMO_LOCK": str(self.state / "check.lock")})
+        self.assertIn("is not installed", r.stderr)
+        self.assertEqual(r.stdout.split(), [])
+
+    def test_an_app_that_a_deploy_refused_before_the_reset_was_installed(self):
+        before, dataset = self.standard(), self.club()[0]
+        record = self.state / "demo-reset.json"
+
+        def refused_at_first():
+            self.compose("rm", "-sf", "club")
+            record.unlink()
+            self.without_reset("club")
+        refused_at_first()
+        r = self.host("--scheduled")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.running(), self.compose("ps", "-aq", "club")), (["auth-demo"], ""))
+        self.open()
+        held = self.hold()  # a deploy accepts it
+        self.assertEqual(held, EVERYTHING)
+        self.deploy(held)
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.fresh(dataset)
+        self.open()
+        # Accepted while the reset is still missing.
+        refused_at_first()
+        self.without_reset()
+        self.deploy(["club-uid-init"])
+        self.wait()
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.assertEqual(self.running(), ["auth-demo", "club"])
+        self.open()
+        # The record was lost: the app stays off until a deploy settles it.
+        refused_at_first()
+        record.unlink()
+        r = self.host("--scheduled")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("it is not known whether a deploy refused it", r.stdout)
+        self.assertEqual(self.compose("ps", "-aq", "club"), "")
+        self.deploy(self.hold())
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.assertEqual(self.running(), ["auth-demo", "club"])
+        self.open()
+        self.assertEqual(self.standard(), before)
+
+    def test_a_deploy_that_refuses_an_app_during_an_alert(self):
+        """The alert's own change of the record keeps what the deploy wrote."""
+        before = self.standard()
+        self.compose("rm", "-sf", "club")
+        self.reset_was(9999, scheduled=2400)
+        self.record(tried=time.time() - 600, tries=4, next=0)
+        alerting = threading.Thread(target=lambda: self.host("--scheduled", BUSY="deploy", SLOW="12"))
+        alerting.start()
+        while alerting.is_alive() and not (self.state / "alerting").exists():
+            time.sleep(0.1)
+        self.assertEqual(self.hold("club"), EVERYTHING)
+        self.assertEqual(self.alerts(), [])  # it is still being sent
+        alerting.join()
+        self.assertEqual(len(self.alerts()), 1)
+        record = self.record()
+        self.assertEqual((record["refused"], record["renew"], record["told"]), ({"club": self.image}, True, "open"))
+        r = self.host("--scheduled")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.running(), self.compose("ps", "-aq", "club")), (["auth-demo"], ""))
+        self.deploy(self.hold())
+        self.assertEqual(self.host("--scheduled").returncode, 0)
+        self.assertEqual(self.running(), ["auth-demo", "club"])
         self.open()
         self.assertEqual(self.standard(), before)
 

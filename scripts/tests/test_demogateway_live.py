@@ -92,7 +92,7 @@ class Browser:
         return {name: value for (name, at, wide), value in self.jar.items()
                 if host == at or (wide and host.endswith("." + at))}
 
-    def ask(self, method, url, form=None, cookies=None):
+    def ask(self, method, url, form=None, cookies=None, site=None):
         u = urllib.parse.urlsplit(url)
         raw = socket.create_connection(("127.0.0.1", self.port), timeout=20)
         c = http.client.HTTPSConnection(u.hostname, timeout=20)
@@ -102,6 +102,8 @@ class Browser:
         c.sock = tls.wrap_socket(raw, server_hostname=u.hostname)
         send = self.cookies(u.hostname) if cookies is None else cookies
         headers = {"Accept": "text/html"}
+        if site:  # a page opened in the browser's window, from its address bar ("none") or by a link
+            headers |= {"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
         if send:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in send.items())
         if method == "POST":
@@ -117,7 +119,9 @@ class Browser:
         if cookies is None:
             for line in r.headers.get_all("Set-Cookie") or []:
                 self.keep(u.hostname, line)
-        return r.status, r.headers.get("Location") or "", body
+        # Also reads a page that goes on at once.
+        wait, _, onward = (r.headers.get("Refresh") or "").partition(";url=")
+        return r.status, r.headers.get("Location") or (onward if wait == "0" and u.hostname in (AUTH, DEMO) else ""), body
 
     def keep(self, host, line):
         first, *rest = [x.strip() for x in line.split(";")]
@@ -133,13 +137,13 @@ class Browser:
         if value and attrs.get("max-age", "1").lstrip("-") != "0" and not attrs.get("max-age", "1").startswith("-"):
             self.jar[key] = value
 
-    def open(self, url, cookies=None):
-        """GET, following redirects: (status, last address, page, addresses)."""
+    def open(self, url, cookies=None, site="none"):
+        """GET, going on as a browser does: (status, last address, page, addresses)."""
         seen = []
         for _ in range(12):
-            status, location, body = self.ask("GET", url, cookies=cookies)
+            status, location, body = self.ask("GET", url, cookies=cookies, site=site)
             seen.append(url)
-            if status // 100 != 3:
+            if not location:
                 return status, url, body, seen
             url = urllib.parse.urljoin(url, location)
         raise AssertionError(f"more than 12 redirects: {seen}")
@@ -257,16 +261,18 @@ class Live(unittest.TestCase):
         raise AssertionError(f"the stack did not answer: {last}\n" + cls.compose("logs", "--tail", "40"))
 
     def demo_sign_in(self, b):
+        """A visitor is let in as the member, and the app's link makes them the administrator."""
         status, at, page, _ = b.open(f"https://{CLUB}/")
-        self.assertEqual((status, at.split("?")[0]), (200, f"https://{DEMO}/login"), page[:300])
-        form = fields(page)
-        status, to, body = b.ask("POST", f"https://{DEMO}/demo/send", {**form, "as": "admin", "rd": f"https://{CLUB}/"})
-        self.assertEqual((status, to), (303, "/demo/code"), body[:300])
-        _, _, page = b.ask("GET", f"https://{DEMO}/demo/code")
-        code = re.search(r'data-code="([0-9]+)"', page).group(1)
-        status, to, body = b.ask("POST", f"https://{DEMO}/verify-code", {**fields(page), "code": code, "rd": f"https://{CLUB}/"})
-        self.assertEqual(status // 100, 3, body[:300])
-        return b.open(urllib.parse.urljoin(f"https://{DEMO}/", to))
+        self.assertEqual((status, at), (200, f"https://{CLUB}/"), page[:300])
+        switch = urllib.parse.urlencode({"as": "admin", "rd": f"https://{CLUB}/"})
+        status, at, page, seen = b.open(f"https://{DEMO}/demo/switch?{switch}", site="same-site")
+        # When the switch asks for a code, the same page shows it.
+        if at.split("?")[0] == f"https://{DEMO}/demo/code":
+            code = re.search(r'class="cm-code">(\d{6,10})<', page)[1]
+            status, to, page = b.ask("POST", f"https://{DEMO}/verify-code", {**fields(page), "code": code})
+            self.assertTrue(to, f"{status}: {page[:300]}")
+            return b.open(urllib.parse.urljoin(at, to))
+        return status, at, page, seen
 
     def standard_sign_in(self, b):
         status, at, page, _ = b.open(f"https://{STAFF}/")
@@ -281,11 +287,12 @@ class Live(unittest.TestCase):
                 break
             time.sleep(0.5)
         status, to, body = b.ask("POST", f"https://{AUTH}/verify-code", {**fields(page), "code": codes[0]})
-        self.assertEqual(status // 100, 3, body[:300])
+        self.assertTrue(to, f"{status}: {body[:300]}")
         return b.open(urllib.parse.urljoin(f"https://{AUTH}/", to))
 
     def test_the_two_stand_apart(self):
         b = Browser(self.port)  # one browser, signed in at both
+        self.assertRegex(b.open(f"https://{CLUB}/")[2], r"(?m)^Remote-Roles: user\r?$")
         status, at, page, _ = self.demo_sign_in(b)
         self.assertEqual((status, at), (200, f"https://{CLUB}/"), page[:300])
         self.assertRegex(page, r"(?m)^Remote-Roles: .*admin")
@@ -307,7 +314,7 @@ class Live(unittest.TestCase):
         # Each session, planted by hand in the other side's own cookie.
         sessions = {host: b.cookies(host)[SESSION] for host in (AUTH, STAFF, DEMO, CLUB)}
         self.assertEqual(len(set(sessions.values())), 4)
-        for host, own in ((STAFF, AUTH), (CLUB, DEMO)):
+        for host, end in ((STAFF, (200, f"https://{AUTH}/login")), (CLUB, (403, f"https://{DEMO}/demo/enter"))):
             mine = {AUTH, STAFF} if host == STAFF else {DEMO, CLUB}
             self.assertEqual(b.ask("GET", f"https://{host}/", cookies={SESSION: sessions[host]})[0], 200)
             for other in set(sessions) - mine:
@@ -315,8 +322,9 @@ class Live(unittest.TestCase):
                     status, to, page = b.ask("GET", f"https://{host}/", cookies={SESSION: sessions[other]})
                     self.assertEqual((status, to.split("?")[0]), (302, f"https://{host}/_backbar/start"))
                     self.assertNotIn("Remote-", page)
-                    status, at, _, _ = b.open(f"https://{host}/", cookies={SESSION: sessions[other]})
-                    self.assertEqual((status, at.split("?")[0]), (200, f"https://{own}/login"))
+                    # Nothing that is set is kept here, so the demonstration ends by asking for cookies.
+                    status, at, page, _ = b.open(f"https://{host}/", cookies={SESSION: sessions[other]})
+                    self.assertEqual((status, at.split("?")[0]), end, page[:300])
 
         # Signed out of both, the browser holds each side's sign-out mark too.
         everything = {**demo_held, **b.jar}

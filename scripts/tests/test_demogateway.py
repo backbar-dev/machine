@@ -40,6 +40,7 @@ def assemble(root, catalogue):
     """The server repo, with throwaway settings, before it is rendered."""
     shutil.copytree(FIXTURE, root)
     shutil.copytree(AUTH, root / "apps/auth")
+    shutil.copytree(REPO / "docs/templates/auth-demo", root / "apps/auth-demo")
     shutil.copy(catalogue, root / "apps/auth/auth.caddy")
     (root / "apps/auth-demo/signing-keys.pub").write_text("k1 ed25519 " + "A" * 43 + "\n")
     files = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=REPO,
@@ -104,6 +105,16 @@ class Tests(unittest.TestCase):
 
     def inventory(self, line):
         self.edit("ansible/inventory.yml", "      provision_demo_gateway: auth-demo\n", line)
+
+    def test_only_a_demonstrations_sites_have_its_page(self):
+        text = (self.root / ".generated/caddy/apps.caddy").read_text()
+        for site in text.split("\n}\n"):
+            if "vars scaffold_gateway" in site:
+                self.assertEqual("import demonstration_updating" in site, "scaffold_gateway auth-demo:8080" in site, site[:200])
+        self.assertEqual(text.count("(demonstration_updating) {"), 1)
+        self.inventory("")
+        self.assertEqual(render(self.root).returncode, 0)
+        self.assertNotIn("demonstration_updating", (self.root / ".generated/caddy/apps.caddy").read_text())
 
     def rendered(self):
         self.caddy = []
@@ -715,6 +726,16 @@ class Tests(unittest.TestCase):
                 env[key] = value
                 self.assertEqual(set(self.run_check()), {"auth-demo"} if held else set(), self.out)
                 self.services[service]["environment"] = before
+
+    def test_an_apps_settings_that_name_another_gateway_are_reported(self):
+        env = self.services["club"]["environment"]
+        for key in ("AUTH_URL", "GATEWAY_ASSERTION_ISSUER", "DEMO_SWITCH_URL"):
+            for value, said in (("https://auth.demo.test", True), ("https://auth.show.demo.test/demo/switch", False), ("", False)):
+                with self.subTest(key=key, value=value):
+                    env[key] = value
+                    self.assertEqual(self.run_check(), {}, self.out)
+                    self.assertEqual(f"warning: {key} of club does not name the demonstration gateway" in self.out, said, self.out)
+                    del env[key]
 
     # --- what the two share ------------------------------------------------------------
 

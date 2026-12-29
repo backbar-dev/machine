@@ -1,6 +1,8 @@
+# The demonstration gateway (scaffold/docs/07-auth.md, "A demonstration gateway
+# beside the standard one"). Replace show.demo.test here and in auth-demo.caddy.
 services:
   auth-demo:
-    image: ghcr.io/backbar-dev/interlock:demo-sha-acd19f1c4980ea2650f8328094eaeec40bcf920c@sha256:add5efdb31320f7a163f9ef5635318b679ac1b5eb892a5b7ad07bc51c646a0aa
+    image: ghcr.io/backbar-dev/interlock:demo-sha-45173e372a3f7e4aff4bc57e373e6fc62e4700f3@sha256:fd8af0fce60eca4499adc3c04274502a381c19400b83647274c02238e6de979a
     restart: unless-stopped
     user: "65532:65532"
     cap_drop:
@@ -14,10 +16,13 @@ services:
         required: false
     environment:
       - DEMO_MODE=on
+      # demo.test or backbar.run: the build accepts no other. Each address below
+      # lies under it.
       - DEMO_DOMAIN=demo.test
       - DOMAIN=show.demo.test
       - COOKIE_DOMAIN=.show.demo.test
       - AUTH_PUBLIC_URL=https://auth.show.demo.test
+      # The only value that the build accepts. It sends no email.
       - EMAIL_BACKEND=capture
       - DEMO_PERSONA_ROLES_FILE=/etc/vps-auth/account-roles.tsv
       - APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv

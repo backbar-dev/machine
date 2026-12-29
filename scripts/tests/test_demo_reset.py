@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -30,6 +31,8 @@ class Tests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
+        self.addCleanup(setattr, reset, "RECORD_LOCK", reset.RECORD_LOCK)
+        reset.RECORD_LOCK = str(self.tmp / "record.lock")
 
     def test_when_a_reset_is_due(self):
         self.addCleanup(setattr, reset, "TIMES", reset.TIMES)
@@ -78,9 +81,9 @@ class Tests(unittest.TestCase):
         reset.ours, reset.docker, reset.say = lambda *_: list(running), lambda *_: running.clear(), lambda *_: None
         reset.run = lambda *words, **_: alerts.append(words[1])
 
-        def attempt():
+        def attempt(**why):
             if reset.due(reset.load(), reset.time.time()):
-                reset.failed("it could not be prepared")
+                reset.failed("it could not be prepared", **why)
             return running, alerts, reset.load()
         return attempt
 
@@ -102,6 +105,29 @@ class Tests(unittest.TestCase):
         self.assertEqual(reset.hold(services, []), ["club", "club-uid-init"])
         self.assertEqual((reset.ours(), asked), ([], ["systemctl"]))  # it is stopped, and its reset asked for
 
+    def test_a_first_deploy_that_holds_an_app_back_is_remembered(self):
+        """Else the reset would start the image that the deploy refused."""
+        self.attempts()
+        reset.RECORD.unlink()
+        reset.ours, reset.run = lambda *_: [], lambda *words, **_: self.fail(words)
+        services = {n: {"image": n, "labels": {"vps-scaffold.side": "demonstration"}} for n in ("auth-demo", "club")}
+        for _ in range(2):  # and again, after a first deploy that brought nothing up
+            self.assertEqual(reset.hold(services, ["club"]), [])
+            self.assertEqual(reset.load(), {"refused": {"club": "club"}})
+        self.assertEqual(reset.hold(services, []), [])
+        self.assertEqual(reset.load(), {"refused": {}})
+
+    def test_a_refusal_that_cannot_be_written_leaves_no_record(self):
+        """Else the reset would go by the old one and start what was refused."""
+        services = {n: {"image": n, "labels": {"vps-scaffold.side": "demonstration"}} for n in ("auth-demo", "club")}
+        self.slot = 0
+        for old, left in (({}, False), ({"club": "older"}, False), ({"club": "club"}, True)):
+            with self.subTest(old):
+                self.attempts(unwritable=True, refused=old)
+                reset.ours = lambda *_: []
+                self.assertEqual(reset.hold(services, ["club"]), [])
+                self.assertEqual(reset.RECORD.exists(), left)
+
     def test_it_closes_as_soon_as_the_deploy_has_ended(self):
         self.slot = reset.time.time() - 2400
         busy = [reset.LOCKS[0]]
@@ -111,6 +137,101 @@ class Tests(unittest.TestCase):
         busy.clear()
         running, alerts, record = attempt()  # at once: nothing puts it off
         self.assertEqual((running, alerts, record["closed"]), ([], ["The demonstration is closed"], True))
+
+    def test_a_busy_lock_does_not_cost_an_hour(self):
+        """It closes, because the old entries must go, and then tries at each run."""
+        self.slot = reset.time.time() - 2400
+        attempt = self.attempts(at=self.slot - 43200)
+        for _ in range(3):  # with one alert
+            running, alerts, record = attempt(busy=True)
+            self.assertEqual((running, alerts, record["closed"]), ([], ["The demonstration is closed"], True))
+            self.assertTrue(reset.due(record, reset.time.time()))
+        for _ in range(2):  # a fault of its own, which one more alert names
+            running, alerts, record = attempt()
+            self.assertGreater(record["next"], reset.time.time() + 3000)
+            self.assertEqual(alerts, ["The demonstration is closed"] * 2)
+            reset.save(record, next=0)
+        self.assertEqual(len(attempt(busy=True)[1]), 2)
+        for argv, code in ((["--scheduled"], 75), (["--locked", "--scheduled"], 1)):  # the server's lock, and another
+            with self.subTest(argv):
+                self.addCleanup(setattr, reset, "locked", reset.locked)
+                self.addCleanup(setattr, reset, "failed", reset.failed)
+                reset.save({"at": self.slot - 43200})
+                asked, reset.locked = [], lambda *_, **__: 75
+                reset.failed = lambda why, busy=False: asked.append(busy)
+                reset.take = lambda *_: False
+                self.assertEqual((reset.main(argv), asked), (code, [True]))
+
+    def refusing(self, wait=20):
+        """A deploy that refuses the club, as another process: vps-deploy-precheck
+        itself. The timer's record is where it looks for one."""
+        code = ("import importlib.machinery as m, importlib.util as u, sys\nsys.dont_write_bytecode = True\n"
+                "l = m.SourceFileLoader('p', sys.argv[1]); p = u.module_from_spec(u.spec_from_loader('p', l)); l.exec_module(p)\n"
+                "p.DEMO_RECORD, p.DEMO_LOCK, p.DEMO_LOCK_SECONDS = sys.argv[2], sys.argv[3], float(sys.argv[4])\n"
+                "print('ready', flush=True)\n"
+                "p.refuse({'club': {'image': 'refused', 'labels': {'vps-scaffold.side': 'demonstration'}}}, {'club'})\n")
+        deploy = subprocess.Popen([sys.executable, "-I", "-c", code, REPO / "ansible/roles/deploy-user/files/vps-deploy-precheck",
+                                   reset.RECORD, reset.RECORD_LOCK, str(wait)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(deploy.communicate)
+        self.addCleanup(deploy.kill)
+        self.assertEqual(deploy.stdout.readline(), "ready\n")
+        return deploy
+
+    def test_a_refusal_during_an_alert_stays(self):
+        self.slot = reset.time.time() - 7200
+        self.attempts(at=5, refused={})
+        reset.run = lambda *_, **__: self.assertEqual(self.refusing().wait(20), 0)  # the alert holds no lock
+        reset.tell("why", False)
+        self.assertEqual(reset.load(), {"at": 5, "refused": {"club": "refused"}, "told": "open"})
+        reset.run = lambda *_, **__: reset.change(anew=True, at=6)  # a reset succeeds: a later fault is told again
+        reset.tell("why", True)
+        self.assertEqual(reset.load(), {"at": 6, "refused": {"club": "refused"}})
+
+    def test_a_refusal_at_any_moment_of_another_change_stays(self):
+        """The deploy comes between the reading and the replacing."""
+        self.slot = reset.time.time() - 7200
+        services = {"club": {"image": "refused", "labels": {"vps-scaffold.side": "demonstration"}}}
+        for name, change in (("failed", lambda: reset.failed("why")), ("change", lambda: reset.change(closed=True)),
+                             ("success", lambda: reset.change(anew=True, at=6)), ("hold", lambda: reset.hold(services, []))):
+            with self.subTest(name):
+                self.attempts(at=5, closed=True, told="closed", refused={})
+                reset.ours = lambda *_: []
+                load, deploys = reset.load, []
+
+                def slow():
+                    record = load()
+                    if not deploys:
+                        deploys.append(self.refusing())
+                        time.sleep(0.5)  # long enough to write, if nothing stops it
+                        self.assertIsNone(deploys[0].poll())
+                    return record
+                reset.load = slow
+                try:
+                    change()
+                finally:
+                    reset.load = load
+                self.assertEqual(deploys[0].wait(20), 0)
+                self.assertEqual(reset.load()["refused"], {"club": "refused"})
+
+    def test_without_the_records_lock_nothing_refused_can_start(self):
+        self.slot = reset.time.time() - 7200
+        self.addCleanup(setattr, reset, "RECORD_LOCK_SECONDS", reset.RECORD_LOCK_SECONDS)
+        reset.RECORD_LOCK_SECONDS = 0.1
+        attempt = self.attempts(at=5, refused={})
+        text = reset.RECORD.read_text()
+        with reset.alone() as mine:
+            self.assertTrue(mine)
+            deploy = self.refusing(0.1)  # it cannot say what it refuses, so it ends
+            self.assertEqual(deploy.wait(20), 1)
+            self.assertIn("could not be told", deploy.stderr.read())
+            self.assertEqual(attempt()[:2], ([], ["The demonstration is closed"]))  # as when the disk is full
+            for change in (lambda: reset.change(closed=True), lambda: reset.hold({}, [])):  # the club has stopped
+                with self.assertRaises(reset.Busy):
+                    change()
+            self.assertEqual(reset.RECORD.read_text(), text)
+        reset.RECORD_LOCK = str(self.tmp / "none/lock")  # it cannot be made
+        with reset.alone() as mine:
+            self.assertFalse(mine)
 
     def test_times_that_only_a_wrong_clock_can_have_written(self):
         now = reset.time.time()
@@ -240,6 +361,27 @@ class Tests(unittest.TestCase):
         self.assertFalse(reset.take(path, 0))
         other.close()
         self.assertTrue(reset.take(path, 0))
+
+    def test_no_other_account_can_open_a_lock(self):
+        """Whoever can read a lock can hold it, and so stop deploys and resets."""
+        self.addCleanup(reset.HELD.clear)
+        self.addCleanup(os.umask, os.umask(0))  # so that only the script limits the mode
+        self.addCleanup(setattr, reset, "RECORD", reset.RECORD)
+        reset.RECORD = self.tmp / "record.json"
+
+        def alone():
+            with reset.alone() as mine:
+                self.assertTrue(mine)
+        for name, use in (("take", lambda: reset.take(reset.RECORD_LOCK, 0)), ("alone", alone),
+                          ("deploy", lambda: self.assertEqual(self.refusing().wait(20), 0))):
+            for before in (None, 0o644):  # made here, and there already, as a shell makes one
+                with self.subTest(name, before=before):
+                    reset.RECORD_LOCK = str(self.tmp / f"{name}-{before}")
+                    if before:
+                        Path(reset.RECORD_LOCK).touch()
+                        os.chmod(reset.RECORD_LOCK, before)
+                    use()
+                    self.assertEqual(os.stat(reset.RECORD_LOCK).st_mode & 0o777, 0o600)
 
     def test_only_the_engines_copies_of_these_apps_go(self):
         folder = self.tmp / "backbar-snapshots"

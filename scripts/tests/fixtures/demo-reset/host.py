@@ -26,8 +26,8 @@ m.PREPARE_SECONDS = m.HEALTHY_SECONDS = int(os.environ.get("SECONDS_EACH", "20")
 home = Path(os.environ["HOST_STATE"])
 m.TIMES, m.HEAVY = home / "times", str(home / "heavy")
 m.RECORD, m.JOURNAL, m.RESTORES = home / "demo-reset.json", home / "journal", home / "restores"
-m.NOTIFY = str(home / "notify")
-(home / "notify").write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$1" "$(echo "$2" | head -1)" >> {home}/alerts\n')
+m.NOTIFY, m.RECORD_LOCK = str(home / "notify"), str(home / "record.lock")
+(home / "notify").write_text(f'#!/bin/sh\ntouch {home}/alerting; sleep {os.environ.get("SLOW", "0")}\nprintf "%s|%s\\n" "$1" "$(echo "$2" | head -1)" >> {home}/alerts\n')
 (home / "notify").chmod(0o755)
 # The server's lock: free, or held by another job for all of the wait.
 (home / "heavy").write_text("#!/bin/sh\nexit 75\n" if os.environ.get("BUSY") else

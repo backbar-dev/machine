@@ -183,7 +183,7 @@ class Split:
         self.root, self.name, self.problem, self.apps = Path(root), None, None, set()
         # Each a list of (app, why): what refuses the deploy, and what holds the app.
         self.refusals, self.faults = [], []
-        self.warnings = []  # what a server without a declaration goes on in spite of
+        self.warnings = []  # what a deploy goes on in spite of
         # {app: (service, argument, volume, folder)}: how vps-demo-reset renews each app.
         self.resets = {}
         path = self.root / "docker-compose.yml"
@@ -557,6 +557,11 @@ class Split:
                                      f"({', '.join(self.domains)}).")
                 elif g != name and v and under(host(v), self.domains):
                     self.fault(name, f"{k} of {g} is under a domain of the demonstration gateway.")
+        for s in services:
+            for k in ("AUTH_URL", "GATEWAY_ASSERTION_ISSUER", "DEMO_SWITCH_URL") if side[s] and s != name and name in services else ():
+                v = env(s).get(k, "")
+                if v and host(v) != host(env(name).get("AUTH_PUBLIC_URL", "")):  # this gives no access, so it holds nothing back
+                    self.warnings.append(f"{k} of {s} does not name the demonstration gateway, which is at the AUTH_PUBLIC_URL of {name}.")
 
 
 def owners(root, config):

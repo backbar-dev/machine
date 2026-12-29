@@ -100,7 +100,19 @@ func TestADemonstrationKeepsNoDeployWaiting(t *testing.T) {
 			x.User = "20001:20001"
 			r.h.S.Releases[fake.Dir(B)].Services["notes"] = x
 		}},
-		"a deploy hook":          {fake.App{}, func(r *rig) { r.h.S.Releases[fake.Dir(B)].Hooks = []string{"notes"} }},
+		"a deploy hook": {fake.App{}, func(r *rig) { r.h.S.Releases[fake.Dir(B)].Hooks = []string{"notes"} }},
+		"its init in another form": {fake.App{}, func(r *rig) {
+			tool := fake.Svc{Image: "tool@sha256:01", Volumes: map[string]string{"/v/notes": "notes"}, Entrypoint: []string{"/bin/sh"}, Command: []string{"-c", "true"}}
+			besideNotes(r, "notes-uid-init", tool, tool)
+			x := r.h.S.Releases[fake.Dir(B)].Services["notes-uid-init"]
+			x.Command = []string{"-c", "rm -r /v/notes"}
+			r.h.S.Releases[fake.Dir(B)].Services["notes-uid-init"] = x
+			r.h.S.Releases[fake.Dir(B)].Services["web"] = fake.Svc{Image: "web@sha256:02"}
+		}},
+		"new, on a volume that is there": {fake.App{}, func(r *rig) {
+			delete(r.h.S.Releases[fake.Dir(A)].Services, "notes")
+			delete(r.h.S.Containers, "deploy-notes-1")
+		}},
 		"the gateway's own form": {fake.App{Labels: map[string]string{"org.backbar.gateway.build": "demonstration", "run.backbar.data": fake.Value("9")}}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -143,11 +155,14 @@ func TestADemonstrationKeepsNoBrokenReleaseLive(t *testing.T) {
 func TestOnlyTheReleasePlacesAServiceOnTheDemonstrationSide(t *testing.T) {
 	drop := func(r *rig, commit, file string) { delete(r.h.S.Releases[fake.Dir(commit)].Files, file) }
 	for name, setup := range map[string]func(r *rig){
-		"no sign of it":                func(r *rig) {},
-		"the app's compose file":       func(r *rig) { labelled(r.h, A, "notes"); labelled(r.h, B, "notes") },
-		"no check in the release":      func(r *rig) { drop(r, B, sideCheck) },
-		"no list in the release":       func(r *rig) { drop(r, B, sideList) },
-		"another service in the list":  func(r *rig) { places(r.h, B, "api"); labelled(r.h, B, "notes") },
+		"no sign of it":               func(r *rig) {},
+		"the app's compose file":      func(r *rig) { labelled(r.h, A, "notes"); labelled(r.h, B, "notes") },
+		"no check in the release":     func(r *rig) { drop(r, B, sideCheck) },
+		"no list in the release":      func(r *rig) { drop(r, B, sideList) },
+		"another service in the list": func(r *rig) { places(r.h, B, "api"); labelled(r.h, B, "notes") },
+		"a volume of that name in the list": func(r *rig) {
+			r.h.S.Releases[fake.Dir(B)].Files[sideList] = "services:\n  api:\n    labels: {}\nvolumes:\n  notes:\n    labels: {}\n"
+		},
 		"until now a standard service": func(r *rig) { drop(r, A, sideList) },
 		"the list without the label": func(r *rig) {
 			x := r.h.S.Releases[fake.Dir(B)].Services["notes"]
@@ -169,6 +184,35 @@ func TestOnlyTheReleasePlacesAServiceOnTheDemonstrationSide(t *testing.T) {
 				t.Fatalf("exit %d, link %s, alerts %v\n%s", code, r.h.S.Link, r.titles(), r.out)
 			}
 		})
+	}
+}
+
+// A first switch was killed after the new release went live, so the run that
+// finishes it does not know what was there before. The data then counts as real,
+// and the server writes down which version opened it.
+func TestAnUnknownLiveReleaseProtectsADemonstration(t *testing.T) {
+	for _, killed := range []bool{false, true} {
+		r := notesRig(t, fake.App{})
+		places(r.h, B, "notes")
+		r.h.S.Link, r.h.S.LastDeployed = "", ""
+		r.h.Save()
+		if killed {
+			e := r.engine()
+			e.CrashPoint = func(p string) {
+				if r.h.S.Link == fake.Dir(B) {
+					panic("killed")
+				}
+			}
+			func() { defer func() { _ = recover() }(); e.Run(engine.Options{Action: "deploy"}) }()
+			if r.h.S.Link != fake.Dir(B) {
+				t.Fatalf("it was not killed after its switch\n%s", r.out)
+			}
+		}
+		code := r.run("deploy")
+		led, err := r.engine().Ledgers.Load("notes")
+		if err != nil || (led.Now() != "") != killed {
+			t.Fatalf("killed %v: exit %d, record %+v %v\n%s", killed, code, led, err, r.out)
+		}
 	}
 }
 

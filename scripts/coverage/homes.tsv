@@ -84,6 +84,7 @@ cookie	internal/server/admin_notices.go
 cookie	internal/server/known_device.go	
 cookie	internal/server/passkeys_signin.go	
 cookie	internal/server/seen_browser.go	
+cookie	internal/server/signin_demo.go	the demonstration build's own visit cookie
 cookie	internal/session/flow_cookies.go	
 cookie	internal/session/session.go	
 cookie	passkey/softauthn/gateway.go	
