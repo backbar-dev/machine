@@ -729,8 +729,10 @@ fi
 # such as the 404 of file_server. So no site may hold one with another value than
 # unsafe-none, itself or through a snippet. A header_down line in a proxy names
 # what the app sends, as the app could itself, and is refused only inside
-# handle_errors and intercept, which the lines above do not reach. The files are
-# read twice, since a snippet may be defined after its use.
+# handle_errors and intercept, which the lines above do not reach. The match
+# lines of a header block say which answers the block is for and set nothing, so
+# they may name the header. The files are read twice, since a snippet may be
+# defined after its use.
 caddy_files=()
 if [[ -d "$repo_root/apps" ]]; then
   while IFS= read -r snippet; do caddy_files+=("$snippet"); done \
@@ -738,7 +740,7 @@ if [[ -d "$repo_root/apps" ]]; then
 fi
 if [[ ${#caddy_files[@]} -gt 0 ]]; then
   awk '
-    FNR == 1 { depth = 0; inside = 0; name = ""; if (seen[FILENAME]++) { second = 1 } }
+    FNR == 1 { depth = 0; inside = 0; matching = 0; name = ""; if (seen[FILENAME]++) { second = 1 } }
     second && !closed {
       closed = 1
       do {
@@ -759,6 +761,8 @@ if [[ ${#caddy_files[@]} -gt 0 ]]; then
       used = ""
       if (line ~ /^import[[:space:]]/) { split(line, w, /[[:space:]]+/); used = w[2] }
       sets = line ~ /cross-origin-opener-policy([^a-z-]|$)/ && line !~ /cross-origin-opener-policy[[:space:]]+unsafe-none$/
+      if (!matching && depth > 0 && line ~ /^match[[:space:]]*\{$/) { matching = depth + 1 }
+      if (matching || (depth > 0 && line ~ /^match[[:space:]]/)) { sets = 0 }
       down = line ~ /^header_down[[:space:]]/
       if (!second && name != "") {
         if (sets && !down) { names[name] = 1 }
@@ -772,6 +776,7 @@ if [[ ${#caddy_files[@]} -gt 0 ]]; then
       }
       depth += opens - closes
       if (inside && depth < inside) { inside = 0 }
+      if (matching && depth < matching) { matching = 0 }
     }
     END { if (bad) { exit 1 } }
   ' "${caddy_files[@]}" "${caddy_files[@]}"
@@ -1169,7 +1174,12 @@ for app in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do
   [[ -z "$n" ]] && continue
   if [[ "$seen_subnets" == *" $n:"* ]]; then
     other="${seen_subnets#* "$n":}"; other="${other%% *}"
-    echo "ERROR: apps/$app and apps/$other both use the proxy subnet 10.232.$n.0/24; render one of them again" >&2
+    used=" $(sed -nE 's/^# scaffold-proxy-subnet: 10\.232\.([0-9]+)\.0\/24$/\1/p' "$repo_root"/apps/*/docker-compose.yml | tr '\n' ' ') "
+    free=1
+    while [[ "$used" == *" $free "* ]]; do free=$((free + 1)); done
+    copy=""
+    [[ ! -f "$repo_root/apps/$app/backbar.yaml" ]] || copy="python3 scaffold/scripts/server/render-backbar-compose.py $app and then "
+    echo "ERROR: apps/$app and apps/$other both use the proxy subnet 10.232.$n.0/24. In apps/$app/docker-compose.yml, change the line \"# scaffold-proxy-subnet: 10.232.$n.0/24\" to \"# scaffold-proxy-subnet: 10.232.$free.0/24\", and run ${copy}bash scaffold/docker/render-caddy-routes.sh" >&2
     exit 1
   fi
   seen_subnets+="$n:$app "

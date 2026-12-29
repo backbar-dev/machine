@@ -2484,7 +2484,7 @@ for bad in "10.232.0.0/24" "10.232.255.0/24" "10.231.7.0/24" "10.232.7.0/16" "10
 done
 printf '# scaffold-proxy-subnet: 10.232.7.0/24\nservices:\n  old:\n    image: example/old\n' > "$work/fixed/apps/old/docker-compose.yml"
 if bash "$renderer" "$work/fixed" "$work/fixed-dup" >/dev/null 2>"$work/fixed-dup.err" \
-   || ! grep -q 'both use the proxy subnet 10.232.7.0/24' "$work/fixed-dup.err"; then
+   || ! grep -q 'both use the proxy subnet 10.232.7.0/24.*to "# scaffold-proxy-subnet: 10.232.1.0/24"' "$work/fixed-dup.err"; then
   fail "fixed proxy address: two apps on one subnet were not refused"; cat "$work/fixed-dup.err" >&2
 else
   pass "fixed proxy address: two apps on one subnet are refused"
@@ -2698,6 +2698,27 @@ EOF
 opener_case top-deferred fail <<'EOF'
 	handle /x {
 		header /x >Cross-Origin-Opener-Policy same-origin
+	}
+EOF
+# The matcher of a header block names the header and sets nothing.
+opener_case matcher pass <<'EOF'
+	header {
+		match {
+			header Cross-Origin-Opener-Policy *-*
+		}
+		+Vary Sec-CH-UA
+	}
+	header {
+		match header Cross-Origin-Opener-Policy *-*
+		+Vary Sec-CH-UA
+	}
+EOF
+opener_case matcher-and-value fail <<'EOF'
+	header {
+		match {
+			header Cross-Origin-Opener-Policy *-*
+		}
+		Cross-Origin-Opener-Policy same-origin
 	}
 EOF
 opener_case top-snippet fail <<'EOF'
