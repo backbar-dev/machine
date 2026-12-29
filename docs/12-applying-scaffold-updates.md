@@ -1235,7 +1235,10 @@ Two earlier options affect upgrades.
   server preset. It already supplies the third-party wait. The old file is
   gone, so moving both references to the new tag fails validation.
 - A server that adds `staged-by-pr-age` locally still waits until the pull
-  request has been open for 14 days. The server checks it when pull request
+  request has proposed the same pins (image digests and action commits) for 14
+  days. A rebase does not restart the wait, and a newer pin does. A pull request
+  that adds no such pin, or whose history cannot be read, waits for a person.
+  The server checks it when pull request
   CI succeeds. If CI finished early, rerun CI for the current commit once
   the wait has elapsed. This also applies to already labelled pull requests.
   Only Machine's own repository still runs the daily scan.

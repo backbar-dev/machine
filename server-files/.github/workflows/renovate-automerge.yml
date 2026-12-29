@@ -149,14 +149,29 @@ jobs:
             config="$(jq -r '.body // ""' <<<"$pr" | tr -d '\r' | awk '/^### Configuration$/ { buf = ""; on = 1; next } on { buf = buf $0 "\n" } END { printf "%s", buf }')"
             grep -qxF '🚦 **Automerge**: Enabled.' <<<"$config" || skip "#$number is not marked for automerge"
 
-            # Staged by age: a digest that cannot be dated waits until its pull
-            # request has been open STAGE_DAYS. Renovate updates the same pull
-            # request for a newer digest, so the clock restarts only when the
-            # pull request is recreated.
+            # Staged by age: a digest that cannot be dated waits until this
+            # branch has proposed it for STAGE_DAYS. Renovate puts a newer digest
+            # into the same pull request, so its age says nothing. GitHub dates
+            # the workflow runs of every head. The wait counts from the oldest
+            # head since which the pins that the branch adds have stayed the
+            # same: a rebase keeps them, and a new digest does not. Whatever
+            # cannot be read holds the pull request.
             staged="$(jq -r 'any(.labels[]?; .name == "staged-by-pr-age")' <<<"$pr")"
             if [ "$staged" != false ]; then
-              age="$(jq -r '((now - (.created_at | fromdateiso8601)) / 86400) | floor' <<<"$pr")"
-              [ "$age" -ge "$STAGE_DAYS" ] || skip "#$number is staged by age: open $age of $STAGE_DAYS days"
+              pins() { gh api "repos/$REPO/compare/main...$1" --jq 'if (.files | length) < 300 then [.files[] | (.patch // error("no diff")) | split("\n")[]
+                | select(startswith("+")) | scan("@(?:sha256:[0-9a-f]{64}|[0-9a-f]{40})")] | unique | join(" ") else error("too long") end' </dev/null; }
+              unread="#$number is staged by age, and how long its pins have been proposed cannot be read"
+              want="$(pins "$head")" && [ -n "$want" ] || skip "$unread"
+              heads="$(gh api --paginate "repos/$REPO/actions/runs?event=pull_request&branch=$BRANCH&per_page=100" \
+                --jq '.workflow_runs[] | [.created_at, .head_sha, .head_repository.full_name] | @tsv')" || skip "$unread"
+              since=""
+              while read -r at sha; do
+                [ -n "$sha" ] && got="$(pins "$sha")" || skip "$unread"
+                [ "$got" = "$want" ] || break
+                since="$at"
+              done < <(awk -v repo="$REPO" '$3 == repo' <<<"$heads" | sort | awk '!seen[$2]++ { print $1, $2 }' | sort -r)
+              age="$(jq -nr --arg since "$since" '((now - ($since | fromdateiso8601)) / 86400) | floor')" || skip "$unread"
+              [ "$age" -ge "$STAGE_DAYS" ] || skip "#$number is staged by age: its pins have been proposed for $age of $STAGE_DAYS days"
             fi
 
             # Never the sign-in gateway, whatever the description says.

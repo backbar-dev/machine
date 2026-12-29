@@ -140,12 +140,12 @@
       // (the rules at the end). A digest update, a rebuild of the same tag,
       // cannot be staged by release age: Renovate gives a Docker digest no
       // release timestamp ("digest update of <image> has no releaseTimestamp
-      // to age against"). It is staged by the age of its pull request
+      // to age against"). It is staged by the age of the proposal
       // instead: the label staged-by-pr-age makes Renovate Automerge hold it
-      // until the pull request has been open 14 days and every named check
-      // has passed. Its own group keeps it from holding back the image
+      // until the pull request has proposed the same digests for 14 days and
+      // every named check has passed. A newer digest starts the 14 days again. Its own group keeps it from holding back the image
       // digests above.
-      "description": "Digest updates of images that workflows run: staged 14 days by pull request age",
+      "description": "Digest updates of images that workflows run: staged until proposed for 14 days",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],

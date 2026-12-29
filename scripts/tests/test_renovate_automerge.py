@@ -238,20 +238,42 @@ def cases():
         s["required"] = "\n"
     yield "an empty REQUIRED_CHECKS", with_checks(b, empty_list), False
 
-    def staged_young(s):
-        s["pr"]["labels"] = [{"name": "staged-by-pr-age"}]
-        s["pr"]["created_at"] = iso_days_ago(3)
-    yield "a staged digest open 3 days of 14", with_checks(b, staged_young), False
+    # The heads of a staged pull request that has been open 20 days, newest
+    # first: the days since each was pushed, and the digest it proposes.
+    def staged(*heads, **run):
+        def fn(s):
+            s["pr"].update(labels=[{"name": "staged-by-pr-age"}], created_at=iso_days_ago(20))
+            s["heads"] = {}
+            for n, (days, digest) in enumerate(heads):
+                sha = HEAD if n == 0 else f"{n:040x}"
+                s["heads"][sha] = {"files": [{"filename": ".github/workflows/ci.yml", "patch":
+                                              f"@@ -{n},1 @@\n-x:1@sha256:{'0' * 64}\n+x:1@sha256:{digest * 64}"}]}
+                # A later run of the same head does not move the clock either way.
+                s["runs"] += [dict({"check_suite_id": 500 + 10 * n + k, "path": ".github/workflows/x.yml",
+                                    "event": "pull_request", "head_sha": sha, "created_at": iso_days_ago(at),
+                                    "head_repository": {"full_name": REPO}}, **run) for k, at in enumerate((days / 2, days))]
+        return with_checks(b, fn)
 
-    def staged_old(s):
-        s["pr"]["labels"] = [{"name": "staged-by-pr-age"}]
-        s["pr"]["created_at"] = iso_days_ago(15)
-    yield "a staged digest open 15 days, every check passed", with_checks(b, staged_old), True
+    yield "a staged digest proposed 3 days of 14", staged((3, "1")), False
+    yield "a staged digest proposed 15 days, every check passed", staged((15, "1")), True
+    yield "a staged digest replaced on day 13", staged((1, "2"), (14, "1")), False
+    yield "a staged digest replaced a few hours ago in an old pull request", staged((0.1, "2"), (5, "1"), (20, "1")), False
+    yield "a staged digest rebased every day keeps its clock", staged(*((d, "1") for d in range(16))), True
+    yield "a staged digest replaced on day 1 and rebased since", staged((0, "2"), (9, "2"), (18, "2"), (19, "1")), True
+    yield "a staged digest that went and came back", staged((1, "1"), (3, "2"), (19, "1")), False
+    yield "a staged digest known only from another repository's branch", staged(
+        (15, "1"), head_repository={"full_name": "someone/server"}), False
 
-    def staged_old_failing(s):
-        staged_old(s)
-        set_check("ci / Static Checks", conclusion="failure")(s)
-    yield "a staged digest open 15 days with a failed check", with_checks(b, staged_old_failing), False
+    old = staged((1, "1"), (15, "1"))
+    yield "a staged digest whose earlier head cannot be read", with_checks(old, lambda s: s["heads"].pop(f"{1:040x}")), False
+    yield "a staged digest whose own head cannot be read", with_checks(old, lambda s: s["heads"].pop(HEAD)), False
+    yield "a staged digest whose diff GitHub leaves out", with_checks(old, lambda s: s["heads"][HEAD]["files"][0].pop("patch")), False
+    yield "a staged digest whose diff is cut short", with_checks(old, lambda s: s["heads"][HEAD].update(files=s["heads"][HEAD]["files"] * 300)), False
+    yield "a staged digest with no dated run", with_checks(old, lambda s: s.update(runs=s["runs"][:1])), False
+    yield "a staged digest with a run that has no date", staged((15, "1"), created_at=None), False
+    yield "a staged pull request that adds no digest", with_checks(old, lambda s: [
+        h["files"][0].update(patch="-x:1\n+x:2") for h in s["heads"].values()]), False
+    yield "a staged digest proposed 15 days with a failed check", with_checks(staged((15, "1")), set_check("ci / Static Checks", conclusion="failure")), False
 
     def gateway(s):
         s["files"] = [{"filename": "apps/auth/docker-compose.yml", "patch": ""}]
@@ -677,6 +699,7 @@ def run_case(state, step, tmp):
                if state.get("deploy_ping", True) else {}),
             **{f"repos/{REPO}/contents/{path}": {"name": "test-update.sh"} for path in state.get("contents", ())},
             **{f"repos/{MACHINE}/compare/{k}": v for k, v in state.get("machine", {}).items()},
+            **{f"repos/{REPO}/compare/main...{sha}": v for sha, v in state.get("heads", {}).items()},
         },
         "sequence": {pr_path: [pr_after]},
         "raw": state.get("raw", {}),
