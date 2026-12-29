@@ -9,7 +9,6 @@ slug: machine
 # Settings that are particular to Machine.
 decision_dirs: [design-docs/decisions, design-docs/proposals]
 note_dirs: [upgrading.d]
-assurance_map: docs/assurance/components.yaml
 
 # Where a capability's code lives. The check lists any unit under a root that
 # no capability claims, as a candidate for a missing entry.
@@ -633,20 +632,6 @@ capabilities:
     decision: [design-docs/decisions/automatic-version-bumps.md]
 
   # ---- assurance and evidence ----
-  - id: machine.assurance-matrix
-    name: Assurance matrix
-    kind: capability
-    summary: A page is written from each component's register of evidence against each requirement, without claiming certification.
-    aka: [assurance, evidence matrix, ASVS, essential eight, crypto inventory]
-    code:
-      - scripts/assurance/matrix.py
-      - scripts/assurance/crypto_inventory.py
-      - docs/assurance
-      - .github/workflows/assurance-matrix.yml
-    tests:
-      - scripts/assurance/test_matrix.py
-      - scripts/assurance/test_crypto_inventory.py
-
   - id: machine.audit-bundle
     name: Audit bundle
     kind: capability
@@ -729,18 +714,15 @@ capabilities:
   - id: machine.ci-hygiene-checks
     name: CI hygiene checks
     kind: control
-    summary: Checks keep CI cheap and the scaffold consistent, by scoping slow jobs, linting dry-run traps, checking invariants and recording a complexity ledger.
-    aka: [ci scope, dry run traps, scaffold invariants, complexity]
+    summary: Checks keep CI cheap and the scaffold consistent, by scoping slow jobs, linting dry-run traps and checking invariants.
+    aka: [ci scope, dry run traps, scaffold invariants]
     code:
       - scripts/ci-scope.py
       - scripts/check-dry-run-traps.py
       - scripts/check-scaffold-invariants.py
-      - scripts/complexity-ledger.py
-      - .github/workflows/complexity-ledger.yml
     tests:
       - scripts/tests/test_ci_scope.py
       - scripts/tests/test_check_dry_run_traps.py
-      - scripts/tests/test_complexity_ledger.py
 
   - id: machine.domain-and-key-watches
     name: Domain expiry and web-flow key watches

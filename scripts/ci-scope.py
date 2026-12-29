@@ -64,7 +64,6 @@ RULES = (
     ("design-docs/", NONE),
     ("bench/", NONE),
     ("upgrading.d/", NONE),
-    ("scripts/assurance/", NONE),
     ("scripts/security-lab/", NONE),
     ("scripts/tests/", NONE),
     ("LICENSE", NONE),

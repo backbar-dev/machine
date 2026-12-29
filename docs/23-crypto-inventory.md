@@ -4,10 +4,7 @@ This page lists every place the platform relies on cryptography: the scaffold,
 the app kit and the apps built from it, the Block static-site template,
 Induction, Monitor, and the services the servers talk to. For each mechanism it
 records the algorithm, the library, how long the key lives, and where the
-mechanism stands against a future quantum computer. The tables are generated
-from `docs/assurance/crypto-inventory.yaml` by
-`scripts/assurance/crypto_inventory.py`, and CI fails when the page and the
-inventory differ.
+mechanism stands against a future quantum computer.
 
 The inventory is a record of where the platform stands, not a claim about it.
 The platform moves to hybrid post-quantum algorithms where it controls both
@@ -49,7 +46,6 @@ A fact that has not been checked is marked "Not verified" in its entry.
 
 ## Summary
 
-<!-- crypto:summary:begin -->
 | Exposure | Vulnerable | Hybrid | Symmetric | Not applicable | Below ASD's target |
 |---|---|---|---|---|---|
 | In transit | 2 | 5 | 1 | 1 | 8 |
@@ -57,7 +53,6 @@ A fact that has not been checked is marked "Not verified" in its entry.
 | Signatures | 8 | 0 | 0 | 0 | 8 |
 | Integrity | 0 | 0 | 7 | 1 | 6 |
 | **All** | **11** | **6** | **13** | **2** | **24** |
-<!-- crypto:summary:end -->
 
 ## What this means in practice
 
@@ -94,13 +89,10 @@ the entry names.
 
 ## Inventories kept elsewhere
 
-<!-- crypto:linked:begin -->
 - **The sign-in gateway's own inventory**: backbar-dev/interlock `security/policies/crypto-inventory.md`. The gateway keeps the authoritative list of its own mechanisms (AES-256-GCM sealing, its HMAC-SHA256 cookies and hashes, TOTP, the Ed25519 assertion signing key, ES256 passkeys) and its key management in security/policies/key-management.md. The entries below marked "gateway" are the ones that cross into the scaffold or the kit, and each points there for the detail.
-<!-- crypto:linked:end -->
 
 ## In transit
 
-<!-- crypto:transit:begin -->
 #### HTTPS to GitHub and GHCR
 
 | | |
@@ -248,11 +240,9 @@ the entry names.
 | Verified | Caddy's routes and the kit's members client read, 2026-12-07. |
 | Where | `docker/render-caddy-routes.sh`<br>backbar-dev/circuit `gateway/members.go` |
 | Component | scaffold (`internal-http`) |
-<!-- crypto:transit:end -->
 
 ## At rest
 
-<!-- crypto:rest:begin -->
 #### SOPS data key wrapped to classical age keys (servers built before hybrid keys)
 
 | | |
@@ -366,11 +356,9 @@ the entry names.
 | Verified | The crypttab line in roles/common. |
 | Where | `ansible/roles/common/tasks/main.yml` |
 | Component | scaffold (`swap`) |
-<!-- crypto:rest:end -->
 
 ## Signatures
 
-<!-- crypto:signature:begin -->
 #### Package repository signatures (Ubuntu archive, Docker)
 
 | | |
@@ -500,11 +488,9 @@ the entry names.
 | Verified | The gateway's inventory at 4a165a2. |
 | Where | backbar-dev/interlock `security/policies/crypto-inventory.md` |
 | Component | gateway (`webauthn`) |
-<!-- crypto:signature:end -->
 
 ## Integrity
 
-<!-- crypto:integrity:begin -->
 #### AIDE file integrity
 
 | | |
@@ -633,13 +619,8 @@ the entry names.
 | Verified | Induction at 2d4dad8 read. |
 | Where | backbar-dev/induction `internal/cli/doctor.go` |
 | Component | induction (`induction`) |
-<!-- crypto:integrity:end -->
 
 ## Keeping the inventory current
 
-Add or change an entry in `docs/assurance/crypto-inventory.yaml`, then run
-`python3 scripts/assurance/crypto_inventory.py write` and commit both files.
-The check refuses an entry with a missing field, a vulnerable entry without a
-replacement and a blocker, an entry that says neither how it was verified nor
-what was not, a path that does not exist, and any wording that claims the
-platform is safe from a quantum attacker.
+This page is edited by hand. An entry says how it was verified, or what was
+not, and a vulnerable entry names its replacement and what blocks it.

@@ -105,7 +105,7 @@ An agent that proposes a substantial architectural change answers six questions 
 
 ## The complexity budget
 
-Backbar measures complexity without arbitrary limits. The budget has ten measures: persistent runtime services, direct and transitive dependencies, security-critical lines of code, configuration options, cross-repository contracts, privileged executables, required external services, operator interventions, recovery steps, and backwards-compatibility modes. Machine's complexity ledger (`scripts/complexity-ledger.py`) counts the measures that a static read can count reliably, names the measures it leaves uncounted with the reason, and comments on each pull request that changes a count. The ledger gives the answer to the fifth question a number wherever a number exists.
+Backbar measures complexity without arbitrary limits. The budget has ten measures: persistent runtime services, direct and transitive dependencies, security-critical lines of code, configuration options, cross-repository contracts, privileged executables, required external services, operator interventions, recovery steps, and backwards-compatibility modes.
 
 ## Stable releases
 

@@ -4,8 +4,7 @@ name: Security Lab
 # lab on the runner's Docker, sign a member in through a code read from the
 # captured mail, reach the owned-records app, be refused on its admin route,
 # and take the lab down. Then the owner's reviewer handbook cases, each with
-# its negative control, which must make its check fail
-# (docs/assurance/regression-mining/handbook-map.yaml): in the lab, and,
+# its negative control, which must make its check fail: in the lab, and,
 # in a second job, the ones that need only Docker. Weekly, by hand, and on
 # a pull request that changes the lab, the parts of the containment suite it
 # reuses, the Caddy layer, or the backup's SQLite snapshot.
@@ -92,7 +91,6 @@ jobs:
       - name: Smoke test
         run: bash scripts/security-lab/lab.sh smoke
 
-      # docs/assurance/regression-mining, CRM-001 and CRM-002.
       - name: Request-interpretation differential
         run: bash scripts/security-lab/lab.sh differential
 

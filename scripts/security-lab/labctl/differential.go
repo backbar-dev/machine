@@ -1,7 +1,7 @@
 package main
 
 // The request-interpretation differential test (regression-mining register
-// CRM-001 and CRM-002, docs/assurance/regression-mining). Caddy, the
+// CRM-001 and CRM-002). Caddy, the
 // gateway's /verify and the app's router each read a request's host and
 // path. Where two of them read the same bytes differently, a request can be
 // admitted by a less restrictive rule than the one the handler belongs to.

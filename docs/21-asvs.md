@@ -10,8 +10,7 @@ requirements for every app behind it, and leaves others to the app.
 This page records which part meets which requirement, how the evidence is
 held, and what remains with each app's author. It maps the standard onto the
 platform; it is not an assessment, and it claims no ASVS level for the
-platform or for any app. The tables below are generated, as the assurance
-matrix is (docs/17), so they change when their sources do.
+platform or for any app.
 
 ## The source
 
@@ -34,10 +33,10 @@ automated, reviewed, excepted, not applicable, failed or unverified, and the
 gateway's own tests fail when an entry cites a test, file or function that
 does not exist. The gateway's `report.md` lists its failures, exceptions and
 unverified entries with the reason for each. The summary below counts the
-register from the snapshot in `docs/assurance/external.json`.
+register as it stood in December 2026.
 
 **The app kit** (`backbar-dev/circuit`) is the Go module every app made from
-the template depends on. Its map in `docs/assurance/asvs.yaml` sorts the
+the template depends on. Its map sorts the
 requirements it has something to say about into four kinds:
 
 - A requirement met **by construction** is met for every app built on the
@@ -67,7 +66,6 @@ with the app, under the general duty at the end of the checklist.
 The gateway's counts cover only the requirements within its target. The kit's
 and the web layer's counts cover only the requirements their maps list.
 
-<!-- asvs:summary:begin -->
 | Chapter | Gateway, within its target | App kit | Web layer (Caddy) |
 |---|---|---|---|
 | V1 Encoding and Sanitization | 6 automated, 13 reviewed, 7 not-applicable, 1 unverified | 2 by construction, 3 tested, 1 app's duty | None mapped. |
@@ -87,11 +85,9 @@ and the web layer's counts cover only the requirements their maps list.
 | V15 Secure Coding and Architecture | 4 automated, 9 reviewed | 4 by construction, 1 tested | 1 partly tested |
 | V16 Security Logging and Error Handling | 8 automated, 7 reviewed, 2 not-applicable | 1 by construction, 1 app's duty | 3 by construction, 1 tested |
 | V17 WebRTC | 7 not-applicable | None mapped. | None mapped. |
-<!-- asvs:summary:end -->
 
 ## The kit's map
 
-<!-- asvs:kit:begin -->
 | Requirement | Status | Evidence | Note |
 |---|---|---|---|
 | V1.2.1 | tested | `kit cmd/kitlint, the Escaping rule` | Pages are rendered through html/template, which escapes by context. kitlint refuses any conversion that marks text as safe, so an app cannot switch the escaping off. |
@@ -142,11 +138,9 @@ and the web layer's counts cover only the requirements their maps list.
 | V15.4.2 | by construction | `kit sqlitex, TestImmediateCheckThenWriteAcrossProcesses` | Every transaction begins IMMEDIATE, so a check and the write that depends on it cannot be split, even by a second container on the same file. |
 | V16.2.4 | by construction | `kit serve` | The kit writes JSON logs to standard output, which the server's journal and log export carry unchanged. |
 | V16.2.5 | app's duty | `kit serve, TestRequestLogRecordsNoPersonalData` | The kit's request log records no personal data. The app's own log lines are the author's. |
-<!-- asvs:kit:end -->
 
 ## The web layer's map
 
-<!-- asvs:scaffold:begin -->
 | Requirement | Status | Evidence | Note |
 |---|---|---|---|
 | V3.4.1 | by construction | `file docker/render-caddy-routes.sh` | The route renderer adds Strict-Transport-Security (one year, including subdomains) to every site, unless the app sets its own. No test in this repository asserts the header on a response yet. |
@@ -170,7 +164,6 @@ and the web layer's counts cover only the requirements their maps list.
 | V16.2.5 | tested | `file docker/tests/test-render-caddy-routes.sh` | The access log redacts token-shaped parts of addresses, referrers and redirects, and the renderer's test checks the shapes. |
 | V16.4.2 | by construction | `file ansible/roles/log-export` | Logs are exported hourly to an Object-Locked bucket through a key that can write but never delete. |
 | V16.4.3 | by construction | `file ansible/roles/log-export` | The same export carries the logs off the server, and alerts reach the operator by ntfy. |
-<!-- asvs:scaffold:end -->
 
 ## The app author's duties
 
@@ -178,7 +171,6 @@ The app template can link to this checklist, under this heading. An app's author
 the app holds real data, and a reviewer of the app looks for each item in the
 app's code and design docs. Each item names the requirement it comes from.
 
-<!-- asvs:duties:begin -->
 **Every app built from the template**
 
 - [ ] Pass every value to SQL as a parameter, and never build a statement from what a visitor sent. (V1.2.4)
@@ -198,7 +190,6 @@ app's code and design docs. Each item names the requirement it comes from.
 
 - [ ] Set a Content-Security-Policy on every response. (V3.4.3)
 - [ ] Include frame-ancestors in the app's content security policy. (V3.4.6)
-<!-- asvs:duties:end -->
 
 Beyond the list, every requirement that neither the gateway's register nor the
 two maps above cover remains with the app. The kit's design doc "What the
@@ -207,21 +198,8 @@ should read it beside this list.
 
 ## Keeping the page current
 
-To change a map, edit `docs/assurance/asvs.yaml` and run
-`python3 scripts/assurance/matrix.py write`, which rewrites the generated
-parts of this page and the ASVS counts in docs/17. CI runs
-`matrix.py check`, which fails when this page differs from its sources, when
-an entry cites a path that does not exist, when an entry has no note or a
-claim has no evidence, or when an ID is not a well-formed ASVS 5.0.0 ID.
-`matrix.py refresh` reads the gateway's register and the kit again from their
-`main` branches, and the weekly drift job fails once either has changed since
-the snapshot.
-
-Kit evidence is cited by package, test or tool name and is not checked by CI
-in this repository, because CI never reads another repository. Each name was
-checked against the kit at the commit in the snapshot when it was written. A
-pull request that renames a cited test in the kit should change its entry
-here as well.
+This page is edited by hand. A pull request that renames a cited test, here or
+in the kit, should change its entry here as well.
 
 ## What this page does not establish
 
@@ -229,4 +207,4 @@ The maps record where the evidence for each requirement lives; they do not
 show that the evidence is sufficient. No person outside the project has
 assessed the gateway, the kit or the web layer against the ASVS, and an
 independent, source-assisted assessment remains the largest gap in the
-platform's assurance (docs/17, the External column).
+platform's assurance.

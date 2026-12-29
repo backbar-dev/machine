@@ -99,9 +99,7 @@ request-interpretation corpus (`scripts/security-lab/corpus/request-interpretati
 through Caddy, the gateway and Drafts, and checks which handler each request
 reached and the identity and roles that reached it. The lab's copy of
 Drafts carries probe routes for this test alone. The invariants are listed
-at the top of `scripts/security-lab/labctl/differential.go`, and the
-results are recorded in the regression-mining register
-(`docs/assurance/regression-mining`, CRM-001 and CRM-002). Each run writes
+at the top of `scripts/security-lab/labctl/differential.go`. Each run writes
 its outcomes to the lab's folder. If `SECLAB_BASELINE` names an earlier
 run's outcomes, the run also lists every request whose outcome changed.
 `lab.sh differential --mutant decode` runs the corpus against a deliberately
@@ -110,8 +108,7 @@ on its admin routes; each passes only if the test catches it. CI runs both after
 smoke test. `SECLAB_PROJECT` names the Compose project, so that a second lab
 can run beside another.
 
-The owner's reviewer handbook (its cases are HB-001 to HB-032 in the
-regression-mining register's `handbook-map.yaml`) adds these checks. Each one
+The owner's reviewer handbook (its cases are HB-001 to HB-032) adds these checks. Each one
 runs with its negative control, which must make the check fail, and an exit
 status of 2 means that the harness could not run, which is neither a pass
 nor a detection.
@@ -214,8 +211,6 @@ is equally welcome here, and will be passed to that repository.
 
 ## Related evidence
 
-- The platform's assurance matrix, `docs/17-assurance-matrix.md`, lists the
-  evidence for each part of the platform and who produced it.
 - The containment suite, `scripts/containment/README.md`, tests what a
   compromised app can and cannot do on a hardened server.
 - The gateway argues its own case in `backbar-dev/interlock`, at the

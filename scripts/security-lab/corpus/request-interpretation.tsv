@@ -1,5 +1,5 @@
 # The shared request-interpretation corpus (regression-mining register
-# CRM-001 and CRM-002, docs/assurance/regression-mining). labctl differential
+# CRM-001 and CRM-002). labctl differential
 # sends each row through the security lab's real chain (Caddy, the gateway's
 # /verify, the Drafts app's router) and checks which handler, identity and
 # roles each request reached; see scripts/security-lab/labctl/differential.go

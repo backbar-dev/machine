@@ -443,12 +443,6 @@ jobs:
       - name: Renovate watch tests
         run: python3 scripts/tests/test_renovate_watch.py
 
-      # The complexity ledger's counts on a fixture decided by hand, and a
-      # measurement of this repository (complexity-ledger.yml comments the
-      # change on a pull request).
-      - name: Complexity ledger tests
-        run: python3 scripts/tests/test_complexity_ledger.py
-
       # Which named volumes count as backed up, exempt or not backed up, and
       # that the coverage check only ever warns.
       - name: Backup coverage check tests
