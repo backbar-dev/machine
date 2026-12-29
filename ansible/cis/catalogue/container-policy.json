@@ -1,0 +1,417 @@
+{
+ "schema": "backbar.check-catalogue/1",
+ "suite": "container-policy",
+ "version": "1",
+ "source": {
+  "name": "Machine",
+  "licence": "",
+  "notice": "",
+  "url": "https://github.com/backbar-dev/machine/blob/main/ansible/files/compose-audit/check-compose-hardening.py"
+ },
+ "sections": {
+  "4": "Images",
+  "4.1": "The account in the image",
+  "5": "Running containers",
+  "5.3": "Kernel capabilities",
+  "5.4": "Privileged mode",
+  "5.8": "Open ports",
+  "5.9": "The server's network",
+  "5.10": "Memory",
+  "5.12": "Read-only files",
+  "5.16": "Shared parts of the server",
+  "5.17": "Devices",
+  "5.21": "Confinement",
+  "5.24": "Memory groups",
+  "5.25": "Additional rights",
+  "5.26": "Health check",
+  "5.28": "Processes",
+  "5.30": "Networks",
+  "5.31": "Mounted folders"
+ },
+ "checks": {
+  "privileged": {
+   "title": "The container is not privileged",
+   "section": "5.4",
+   "severity": "high",
+   "requires": "The container does not run in Docker's privileged mode.",
+   "why": "A privileged container has nearly every right that the server's own administrator has. An intruder in the app would control the server.",
+   "fix": "Remove privileged from the service, and add only the single capability that the app needs.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "cap_drop_all": {
+   "title": "Every kernel capability is dropped first",
+   "section": "5.3",
+   "severity": "high",
+   "requires": "The container starts from no kernel capabilities at all (cap_drop: ALL).",
+   "why": "Docker gives a container fourteen capabilities by default, and most apps need none of them. Each one left over is a tool for an intruder.",
+   "fix": "Add cap_drop: [ALL] to the service.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "cap_add_minimal": {
+   "title": "Only harmless capabilities are added back",
+   "section": "5.3",
+   "severity": "high",
+   "requires": "Any capability added back is on a short list: changing the owner of files, changing the account in use, passing over file permissions inside the container, and listening on a port below 1024.",
+   "why": "Other capabilities reach outside the container, for example to the network settings or the kernel.",
+   "fix": "Remove the capability from cap_add.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "no_new_privileges": {
+   "title": "A process cannot gain rights",
+   "section": "5.25",
+   "severity": "medium",
+   "requires": "The setting no-new-privileges is on.",
+   "why": "Without it, a program inside the container that runs with its owner's rights could hand an intruder more rights than the app has.",
+   "fix": "Add no-new-privileges:true to security_opt.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "read_only": {
+   "title": "The container's own files are read-only",
+   "section": "5.12",
+   "severity": "medium",
+   "requires": "The container's file system is read-only. The app writes only to its named volumes and to temporary memory.",
+   "why": "An intruder cannot change the app's program or leave tools behind for the next start.",
+   "fix": "Add read_only: true, and give the app a tmpfs or a volume for what it has to write.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "mem_limit": {
+   "title": "The container has a memory limit",
+   "section": "5.10",
+   "severity": "medium",
+   "requires": "The container has an upper limit for its memory.",
+   "why": "One app with a fault could otherwise use all the memory of the server and stop every other app.",
+   "fix": "Set mem_limit.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "pids_limit": {
+   "title": "The container has a process limit",
+   "section": "5.28",
+   "severity": "medium",
+   "requires": "The container has an upper limit for its number of processes.",
+   "why": "An app that starts processes without end could otherwise stop the whole server.",
+   "fix": "Set pids_limit.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "non_root": {
+   "title": "The app does not run as root",
+   "section": "4.1",
+   "severity": "high",
+   "requires": "The app runs under an ordinary account number, and not under one that the server reserves.",
+   "why": "Root in a container is the same number as root on the server. If the container's wall breaks, an ordinary number has far fewer rights outside it.",
+   "fix": "Set user to the app's own number.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "healthcheck": {
+   "title": "The container has a health check",
+   "section": "5.26",
+   "severity": "low",
+   "requires": "Docker regularly asks the app whether it still works.",
+   "why": "A process can be running and yet answer nobody. The health check tells a deployment and the server's watch about it.",
+   "fix": "Add a healthcheck that asks the app itself.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "no_sensitive_mounts": {
+   "title": "No system folder and no Docker socket is mounted",
+   "section": "5.31",
+   "severity": "high",
+   "requires": "The container sees neither Docker's control socket nor a system folder of the server. Only Monitor may read the folder with its own published data.",
+   "why": "Whoever can write to Docker's socket controls the server. A system folder can hold passwords and keys.",
+   "fix": "Remove the mount, or use a named volume.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "no_host_network": {
+   "title": "The container has its own network",
+   "section": "5.9",
+   "severity": "high",
+   "requires": "The container does not share the server's network or the network of another container.",
+   "why": "On the server's network, the app could reach services that listen for the server alone.",
+   "fix": "Remove network_mode.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "confined": {
+   "title": "Docker's confinement is not switched off or replaced",
+   "section": "5.21",
+   "severity": "high",
+   "requires": "The Compose file sets no seccomp, AppArmor or SELinux profile of its own, so that Docker's own profiles apply.",
+   "why": "These profiles stop calls to the kernel that an app does not need, and many faults in the kernel are reached through such calls.",
+   "fix": "Remove the profile from security_opt.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "no_host_namespaces": {
+   "title": "The container shares no other part of the server",
+   "section": "5.16",
+   "severity": "high",
+   "requires": "The container does not share the server's processes, shared memory, host name settings or accounts.",
+   "why": "A shared part is a way around the container's wall, for example to see or stop the server's own processes.",
+   "fix": "Remove pid, ipc, uts, userns_mode or cgroup from the service.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "no_devices": {
+   "title": "No device of the server is passed in",
+   "section": "5.17",
+   "severity": "high",
+   "requires": "The container has no access to a device such as a disk.",
+   "why": "With access to the disk, an app could read every file on the server.",
+   "fix": "Remove devices and device_cgroup_rules.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "no_group_add": {
+   "title": "No additional groups",
+   "section": "5",
+   "severity": "medium",
+   "requires": "The app's process belongs to no additional groups.",
+   "why": "A group number can match a group of the server that may read more than the app should.",
+   "fix": "Remove group_add.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "sysctls_minimal": {
+   "title": "No kernel settings are changed",
+   "section": "5",
+   "severity": "medium",
+   "requires": "The container changes no kernel setting. The one exception is switching off the forwarding of network traffic.",
+   "why": "Kernel settings can weaken the network of the container.",
+   "fix": "Remove sysctls.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "no_volumes_from": {
+   "title": "No volumes are taken over from another container",
+   "section": "5",
+   "severity": "medium",
+   "requires": "The container does not take over all volumes of another container.",
+   "why": "It would then see data that nobody gave it on purpose.",
+   "fix": "Name each volume that the service needs.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "oom_score_bounded": {
+   "title": "The app can be stopped when memory runs out",
+   "section": "5",
+   "severity": "low",
+   "requires": "Only the web server and the sign-in service come last when the kernel has to stop a process for lack of memory. No container is exempt.",
+   "why": "If an ordinary app were exempt, the kernel would stop the web server or the sign-in service, and every site would be down.",
+   "fix": "Remove oom_score_adj and oom_kill_disable.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "cgroup_parent_tier": {
+   "title": "The container is in one of Machine's memory groups",
+   "section": "5.24",
+   "severity": "low",
+   "requires": "The container is in one of the memory groups that Machine sets up on the server, or in Docker's own.",
+   "why": "A group of its own choosing could pass over the limits for all apps together.",
+   "fix": "Set cgroup_parent to one of the memory groups, or remove it.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "memory_tier": {
+   "title": "The app has a memory group",
+   "section": "5.24",
+   "severity": "low",
+   "requires": "The app is in one of Machine's memory groups.",
+   "why": "The groups decide which apps stay in fast memory, and keep room for the web server and the sign-in service.",
+   "fix": "Set cgroup_parent to the group for this kind of app.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "web_no_swap": {
+   "title": "A site that people use stays in fast memory",
+   "section": "5.24",
+   "severity": "low",
+   "requires": "An app that the web server sends visitors to is in the group that is never moved out to disk.",
+   "why": "An app that was moved out to disk answers slowly, or not at all.",
+   "fix": "Set cgroup_parent to vps-noswap.slice.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "volumes_owned": {
+   "title": "The web server's volumes belong to it alone",
+   "section": "5",
+   "severity": "high",
+   "requires": "No other container mounts the volumes of the web server.",
+   "why": "They hold the private keys of the sites' certificates.",
+   "fix": "Remove the volume from the service.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "default_runtime": {
+   "title": "Docker's own runtime is in use",
+   "section": "5",
+   "severity": "medium",
+   "requires": "The container uses the runtime that Docker brings.",
+   "why": "Another runtime may leave out the protections that this audit relies on.",
+   "fix": "Remove runtime.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "processes_confined": {
+   "title": "No process has more rights than its container",
+   "section": "5",
+   "severity": "high",
+   "requires": "No process in the running container has a kernel capability that the container was not given.",
+   "why": "A process with more rights was started from outside with additional rights, or has found a way past the limits.",
+   "fix": "Restart the container, and find out who started the process.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "proxy_network_exclusive": {
+   "title": "The app shares its network with the web server alone",
+   "section": "5.30",
+   "severity": "high",
+   "requires": "No other app is on the network between the web server and this app.",
+   "why": "The app trusts the web server's word on who has signed in. Another app on the same network could pretend to be the web server.",
+   "fix": "Give each app its own network. Machine's script for the routes does that.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "internal_network_isolated": {
+   "title": "No other app is on the app's internal network",
+   "section": "5.30",
+   "severity": "high",
+   "requires": "On the app's internal networks there are only its own containers.",
+   "why": "Another app there could reach the app's database or pretend to be the web server.",
+   "fix": "Give the app its own internal network, or declare the link between the two apps.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "link_network_declared": {
+   "title": "A link between two apps is declared",
+   "section": "5.30",
+   "severity": "high",
+   "requires": "A network between two apps is declared, has no way out, and holds these two apps alone.",
+   "why": "A connection between two apps has to be a decision, not an accident.",
+   "fix": "Declare the link, or remove the network.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "egress_internal": {
+   "title": "The app has no direct way to the internet",
+   "section": "5",
+   "severity": "medium",
+   "requires": "An app whose outbound connections are limited is only on networks without a way out. Its connections go through its own proxy, which knows the permitted addresses.",
+   "why": "An intruder could otherwise send data anywhere.",
+   "fix": "Remove the network with a way out.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "db_no_published_ports": {
+   "title": "The database opens no port on the server",
+   "section": "5.8",
+   "severity": "high",
+   "requires": "The database publishes no port on the server.",
+   "why": "A database that can be reached from outside needs only one weak password for all its data to be open.",
+   "fix": "Remove ports from the database's service.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "db_off_proxy_network": {
+   "title": "The database is not on the web server's network",
+   "section": "5.30",
+   "severity": "high",
+   "requires": "The database and the web server share no network.",
+   "why": "Only the app itself should reach its data.",
+   "fix": "Move the database to the app's internal network.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "volume_single_app": {
+   "title": "The app's data belongs to this app alone",
+   "section": "5",
+   "severity": "high",
+   "requires": "No container of another app mounts this app's volumes.",
+   "why": "The other app could read or change the data.",
+   "fix": "Give each app its own volume.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "uid_matches_app": {
+   "title": "The app has an account number of its own",
+   "section": "5",
+   "severity": "medium",
+   "requires": "The app runs under the number that Machine gave to it alone.",
+   "why": "If two apps share a number, one can read the other's files as soon as it reaches them.",
+   "fix": "Let Machine's script give out the numbers again.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "network_none": {
+   "title": "The preparation step has no network",
+   "section": "5",
+   "severity": "medium",
+   "requires": "The short step that prepares a volume before the app starts has no network.",
+   "why": "It runs as root for a moment, and must not be reachable then.",
+   "fix": "Set network_mode: none for the step.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  },
+  "init_extras": {
+   "title": "The preparation step has no additional groups, settings or volumes",
+   "section": "5",
+   "severity": "medium",
+   "requires": "The short step before the start has no additional groups, no kernel settings and no volumes of another container.",
+   "why": "It runs as root for a moment, so it gets only what it needs.",
+   "fix": "Remove group_add, sysctls and volumes_from from the step.",
+   "met_by": "machine",
+   "met_by_text": "Each app's Compose file sets this. Machine refuses a change that lacks it, before the app starts."
+  }
+ },
+ "left_out": [
+  {
+   "id": "binds_in_release",
+   "title": "Files are mounted only from the deployed version",
+   "section": "5.31",
+   "severity": "high",
+   "reason": "Machine judges this from the Compose file before each deploy, and refuses the deploy when it fails. A running container no longer shows it."
+  },
+  {
+   "id": "networks_own_names",
+   "title": "Each network has its own name",
+   "section": "5.30",
+   "severity": "high",
+   "reason": "Machine judges this from the Compose file before each deploy, and refuses the deploy when it fails. A running container no longer shows it."
+  },
+  {
+   "id": "settings_known",
+   "title": "Only settings that the check knows are used",
+   "section": "5",
+   "severity": "medium",
+   "reason": "Machine judges this from the Compose file before each deploy, and refuses the deploy when it fails. A running container no longer shows it."
+  },
+  {
+   "id": "granted_no_binds",
+   "title": "A container with additional rights mounts no folder of the server",
+   "section": "5",
+   "severity": "high",
+   "reason": "Machine judges this from the Compose file before each deploy, and refuses the deploy when it fails. A running container no longer shows it."
+  },
+  {
+   "id": "copy_compose_allowed",
+   "title": "An app from the catalogue has only the settings that Machine writes",
+   "section": "5",
+   "severity": "high",
+   "reason": "Machine judges this from the Compose file before each deploy, and refuses the deploy when it fails. A running container no longer shows it."
+  },
+  {
+   "id": "init_shape",
+   "title": "The preparation step is exactly the one that Machine writes",
+   "section": "5",
+   "severity": "high",
+   "reason": "Machine judges this from the Compose file before each deploy, and refuses the deploy when it fails. A running container no longer shows it."
+  }
+ ]
+}

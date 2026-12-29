@@ -180,6 +180,7 @@ capabilities:
       - ansible/cis
     tests:
       - scripts/cis/test_rule_map.py
+      - scripts/cis/test_catalogues.py
       - scripts/cis/test_cis_results.py
       - scripts/cis/test_live_state.sh
     assurance: [Host OS]

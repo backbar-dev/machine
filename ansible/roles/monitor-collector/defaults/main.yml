@@ -35,6 +35,10 @@ monitor_collector_checksums:
 #     title: Bookings          # the name people see
 #     services: [bookings]     # the Compose services that belong to it
 #     hosts: [bookings.example.org]   # its public host names, for request figures
+#     # With the details, Monitor also shows these, where they are given:
+#     purpose: "People book a room here."
+#     backup: {applies: false, note: "It holds no data of its own."}
+#     identity: {applies: true}   # the gateway's signed identity check
 # Required when the role is on: the collector never guesses the apps.
 monitor_collector_apps: []
 

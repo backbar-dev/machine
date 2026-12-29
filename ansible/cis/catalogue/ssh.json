@@ -1,0 +1,60 @@
+{
+ "schema": "backbar.check-catalogue/1",
+ "suite": "ssh",
+ "version": "1",
+ "source": {
+  "name": "ssh-audit",
+  "licence": "MIT",
+  "notice": "",
+  "url": "https://github.com/jtesta/ssh-audit"
+ },
+ "sections": {
+  "kex": "Agreeing on a key",
+  "key": "The server's own key",
+  "enc": "Encryption",
+  "mac": "Protection against changes"
+ },
+ "checks": {
+  "kex": {
+   "title": "Agreeing on a key",
+   "section": "kex",
+   "severity": null,
+   "requires": "Every method that the server offers to agree on a session key is considered safe today.",
+   "why": "The key protects the whole session. With a weak method, someone who records the traffic could read it later.",
+   "fix": "Remove the method from KexAlgorithms in the SSH server's settings.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets the permitted methods in its role ssh-hardening."
+  },
+  "key": {
+   "title": "The server's own key",
+   "section": "key",
+   "severity": null,
+   "requires": "Every type of key by which the server proves who it is is considered safe today.",
+   "why": "With a weak key, someone else could pretend to be the server.",
+   "fix": "Remove the type from HostKeyAlgorithms, and the key itself.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets the permitted methods in its role ssh-hardening."
+  },
+  "enc": {
+   "title": "Encryption",
+   "section": "enc",
+   "severity": null,
+   "requires": "Every method that the server offers to encrypt a session is considered safe today.",
+   "why": "A weak method can let someone read parts of the session.",
+   "fix": "Remove the method from Ciphers in the SSH server's settings.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets the permitted methods in its role ssh-hardening."
+  },
+  "mac": {
+   "title": "Protection against changes",
+   "section": "mac",
+   "severity": null,
+   "requires": "Every method that the server offers to notice a changed message is considered safe today.",
+   "why": "With a weak method, someone could change the traffic without either side noticing.",
+   "fix": "Remove the method from MACs in the SSH server's settings.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets the permitted methods in its role ssh-hardening."
+  }
+ },
+ "left_out": []
+}

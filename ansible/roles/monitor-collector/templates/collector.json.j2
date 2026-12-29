@@ -5,9 +5,18 @@
     (COMPOSE_PROJECT_NAME), so Caddy's caddy_logs volume is
     <project>_caddy_logs on the host; both settings come from this one name. -#}
 {%- set project = 'deploy' -%}
+{#- What explains each check and each app. A collector before v0.7.0 refuses
+    these settings. -#}
+{%- set explained = (monitor_collector_publish_details | bool) and monitor_collector_version is version('0.7.0', '>=') -%}
 {%- set apps = [] -%}
 {%- for a in monitor_collector_apps -%}
-{%-   set _ = apps.append({'name': a.name, 'title': a.title, 'services': a.services | default([a.name]), 'hosts': a.hosts | default([])}) -%}
+{%-   set row = {'name': a.name, 'title': a.title, 'services': a.services | default([a.name]), 'hosts': a.hosts | default([])} -%}
+{%-   if explained -%}
+{%-     for k in ['purpose', 'backup', 'identity'] if k in a -%}
+{%-       set _ = row.update({k: a[k]}) -%}
+{%-     endfor -%}
+{%-   endif -%}
+{%-   set _ = apps.append(row) -%}
 {%- endfor -%}
 {%- set backups = [] -%}
 {%- for b in monitor_collector_backups -%}
@@ -35,6 +44,10 @@
     because a collector before v0.4.0 refuses it. -#}
 {%- if availability_fetch_enabled | default(false) | bool -%}
 {%-   set _ = sources.update({'external_records_dir': '/var/lib/backbar-monitor/external-records'}) -%}
+{%- endif -%}
+{%- if explained -%}
+{%-   set _ = sources.update({'catalogue': '/opt/deploy/scaffold/ansible/cis/catalogue',
+                               'gateway_checks': '/opt/deploy/evidence/gateway-checks.json'}) -%}
 {%- endif -%}
 {%- if notify_cis_scan_enabled | default(false) | bool -%}
 {%-   set _ = sources.xccdf.append({

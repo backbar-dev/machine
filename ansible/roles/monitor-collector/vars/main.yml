@@ -11,3 +11,6 @@ monitor_collector_record_jobs:
 
 # Seconds between two status records: the container watch's own interval.
 monitor_collector_status_every: "{{ (notify_container_watch_interval_min | default(5) | int) * 60 }}"
+
+# A sentence that Monitor shows as it stands.
+monitor_collector_sentence: '^[A-Z][^\x00-\x1f<>]{0,298}\.$'

@@ -685,6 +685,7 @@ jobs:
       - name: CIS rule map
         run: |
           python3 scripts/cis/test_rule_map.py
+          python3 scripts/cis/test_catalogues.py
           python3 scripts/cis/test_cis_results.py
           bash scripts/cis/test_live_state.sh
           python3 scripts/tests/test_audit_rules_filter.py

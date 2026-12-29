@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Tests of the texts that Monitor shows beside each check
+(ansible/cis/catalogue) and of scripts/server/gateway-checks.py."""
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+FOLDER = os.path.join(REPO, "ansible/cis/catalogue")
+SUITES = ("cis-host", "container-policy", "docker-host", "ssh")
+
+
+def load(suite):
+    with open(os.path.join(FOLDER, suite + ".json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def module(rel):
+    spec = importlib.util.spec_from_file_location("m", os.path.join(REPO, rel))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class Catalogues(unittest.TestCase):
+    def test_every_check_is_explained(self):
+        for suite in SUITES:
+            doc = load(suite)
+            self.assertEqual((doc["schema"], doc["suite"]), ("backbar.check-catalogue/1", suite))
+            # The collector refuses a larger file, and Monitor one over 2 MB.
+            self.assertLess(os.path.getsize(os.path.join(FOLDER, suite + ".json")), 1_400_000)
+            for cid, c in doc["checks"].items():
+                for part in ("title", "requires", "why", "section"):
+                    self.assertTrue(c[part], f"{suite} {cid} has no {part}")
+                self.assertTrue(any(c["section"] == n or c["section"].startswith(n + ".") for n in doc["sections"]), f"{suite} {cid}")
+                self.assertIn(c["met_by"], (None, "machine", "ubuntu", "exception", "not applicable", "open"))
+                self.assertEqual(bool(c["met_by"]), bool(c["met_by_text"]), f"{suite} {cid}")
+            for x in doc["left_out"]:
+                self.assertNotIn(x["id"], doc["checks"])
+                self.assertTrue(x["reason"])
+
+    def test_foreign_texts_carry_their_licence(self):
+        for suite in ("cis-host", "docker-host"):
+            self.assertGreater(len(load(suite)["source"]["notice"]), 1000)
+
+    def test_the_generated_files_are_current(self):
+        for script in ("catalogue.py", "docker_catalogue.py"):
+            r = subprocess.run([sys.executable, os.path.join(REPO, "scripts/cis", script), "check"], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_container_texts_name_exactly_the_controls_of_the_check(self):
+        m = module("ansible/files/compose-audit/check-compose-hardening.py")
+        controls = {key for name, group in vars(m).items() if name.endswith("CONTROLS") and isinstance(group, list)
+                    for _, key in group}
+        doc = load("container-policy")
+        self.assertEqual(controls, set(doc["checks"]) | {x["id"] for x in doc["left_out"]})
+
+
+class GatewayChecks(unittest.TestCase):
+    def run_of(self, name, at, status="completed", conclusion="success"):
+        return {"name": name, "head_sha": "a" * 40, "status": status, "conclusion": conclusion, "started_at": at,
+                "completed_at": at, "html_url": "https://github.com/x", "app": {"slug": "github-actions"}}
+
+    def test_the_newest_run_of_each_check_counts(self):
+        m = module("scripts/server/gateway-checks.py")
+        doc = m.keep([{"check_runs": [self.run_of("e2e", "2026-12-28T09:00:00Z"),
+                                      self.run_of("e2e", "2026-12-28T08:00:00Z", conclusion="failure")]},
+                      {"check_runs": [self.run_of("fuzz", "2026-12-28T08:00:00Z", conclusion="failure")]}], "a" * 40)
+        self.assertEqual([(c["name"], c["result"]) for c in doc["checks"]], [("e2e", "success"), ("fuzz", "failure")])
+
+    def test_an_unfinished_or_foreign_answer_is_refused(self):
+        m = module("scripts/server/gateway-checks.py")
+        for answer, commit in (([{"check_runs": [self.run_of("e2e", "x", status="in_progress")]}], "a" * 40),
+                               ([{"check_runs": []}], "a" * 40), ([{"check_runs": [self.run_of("e2e", "x")]}], "b" * 40)):
+            with self.assertRaises(SystemExit):
+                m.keep(answer, commit)
+
+
+if __name__ == "__main__":
+    unittest.main()

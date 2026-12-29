@@ -18,7 +18,7 @@
 - name: Check each app's name, title, services and host names
   ansible.builtin.assert:
     that:
-      - item.keys() | difference(['name', 'title', 'services', 'hosts']) | length == 0
+      - item.keys() | difference(['name', 'title', 'services', 'hosts', 'purpose', 'backup', 'identity']) | length == 0
       - item.name is defined and item.name is string and item.name is match('^[a-z][a-z0-9-]{0,39}$')
       - item.title is defined and item.title is string and item.title is match('^[A-Za-z][A-Za-z0-9 ,()-]{0,59}$')
       - (item.services | default([item.name])) is sequence
@@ -39,6 +39,27 @@
       Each app needs a lower-case name, a plain title (letters, digits,
       spaces, commas, brackets and hyphens), a list of lower-case Compose
       services and a list of at most 10 plain lower-case host names.
+  loop: "{{ monitor_collector_apps }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: Check what the inventory says of each app
+  ansible.builtin.assert:
+    that:
+      - (item.purpose | default('A.')) is string
+      - (item.purpose | default('A.')) is match(monitor_collector_sentence)
+      - said | reject('mapping') | list | length == 0
+      - said | map('list') | flatten | difference(['applies', 'note']) | length == 0
+      - said | map(attribute='applies', default='') | reject('boolean') | list | length == 0
+      - said | map(attribute='note', default='A.') | reject('match', monitor_collector_sentence) | list | length == 0
+      - said | rejectattr('applies') | rejectattr('note', 'defined') | list | length == 0
+    fail_msg: >-
+      An app's purpose is a sentence of at most 300 characters. Its backup and
+      identity each have applies (true or false) and a note, which is such a
+      sentence and is needed when applies is false.
+  vars:
+    said: "{{ [item.backup | default(omitted), item.identity | default(omitted)] }}"
+    omitted: {applies: true}
   loop: "{{ monitor_collector_apps }}"
   loop_control:
     label: "{{ item.name | default('?') }}"

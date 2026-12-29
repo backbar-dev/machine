@@ -1,0 +1,1196 @@
+{
+ "schema": "backbar.check-catalogue/1",
+ "suite": "docker-host",
+ "version": "154869da6418089decf7e1ab0cfca0e1cdfc5c49",
+ "source": {
+  "name": "docker-bench-security",
+  "version": "154869da6418089decf7e1ab0cfca0e1cdfc5c49",
+  "licence": "Apache-2.0",
+  "notice": "Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS\n\n   APPENDIX: How to apply the Apache License to your work.\n\n      To apply the Apache License to your work, attach the following\n      boilerplate notice, with the fields enclosed by brackets \"{}\"\n      replaced with your own identifying information. (Don't include\n      the brackets!)  The text should be enclosed in the appropriate\n      comment syntax for the file format. We also recommend that a\n      file or class name and description of purpose be included on the\n      same \"printed page\" as the copyright notice for easier\n      identification within third-party archives.\n\n   Copyright 2015 Docker, Inc.\n\n   Licensed under the Apache License, Version 2.0 (the \"License\");\n   you may not use this file except in compliance with the License.\n   You may obtain a copy of the License at\n\n       http://www.apache.org/licenses/LICENSE-2.0\n\n   Unless required by applicable law or agreed to in writing, software\n   distributed under the License is distributed on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n   See the License for the specific language governing permissions and\n   limitations under the License.",
+  "url": "https://github.com/docker/docker-bench-security"
+ },
+ "sections": {
+  "1": "The server",
+  "1.1": "Accounts and audit records",
+  "1.2": "General",
+  "2": "Docker's settings",
+  "3": "Permissions of Docker's files",
+  "4": "Images",
+  "5": "Running containers",
+  "6": "Tidiness",
+  "7": "Swarm, Docker's mode for several servers"
+ },
+ "checks": {
+  "1.1.1": {
+   "title": "Ensure a separate partition for containers has been created",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure a separate partition for containers has been created.",
+   "why": "If the containers fill the disk they share with the system, the logs and SSH can stop as well.",
+   "fix": "For new installations, you should create a separate partition for the /var/lib/docker mount point. For systems that have already been installed, you should use the Logical Volume Manager (LVM) within Linux to create a new partition.",
+   "met_by": "open",
+   "met_by_text": "Docker shares a file system with the rest of the server. Machine warns before the disk is full, and removes images that are no longer needed."
+  },
+  "1.1.2": {
+   "title": "Ensure only trusted users are allowed to control Docker daemon",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure only trusted users are allowed to control Docker daemon.",
+   "why": "Whoever may give Docker commands has full rights on the server.",
+   "fix": "You should remove any untrusted users from the docker group using command sudo gpasswd -d <your-user> docker or add trusted users to the docker group using command sudo usermod -aG docker <your-user>. You should not create a mapping of sensitive directories from the host to container volumes.\n\nWhat it changes: Only trust user are allow to build and execute containers as normal user.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "1.1.3": {
+   "title": "Ensure auditing is configured for the Docker daemon",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for the Docker daemon.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /usr/bin/dockerd -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.4": {
+   "title": "Ensure auditing is configured for Docker files and directories -/run/containerd",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories -/run/containerd.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -a exit,always -F path=/run/containerd -F perm=war -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.5": {
+   "title": "Ensure auditing is configured for Docker files and directories - /var/lib/docker",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /var/lib/docker.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /var/lib/docker -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.6": {
+   "title": "Ensure auditing is configured for Docker files and directories - /etc/docker",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /etc/docker.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /etc/docker -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.7": {
+   "title": "Ensure auditing is configured for Docker files and directories - docker.service",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - docker.service.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w the path of docker.service -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.8": {
+   "title": "Ensure auditing is configured for Docker files and directories - containerd.sock",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - containerd.sock.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w the path of containerd.sock -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "open",
+   "met_by_text": "This socket does not exist yet when the audit rules are loaded at the start of the server, and a rule for it would stop every rule after it. Machine watches containerd's program and settings instead."
+  },
+  "1.1.9": {
+   "title": "Ensure auditing is configured for Docker files and directories - docker.socket",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - docker.socket.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w the path of docker.socket -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.10": {
+   "title": "Ensure auditing is configured for Docker files and directories - /etc/default/docker",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /etc/default/docker.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /etc/default/docker -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.11": {
+   "title": "Ensure auditing is configured for Dockerfiles and directories - /etc/docker/daemon.json",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Dockerfiles and directories - /etc/docker/daemon.json.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /etc/docker/daemon.json -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.12": {
+   "title": "Ensure auditing is configured for Dockerfiles and directories - /etc/containerd/config.toml",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Dockerfiles and directories - /etc/containerd/config.toml.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /etc/containerd/config.toml -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.13": {
+   "title": "Ensure auditing is configured for Docker files and directories - /etc/sysconfig/docker",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /etc/sysconfig/docker.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /etc/sysconfig/docker -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.14": {
+   "title": "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /usr/bin/containerd -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.15": {
+   "title": "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd-shim",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd-shim.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /usr/bin/containerd-shim -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.16": {
+   "title": "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd-shim-runc-v1",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd-shim-runc-v1.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /usr/bin/containerd-shim-runc-v1 -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.17": {
+   "title": "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd-shim-runc-v2",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd-shim-runc-v2.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /usr/bin/containerd-shim-runc-v2 -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.1.18": {
+   "title": "Ensure auditing is configured for Docker files and directories - /usr/bin/runc",
+   "section": "1.1",
+   "severity": null,
+   "requires": "Ensure auditing is configured for Docker files and directories - /usr/bin/runc.",
+   "why": "The audit log records every change to this file or folder. After an intrusion, that record shows what was changed and when.",
+   "fix": "Install auditd. Add -w /usr/bin/runc -k docker to the /etc/audit/rules.d/audit.rules file. Then restart the audit daemon using command service auditd restart.\n\nWhat it changes: Audit can generate large log files. So you need to make sure that they are rotated and archived periodically. Create a separate partition for audit logs to avoid filling up other critical partitions.",
+   "met_by": "machine",
+   "met_by_text": "Machine's role baseline-hardening watches Docker's programs, folders and settings that exist on the server."
+  },
+  "1.2.1": {
+   "title": "Ensure the container host has been Hardened",
+   "section": "1.2",
+   "severity": null,
+   "requires": "Ensure the container host has been Hardened.",
+   "why": "A container is only as safe as the server under it.",
+   "fix": "You may consider various Security Benchmarks for your container host.",
+   "met_by": "machine",
+   "met_by_text": "The CIS host suite shows each rule for the server itself."
+  },
+  "1.2.2": {
+   "title": "Ensure that the version of Docker is up to date",
+   "section": "1.2",
+   "severity": null,
+   "requires": "Ensure that the version of Docker is up to date.",
+   "why": "Known faults in Docker are corrected in newer versions.",
+   "fix": "You should monitor versions of Docker releases and make sure your software is updated as required.\n\nWhat it changes: You should perform a risk assessment regarding Docker version updates and review how they may impact your operations.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.1": {
+   "title": "Run the Docker daemon as a non-root user, if possible",
+   "section": "2",
+   "severity": null,
+   "requires": "Run the Docker daemon as a non-root user, if possible.",
+   "why": "A fault in Docker would then no longer give full rights on the server.",
+   "fix": "Follow the current Dockerdocumentation on how to install the Docker daemon as a non-root user.\n\nWhat it changes: There are multiple prerequisites depending on which distribution that is in use, and also known limitations regarding networking and resource limitation. Running in rootless mode also changes the location of any configuration files in use, including all containers using the daemon.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.2": {
+   "title": "Ensure network traffic is restricted between containers on the default bridge",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure network traffic is restricted between containers on the default bridge.",
+   "why": "Containers on Docker's default network could otherwise reach one another without a decision.",
+   "fix": "Edit the Docker daemon configuration file to ensure that inter-container communication is disabled: icc: false.\n\nWhat it changes: Inter-container communication is disabled on the default network bridge. If any communication between containers on the same host is desired, it needs to be explicitly defined using container linking or custom networks.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets icc to false in Docker's settings."
+  },
+  "2.3": {
+   "title": "Ensure the logging level is set to 'info'",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure the logging level is set to 'info'.",
+   "why": "With fewer messages a fault is hard to trace, and with more the log fills with detail that nobody reads.",
+   "fix": "Ensure that the Docker daemon configuration file has the following configuration included log-level: info. Alternatively, run the Docker daemon as following: dockerd --log-level=info",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.4": {
+   "title": "Ensure Docker is allowed to make changes to iptables",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure Docker is allowed to make changes to iptables.",
+   "why": "Docker keeps the containers' networks apart with firewall rules. Without them the separation is gone.",
+   "fix": "Do not run the Docker daemon with --iptables=false option.\n\nWhat it changes: The Docker daemon service requires iptables rules to be enabled before it starts.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.5": {
+   "title": "Ensure insecure registries are not used",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure insecure registries are not used.",
+   "why": "An image from a registry without encryption could be exchanged on its way.",
+   "fix": "You should ensure that no insecure registries are in use.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.6": {
+   "title": "Ensure aufs storage driver is not used",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure aufs storage driver is not used.",
+   "why": "aufs is an old way to store images that is no longer maintained.",
+   "fix": "Do not start Docker daemon as using dockerd --storage-driver aufs option.\n\nWhat it changes: aufs is the only storage driver that allows containers to share executable and shared  library memory. Its use should be reviewed in line with your organization's security policy.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.7": {
+   "title": "Ensure TLS authentication for Docker daemon is configured",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure TLS authentication for Docker daemon is configured.",
+   "why": "If Docker listens on the network without certificates, anyone who reaches it controls the server.",
+   "fix": "Follow the steps mentioned in the Docker documentation or other references. By default, TLS authentication is not configured.\n\nWhat it changes: You would need to manage and guard certificates and keys for the Docker daemon and Docker clients.",
+   "met_by": "machine",
+   "met_by_text": "Docker does not listen on the network at all, so it needs no certificates."
+  },
+  "2.8": {
+   "title": "Ensure the default ulimit is configured appropriately",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure the default ulimit is configured appropriately.",
+   "why": "A limit on open files and processes keeps one container from using up what all of them share.",
+   "fix": "Run Docker in daemon mode and pass --default-ulimit as option with respective ulimits as appropriate in your environment and in line with your security policy. Example: dockerd --default-ulimit nproc=1024:2048 --default-ulimit nofile=100:200\n\nWhat it changes: If ulimits are set incorrectly this could cause issues with system resources, possibly causing a denial of service condition.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.9": {
+   "title": "Enable user namespace support",
+   "section": "2",
+   "severity": null,
+   "requires": "Enable user namespace support.",
+   "why": "Root in a container would then be an ordinary number on the server, with no rights there.",
+   "fix": "Please consult the Docker documentation for various ways in which this can be configured depending upon your requirements. The high-level steps are: Ensure that the files /etc/subuid and /etc/subgid exist. Start the docker daemon with --userns-remap flag.\n\nWhat it changes: User namespace remapping is incompatible with a number of Docker features and also currently breaks some of its functionalities.",
+   "met_by": "open",
+   "met_by_text": "Machine does not set this. The apps run under ordinary account numbers of their own instead, which the containers suite checks."
+  },
+  "2.10": {
+   "title": "Ensure the default cgroup usage has been confirmed",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure the default cgroup usage has been confirmed.",
+   "why": "A group of another choosing could pass over the limits for memory and processor time.",
+   "fix": "The default setting is in line with good security practice and can be left in situ.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.11": {
+   "title": "Ensure base device size is not changed until needed",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure base device size is not changed until needed.",
+   "why": "A larger base size lets one container take more of the disk.",
+   "fix": "Do not set --storage-opt dm.basesize until needed.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.12": {
+   "title": "Ensure that authorization for Docker client commands is enabled",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure that authorization for Docker client commands is enabled.",
+   "why": "Docker by itself knows only all or nothing. An additional program can allow single commands.",
+   "fix": "Install/Create an authorization plugin. Configure the authorization policy as desired. Start the docker daemon using command dockerd --authorization-plugin=<PLUGIN_ID>\n\nWhat it changes: Each Docker command needs to pass through the authorization plugin mechanism. This may have a performance impact",
+   "met_by": "open",
+   "met_by_text": "Machine does not use an additional program for this. Only root and the accounts in Docker's group may give Docker commands."
+  },
+  "2.13": {
+   "title": "Ensure centralized and remote logging is configured",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure centralized and remote logging is configured.",
+   "why": "An intruder who deletes the logs on the server cannot delete the copy elsewhere.",
+   "fix": "Set up the desired log driver following its documentation. Start the docker daemon using that logging driver. Example: dockerd --log-driver=syslog --log-opt syslog-address=tcp://192.xxx.xxx.xxx",
+   "met_by": "machine",
+   "met_by_text": "Machine's log export copies each container's lines off the server, where the export is set up."
+  },
+  "2.14": {
+   "title": "Ensure containers are restricted from acquiring new privileges",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure containers are restricted from acquiring new privileges.",
+   "why": "A program in a container could otherwise gain more rights than the app was given.",
+   "fix": "You should run the Docker daemon using command: dockerd --no-new-privileges\n\nWhat it changes: no_new_priv prevents LSMs such as SELinux from escalating the privileges of individual containers.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets no-new-privileges in Docker's settings, and each app's Compose file sets it again."
+  },
+  "2.15": {
+   "title": "Ensure live restore is enabled",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure live restore is enabled.",
+   "why": "The containers keep running while Docker itself is restarted, for example for an update.",
+   "fix": "Run Docker in daemon mode and pass --live-restore option.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets live-restore in Docker's settings."
+  },
+  "2.16": {
+   "title": "Ensure Userland Proxy is Disabled",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure Userland Proxy is Disabled.",
+   "why": "The additional program for open ports is not needed, and each program less is one less to attack.",
+   "fix": "You should run the Docker daemon using command: dockerd --userland-proxy=false\n\nWhat it changes: Some systems with older Linux kernels may not be able to support hairpin NAT and therefore require the userland proxy service. Also, some networking setups can be impacted by the removal of the userland proxy.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets userland-proxy to false in Docker's settings."
+  },
+  "2.17": {
+   "title": "Ensure that a daemon-wide custom seccomp profile is applied if appropriate",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure that a daemon-wide custom seccomp profile is applied if appropriate.",
+   "why": "A profile of one's own can forbid still more calls to the kernel than Docker's does.",
+   "fix": "By default, Docker's default seccomp profile is applied. If this is adequate for your environment, no action is necessary.\n\nWhat it changes: A misconfigured seccomp profile could possibly interrupt your container environment. You should therefore exercise extreme care if you choose to override the default settings.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "2.18": {
+   "title": "Ensure that experimental features are not implemented in production",
+   "section": "2",
+   "severity": null,
+   "requires": "Ensure that experimental features are not implemented in production.",
+   "why": "Experimental functions are less tested than the others.",
+   "fix": "You should not pass --experimental as a runtime parameter to the Docker daemon on production systems.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.1": {
+   "title": "Ensure that the docker.service file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the docker.service file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "Find out the file location: systemctl show -p FragmentPath docker.service. If the file does not exist, this recommendation is not applicable. If the file does exist, you should run the command chown root:root <path>, in order to set the ownership and group ownership for the file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.2": {
+   "title": "Ensure that docker.service file permissions are appropriately set",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that docker.service file permissions are appropriately set.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "Find out the file location: systemctl show -p FragmentPath docker.service. If the file does not exist, this recommendation is not applicable. If the file exists, run the command chmod 644 <path> to set the file permissions to 644.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.3": {
+   "title": "Ensure that docker.socket file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that docker.socket file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "Find out the file location: systemctl show -p FragmentPath docker.socket. If the file does not exist, this recommendation is not applicable. If the file exists, run the command chown root:root <path> to set the ownership and group ownership for the file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.4": {
+   "title": "Ensure that docker.socket file permissions are set to 644 or more restrictive",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that docker.socket file permissions are set to 644 or more restrictive.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "Find out the file location: systemctl show -p FragmentPath docker.socket. If the file does not exist, this recommendation is not applicable. If the file does exist, you should run the command chmod 644 <path> to set the file permissions to 644.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.5": {
+   "title": "Ensure that the /etc/docker directory ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the /etc/docker directory ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root /etc/docker. This sets the ownership and group ownership for the directory to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.6": {
+   "title": "Ensure that /etc/docker directory permissions are set to 755 or more restrictively",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that /etc/docker directory permissions are set to 755 or more restrictively.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 755 /etc/docker. This sets the permissions for the directory to 755.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.7": {
+   "title": "Ensure that registry certificate file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that registry certificate file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root /etc/docker/certs.d/<registry-name>/*. This would set the individual ownership and group ownership for the registry certificate files to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.8": {
+   "title": "Ensure that registry certificate file permissions are set to 444 or more restrictively",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that registry certificate file permissions are set to 444 or more restrictively.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 444 /etc/docker/certs.d/<registry-name>/*. This would set the permissions for the registry certificate files to 444.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.9": {
+   "title": "Ensure that TLS CA certificate file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that TLS CA certificate file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root <path to TLS CA certificate file>. This sets the individual ownership and group ownership for the TLS CA certificate file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.10": {
+   "title": "Ensure that TLS CA certificate file permissions are set to 444 or more restrictively",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that TLS CA certificate file permissions are set to 444 or more restrictively.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 444 <path to TLS CA certificate file>. This sets the file permissions on the TLS CA file to 444.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.11": {
+   "title": "Ensure that Docker server certificate file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that Docker server certificate file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root <path to Docker server certificate file>. This sets the individual ownership and the group ownership for the Docker server certificate file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.12": {
+   "title": "Ensure that the Docker server certificate file permissions are set to 444 or more restrictively",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the Docker server certificate file permissions are set to 444 or more restrictively.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 444 <path to Docker server certificate file>. This sets the file permissions of the Docker server certificate file to 444.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.13": {
+   "title": "Ensure that the Docker server certificate key file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the Docker server certificate key file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root <path to Docker server certificate key file>. This sets the individual ownership and group ownership for the Docker server certificate key file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.14": {
+   "title": "Ensure that the Docker server certificate key file permissions are set to 400",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the Docker server certificate key file permissions are set to 400.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 400 <path to Docker server certificate key file>. This sets the Docker server certificate key file permissions to 400.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.15": {
+   "title": "Ensure that the Docker socket file ownership is set to root:docker",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the Docker socket file ownership is set to root:docker.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:docker /var/run/docker.sock. This sets the ownership to root and group ownership to docker for the default Docker socket file.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.16": {
+   "title": "Ensure that the Docker socket file permissions are set to 660 or more restrictively",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the Docker socket file permissions are set to 660 or more restrictively.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 660 /var/run/docker.sock. This sets the file permissions of the Docker socket file to 660.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.17": {
+   "title": "Ensure that the daemon.json file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the daemon.json file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root /etc/docker/daemon.json. This sets the ownership and group ownership for the file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.18": {
+   "title": "Ensure that daemon.json file permissions are set to 644 or more restrictive",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that daemon.json file permissions are set to 644 or more restrictive.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 644 /etc/docker/daemon.json. This sets the file permissions for this file to 644.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.19": {
+   "title": "Ensure that the /etc/default/docker file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the /etc/default/docker file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root /etc/default/docker. This sets the ownership and group ownership of the file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.20": {
+   "title": "Ensure that the /etc/default/docker file permissions are set to 644 or more restrictively",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the /etc/default/docker file permissions are set to 644 or more restrictively.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 644 /etc/default/docker. This sets the file permissions for this file to 644.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.21": {
+   "title": "Ensure that the /etc/sysconfig/docker file permissions are set to 644 or more restrictively",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the /etc/sysconfig/docker file permissions are set to 644 or more restrictively.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 644 /etc/sysconfig/docker. This sets the file permissions for this file to 644.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.22": {
+   "title": "Ensure that the /etc/sysconfig/docker file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the /etc/sysconfig/docker file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root /etc/sysconfig/docker. This sets the ownership and group ownership for the file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.23": {
+   "title": "Ensure that the Containerd socket file ownership is set to root:root",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the Containerd socket file ownership is set to root:root.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chown root:root /run/containerd/containerd.sock. This sets the ownership and group ownership for the file to root.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "3.24": {
+   "title": "Ensure that the Containerd socket file permissions are set to 660 or more restrictively",
+   "section": "3",
+   "severity": null,
+   "requires": "Ensure that the Containerd socket file permissions are set to 660 or more restrictively.",
+   "why": "Whoever can change this file or folder can change what Docker does, and Docker has full rights on the server. Only root may do so.",
+   "fix": "You should run the following command: chmod 660 /run/containerd/containerd.sock. This sets the file permissions for this file to 660.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.1": {
+   "title": "Ensure that a user for the container has been created",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure that a user for the container has been created.",
+   "why": "Root in a container is the same number as root on the server.",
+   "fix": "You should ensure that the Dockerfile for each container image contains the information: USER <username or ID>. If there is no specific user created in the container base image, then make use of the useradd command to add a specific user before the USER instruction in the Dockerfile.\n\nWhat it changes: Running as a non-root user can present challenges where you wish to bind mount volumes from the underlying host. In this case, care should be taken to ensure that the user running the contained process can read and write to the bound directory, according to their requirements.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.2": {
+   "title": "Ensure that containers use only trusted base images",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure that containers use only trusted base images.",
+   "why": "An image contains whole programs from someone else. It should come from a source that is known.",
+   "fix": "Configure and use Docker Content trust. View the history of each Docker image to evaluate its risk, dependent on the sensitivity of the application you wish to deploy using it. Scan Docker images for vulnerabilities at regular intervals.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.3": {
+   "title": "Ensure that unnecessary packages are not installed in the container",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure that unnecessary packages are not installed in the container.",
+   "why": "Each additional program can have faults and can serve an intruder as a tool.",
+   "fix": "You should not install anything within the container that is not required. You should consider using a minimal base image if you can. Some of the options available include BusyBox and Alpine. Not only can this trim your image size considerably, but there would also be fewer pieces of software which could contain vectors for attack.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.4": {
+   "title": "Ensure images are scanned and rebuilt to include security patches",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure images are scanned and rebuilt to include security patches.",
+   "why": "Known faults are corrected only when an image is built again with the corrected packages.",
+   "fix": "Images should be re-built ensuring that the latest version of the base images are used, to keep the operating system patch level at an appropriate level. Once the images have been re-built, containers should be re-started making use of the updated images.",
+   "met_by": "machine",
+   "met_by_text": "Trivy looks through the images every day. The image suite shows what it found."
+  },
+  "4.5": {
+   "title": "Ensure Content trust for Docker is Enabled",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure Content trust for Docker is Enabled.",
+   "why": "A signature shows that an image is really from its maker.",
+   "fix": "Add DOCKER_CONTENT_TRUST variable to the /etc/environment file using command echo DOCKER_CONTENT_TRUST=1 | sudo tee -a /etc/environment.\n\nWhat it changes: This prevents users from working with tagged images unless they contain a signature.",
+   "met_by": "open",
+   "met_by_text": "Machine does not use Docker's older signatures. It pins each image by its digest instead, so that no other image can take its place."
+  },
+  "4.6": {
+   "title": "Ensure that HEALTHCHECK instructions have been added to container images",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure that HEALTHCHECK instructions have been added to container images.",
+   "why": "Docker can then tell whether the app still works, and not only whether it still runs.",
+   "fix": "You should follow the Docker documentation and rebuild your container images to include the HEALTHCHECK instruction.",
+   "met_by": "open",
+   "met_by_text": "The benchmark looks at the image. Machine asks for the health check in the app's Compose file, which the containers suite checks."
+  },
+  "4.7": {
+   "title": "Ensure update instructions are not used alone in the Dockerfile",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure update instructions are not used alone in the Dockerfile.",
+   "why": "Otherwise a stored result of an old update may be used again, and corrections are missing.",
+   "fix": "You should use update instructions together with install instructions and version pinning for packages while installing them. This prevent caching and force the extraction of the required versions. Alternatively, you could use the --no-cache flag during the docker build process to avoid using cached layers.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.8": {
+   "title": "Ensure setuid and setgid permissions are removed",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure setuid and setgid permissions are removed.",
+   "why": "Programs that run with their owner's rights can help an intruder to more rights.",
+   "fix": "You should allow setuid and setgid permissions only on executables which require them. You could remove these permissions at build time by adding the following command in your Dockerfile, preferably towards the end of the Dockerfile: RUN find / -perm /6000 -type f -exec chmod a-s {} ; || true\n\nWhat it changes: The above command would break all executables that depend on setuid or setgid permissions including legitimate ones. You should therefore be careful to modify the command to suit your requirements so that it does not reduce the permissions of legitimate programs excessively. Because of this, you should exercise a degree of caution and examine all processes carefully before making this type of modification in order to avoid outages.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.9": {
+   "title": "Ensure that COPY is used instead of ADD in Dockerfiles",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure that COPY is used instead of ADD in Dockerfiles.",
+   "why": "ADD can load files from the internet or unpack archives without anyone noticing.",
+   "fix": "You should use COPY rather than ADD instructions in Dockerfiles.\n\nWhat it changes: Care needs to be taken in implementing this control if the application requires functionality that is part of the ADD instruction, for example, if you need to retrieve files from remote URLS.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.10": {
+   "title": "Ensure secrets are not stored in Dockerfiles",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure secrets are not stored in Dockerfiles.",
+   "why": "Everyone who has the image can read whatever was written into it.",
+   "fix": "Do not store any kind of secrets within Dockerfiles. Where secrets are required during the build process, make use of a secrets management tool, such as the buildkit builder included with Docker.\n\nWhat it changes: A proper secrets management process will be required for Docker image building.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.11": {
+   "title": "Ensure only verified packages are installed",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure only verified packages are installed.",
+   "why": "A package that nobody checked can hold foreign code.",
+   "fix": "You should use a secure package distribution mechanism of your choice to ensure the authenticity of software packages.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "4.12": {
+   "title": "Ensure all signed artifacts are validated",
+   "section": "4",
+   "severity": null,
+   "requires": "Ensure all signed artifacts are validated.",
+   "why": "A signature that nobody checks protects from nothing.",
+   "fix": "Validate artifacts signatures before uploading to the package registry.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.1": {
+   "title": "Ensure swarm mode is not Enabled, if not needed",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure swarm mode is not Enabled, if not needed.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "If swarm mode has been enabled on a system in error, you should run the command: docker swarm leave\n\nWhat it changes: Disabling swarm mode will impact the operation of Docker Enterprise components if these are in use.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.2": {
+   "title": "Ensure that, if applicable, an AppArmor Profile is enabled",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that, if applicable, an AppArmor Profile is enabled.",
+   "why": "AppArmor forbids a container certain actions even when the app itself is taken over.",
+   "fix": "If AppArmor is applicable for your Linux OS, you should enable it. Alternatively, Docker's default AppArmor policy can be used.\n\nWhat it changes: The container will have the security controls defined in the AppArmor profile. It should be noted that if the AppArmor profile is misconfigured, this may cause issues with the operation of the container.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.3": {
+   "title": "Ensure that, if applicable, SELinux security options are set",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that, if applicable, SELinux security options are set.",
+   "why": "SELinux does the same on other systems. Ubuntu uses AppArmor in its place.",
+   "fix": "Set the SELinux State. Set the SELinux Policy. Create or import a SELinux policy template for Docker containers. Start Docker in daemon mode with SELinux enabled. Start your Docker container using the security options.\n\nWhat it changes: Any restrictions defined in the SELinux policy will be applied to your containers. It should be noted that if your SELinux policy is misconfigured, this may have an impact on the correct operation of the affected containers.",
+   "met_by": "not applicable",
+   "met_by_text": "Ubuntu uses AppArmor and not SELinux."
+  },
+  "5.4": {
+   "title": "Ensure that Linux kernel capabilities are restricted within containers",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that Linux kernel capabilities are restricted within containers.",
+   "why": "Each kernel capability left over is a tool for an intruder.",
+   "fix": "You could remove all the currently configured capabilities and then restore only the ones you specifically use: docker run --cap-drop=all --cap-add={<Capability 1>,<Capability 2>} <Run arguments> <Container Image Name or ID> <Command>\n\nWhat it changes: Restrictions on processes within a container are based on which Linux capabilities are in force. Removal of the NET_RAW capability prevents the container from creating raw sockets which is good security practice under most circumstances, but may affect some networking utilities.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.5": {
+   "title": "Ensure that privileged containers are not used",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that privileged containers are not used.",
+   "why": "A privileged container has nearly every right that the server's administrator has.",
+   "fix": "You should not run containers with the --privileged flag.\n\nWhat it changes: If you start a container without the --privileged flag, it will not have excessive default capabilities.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.6": {
+   "title": "Ensure sensitive host system directories are not mounted on containers",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure sensitive host system directories are not mounted on containers.",
+   "why": "System folders can hold passwords and keys, and changes to them affect the whole server.",
+   "fix": "You should not mount directories which are security sensitive on the host within containers, especially in read-write mode.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.7": {
+   "title": "Ensure sshd is not run within containers",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure sshd is not run within containers.",
+   "why": "SSH in a container is a further way in that nobody watches.",
+   "fix": "Uninstall the SSH daemon from the container and use docker exec to enter a container on the remote host.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.8": {
+   "title": "Ensure privileged ports are not mapped within containers",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure privileged ports are not mapped within containers.",
+   "why": "Ports below 1024 belong to the well-known services, so only the web server should have them.",
+   "fix": "You should not map container ports to privileged host ports when starting a container. You should also, ensure that there is no such container to host privileged port mapping declarations in the Dockerfile.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.9": {
+   "title": "Ensure that only needed ports are open on the container",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that only needed ports are open on the container.",
+   "why": "Each open port is a way in.",
+   "fix": "You should ensure that the Dockerfile for each container image only exposes needed ports.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.10": {
+   "title": "Ensure that the host's network namespace is not shared",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the host's network namespace is not shared.",
+   "why": "On the server's network an app could reach services that listen for the server alone.",
+   "fix": "You should not pass the --net=host option when starting any container.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.11": {
+   "title": "Ensure that the memory usage for containers is limited",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the memory usage for containers is limited.",
+   "why": "One app with a fault could otherwise use all the memory of the server.",
+   "fix": "You should run the container with only as much memory as it requires by using the --memory argument.\n\nWhat it changes: If correct memory limits are not set on each container, one process can expand its usage and cause other containers to run out of resources.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.12": {
+   "title": "Ensure that CPU priority is set appropriately on containers",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that CPU priority is set appropriately on containers.",
+   "why": "When the processor is busy, the priority decides which app goes first.",
+   "fix": "You should manage the CPU runtime between your containers dependent on their priority within your organization. To do so start the container using the --cpu-shares argument.\n\nWhat it changes: If you do not correctly assign CPU thresholds, the container process may run out of resources and become unresponsive. If CPU resources on the host are not constrainted, CPU shares do not place any restrictions on individual resources.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.13": {
+   "title": "Ensure that the container's root filesystem is mounted as read only",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the container's root filesystem is mounted as read only.",
+   "why": "An intruder can then neither change the app's program nor leave tools behind.",
+   "fix": "You should add a --read-only flag at a container's runtime to enforce the container's root filesystem being mounted as read only.\n\nWhat it changes: Enabling --read-only at container runtime may break some container OS packages if a data writing strategy is not defined. You should define what the container's data should and should not persist at runtime in order to decide which strategy to use.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.14": {
+   "title": "Ensure that incoming container traffic is bound to a specific host interface",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that incoming container traffic is bound to a specific host interface.",
+   "why": "A port that is bound to every address is also open on networks nobody thought of.",
+   "fix": "You should bind the container port to a specific host interface on the desired host port. Example: docker run --detach --publish 10.2.3.4:49153:80 nginx In this example, the container port 80 is bound to the host port on 49153 and would accept incoming connection only from the 10.2.3.4 external interface.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.15": {
+   "title": "Ensure that the 'on-failure' container restart policy is set to '5'",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the 'on-failure' container restart policy is set to '5'.",
+   "why": "A container that fails at every start would otherwise start again without end.",
+   "fix": "If you wish a container to be automatically restarted, a sample command is docker run --detach --restart=on-failure:5 nginx\n\nWhat it changes: If this option is set, a container will only attempt to restart itself 5 times.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.16": {
+   "title": "Ensure that the host's process namespace is not shared",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the host's process namespace is not shared.",
+   "why": "The app could otherwise see and stop the server's own processes.",
+   "fix": "You should not start a container with the --pid=host argument.\n\nWhat it changes: Container processes cannot see processes on the host system.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.17": {
+   "title": "Ensure that the host's IPC namespace is not shared",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the host's IPC namespace is not shared.",
+   "why": "The app could otherwise read memory that programs of the server share.",
+   "fix": "You should not start a container with the --ipc=host argument.\n\nWhat it changes: Shared memory segments are used in order to accelerate interprocess communications, commonly in high-performance applications. If this type of application is containerized into multiple containers, you might need to share the IPC namespace of the containers in order to achieve high performance. Under these circumstances, you should still only share container specific IPC namespaces and not the host IPC namespace.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.18": {
+   "title": "Ensure that host devices are not directly exposed to containers",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that host devices are not directly exposed to containers.",
+   "why": "With access to the disk, an app could read every file on the server.",
+   "fix": "You should not directly expose host devices to containers. If you do need to expose host devices to containers, you should use granular permissions as appropriate to your organization.\n\nWhat it changes: You would not be able to use host devices directly within containers.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.19": {
+   "title": "Ensure that the default ulimit is overwritten at runtime if needed",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the default ulimit is overwritten at runtime if needed.",
+   "why": "An app that needs other limits should have them on purpose.",
+   "fix": "You should only override the default ulimit settings if needed in a specific case.\n\nWhat it changes: If ulimits are not set correctly, overutilization by individual containers could make the host system unusable.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.20": {
+   "title": "Ensure mount propagation mode is not set to shared",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure mount propagation mode is not set to shared.",
+   "why": "A folder mounted in the container would otherwise appear on the server as well.",
+   "fix": "Do not mount volumes in shared mode propagation.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.21": {
+   "title": "Ensure that the host's UTS namespace is not shared",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the host's UTS namespace is not shared.",
+   "why": "The app could otherwise change the server's host name.",
+   "fix": "You should not start a container with the --uts=host argument.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.22": {
+   "title": "Ensure the default seccomp profile is not Disabled",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure the default seccomp profile is not Disabled.",
+   "why": "The profile stops calls to the kernel that an app does not need.",
+   "fix": "By default, seccomp profiles are enabled. You do not need to do anything unless you want to modify and use a modified seccomp profile.\n\nWhat it changes: With Docker 1.10 and greater, the default seccomp profile blocks syscalls, regardless of -- cap-add passed to the container.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.23": {
+   "title": "Ensure that docker exec commands are not used with the privileged option",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that docker exec commands are not used with the privileged option.",
+   "why": "Such a command gives a process in the container full rights, past all its limits.",
+   "fix": "You should not use the --privileged option in docker exec commands.\n\nWhat it changes: If you need enhanced capabilities within a container, then run it with all the permissions it requires. These should be specified individually.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.24": {
+   "title": "Ensure that docker exec commands are not used with the user=root option",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that docker exec commands are not used with the user=root option.",
+   "why": "Such a command works as root in a container that otherwise does without root.",
+   "fix": "You should not use the --user=root option in docker exec commands.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.25": {
+   "title": "Ensure that cgroup usage is confirmed",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that cgroup usage is confirmed.",
+   "why": "A group of another choosing could pass over the limits for memory and processor time.",
+   "fix": "You should not use the --cgroup-parent option within the docker run command unless strictly required.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.26": {
+   "title": "Ensure that the container is restricted from acquiring additional privileges",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the container is restricted from acquiring additional privileges.",
+   "why": "A program in the container could otherwise gain more rights than the app was given.",
+   "fix": "You should start your container with the options: docker run --rm -it --security-opt=no-new-privileges ubuntu bash\n\nWhat it changes: The no_new_priv option prevents LSMs like SELinux from allowing processes to acquire new privileges.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.27": {
+   "title": "Ensure that container health is checked at runtime",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that container health is checked at runtime.",
+   "why": "A process can be running and yet answer nobody.",
+   "fix": "You should run the container using the --health-cmd parameter.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.28": {
+   "title": "Ensure that Docker commands always make use of the latest version of their image",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that Docker commands always make use of the latest version of their image.",
+   "why": "An old copy of an image can lack corrections.",
+   "fix": "You should use proper version pinning mechanisms (the <latest> tag which is assigned by default is still vulnerable to caching attacks) to avoid extracting cached older versions. Version pinning mechanisms should be used for base images, packages, and entire images. You can customize version pinning rules according to your requirements.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.29": {
+   "title": "Ensure that the PIDs cgroup limit is used",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the PIDs cgroup limit is used.",
+   "why": "An app that starts processes without end could otherwise stop the whole server.",
+   "fix": "Use --pids-limit flag with an appropriate value when launching the container.\n\nWhat it changes: Set the PIDs limit value as appropriate. Incorrect values might leave containers unusable.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "5.30": {
+   "title": "Ensure that Docker's default bridge 'docker0' is not used",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that Docker's default bridge 'docker0' is not used.",
+   "why": "On Docker's default network, apps that have nothing to do with one another would meet.",
+   "fix": "You should follow the Docker documentation and set up a user-defined network. All the containers should be run in this network.\n\nWhat it changes: User-defined networks need to be configured and managed in line with organizational security policy.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.31": {
+   "title": "Ensure that the host's user namespaces are not shared",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the host's user namespaces are not shared.",
+   "why": "Containers with the server's account numbers lose a part of their separation.",
+   "fix": "You should not share user namespaces between host and containers.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "5.32": {
+   "title": "Ensure that the Docker socket is not mounted inside any containers",
+   "section": "5",
+   "severity": null,
+   "requires": "Ensure that the Docker socket is not mounted inside any containers.",
+   "why": "Whoever can write to Docker's socket controls the server.",
+   "fix": "You should ensure that no containers mount docker.sock as a volume.",
+   "met_by": "machine",
+   "met_by_text": "The containers suite shows the setting for each container."
+  },
+  "6.1": {
+   "title": "Ensure that image sprawl is avoided",
+   "section": "6",
+   "severity": null,
+   "requires": "Ensure that image sprawl is avoided.",
+   "why": "Old images take up space, and one with known faults could be started again by mistake.",
+   "fix": "You should keep only the images that you actually need and establish a workflow to remove old or stale images from the host. Additionally, you should use features such as pull-by-digest to get specific images from the registry.\n\nWhat it changes: docker system prune -a removes all exited containers as well as all images and volumes that are not referenced by running containers, including for UCP and DTR.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "6.2": {
+   "title": "Ensure that container sprawl is avoided",
+   "section": "6",
+   "severity": null,
+   "requires": "Ensure that container sprawl is avoided.",
+   "why": "Stopped and forgotten containers are looked after by nobody.",
+   "fix": "You should periodically check your container inventory on each host and clean up containers which are not in active use with the command: docker container prune\n\nWhat it changes: You should retain containers that are actively in use, and delete ones which are no longer needed.",
+   "met_by": null,
+   "met_by_text": null
+  },
+  "7.1": {
+   "title": "Ensure that the minimum number of manager nodes have been created in a swarm",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that the minimum number of manager nodes have been created in a swarm.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "If an excessive number of managers is configured, the excess nodes can be demoted to workers using command: docker node demote <manager node ID to be demoted>",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  },
+  "7.2": {
+   "title": "Ensure that swarm services are bound to a specific host interface",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that swarm services are bound to a specific host interface.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "Resolving this issues requires re-initialization of the swarm, specifying a specific interface for the --listen-addr parameter.",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  },
+  "7.3": {
+   "title": "Ensure that all Docker swarm overlay networks are encrypted",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that all Docker swarm overlay networks are encrypted.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "You should create overlay networks the with --opt encrypted flag.",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  },
+  "7.4": {
+   "title": "Ensure that Docker's secret management commands are used for managing secrets in a swarm cluster",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that Docker's secret management commands are used for managing secrets in a swarm cluster.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "You should follow the docker secret documentation and use it to manage secrets effectively.",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  },
+  "7.5": {
+   "title": "Ensure that swarm manager is run in auto-lock mode",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that swarm manager is run in auto-lock mode.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "If you are initializing a swarm, use the command: docker swarm init --autolock. If you want to set --autolock on an existing swarm manager node, use the command: docker swarm update --autolock.\n\nWhat it changes: A swarm in auto-lock mode will not recover from a restart without manual intervention from an administrator to enter the unlock key. This may not always be desirable, and should be reviewed at a policy level.",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  },
+  "7.6": {
+   "title": "Ensure that the swarm manager auto-lock key is rotated periodically",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that the swarm manager auto-lock key is rotated periodically.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "You should run the command docker swarm unlock-key --rotate to rotate the keys. To facilitate auditing of this recommendation, you should maintain key rotation records and ensure that you establish a pre-defined frequency for key rotation.",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  },
+  "7.7": {
+   "title": "Ensure that node certificates are rotated as appropriate",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that node certificates are rotated as appropriate.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "You should run the command docker swarm update --cert-expiry 48h to set the desired expiry time on the node certificate.",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  },
+  "7.8": {
+   "title": "Ensure that CA certificates are rotated as appropriate",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that CA certificates are rotated as appropriate.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "You should run the command docker swarm ca --rotate to rotate a certificate.",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  },
+  "7.9": {
+   "title": "Ensure that management plane traffic is separated from data plane traffic",
+   "section": "7",
+   "severity": null,
+   "requires": "Ensure that management plane traffic is separated from data plane traffic.",
+   "why": "Swarm joins several servers into one. This server stands alone and does not use it, so nothing of it should be reachable.",
+   "fix": "You should initialize the swarm with dedicated interfaces for management and data planes respectively. Example: docker swarm init --advertise-addr=192.168.0.1 --data-path-addr=17.1.0.3\n\nWhat it changes: This requires two network interfaces per node.",
+   "met_by": "not applicable",
+   "met_by_text": "This server does not use Swarm."
+  }
+ },
+ "left_out": []
+}
