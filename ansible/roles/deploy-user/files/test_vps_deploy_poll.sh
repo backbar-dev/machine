@@ -454,4 +454,14 @@ if command -v flock >/dev/null && flock --version 2>/dev/null | grep -q util-lin
   [ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 0 ] && ok "while a restore runs the poll waits, and sends no alert" || bad "during a restore: $(starts) deploys, $(alerts) alerts"
 fi
 
+# A lock file that cannot be used fails the unit once, which sends the alert,
+# and is not reported as a repository that does not answer.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/locks.conf"
+printf '#!/bin/sh\nexit 73\n' > "$B/systemd-tmpfiles"; chmod +x "$B/systemd-tmpfiles"
+odd() { env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_CONF="$TMP/release.env" VPS_DRILL_MARKER="$TMP/drill" \
+  VPS_DEPLOY_POLL_LOCK="$TMP/lock" VPS_DEPLOY_POLL_LOCKS_CONF="$TMP/locks.conf" VPS_DEPLOY_POLL_LOCK_TOLD="$TMP/s/lock-told" bash "$HERE/vps-deploy-poll" > "$TMP/out" 2>&1; }
+first=0; odd || first=$?; second=0; odd || second=$?
+[ "$first $second $(starts)" = "1 0 0" ] && grep -q 'cannot be used as a lock' "$TMP/out" && ok "a lock file that cannot be used fails the unit once and says why" || bad "an unusable lock file: $first, $second, $(cat "$TMP/out")"
+rm "$B/systemd-tmpfiles"
+
 [ "$fails" -eq 0 ] && echo "all vps-deploy-poll tests passed" || { echo "$fails failed"; exit 1; }

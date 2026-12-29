@@ -8,6 +8,7 @@ Auto-apply: yes
   and each script that takes one corrects its owner and mode first.
 - A lock that a job holds during the update stays held.
 - A job refuses a lock file that is a link, a folder or anything else that is not a
-  regular file, and says so.
+  regular file, and says so. Such a file stops every deploy, and the server sends
+  an alert that names it.
 
 **Operator actions.** None.

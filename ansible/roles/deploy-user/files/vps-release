@@ -1146,7 +1146,11 @@ do_status() {  # do_status BUSY
 # The file is opened without emptying it, because the holder's note is in it.
 # Lock files belong to root and can be opened only by root (common role).
 if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$LOCK" /etc/tmpfiles.d/vps-locks.conf; then
-  echo "vps-release: $LOCK cannot be used as a lock" >&2; exit 75
+  echo "vps-release: $LOCK cannot be used as a lock" >&2
+  # A fault, and not 75, which says that another run is at work. From
+  # check-commit, 1 would be the verdict on a commit.
+  [[ "${1:-}" != check-commit ]] || exit 2
+  exit 1
 fi
 exec 8>>"$LOCK"
 RUN="${1:-}"

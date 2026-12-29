@@ -78,6 +78,8 @@ RUN_STATE="${VPS_DEPLOY_POLL_RUN_STATE:-/run/vps-deploy-poll.state}"
 FAILS="${VPS_DEPLOY_POLL_FAILS:-/run/vps-deploy-poll.fails}"
 FAIL_ALERT_AFTER="${VPS_DEPLOY_POLL_FAIL_ALERT_AFTER:-6}"
 JOURNAL="${VPS_DEPLOY_POLL_JOURNAL:-/var/lib/vps-deploy/journal}"
+LOCKS_CONF="${VPS_DEPLOY_POLL_LOCKS_CONF:-/etc/tmpfiles.d/vps-locks.conf}"
+LOCK_TOLD="${VPS_DEPLOY_POLL_LOCK_TOLD:-/run/vps-deploy-poll.lock-told}"
 DEPLOY_LOCK="${VPS_DEPLOY_POLL_DEPLOY_LOCK:-/run/vps-deploy.lock}"
 ENGINE_OFF="${VPS_DEPLOY_POLL_ENGINE_OFF:-/etc/vps-scaffold/deploy-engine-off}"
 LAST_DEPLOYED="${VPS_DEPLOY_POLL_LAST_DEPLOYED:-/var/lib/vps-deploy/last-deployed}"
@@ -107,9 +109,14 @@ if [[ -x "$RESTORE_GATE" ]] && ! "$RESTORE_GATE" --alert; then
 fi
 
 # Lock files belong to root and can be opened only by root (common role).
-if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$LOCK" /etc/tmpfiles.d/vps-locks.conf; then
-  log "$LOCK cannot be used as a lock"; exit 1
+# vps-release needs its own too, and a failure there would read as a repository
+# that does not answer. The unit fails once, which sends the alert.
+if [[ -e "$LOCKS_CONF" ]] && ! systemd-tmpfiles --create --prefix="$LOCK" --prefix=/run/vps-release.lock "$LOCKS_CONF"; then
+  log "$LOCK or /run/vps-release.lock cannot be used as a lock, so this server deploys nothing"
+  [[ ! -e "$LOCK_TOLD" ]] || exit 0
+  : >"$LOCK_TOLD"; exit 1
 fi
+rm -f "$LOCK_TOLD"
 exec 7>"$LOCK"
 flock -n 7 || exit 0
 
