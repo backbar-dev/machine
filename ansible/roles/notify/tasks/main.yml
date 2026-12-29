@@ -1,4 +1,12 @@
 ---
+# 0 would leave the server stopped after a panic, without a restart.
+- name: Refuse a panic guard that would never restart the server
+  ansible.builtin.assert:
+    that: notify_panic_guard_reboot_secs | int >= 1
+    fail_msg: notify_panic_guard_reboot_secs must be a whole number of seconds, and at least 1.
+    quiet: true
+  when: notify_panic_guard_enabled | bool
+
 # Set-and-forget guardrail: every other alert originates ON this box, so a
 # dead host is invisible without an external heartbeat. Fail provisioning
 # early rather than let the gap slide in silently.

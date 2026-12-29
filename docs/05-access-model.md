@@ -328,8 +328,8 @@ turned off, or `deploy_allow_direct_docker_for_admin` turned on. Any change to
 `deploy_repo_url`, `deploy_branch` or `deploy_trust_github_merges`, to
 `deploy_user` or `deploy_admin_user`, or to a setting that holds rules for
 the kernel, AIDE or the firewall waits for a person too, and so does a change
-that loosens sshd, the hardening or another guard of the server
-([12-applying-scaffold-updates.md](12-applying-scaffold-updates.md) names them). The nightly apply sends a
+that loosens one of the settings listed in
+[12-applying-scaffold-updates.md](12-applying-scaffold-updates.md). The nightly apply sends a
 "Host play needs you" alert, and `sudo vps-host-apply --notes-done` applies it
 under the guard once you have read the diff. A key rotation therefore needs
 that one command; removing a key does not.
@@ -337,8 +337,9 @@ that one command; removing a key does not.
 These rules protect against mistakes and against settings that weaken a server
 unnoticed, but not against a person whose commits the server accepts, because
 such a commit can already run a hook as root ("The Repo-to-Root Trust
-Boundary", below); only `deploy_two_signature` adds a second person for an
-accepted commit.
+Boundary", below). With `deploy_two_signature`, a commit that changes more than
+image digests or the platform version also needs the SSH signature of an
+administrator, who may be the person who wrote it.
 
 The steps above stay the way to do it from a laptop, where a second session is
 still the right precaution, because a laptop play is not under the guard.
