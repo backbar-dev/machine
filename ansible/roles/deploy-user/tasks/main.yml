@@ -185,7 +185,7 @@
 - name: Grant passwordless sudo to admin user
   ansible.builtin.copy:
     dest: "/etc/sudoers.d/{{ deploy_admin_user }}"
-    content: "{{ deploy_admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    content: "{{ deploy_admin_user | user_name }} ALL=(ALL) NOPASSWD:ALL\n"
     mode: "0440"
     validate: "visudo -cf %s"
 
@@ -208,7 +208,7 @@
 # which records it. A server built before 2026-12-06 has admin in the group.
 - name: Remove admin user from docker group
   ansible.builtin.command:
-    cmd: "gpasswd -d {{ deploy_admin_user }} docker"
+    argv: [gpasswd, -d, "{{ deploy_admin_user }}", docker]
   register: deploy_admin_degroup
   changed_when: deploy_admin_degroup.rc == 0
   failed_when:
@@ -297,7 +297,7 @@
       # Managed by Ansible (deploy-user role). Declared access exceptions.
       # Each line is: name<TAB>reason. No lines means none are declared.
       {% for e in deploy_access_exceptions %}
-      {{ e.name }}	{{ e.reason | trim | replace('\n', ' ') }}
+      {{ e.name | one_word }}	{{ e.reason | trim | replace('\n', ' ') | replace('\t', ' ') | one_line }}
       {% endfor %}
 
 # --- Release tree (docs/15-release-tree.md) ---------------------------------
@@ -576,7 +576,7 @@
       // a user manager running after it logs out.
       polkit.addRule(function(action, subject) {
           if (action.id == "org.freedesktop.login1.set-self-linger" &&
-              subject.user == "{{ deploy_user }}") {
+              subject.user == {{ deploy_user | to_json }}) {
               return polkit.Result.NO;
           }
       });
@@ -588,7 +588,7 @@
 
 - name: End lingering for the deploy account
   ansible.builtin.command:
-    cmd: "loginctl disable-linger {{ deploy_user }}"
+    argv: [loginctl, disable-linger, "{{ deploy_user }}"]
   changed_when: true
   when:
     - deploy_linger_file.stat.exists
@@ -1122,7 +1122,7 @@
 
 - name: Write the stack gate's mode
   ansible.builtin.copy:
-    content: "{{ deploy_stack_gate }}\n"
+    content: "{{ deploy_stack_gate | one_word }}\n"
     dest: /etc/vps-scaffold/stack-gate-mode
     owner: root
     group: root
@@ -1176,7 +1176,7 @@
 
     - name: Write the times of the reset for its script
       ansible.builtin.copy:
-        content: "{{ deploy_demo_reset_times | join('\n') }}\n"
+        content: "{{ deploy_demo_reset_times | map('one_word') | join('\n') }}\n"
         dest: /etc/vps-scaffold/demo-reset-times
         owner: root
         group: root
@@ -1761,7 +1761,7 @@
       chmod 700 "$tmp"
       GNUPGHOME="$tmp" gpg --batch --quiet --import /etc/vps-scaffold/github-web-flow.gpg 2>/dev/null
       changed=0
-      for fpr in {{ deploy_github_webflow_fingerprints | join(' ') }}; do
+      for fpr in {{ deploy_github_webflow_fingerprints | map('one_word') | join(' ') }}; do
         if GNUPGHOME="$tmp" gpg --batch --with-colons --list-keys "$fpr" >/dev/null 2>&1; then
           if ! GNUPGHOME=/etc/vps-scaffold/gnupg gpg --batch --with-colons --list-keys "$fpr" >/dev/null 2>&1; then
             GNUPGHOME="$tmp" gpg --batch --export "$fpr" | GNUPGHOME=/etc/vps-scaffold/gnupg gpg --batch --quiet --import 2>/dev/null
@@ -1772,7 +1772,7 @@
       GNUPGHOME=/etc/vps-scaffold/gnupg gpg --batch --with-colons --list-keys 2>/dev/null \
         | awk -F: '/^pub:/ { want = 1; next } /^fpr:/ && want { print $10; want = 0 }' \
         | while read -r present; do
-            case " {{ deploy_github_webflow_fingerprints | join(' ') }} " in
+            case " {{ deploy_github_webflow_fingerprints | map('one_word') | join(' ') }} " in
               *" $present "*) ;;
               *) GNUPGHOME=/etc/vps-scaffold/gnupg gpg --batch --yes --delete-keys "$present" 2>/dev/null && echo "deleted $present" ;;
             esac

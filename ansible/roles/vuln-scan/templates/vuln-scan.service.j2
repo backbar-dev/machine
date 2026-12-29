@@ -11,12 +11,12 @@ Requisite=docker.service
 
 [Service]
 Type=oneshot
-Environment=TRIVY_IMAGE={{ vuln_scan_trivy_image }}
-Environment=SEVERITY={{ vuln_scan_severity }}
-Environment=CACHE_DIR={{ vuln_scan_cache_dir }}
-Environment=STATE_DIR={{ vuln_scan_state_dir }}
-Environment=RETENTION_DAYS={{ vuln_scan_report_retention_days }}
-Environment=GRACE_DAYS={{ vuln_scan_alert_grace_days }}
+Environment={{ vuln_scan_trivy_image | unit_env('TRIVY_IMAGE') }}
+Environment={{ vuln_scan_severity | unit_env('SEVERITY') }}
+Environment={{ vuln_scan_cache_dir | unit_env('CACHE_DIR') }}
+Environment={{ vuln_scan_state_dir | unit_env('STATE_DIR') }}
+Environment={{ vuln_scan_report_retention_days | unit_env('RETENTION_DAYS') }}
+Environment={{ vuln_scan_alert_grace_days | unit_env('GRACE_DAYS') }}
 ExecStart=/usr/local/bin/vuln-scan.sh
 
 # First run downloads the Trivy DB; scans of a handful of images are minutes.

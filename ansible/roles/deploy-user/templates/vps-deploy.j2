@@ -21,6 +21,16 @@ compose_project=/usr/local/lib/vps-scaffold/vps-compose-project
 project_compose() { "$compose_project" "$PWD" docker compose "$@"; }
 umask 022
 
+{# The deploy account as one word of the shell: as it is when it is plain, or in
+   quotes. The tests render this file without Ansible's own filters. -#}
+{% set deploy_account = deploy_user | string | trim %}
+{% if not deploy_account.replace("-", "").replace("_", "").isalnum() %}
+{% set deploy_account = "'" ~ deploy_account.replace("'", "'\\''") ~ "'" %}
+{% endif %}
+{% if not deploy_release_tree | default(false) | bool %}
+DEPLOY_BRANCH='{{ deploy_branch | string | trim | replace("'", "'\\''") }}'
+{% endif %}
+
 {% if deploy_release_tree | default(false) | bool %}
 # Release tree: start from /, so a missing or dangling /opt/deploy link (an
 # interrupted switch) cannot stop the wrapper that repairs it.
@@ -500,7 +510,7 @@ old_head="$(/usr/local/sbin/vps-release current)"
 if [[ -L /opt/deploy ]]; then
   old_scaffold="$(release_field "$(readlink -f /opt/deploy)" scaffold)"
 else
-  old_scaffold="$(runuser -u {{ deploy_user }} -- git -C /opt/deploy/scaffold rev-parse HEAD 2>/dev/null || echo none)"
+  old_scaffold="$(runuser -u {{ deploy_account }} -- git -C /opt/deploy/scaffold rev-parse HEAD 2>/dev/null || echo none)"
 fi
 mirror_git() {
   env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 \
@@ -677,14 +687,14 @@ export GIT_NO_REPLACE_OBJECTS=1
 # as root, and
 # the deploy user's next pull fails with "index file open failed".
 export GIT_OPTIONAL_LOCKS=0
-old_head="$(runuser -u {{ deploy_user }} -- git rev-parse HEAD)"
-old_scaffold="$(runuser -u {{ deploy_user }} -- git -C scaffold rev-parse HEAD 2>/dev/null || echo none)"
+old_head="$(runuser -u {{ deploy_account }} -- git rev-parse HEAD)"
+old_scaffold="$(runuser -u {{ deploy_account }} -- git -C scaffold rev-parse HEAD 2>/dev/null || echo none)"
 # Git gives up on a connection that cannot be made in 20 seconds or that stays silent for a minute.
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
-runuser -u {{ deploy_user }} -- git pull --recurse-submodules
-new_head="$(runuser -u {{ deploy_user }} -- git rev-parse HEAD)"
-new_scaffold="$(runuser -u {{ deploy_user }} -- git -C scaffold rev-parse HEAD 2>/dev/null || echo none)"
+runuser -u {{ deploy_account }} -- git pull --recurse-submodules
+new_head="$(runuser -u {{ deploy_account }} -- git rev-parse HEAD)"
+new_scaffold="$(runuser -u {{ deploy_account }} -- git -C scaffold rev-parse HEAD 2>/dev/null || echo none)"
 
 # Root-side git reads. Every check that decides what root is about to execute
 # runs as root with an isolated configuration: no system or global config, the
@@ -782,18 +792,18 @@ base_from rootgit
 #     override file (compose would merge it silently).
 # Other untracked files (an operator's .bak copy of an env file, local notes)
 # are harmless and stay allowed, so a routine deploy is not blocked by them.
-branch="$(runuser -u {{ deploy_user }} -- git rev-parse --abbrev-ref HEAD)"
-upstream="$(runuser -u {{ deploy_user }} -- git rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo none)"
-if [[ "$branch" != "{{ deploy_branch }}" || "$upstream" != "origin/{{ deploy_branch }}" ]]; then
-  echo "vps-deploy: checkout is on '$branch' tracking '$upstream', expected '{{ deploy_branch }}' tracking 'origin/{{ deploy_branch }}' — refusing to deploy." >&2
+branch="$(runuser -u {{ deploy_account }} -- git rev-parse --abbrev-ref HEAD)"
+upstream="$(runuser -u {{ deploy_account }} -- git rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo none)"
+if [[ "$branch" != "$DEPLOY_BRANCH" || "$upstream" != "origin/$DEPLOY_BRANCH" ]]; then
+  echo "vps-deploy: checkout is on '$branch' tracking '$upstream', expected '$DEPLOY_BRANCH' tracking 'origin/$DEPLOY_BRANCH' — refusing to deploy." >&2
   exit 1
 fi
 # HEAD must be the tip just fetched, not an older commit that happens to carry
 # a good signature (a checkout rewound by hand would otherwise deploy a known-
 # faulty version with every gate passing).
-remote_head="$(runuser -u {{ deploy_user }} -- git rev-parse 'origin/{{ deploy_branch }}')"
+remote_head="$(runuser -u {{ deploy_account }} -- git rev-parse "origin/$DEPLOY_BRANCH")"
 if [[ "$new_head" != "$remote_head" ]]; then
-  echo "vps-deploy: HEAD $new_head is not origin/{{ deploy_branch }} ($remote_head) — refusing to deploy." >&2
+  echo "vps-deploy: HEAD $new_head is not origin/$DEPLOY_BRANCH ($remote_head) — refusing to deploy." >&2
   exit 1
 fi
 # The working tree must equal HEAD: compared as root, against the private
@@ -947,10 +957,10 @@ fi
 # account writes would let a planted link change the mode of a file outside
 # it. A file the deploy account cannot change is reported
 # and left alone.
-runuser -u {{ deploy_user }} -- find . \
+runuser -u {{ deploy_account }} -- find . \
   \( -path './.env' -o -path './apps/*/.env' -o -path './apps/*/*/.env' -o -path './backup/config.env' -o -path './backup/services/*.env' \) \
   -type f ! -perm 600 -exec chmod 600 {} + \
-  || echo "vps-deploy: not every env file could be locked to 600 (a file not owned by {{ deploy_user }}?)" >&2
+  || echo "vps-deploy: not every env file could be locked to 600 (a file not owned by the deploy account?)" >&2
 
 # The inverse pass: containers run as dedicated non-root uids and bind-mount
 # repo files (compose configs, Caddy snippets, app config like sites.yaml).
@@ -968,11 +978,11 @@ if [[ -d secrets ]]; then
     rendered_prune+=(-o -path "./${f#./secrets/}")
   done < <(find ./secrets -type f -name '*.sops' ! -name '*.env.sops' ! -path './secrets/recovery.sops' -print0 | sed -z 's/\.sops$//')
 fi
-runuser -u {{ deploy_user }} -- find ./apps ./scaffold ./.generated ./Caddyfile \
+runuser -u {{ deploy_account }} -- find ./apps ./scaffold ./.generated ./Caddyfile \
   \( -name '.env' -o -name '.env.*' "${rendered_prune[@]}" \) -prune \
   -o -type f ! -perm -0004 -exec chmod o+r {} + \
   -o -type d ! -perm -0005 -exec chmod o+rx {} + \
-  || echo "vps-deploy: not every container-read file could be made world-readable (a file not owned by {{ deploy_user }}?)" >&2
+  || echo "vps-deploy: not every container-read file could be made world-readable (a file not owned by the deploy account?)" >&2
 
 {% endif %}
 

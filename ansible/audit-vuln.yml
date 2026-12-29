@@ -136,12 +136,12 @@
 
     - name: Push an alert when fixable CRITICAL CVEs are present
       ansible.builtin.command:
-        cmd: >-
-          /usr/local/bin/vps-notify
-          "Vulnerability scan: {{ audit_vuln_crit_fixable }} fixable CRITICAL CVE(s)"
-          "Trivy found {{ audit_vuln_crit_fixable }} CRITICAL CVE(s) with an available fix in the running images on {{ inventory_hostname }}. Review reports/vuln-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}/ and update the affected images."
-          urgent
-          rotating_light,package
+        argv:
+          - /usr/local/bin/vps-notify
+          - "Vulnerability scan: {{ audit_vuln_crit_fixable }} fixable CRITICAL CVE(s)"
+          - "Trivy found {{ audit_vuln_crit_fixable }} CRITICAL CVE(s) with an available fix in the running images on {{ inventory_hostname }}. Review reports/vuln-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}/ and update the affected images."
+          - urgent
+          - rotating_light,package
       changed_when: false
       when:
         - audit_vuln_notify_bin.stat.exists

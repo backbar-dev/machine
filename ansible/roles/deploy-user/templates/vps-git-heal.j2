@@ -17,7 +17,7 @@
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-DEPLOY_USER="{{ deploy_user }}"
+DEPLOY_USER='{{ deploy_user | string | trim | replace("'", "'\\''") }}'
 REPO="${VPS_DEPLOY_REPO:-/opt/deploy}"
 # Release tree: no shared repository, nothing to heal.
 [[ -L "$REPO" ]] && exit 0

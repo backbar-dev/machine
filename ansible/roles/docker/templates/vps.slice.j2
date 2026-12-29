@@ -23,5 +23,5 @@ Description=All containers: one memory ceiling for the estate
 Before=slices.target
 
 [Slice]
-MemoryMax={{ docker_slice_memory_max }}
-MemorySwapMax={{ docker_slice_swap_max }}
+MemoryMax={{ docker_slice_memory_max | unit_value }}
+MemorySwapMax={{ docker_slice_swap_max | unit_value }}

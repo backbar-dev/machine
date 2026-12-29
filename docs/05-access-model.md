@@ -473,6 +473,29 @@ has a `name` and a `reason`; the names are `unrestricted-deploy`,
 `unsigned-deploy`, `checkout-layout` and `shared-admin-key`
 ([08-security-model.md](08-security-model.md#declared-access-exceptions)).
 
+## How a setting is written into a file
+
+A role writes a setting with the filter of the file's format, so that whatever
+reads the file gets the one value that the inventory gives:
+
+| Where the setting is written | Filter |
+|---|---|
+| A command line, a shell script, or a file that a shell reads | `quote` |
+| `Environment=` in a systemd unit | `unit_env('NAME')`, which writes the whole assignment |
+| A systemd setting that knows `%` specifiers, such as `OnCalendar=` | `unit_text` |
+| Any other systemd setting, such as `MemoryMax=` | `unit_value` |
+| JSON | `to_json` |
+| sudoers | `user_name` |
+| A file or a list that has no quotes | `one_word`, or `one_line` for the rest of a line |
+| A list that becomes one value | `joined_by(' ')`, before the filter of the file |
+
+`quote` and `to_json` are Ansible's own. The others are in
+`ansible/roles/written-values`, which a role names as a dependency in its
+`meta/main.yml`. A filter stops the play when the file cannot hold the value as
+one value, and its message does not show the value. A command with no shell takes
+`argv` and needs no filter. `scripts/tests/test_written_values.py` renders every
+template and fails when a new one writes a setting without its filter.
+
 ## Access Review Cadence
 
 **Quarterly**, review and record in the server repo (a dated markdown entry is

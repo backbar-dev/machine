@@ -204,7 +204,7 @@
 
 - name: Remove deploy user from docker group (restricted mode)
   ansible.builtin.command:
-    cmd: "gpasswd -d {{ deploy_user }} docker"
+    argv: [gpasswd, -d, "{{ deploy_user }}", docker]
   register: docker_deploy_degroup
   changed_when: docker_deploy_degroup.rc == 0
   failed_when:

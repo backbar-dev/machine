@@ -19,7 +19,7 @@ Description=Batch containers sharing one memory ceiling
 Before=slices.target
 
 [Slice]
-MemoryMax={{ docker_batch_memory_max }}
+MemoryMax={{ docker_batch_memory_max | unit_value }}
 # Below the default of 100, so a site build or an allocation run gives the
 # vCPU to the apps and Caddy when they want it.
-CPUWeight={{ docker_batch_cpu_weight }}
+CPUWeight={{ docker_batch_cpu_weight | unit_value }}

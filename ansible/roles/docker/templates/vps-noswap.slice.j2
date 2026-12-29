@@ -23,4 +23,4 @@ MemorySwapMax=0
 # (vps.slice) for the batch and data tiers' resident minimum; a burst across
 # several no-swap containers is answered by an OOM kill inside this slice
 # rather than by the host running out. See roles/docker/defaults/main.yml.
-MemoryMax={{ docker_noswap_memory_max }}
+MemoryMax={{ docker_noswap_memory_max | unit_value }}
