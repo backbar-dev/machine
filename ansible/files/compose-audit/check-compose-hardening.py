@@ -559,9 +559,15 @@ def is_forbidden_uid(user, c=None):
 
 def user_ok(user, granted, c):
     """Whether the container runs neither as root nor as a reserved uid, or
-    None when it cannot be told which uid it runs as."""
-    if is_root(user) and "root" not in granted:
-        return False
+    None when it cannot be told which uid it runs as. A name says nothing
+    about the number: an image may give the name `app` the uid 0."""
+    if "root" not in granted:
+        uid = (user or "").split(":")[0].strip()
+        real = real_uid(c)
+        if is_root(user) or real == "0":
+            return False
+        if real is None and not uid.isdigit():
+            return None
     forbidden = is_forbidden_uid(user, c)
     return None if forbidden is None else not forbidden
 
@@ -1659,9 +1665,16 @@ def uid_matches_app(c, uids, moved=None):
     runs as root and is checked by its label alone. With the rendered
     app-services.tsv (moved), a container that runs as an app's uid or carries
     its label must also be a service that file moved for that app, or that
-    app's init: a service that copies both uid and label is still refused."""
+    app's init: a service that copies both uid and label is still refused.
+    A user name is looked up in the running process, and the answer is None
+    when nothing says which uid it stands for. An app's label needs the
+    number itself in the compose file, so a name there is refused."""
     user = str((c.get("Config") or {}).get("User") or "").split(":", 1)[0]
     label = app_label(c)
+    named = not user.isdigit()
+    if named:
+        # An empty user is root on a container, and the image's in a file.
+        user = real_uid(c) or ("0" if is_root(user) and (user or "_compose" not in c) else "")
     claimed = label if label is not None else (uids.get(int(user)) if user.isdigit() else None)
     if moved is not None and claimed is not None and moved.get(compose_service(c) or "") != claimed:
         return False
@@ -1669,10 +1682,10 @@ def uid_matches_app(c, uids, moved=None):
     if user.isdigit() and int(user) in uids and uids[int(user)] != label:
         return False
     if label is not None and not is_init_container(c):
-        return user.isdigit() and app_uid.get(label) == int(user)
+        return not named and app_uid.get(label) == int(user)
     if label is not None and label not in app_uid:
         return False
-    return True
+    return True if user.isdigit() else None
 
 
 def network_controls(inspected, links=None):
@@ -2263,7 +2276,7 @@ def main():
     for name in names:
         c = inspected[name]
         results = evaluate(c)
-        if args.compose_config and not (c.get("Config") or {}).get("User") and not results["non_root"]:
+        if args.compose_config and not (c.get("Config") or {}).get("User") and results["non_root"] is False:
             print(f"[NOTE] {name}: its compose file sets no user: and the image is not present "
                   "locally, so the image USER cannot be read; declare user: in the compose file")
         controls = list(INIT_CONTROLS if is_scaffold_init(c) else CONTROLS)

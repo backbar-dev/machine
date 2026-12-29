@@ -532,6 +532,48 @@ def main():
         else:
             print(f"[OK] uid_matches_app with app-users.yml: {label}")
 
+    # A user name says nothing about the uid: only the running process does.
+    old_real, by_name = cch.real_uid, []
+    def running(uid, c):
+        cch.real_uid = lambda _: uid
+        return c
+    def compose(c):
+        return dict(c, _compose={})
+    for label, uid, c, want in [
+        ("a name, on a stopped container", None, uc("node"), None),
+        ("a name that runs as an unlisted uid", "1001", uc("node"), True),
+        ("a name that runs as an app's uid", "60579", uc("node"), False),
+        ("a name with an app's label, on a stopped container", None, uc("node", "beta"), False),
+        ("a name with an app's label, as the app's uid", "60579", uc("node", "beta"), False),
+        ("a name in a compose file", None, compose(uc("node")), None),
+        ("a name with an app's label in a compose file", None, compose(uc("node", "beta")), False),
+        ("no user in a compose file", None, compose(uc("")), None),
+        ("no user on a container, which is root", None, uc(""), True),
+        ("an init as a name nobody can look up", None, uc("node", "beta", init=True), None),
+        ("an init as root by name", None, uc("root", "beta", init=True), True),
+    ]:
+        by_name.append((f"uid_matches_app: {label}", cch.uid_matches_app(running(uid, c), uids), want))
+    for uid, name, want in [("60579", "alpha-x", False), (None, "alpha-x", None), ("60579", "beta", False)]:
+        got = cch.uid_matches_app(running(uid, svc(uc("node"), name)), uids, {"beta": "beta"})
+        by_name.append((f"uid_matches_app with app-users.yml: a name as {uid} in {name}", got, want))
+    for label, uid, user, granted, want in [
+        ("a name nobody can look up", None, "node", (), None),
+        ("a name that runs as root", "0", "node", (), False),
+        ("a name that runs as an ordinary uid", "1001", "node:node", (), True),
+        ("a number whose process runs as root", "0", "10001", (), False),
+        ("a number, on a stopped container", None, "10001:10001", (), True),
+        ("root, on a stopped container", None, "root", (), False),
+        ("a name that runs as root, where root is allowed", "0", "node", ("root",), True),
+    ]:
+        by_name.append((f"user_ok: {label}", cch.user_ok(user, granted, running(uid, {})), want))
+    cch.real_uid = old_real
+    for label, got, want in by_name:
+        if got is want:
+            print(f"[OK] {label}")
+        else:
+            fails += 1
+            print(f"[FAIL] {label}: {got} (want {want})")
+
     # The gateway's members network is not a peer app on the app's internal network.
     members = cch.inspected_from_compose(compose_cfg(
         app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),
@@ -572,7 +614,7 @@ def main():
         else:
             print(f"[OK] {name}: {key}={got}")
 
-    total = len(CASES) + 3
+    total = len(CASES) + 3 + len(by_name)
     for name, _, key, _ in STATIC_CASES:
         total += len(cch.CONTROLS + cch.TIER_CONTROLS + cch.WEB_CONTROLS) if key is None else 1
     for name, container, want in WEB_CASES:

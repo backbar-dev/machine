@@ -16,7 +16,10 @@ Auto-apply: no — read what the access rule no longer judges, described below, 
 - An app in `monitor_collector_apps` can have a `purpose`, and say whether backups
   and the signed identity check apply to it (`backup`, `identity`).
 - Monitor shows all of this only with `monitor_collector_publish_details: true`
-  and monitor-collector 0.7.0 or later.
+  and monitor-collector 0.7.0 or later. This release installs 0.7.0.
+- A container that names its user instead of giving a number is judged by the
+  number that its process runs as. It no longer passes when that is root, or when
+  nothing says which number the name stands for.
 - `access-widening.py` decides whether a Machine release adds access, so that a
   person has to start its host apply. It no longer judges the words in
   `cis-host.json` and `docker-host.json` in `ansible/cis/catalogue`, because these
