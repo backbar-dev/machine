@@ -300,9 +300,10 @@ def once(pairs):
     return dict(pairs)
 
 
-def texts(node, names, empty=()):
-    """Whether NODE holds exactly NAMES, each a string. Those in EMPTY may be null."""
-    return isinstance(node, dict) and set(node) == set(names) and all(
+def texts(node, names, empty=(), also=()):
+    """Whether NODE holds exactly NAMES, each a string. Those in EMPTY may be
+    null, and those in ALSO may be missing."""
+    return isinstance(node, dict) and set(node) - set(also) == set(names) and all(
         isinstance(v, str) or v is None and k in empty for k, v in node.items())
 
 
@@ -322,7 +323,7 @@ def explains_only(path, mode, content):
             and isinstance(doc["sections"], dict) and texts(doc["sections"], doc["sections"])
             and isinstance(doc["checks"], dict) and all(
                 texts(c, ("title", "section", "severity", "requires", "why", "fix", "met_by", "met_by_text"),
-                      ("severity", "fix", "met_by", "met_by_text")) for c in doc["checks"].values())
+                      ("severity", "fix", "met_by", "met_by_text"), ("needs", "when_off")) for c in doc["checks"].values())
             and isinstance(doc["left_out"], list) and all(
                 texts(x, ("id", "title", "section", "severity", "reason"), ("severity",)) for x in doc["left_out"]))
 

@@ -17,12 +17,15 @@ used: its licence does not allow it to be republished.
 
 from __future__ import annotations
 
+import glob
 import importlib.util
 import json
 import os
 import re
 import sys
 import xml.etree.ElementTree as ET
+
+import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "../../ansible/cis/catalogue/cis-host.json")
@@ -55,6 +58,72 @@ SECTIONS = {
 }
 
 
+# The settings that are off by default and without which Machine does not meet a
+# rule: what holds when the setting is on, and when it is off. The collector
+# shows the one that is true of its server.
+NEEDS = {
+    "baseline_cis_l2_audit_rules": (
+        "The full audit rules of the benchmark's Level 2 are switched on for this server.",
+        "Machine does not set this on this server, because the full audit rules of the benchmark's Level 2 are switched off "
+        "(baseline_cis_l2_audit_rules). They are off by default, so that servers that aim for Level 1 stay as they are, and "
+        "this server's settings do not switch them on. Machine's shorter list of audit rules applies instead."),
+}
+# Set by a play and not by a server: the first set-up switches it on once.
+SET_BY_A_PLAY = {"baseline_initialize_aide_database"}
+
+
+class Loader(yaml.SafeLoader):
+    """Reads Ansible's own tags as nothing, since only tags and when: count."""
+
+
+Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+
+
+def needed(tasks: list, off: set[str]) -> dict[str, str]:
+    """The setting that each tagged rule needs, of those that are off by
+    default. A rule that any task meets without it needs none."""
+    found: dict[str, list[set[str]]] = {}
+
+    def as_list(v):
+        return [] if v is None else v if isinstance(v, list) else [v]
+
+    def walk(items, tags, when):
+        for t in items or []:
+            tg, wh = tags + as_list(t.get("tags")), when + [str(w) for w in as_list(t.get("when"))]
+            if "block" in t:
+                for part in ("block", "rescue", "always"):
+                    walk(t.get(part), tg, wh)
+                continue
+            asks = {o for o in off for w in wh if re.search(rf"\b{o}\b", w) and not re.search(rf"\bnot\s+\(?\s*{o}\b", w)}
+            for tag in tg:
+                if str(tag).startswith("cis:"):
+                    found.setdefault(str(tag)[4:], []).append(asks)
+
+    walk(tasks, [], [])
+    out = {}
+    for rule, asks in found.items():
+        common = set.intersection(*asks)
+        if len(common) > 1:
+            sys.exit(f"{rule} needs more than one setting: {', '.join(sorted(common))}")
+        if common:
+            out[rule] = common.pop()
+    return out
+
+
+def needs() -> dict[str, str]:
+    ansible, off, tasks = os.path.join(HERE, "../../ansible"), set(), []
+    for path in [os.path.join(ansible, "group_vars/all.yml"), *sorted(glob.glob(os.path.join(ansible, "roles/*/defaults/main.yml")))]:
+        with open(path, encoding="utf-8") as f:
+            off |= {k for k, v in (yaml.load(f, Loader) or {}).items() if v is False}
+    for path in sorted(glob.glob(os.path.join(ansible, "roles/*/tasks/*.yml"))):
+        with open(path, encoding="utf-8") as f:
+            tasks += yaml.load(f, Loader) or []
+    found = needed(tasks, off - SET_BY_A_PLAY)
+    if unknown := set(found.values()) - set(NEEDS):
+        sys.exit(f"catalogue.py has no words for a setting that rules need: {', '.join(sorted(unknown))}")
+    return found
+
+
 def rule_map():
     spec = importlib.util.spec_from_file_location("rule_map", os.path.join(HERE, "rule-map.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -67,10 +136,15 @@ def pinned() -> str:
         return re.search(r'^openscap_ssg_version: "([\d.]+)"', f.read(), re.M).group(1)
 
 
+def how(met: tuple) -> dict:
+    """The fields of a check that say how it is met."""
+    return dict(zip(("met_by", "met_by_text", "needs", "when_off"), met))
+
+
 def answers(rm) -> tuple[dict, dict]:
     """How Machine meets each rule, and why it leaves the others out."""
     errors: list[str] = []
-    groups, met, left = rm.load_groups(), {}, {}
+    groups, met, left, need = rm.load_groups(), {}, {}, needs()
     for rule, row in rm.load_map(errors).items():
         if rule.startswith("v2:"):
             continue
@@ -79,6 +153,9 @@ def answers(rm) -> tuple[dict, dict]:
             left[rule] = groups[where.partition("#")[2]]["text"].replace("`", "")
         elif status == "implemented":
             met[rule] = ("machine", f"Machine sets this in its role {where}.")
+            if rule in need:
+                on, off = NEEDS[need[rule]]
+                met[rule] = ("machine", f"{met[rule][1]} {on}", need[rule], off)
         else:
             by = {"default": "ubuntu", "notapplicable": "not applicable", "open": "open"}[status]
             met[rule] = (by, row["reason"].replace("`", ""))
@@ -155,7 +232,7 @@ def build(datastream: str) -> dict:
         for k, v in texts.items():
             if len(v) > MAX_TEXT:
                 texts[k] = v[:MAX_TEXT].rsplit("\n", 1)[0] + "\n…"
-        checks[r.get("id")] = {**head, **texts, "fix": fix or None, "met_by": met[rule][0], "met_by_text": met[rule][1]}
+        checks[r.get("id")] = {**head, **texts, "fix": fix or None, **how(met[rule])}
     return {"schema": "backbar.check-catalogue/1", "suite": "cis-host", "version": pinned(),
             "source": {"name": "ComplianceAsCode", "version": pinned(), "licence": "BSD-3-Clause", "notice": notice(),
                        "url": "https://github.com/ComplianceAsCode/content"},
@@ -172,7 +249,8 @@ def check() -> list[str]:
     bad = []
     if doc["version"] != pinned():
         bad.append(f"it is for content {doc['version']}, and {pinned()} is pinned")
-    if {k[n:]: (c["met_by"], c["met_by_text"]) for k, c in doc["checks"].items()} != met:
+    fields = ("met_by", "met_by_text", "needs", "when_off")
+    if {k[n:]: {f: c[f] for f in fields if f in c} for k, c in doc["checks"].items()} != {r: how(m) for r, m in met.items()}:
         bad.append("its rules, or how they are met, differ from rule-map.tsv")
     if {x["id"][n:]: x["reason"] for x in doc["left_out"]} != left:
         bad.append("the rules it leaves out, or the reasons, differ from the rule map and the exception groups")

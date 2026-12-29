@@ -310,7 +310,7 @@ KEYS = {
     "Config": {"schema": str, "out_dir": str, "state_dir": str, "target_class": str,
                "sample_interval_seconds": int, "keep_snapshots": int, "compose_project": str,
                "apps": list, "disks": list, "backups": list, "generic_accounts": list,
-               "sources": dict, "publish": dict, "traffic": dict},
+               "sources": dict, "publish": dict, "traffic": dict, "settings": dict},
     "App": {"name": str, "title": str, "services": list, "hosts": list,
             "purpose": str, "backup": dict, "identity": dict},
     "Disk": {"label": str, "path": str},

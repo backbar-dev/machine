@@ -246,6 +246,7 @@ class AccessWidening(unittest.TestCase):
         for suite in ("cis-host", "docker-host"):
             path = f"{folder}{suite}.json"
             self.silent({}, {path: written(suite)})
+            self.silent({}, {path: written(suite, lambda d: d["checks"]["a"].update(needs="a_setting", when_off="useradd is not watched."))})
             self.silent({}, {path: written(suite, lambda d: d["checks"]["a"].update(fix="gpasswd -a eve docker"))})
             self.git("rm", "-q", path)
         # The same words anywhere else, also in a new file in that folder.
@@ -269,6 +270,7 @@ class AccessWidening(unittest.TestCase):
                 "a list for a text": written(change=lambda d: d["checks"]["a"].update(fix=["useradd eve"])),
                 "an object for a text": written(change=lambda d: d["left_out"][0].update(reason={"shell": "useradd eve"})),
                 "a missing field": written(change=lambda d: d["checks"]["a"].pop("why")),
+                "a list for the setting it needs": written(change=lambda d: d["checks"]["a"].update(needs=["useradd eve"])),
                 "null for a text": written(change=lambda d: d["checks"]["a"].update(why=None)),
                 "a list of tasks": json.dumps([{"shell": "useradd eve"}])}.items():
             with self.subTest(content=name):

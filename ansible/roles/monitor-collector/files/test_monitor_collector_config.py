@@ -103,6 +103,12 @@ GOOD = {
                       ansible_architecture="x86_64", monitor_collector_publish_details=True, monitor_collector_version="0.7.0",
                       monitor_collector_checksums={"0.7.0": {"amd64": "sha256:" + "a" * 64}}),
     # An older collector would refuse what explains an app, so it is not written.
+    "audit-rules": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
+                        monitor_collector_publish_details=True, monitor_collector_version="0.7.0", baseline_cis_l2_audit_rules=True,
+                        monitor_collector_checksums={"0.7.0": {"amd64": "sha256:" + "a" * 64}}),
+    "audit-rules-no-auditd": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
+                                  monitor_collector_publish_details=True, monitor_collector_version="0.7.0", baseline_cis_l2_audit_rules=True,
+                                  os_auditd_enabled=False, monitor_collector_checksums={"0.7.0": {"amd64": "sha256:" + "a" * 64}}),
     "explained-old-collector": dict(monitor_collector_apps=[dict(app("web", "Web", ["web"]), purpose="People book a room here.")],
                                     ansible_architecture="x86_64", monitor_collector_publish_details=True, monitor_collector_version="0.6.1",
                                     monitor_collector_checksums={"0.6.1": {"amd64": "sha256:" + "a" * 64}}),
@@ -312,6 +318,11 @@ class Rendered(unittest.TestCase):
         self.assertEqual(self.cfg("strings-true")["publish"], {"backup_age": True, "release_ids": True})
         # Written only when it is on: a collector before 0.6.0 refuses the field.
         self.assertEqual(self.cfg("details")["publish"], dict(off, details=True))
+
+    def test_the_settings_that_texts_depend_on(self):
+        for name, on in (("explained", False), ("audit-rules", True), ("audit-rules-no-auditd", False)):
+            self.assertEqual(self.cfg(name)["settings"], {"baseline_cis_l2_audit_rules": on}, name)
+        self.assertNotIn("settings", self.cfg("explained-old-collector"))
 
     def test_low_volume_threshold(self):
         self.assertEqual(self.cfg("server-a")["traffic"]["low_volume_threshold"], 10)

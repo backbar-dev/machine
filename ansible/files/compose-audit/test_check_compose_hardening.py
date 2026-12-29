@@ -355,11 +355,16 @@ def static_results(svc):
 
 def main():
     fails = 0
-    for name, svc, key, want in STATIC_CASES:
+    for name, svc, key, expected in STATIC_CASES:
         results = static_results(svc)
         keys = [k for _, k in cch.CONTROLS + cch.TIER_CONTROLS + cch.WEB_CONTROLS] if key is None else [key]
         for k in keys:
             got = results[k]
+            # A file alone has no processes, and without --release no copies.
+            if key is None and k in ("binds_in_release", "granted_no_binds", "copy_compose_allowed", "processes_confined"):
+                want = None
+            else:
+                want = expected
             if got is not want:
                 fails += 1
                 print(f"[FAIL] static {name}: {k}={got} (want {want})")
@@ -971,11 +976,11 @@ def main():
                 print(f"[OK] scaffold init: {label}")
         cch.RELEASE[:] = []
         total += 1
-        if not cch.evaluate(copy_cfg(volumes=steal))["copy_compose_allowed"]:
+        if cch.evaluate(copy_cfg(volumes=steal))["copy_compose_allowed"] is not None:
             fails += 1
-            print("[FAIL] copy allow-list: applies without --release")
+            print("[FAIL] copy allow-list: judged without --release, which names the copies")
         else:
-            print("[OK] copy allow-list: applies only with --release")
+            print("[OK] copy allow-list: not checked without --release")
 
     # Each network a container joins is its own by its effective name, not
     # only by its compose key: no name: that takes another key's name in the
@@ -1022,9 +1027,9 @@ def main():
             print(f"[OK] network names: {label}")
     total += 1
     live = {"Name": "/x", "Config": {}, "HostConfig": {}, "NetworkSettings": {"Networks": {"deploy_cat_members": {}}}}
-    if not cch.networks_own_names(live):
+    if cch.networks_own_names(live) is not None:
         fails += 1
-        print("[FAIL] network names: a live container, whose names Docker reports, is refused")
+        print("[FAIL] network names: a live container, which shows no keys, is judged")
     else:
         print("[OK] network names: a live container is judged by the isolation controls")
 
@@ -1160,6 +1165,80 @@ def main():
     else:
         fails += 1
         print(f"[FAIL] a running container's processes and runtime: {results}")
+
+    # What could not be read is None, and never a pass.
+    def unread(status_of, pids="10", pid=12):
+        def fake_open(path, **_):
+            if isinstance(status_of, Exception):
+                raise status_of
+            return io.StringIO(status_of)
+        cch.open = fake_open
+        cch.docker = lambda _: "PID\n" + pids
+        c = {"Name": "/web", "State": {"Pid": pid}, "Config": {}, "HostConfig": {"CapDrop": ["ALL"]}}
+        try:
+            return cch.evaluate(c)["processes_confined"]
+        finally:
+            cch.docker = old
+            del cch.open
+
+    def top_fails(_):
+        raise cch.subprocess.CalledProcessError(1, "docker top")
+    unread_cases = [
+        ("a stopped container's processes", unread("CapBnd:\t0\n", pid=0), None),
+        ("a process that may not be read", unread(PermissionError()), None),
+        ("a process whose file has no such line", unread("Name: x\n"), None),
+        ("processes that have all ended", unread(FileNotFoundError()), None),
+        ("no processes listed", unread("CapBnd:\t0\n", pids=""), None),
+        ("a process with no capability", unread("CapBnd:\t0000000000000000\n"), True),
+        ("a process with one too many", unread("CapBnd:\t0000000000000001\n"), False),
+    ]
+    cch.docker = top_fails
+    unread_cases.append(("docker top fails", cch.processes_confined({"State": {"Pid": 1}}), None))
+    cch.docker = old
+    bare = {"Name": "/x", "Config": {"User": "node", "Image": "x"}, "HostConfig": {}, "State": {}}
+    cch.FORBIDDEN_UIDS.add("1000")
+    unread_cases.append(("a user known by name alone, with a reserved uid", cch.evaluate(bare)["non_root"], None))
+    cch.FORBIDDEN_UIDS.clear()
+    r = cch.evaluate(bare)
+    unread_cases += [(f"{k} of a running container", r[k], None) for k in (
+        "binds_in_release", "networks_own_names", "settings_known", "granted_no_binds", "copy_compose_allowed")]
+    label = {"com.docker.compose.service": "web", "com.docker.compose.project": "deploy"}
+    for vol, want in (("deploy_web_data", True), ("deploy_cat_data", None), ("deploy_caddy_data", False)):
+        c = {"Config": {"Labels": label}, "HostConfig": {}, "Mounts": [{"Type": "volume", "Name": vol}]}
+        unread_cases.append((f"the volume {vol}, with no release to name the copies", cch.volumes_owned(c), want))
+    init = {"Config": {"Labels": {"vps-scaffold.audit": "init-volume-owner"}}, "HostConfig": {}}
+    unread_cases.append(("the shape of a running init", cch.init_shape_ok(init), None))
+    alone = {"db": {"Config": {"Image": "postgres:17"}, "HostConfig": {}, "NetworkSettings": {"Networks": {"n": {}}}}}
+    unread_cases += [("proxy networks without a Caddy", cch.network_controls(alone)["db"]["proxy_network_exclusive"], None),
+                     ("a database's networks without a Caddy", cch.evaluate_db(alone["db"], set())["db_off_proxy_network"], None)]
+    for label, got, want in unread_cases:
+        total += 1
+        if got is want:
+            print(f"[OK] not read: {label}")
+        else:
+            fails += 1
+            print(f"[FAIL] not read: {label}: {got} (want {want})")
+
+    # The report says so, and an unread control alone is no finding.
+    import contextlib
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        cfg_file, out_file = Path(d, "c.json"), Path(d, "o.json")
+        cfg_file.write_text(__import__("json").dumps(compose_cfg(web=dict(HARDENED))))
+        argv, sys.argv = sys.argv, ["x", "--compose-config", str(cfg_file), "--compose-project", "ci", "--json", str(out_file)]
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            cch.main()
+        sys.argv = argv
+        doc = __import__("json").loads(out_file.read_text())
+        got = doc["containers"]["ci-web-1"]["processes_confined"], doc["summary"]["not_checked"] > 0, \
+            "[NOT CHECKED] ci-web-1: 5.x no process" in said.getvalue(), "processes_confined" in str(said.getvalue().split("[NEED]")[1:])
+    total += 1
+    if got == ("NOT CHECKED", True, True, False):
+        print("[OK] not read: the report lists it as not checked")
+    else:
+        fails += 1
+        print(f"[FAIL] not read: the report: {got}")
 
     # The play lets the inventory name what this check can excuse, no more and no less.
     defaults = (Path(__file__).resolve().parents[2] / "roles/deploy-user/defaults/main.yml").read_text()

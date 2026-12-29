@@ -35,7 +35,9 @@ class Tool(unittest.TestCase):
     def audit(self, lynis, bench, docker="exit 0", policy='{"containers":{"deploy-web-1":{"privileged":"WARN"}}}',
               ssh='{"kex":[1],"enc":[1]}'):
         with open(os.path.join(self.root, "policy.py"), "w") as f:
-            f.write(f"import sys\nif {bool(policy)}: open(sys.argv[2], 'w').write({policy!r})\nsys.exit(1)\n")
+            f.write(f"import json, sys\nopen({self.root!r} + '/policy.args', 'w').write(json.dumps(sys.argv[1:]))\n"
+                    f"open({self.root!r} + '/accepted', 'w').write(open(sys.argv[4]).read())\n"
+                    f"if {bool(policy)}: open(sys.argv[2], 'w').write({policy!r})\nsys.exit(1)\n")
         for name, body in (("ssh-audit", f"echo '{ssh}'; exit 3"), ("sshd", "echo port 2222")):
             with open(os.path.join(self.root, "bin", name), "w") as f:
                 f.write(f"#!/bin/sh\necho \"$@\" > '{self.root}/{name}.args'\n{body}\n")
@@ -52,6 +54,7 @@ class Tool(unittest.TestCase):
             f.write(f"mkdir -p log; echo \"$@\" > '{self.root}/args'\nprintf '{bench}' > \"$3.json\"\nexit 1\n")
         return subprocess.run(["bash", os.path.join(HERE, "vps-host-audit")], capture_output=True, text=True, env=dict(
             os.environ, PATH=os.path.join(self.root, "bin") + ":" + os.environ["PATH"], DOCKER_BENCH_USERS="admin",
+            VPS_HOST_AUDIT_EXCEPTIONS=os.path.join(self.root, "audit-exceptions.yml"),
             VPS_HOST_AUDIT_POLICY=os.path.join(self.root, "policy.py"), VPS_HOST_AUDIT_DIR=self.state, VPS_HOST_AUDIT_BENCH=os.path.join(self.root, "bench")))
 
     def test_results_are_kept_and_a_tool_without_one_keeps_the_last(self):
@@ -99,6 +102,27 @@ class Tool(unittest.TestCase):
         self.assertIn("ssh-audit gave no result", p.stderr)
         self.assertEqual(json.loads(text(self.state, "ssh-audit.json"))["report"]["kex"], [1])
         self.assertEqual(json.loads(text(self.state, "container-policy.json"))["report"]["containers"]["deploy-web-1"], {"privileged": "WARN"})
+
+    def test_every_container_is_checked_and_the_servers_exceptions_count(self):
+        good = ("hardening_index=70\\n", '{"end":5,"tests":[{}]}')
+        register = os.path.join(self.root, "audit-exceptions.yml")
+        self.assertEqual(self.audit(*good).returncode, 0)
+        args = json.loads(text(self.root, "policy.args"))
+        self.assertNotIn("--compose-project", args)
+        self.assertNotIn("--forbid-uid", args)
+        self.assertEqual(json.loads(text(self.root, "accepted")), {})
+        with open(register, "w") as f:
+            f.write("audit_compose_forbidden_uids: [1000]\naudit_compose_exceptions:\n  deploy-db-1: [read_only]\n")
+        self.assertEqual(self.audit(*good).returncode, 0)
+        args = json.loads(text(self.root, "policy.args"))
+        self.assertEqual(args[args.index("--forbid-uid") + 1], "1000")
+        self.assertEqual(json.loads(text(self.root, "accepted")), {"deploy-db-1": ["read_only"]})
+        for broken in ("a: [", "audit_compose_exceptions: {deploy-db-1: read_only}\n"):
+            with open(register, "w") as f:
+                f.write(broken)
+            p = self.audit(*good)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("audit-exceptions.yml could not be read", p.stderr)
 
     def test_the_benchmark_writes_nothing_beside_itself(self):
         self.audit("hardening_index=70\\n", '{"end":5,"tests":[{}]}')

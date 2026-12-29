@@ -3,12 +3,16 @@
 Auto-apply: no — read what the access rule no longer judges, described below, and run `sudo vps-host-apply --notes-done` once the new Machine version has deployed
 
 - The weekly host audit (`notify_host_audit_enabled: true`) also checks every
-  running container, as `audit-compose.yml` does, and runs ssh-audit against the
-  server's own SSH port. It installs Ubuntu's `ssh-audit` package. The findings
-  raise no alert.
+  container on the server, as `audit-compose.yml` does, and runs ssh-audit against
+  the server's own SSH port. It installs Ubuntu's `ssh-audit` package. The findings
+  raise no alert. It takes the accepted exceptions from the server's own
+  `ansible/audit-exceptions.yml`.
+- The container check no longer calls a control passed when it could not look. It
+  lists the control as not checked, for example for a stopped container.
 - Each release now has the texts for the checks: what each one asks for, why, how
   to correct it, and how Machine meets it. The rules that Machine leaves out of the
-  CIS scan are listed with the reason.
+  CIS scan are listed with the reason. A rule that Machine meets only with a
+  setting says whether that setting is on for the server.
 - An app in `monitor_collector_apps` can have a `purpose`, and say whether backups
   and the signed identity check apply to it (`backup`, `identity`).
 - Monitor shows all of this only with `monitor_collector_publish_details: true`

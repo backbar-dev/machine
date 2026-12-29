@@ -24,6 +24,11 @@ Exit code: 0 if every (non-excepted) control passes, 1 otherwise — so the audi
 playbook fails loudly on a regression. Finding nothing to audit is also a
 failure: a filter that matches no container, or a config with no services,
 means the audit did not look at the stack it was asked about.
+
+A control that this run cannot judge gives None and is listed as NOT CHECKED,
+never as passed: a stopped container has no processes to look at, and a running
+one does not show what only its Compose file says. It does not change the exit
+code, because nothing was found wrong.
 """
 import argparse
 import ipaddress
@@ -259,9 +264,10 @@ def bind_sources(c):
 def binds_in_release(c):
     """With --release, every bind source resolves, links followed, inside the
     release directory, apart from Monitor's evidence mount. Without it (the
-    audit of running containers) the sensitive-mount control stands alone."""
+    audit of running containers) nothing says where the release is, and the
+    sensitive-mount control stands alone."""
     if not RELEASE:
-        return True
+        return None
     root = os.path.realpath(RELEASE[0])
     service = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service", "")
     ro = {m.get("Source", ""): m.get("RW") is False for m in c.get("Mounts") or []}
@@ -480,7 +486,8 @@ def evaluate_db(c, proxy_networks):
     networks = set(((c.get("NetworkSettings") or {}).get("Networks") or {}).keys())
     return {
         "db_no_published_ports": not published,
-        "db_off_proxy_network": not (networks & proxy_networks),
+        # With no Caddy to look at, nothing says which networks are its own.
+        "db_off_proxy_network": not (networks & proxy_networks) if proxy_networks else None,
     }
 
 
@@ -535,7 +542,7 @@ def real_uid(c):
 
 def is_forbidden_uid(user, c=None):
     """True when the container's uid is one the deployment has reserved for a
-    host account (typically 1000, the deploy user). Sharing a uid with a host
+    host account, and None when only a name is known (typically 1000, the deploy user). Sharing a uid with a host
     account means the container's processes own that account's files. Checks
     the configured user string and, when available, the real uid of the
     running process, since a named user hides the number."""
@@ -545,7 +552,18 @@ def is_forbidden_uid(user, c=None):
     if u in FORBIDDEN_UIDS:
         return True
     r = real_uid(c) if c is not None else None
+    if r is None and not u.isdigit() and not is_root(u):
+        return None  # a name, and nothing says which uid it stands for
     return r is not None and r in FORBIDDEN_UIDS
+
+
+def user_ok(user, granted, c):
+    """Whether the container runs neither as root nor as a reserved uid, or
+    None when it cannot be told which uid it runs as."""
+    if is_root(user) and "root" not in granted:
+        return False
+    forbidden = is_forbidden_uid(user, c)
+    return None if forbidden is None else not forbidden
 
 
 def no_new_privileges(sec):
@@ -640,7 +658,17 @@ def volumes_owned(c):
     n = foreign_volume(c)
     if n:
         c["_volume_refusal"] = f"the volume {n}, which belongs to another copy or to Caddy"
-    return not n
+        return False
+    # Which names are copies is only known from the release. A volume that is
+    # named after another service may then be a copy's.
+    if not RELEASE:
+        own = (compose_service(c) or "").split("--", 1)[0].removesuffix("-uid-init")
+        project = _project(c)
+        for v in named_volumes(c):
+            key = v[len(project) + 1:] if project and v.startswith(project + "_") else v
+            if "_" in key and key.split("_", 1)[0] not in (own, "caddy"):
+                return None
+    return True
 
 
 def shares_namespace(mode):
@@ -1072,6 +1100,8 @@ def init_shape_refusal(c):
 
 
 def init_shape_ok(c):
+    if "_compose" not in c and is_init_container(c):
+        return None  # only the Compose file has the shape
     why = init_shape_refusal(c)
     if why:
         c["_copy_refusal"] = why
@@ -1079,6 +1109,8 @@ def init_shape_ok(c):
 
 
 def copy_compose_allowed(c):
+    if not RELEASE or "_compose" not in c:
+        return None  # which services are copies, and what their file says, is not known
     why = copy_compose_refusal(c)
     if why:
         c["_copy_refusal"] = why
@@ -1180,7 +1212,7 @@ def settings_refusals(c, results, excepted=frozenset()):
             continue
         if key in SETTINGS_EXCEPTABLE:
             control = SETTINGS_EXCEPTABLE[key]
-            if not results[control] and control not in excepted:
+            if results[control] is not None and not results[control] and control not in excepted:
                 out.append((key, control))
         elif key in SETTINGS_NESTED:
             out += [(p, None) for p in unknown_settings(value, SETTINGS_NESTED[key], key)]
@@ -1246,22 +1278,29 @@ def allowed_capabilities(host):
 
 def processes_confined(c):
     """For a running container: no process in it may hold a capability that
-    the container was not given."""
+    the container was not given. None when the container does not run, or when
+    its processes could not be read."""
     if not (c.get("State") or {}).get("Pid"):
-        return True
-
-    def bounding(pid):
-        try:
-            with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as fh:
-                return next(int(line.split()[1], 16) for line in fh if line.startswith("CapBnd:"))
-        except (OSError, StopIteration):
-            return 0  # the process has ended
+        return None
     try:
         pids = docker(["top", (c.get("Name") or "").lstrip("/"), "-eo", "pid"]).split()[1:]
     except (OSError, subprocess.CalledProcessError):
-        return True  # the container has stopped
+        return None
     allowed = allowed_capabilities(c.get("HostConfig") or {})
-    return not any(bounding(p) & ~allowed for p in pids)
+    read, unread = 0, 0
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as fh:
+                held = next(int(line.split()[1], 16) for line in fh if line.startswith("CapBnd:"))
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the process has ended
+        except (OSError, StopIteration, ValueError, IndexError):
+            unread += 1
+            continue
+        if held & ~allowed:
+            return False
+        read += 1
+    return True if read and not unread else None
 
 
 def evaluate(c):
@@ -1282,7 +1321,7 @@ def evaluate(c):
         "read_only": bool(host.get("ReadonlyRootfs", False)) or "writable_root" in granted,
         "mem_limit": (host.get("Memory") or 0) > 0,
         "pids_limit": (host.get("PidsLimit") or 0) > 0,
-        "non_root": (not is_root(user) or "root" in granted) and not is_forbidden_uid(user, c),
+        "non_root": user_ok(user, granted, c),
         "healthcheck": len([t for t in hc_test if t not in ("", "NONE")]) > 0 or declared_without_health(c),
         "network_none": host.get("NetworkMode") == "none",
         "no_sensitive_mounts": not sensitive_mounts(c),
@@ -1292,7 +1331,8 @@ def evaluate(c):
         "no_group_add": not host.get("GroupAdd"),
         "sysctls_minimal": sysctls_minimal(c),
         "no_volumes_from": not host.get("VolumesFrom"),
-        "granted_no_binds": not (granted and (bind_sources(c) or host.get("GroupAdd"))),
+        # Without --release no grant is known, so nothing was looked at.
+        "granted_no_binds": not (granted and (bind_sources(c) or host.get("GroupAdd"))) if RELEASE else None,
         "confined": confined(sec),
         "no_devices": devices_ok(c),
         "no_host_namespaces": not any(
@@ -1308,7 +1348,7 @@ def evaluate(c):
         "default_runtime": (host.get("Runtime") or "") in DEFAULT_RUNTIMES,
         "processes_confined": processes_confined(c),
     }
-    results["settings_known"] = not settings_refusals(c, results)
+    results["settings_known"] = not settings_refusals(c, results) if "_compose" in c else None
     return results
 
 
@@ -1406,6 +1446,8 @@ def network_name_refusal(c):
 
 
 def networks_own_names(c):
+    if "_compose" not in c:
+        return None  # a running container shows only the networks' final names
     why = network_name_refusal(c)
     if why:
         c["_network_refusal"] = why
@@ -1692,9 +1734,10 @@ def network_controls(inspected, links=None):
             continue
         nets = container_networks(c)
         out[name] = {
+            # With no Caddy to look at, nothing says which networks are its own.
             "proxy_network_exclusive": not any(
                 apps_per_net.get(net, 0) > 1 for net in nets & proxy_networks
-            ),
+            ) if proxy_networks else None,
             "internal_network_isolated": not any(
                 nondb_apps_per_net.get(net, 0) > 1 for net in nets - proxy_networks
             ),
@@ -2083,7 +2126,7 @@ def report_settings(inspected, stack_refused, exceptions, exception_key):
         # The user is not judged here: when the file names none, only the
         # image says which it is. The gate's mode governs that one.
         for label, control in INIT_CONTROLS if is_scaffold_init(c) else CONTROLS:
-            if control in PRIVILEGE_KEYS - {"non_root"} - excepted - named and not results[control]:
+            if control in PRIVILEGE_KEYS - {"non_root"} - excepted - named and results[control] is not None and not results[control]:
                 why = c.get(REFUSAL_REASONS.get(control, ""))
                 refused.append((f"{label} ({control})" + (f": {why}" if why else ""), control))
         for setting, control in refused:
@@ -2200,7 +2243,7 @@ def main():
     if args.only == "settings":
         paths = path_refusals(args.release, inspected) if args.release else []
         return report_settings(inspected, paths + top_refused, exceptions, args.exception_key)
-    report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
+    report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0, "not_checked": 0}, "advice": {}}
     failed = bool(top_refused)
     for setting in top_refused:
         print(f"[WARN] the stack: the setting {setting}, which this check does not accept")
@@ -2260,13 +2303,16 @@ def main():
         excepted = set(exceptions.get(ekey, []))
         if args.only != "privilege":
             refused = settings_refusals(c, results, excepted)
-            results["settings_known"] = not refused
+            results["settings_known"] = not refused if "_compose" in c else None
             for setting, _ in refused:
                 print(f"[NOTE] {name}: the setting {setting}, which this check does not accept")
         report["containers"][name] = {}
         for label, key in controls:
             ok = results[key]
-            if ok:
+            if ok is None:
+                status = "NOT CHECKED"
+                report["summary"]["not_checked"] += 1
+            elif ok:
                 status = "PASS"
                 report["summary"]["pass"] += 1
             elif key in excepted:
@@ -2293,7 +2339,7 @@ def main():
                 continue
             print(f'[NEED] {json.dumps(ekey)}: [{", ".join(keys)}]')
     s = report["summary"]
-    print(f"\nSummary: {s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted")
+    print(f"\nSummary: {s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted, {s['not_checked']} not checked")
 
     if args.json:
         with open(args.json, "w") as fh:
@@ -2301,7 +2347,7 @@ def main():
     if args.md:
         with open(args.md, "w") as fh:
             fh.write("# Container runtime (CIS Docker §5) audit\n\n")
-            fh.write(f"{s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted\n\n")
+            fh.write(f"{s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted, {s['not_checked']} not checked\n\n")
             cols = []
             for _, k in (
                 CONTROLS + INIT_CONTROLS + TIER_CONTROLS + PROXY_CONTROLS

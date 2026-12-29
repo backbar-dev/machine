@@ -859,8 +859,14 @@ Two files are not judged by their words: `cis-host.json` and `docker-host.json` 
 `ansible/cis/catalogue`. They hold the texts that Monitor shows beside each check,
 and some of those texts name commands such as `useradd`. The exception holds only
 while the file is ordinary JSON with the catalogue's fields, is not a link and is
-not executable. `scripts/cis/test_catalogues.py` fails when anything other than
-the Monitor collector starts to use the texts.
+not executable. `scripts/cis/test_catalogues.py` fails when a line that names the
+folder or one of the two files appears anywhere but in the Monitor collector's
+role and the scripts that write and check the texts. That test does not see:
+
+- a path that is put together from variables or from pieces on several lines;
+- a task or script that copies or reads a folder above, such as the whole of
+  `ansible/`, and then uses what is in it;
+- anything outside this repository, such as a server's own playbook.
 
 The rule guards against an honest mistake, such as a grant that nobody noticed in
 review. It is not a defence against a malicious official release. It does not

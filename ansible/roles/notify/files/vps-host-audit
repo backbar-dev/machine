@@ -23,6 +23,7 @@ STATE="${VPS_HOST_AUDIT_DIR:-/var/lib/vps-notify/host-audit}"
 BENCH="${VPS_HOST_AUDIT_BENCH:-/usr/local/lib/vps-scaffold/docker-bench-security}"
 POLICY="${VPS_HOST_AUDIT_POLICY:-/usr/local/lib/vps-scaffold/check-compose-hardening.py}"
 ROUTES="${VPS_HOST_AUDIT_ROUTES:-/opt/deploy/.generated/caddy}"
+EXCEPTIONS="${VPS_HOST_AUDIT_EXCEPTIONS:-/opt/deploy/ansible/audit-exceptions.yml}"
 mkdir -p "$STATE"
 work="$(mktemp -d "$STATE/.run.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -78,11 +79,39 @@ keep() {
     mv -f "$work/$1.json" "$STATE/$1.json"
 }
 
-# Both exit with an error for a finding, so again the result itself decides.
+# The server's own register of accepted exceptions, as audit-compose.yml reads
+# it. Prints one reserved uid a line. Without the file there are none, and a file
+# that cannot be read gives no result: its exceptions would show as failures.
+register() {
+  python3 -I - "$EXCEPTIONS" "$work/exceptions.json" <<'PY'
+import json, os, sys
+import yaml
+path, out = sys.argv[1:]
+doc = {}
+if os.path.lexists(path):
+    with open(path, encoding="utf-8") as f:
+        doc = yaml.safe_load(f) or {}
+accepted, uids = doc.get("audit_compose_exceptions") or {}, doc.get("audit_compose_forbidden_uids") or []
+if not all(isinstance(v, list) and all(isinstance(k, str) for k in v) for v in accepted.values()):
+    sys.exit("each entry of audit_compose_exceptions lists controls")
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(accepted, f)
+print("\n".join(str(int(u)) for u in uids))
+PY
+}
+
+# Every container on the server, and not only those of the apps' project. Both
+# tools exit with an error for a finding, so again the result itself decides.
 started="$(date +%s)"
 rm -f "$work/raw.json"
-python3 -I "$POLICY" --json "$work/raw.json" --compose-project "${COMPOSE_PROJECT_NAME:-deploy}" \
-  --app-services "$ROUTES/app-services.tsv" --app-links "$ROUTES/app-links.tsv" >/dev/null 2>&1
+if uids="$(register 2>/dev/null)"; then
+  args=()
+  for uid in $uids; do args+=(--forbid-uid "$uid"); done
+  python3 -I "$POLICY" --json "$work/raw.json" --exceptions "$work/exceptions.json" ${args[@]+"${args[@]}"} \
+    --app-services "$ROUTES/app-services.tsv" --app-links "$ROUTES/app-links.tsv" >/dev/null 2>&1
+else
+  echo "host audit: $EXCEPTIONS could not be read" >&2
+fi
 if ! keep container-policy "$started" '(.containers | length) > 0'; then
   echo "host audit: the container check gave no result" >&2
   bad=1

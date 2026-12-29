@@ -296,6 +296,15 @@ suite, and ship with a release.
 | `docker-host.json` | the pinned docker-bench-security, and Machine's own reasons. After a change of the pin, run `python3 scripts/cis/docker_catalogue.py write <checkout>`. |
 | `container-policy.json`, `ssh.json` | written by hand |
 
+Some rules are met only with a setting that is off by default, such as the 59
+audit rules that need `baseline_cis_l2_audit_rules`. Their texts say so, and
+Monitor shows what holds on its own server: set, or not set with the reason.
+
+The container check looks at every container on the server, and takes the
+accepted exceptions from `ansible/audit-exceptions.yml` in the server's
+repository. A check that could not be carried out, such as one on a stopped
+container's processes, is listed as not checked and never as passed.
+
 CI fails when a file no longer matches its source, or when the container check
 gains a control without a text. The CIS benchmark's own text is not used, because
 its licence does not allow it to be republished.

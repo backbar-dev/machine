@@ -106,6 +106,11 @@ WHY = {
     "6.2": "Stopped and forgotten containers are looked after by nobody.",
 }
 
+# The Apache licence asks that changed files say so (section 4b).
+CHANGED = ("Machine changed these texts. The titles and the corrections come from docker-bench-security, with the check's number, "
+           "marks such as (Automated) and commands inside a text taken out or rewritten. The section labels, the reasons and "
+           "the notes on how Machine meets a check are Machine's own.")
+
 # How Machine meets a check, or why the server does not pass it. A check that is
 # not here has no more to say than its result.
 MET = {
@@ -120,7 +125,7 @@ MET = {
     "2.14": ("machine", "Machine sets no-new-privileges in Docker's settings, and each app's Compose file sets it again."),
     "2.15": ("machine", "Machine sets live-restore in Docker's settings."),
     "2.16": ("machine", "Machine sets userland-proxy to false in Docker's settings."),
-    "4.4": ("machine", "Trivy looks through the images every day. The image suite shows what it found."),
+    "4.4": ("machine", "Trivy looks through the images every day. The list of known vulnerabilities shows what it found."),
     "4.5": ("open", "Machine does not use Docker's older signatures. It pins each image by its digest instead, so that no other image can take its place."),
     "4.6": ("open", "The benchmark looks at the image. Machine asks for the health check in the app's Compose file, which the containers suite checks."),
     "5.3": ("not applicable", "Ubuntu uses AppArmor and not SELinux."),
@@ -186,7 +191,7 @@ def write(folder: str) -> None:
     if bad or len(checks) < 100:
         sys.exit(f"docker_catalogue: {len(checks)} checks; without a reason: {', '.join(bad)}")
     with open(os.path.join(ANSIBLE, "cis/LICENSE.docker-bench-security"), encoding="utf-8") as f:
-        licence = f.read().strip()
+        licence = CHANGED + "\n\n" + f.read().strip()
     doc = {"schema": "backbar.check-catalogue/1", "suite": "docker-host", "version": commit(),
            "source": {"name": "docker-bench-security", "version": commit(), "licence": "Apache-2.0", "notice": licence,
                       "url": "https://github.com/docker/docker-bench-security"},
@@ -205,6 +210,8 @@ def check() -> None:
         if c["why"] != why(cid, c["title"]) or (c["met_by"], c["met_by_text"]) != met(cid) or c["section"] not in SECTIONS:
             bad.append(f"{cid} differs from this script")
     bad += [f"{cid} is not a check of the benchmark" for cid in {*WHY, *MET} - set(doc["checks"])]
+    if not doc["source"]["notice"].startswith(CHANGED):
+        bad.append("the notice does not say that Machine changed the texts")
     if doc["sections"] != SECTIONS:
         bad.append("the section labels differ from this script")
     if bad:

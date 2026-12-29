@@ -51,6 +51,31 @@ class Catalogues(unittest.TestCase):
             self.assertIn("Copyright", source["notice"], suite)
             self.assertGreater(len(source["notice"]), 1000, suite)
 
+    def test_the_apache_texts_say_that_machine_changed_them(self):
+        self.assertTrue(load("docker-host")["source"]["notice"].startswith("Machine changed these texts."))
+
+    def test_a_rule_that_needs_a_setting_says_what_holds_without_it(self):
+        checks = load("cis-host")["checks"]
+        audit = [c for c in checks.values() if c.get("needs") == "baseline_cis_l2_audit_rules"]
+        self.assertEqual(len(audit), 59)
+        for c in checks.values():
+            self.assertEqual("needs" in c, "when_off" in c)
+        self.assertIn("does not set this on this server", audit[0]["when_off"])
+        m = module("scripts/cis/catalogue.py")
+        # The collector is told whether each of these settings is on.
+        with open(os.path.join(REPO, "ansible/roles/monitor-collector/templates/collector.json.j2"), encoding="utf-8") as f:
+            told = re.search(r"'settings': \{(.*?)\n\}\}", f.read(), re.S).group(1)
+        self.assertEqual(set(re.findall(r"^  '(\w+)':", told, re.M)), {c["needs"] for s in SUITES for c in load(s)["checks"].values() if "needs" in c})
+        tasks = [{"when": "full | bool", "block": [{"tags": ["cis:a", "cis:b"]}]}, {"tags": "cis:b"},
+                 {"tags": "cis:c", "when": ["not (full | bool)"]}, {"tags": "cis:d", "when": "other"}]
+        self.assertEqual(m.needed(tasks, {"full"}), {"a": "full"})
+
+    def test_no_text_names_a_suite_that_does_not_exist(self):
+        for suite in SUITES:
+            for cid, c in load(suite)["checks"].items():
+                for named in re.findall(r"\b(\w+(?: \w+)?) suite\b", c["met_by_text"] or ""):
+                    self.assertIn(named.lower().removeprefix("the "), ("cis host", "containers"), f"{suite} {cid}")
+
     def test_the_generated_files_are_current(self):
         for script in ("catalogue.py", "docker_catalogue.py"):
             r = subprocess.run([sys.executable, os.path.join(REPO, "scripts/cis", script), "check"], capture_output=True, text=True)
@@ -133,15 +158,17 @@ class Uses(unittest.TestCase):
 
 
 class GatewayChecks(unittest.TestCase):
-    def run_of(self, name, at, status="completed", conclusion="success"):
+    RUNS = [{"workflow_runs": [{"id": 1, "name": "CI"}, {"id": 2, "name": "Nightly"}]}]
+
+    def run_of(self, name, at, status="completed", conclusion="success", run=1):
         return {"name": name, "head_sha": "a" * 40, "status": status, "conclusion": conclusion, "started_at": at,
-                "completed_at": at, "html_url": "https://github.com/x", "app": {"slug": "github-actions"}}
+                "completed_at": at, "html_url": f"https://github.com/x/actions/runs/{run}/job/5", "app": {"slug": "github-actions"}}
 
     def test_the_newest_run_of_each_check_counts(self):
         m = module("scripts/server/gateway-checks.py")
         doc = m.keep([{"check_runs": [self.run_of("e2e", "2026-12-28T09:00:00Z"),
                                       self.run_of("e2e", "2026-12-28T08:00:00Z", conclusion="failure")]},
-                      {"check_runs": [self.run_of("fuzz", "2026-12-28T08:00:00Z", conclusion="failure")]}], "a" * 40)
+                      {"check_runs": [self.run_of("fuzz", "2026-12-28T08:00:00Z", conclusion="failure")]}], self.RUNS, "a" * 40)
         self.assertEqual([(c["name"], c["result"]) for c in doc["checks"]], [("e2e", "success"), ("fuzz", "failure")])
 
     def test_an_unfinished_or_foreign_answer_is_refused(self):
@@ -149,7 +176,16 @@ class GatewayChecks(unittest.TestCase):
         for answer, commit in (([{"check_runs": [self.run_of("e2e", "x", status="in_progress")]}], "a" * 40),
                                ([{"check_runs": []}], "a" * 40), ([{"check_runs": [self.run_of("e2e", "x")]}], "b" * 40)):
             with self.assertRaises(SystemExit):
-                m.keep(answer, commit)
+                m.keep(answer, self.RUNS, commit)
+        with self.assertRaises(SystemExit):
+            m.keep([{"check_runs": [self.run_of("e2e", "x", run=3)]}], self.RUNS, "a" * 40)
+
+    def test_two_jobs_of_the_same_name_are_both_kept(self):
+        m = module("scripts/server/gateway-checks.py")
+        doc = m.keep([{"check_runs": [self.run_of("test", "2026-12-28T09:00:00Z"), self.run_of("fuzz", "2026-12-28T09:00:00Z"),
+                                      self.run_of("test", "2026-12-28T08:00:00Z", conclusion="failure", run=2)]}], self.RUNS, "a" * 40)
+        self.assertEqual([(c["name"], c["result"]) for c in doc["checks"]],
+                         [("fuzz", "success"), ("test (CI)", "success"), ("test (Nightly)", "failure")])
 
 
 if __name__ == "__main__":
