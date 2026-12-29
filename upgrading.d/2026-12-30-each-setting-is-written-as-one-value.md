@@ -13,9 +13,10 @@ Auto-apply: no — approve, once for each server, the changed rules that decide 
 - So does any change to `deploy_user`, `deploy_admin_user`,
   `baseline_host_sysctls`, `baseline_aide_rule_overrides` or
   `firewall_ufw_drop_default_lines`, and `deploy_auto_update` turned off.
-- So does a change to a setting of sshd, of the operating system's hardening or of
-  another guard of the server, unless it tightens the setting.
-  `docs/12-applying-scaffold-updates.md` names them.
+- So does a change to one of the other settings listed in
+  `docs/12-applying-scaffold-updates.md`, such as those of sshd, unless it
+  tightens the setting.
+- `notify_panic_guard_reboot_secs` is a whole number of at least 1.
 - An entry of a list is a single line too. An entry that is written over several
   lines, such as two signers in one entry of `deploy_allowed_signers`, stops the
   play. Write each as an entry of its own.

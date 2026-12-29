@@ -312,6 +312,9 @@ def faults(text, form):
     """What is wrong with how the template TEXT writes its settings."""
     out, template = [], ENV.from_string(text)
     names = sorted(jinja2.meta.find_undeclared_variables(ENV.parse(text)) - FACTS)
+    # A version that is only compared is not written, and no word can stand for it.
+    compared = {t.node.name for t in ENV.parse(text).find_all(nodes.Test) if t.name == "version" and isinstance(t.node, nodes.Name)}
+    compared = {n for n in compared if sum(x.name == n for x in ENV.parse(text).find_all(nodes.Name)) == 1}
     base = {n: settled(n) for n in names}
     flipped = {n: (not v if isinstance(v, bool) else v) for n, v in base.items()}
     flipped = {n: (v if v != "" else "x") for n, v in flipped.items()}
@@ -320,7 +323,7 @@ def faults(text, form):
     walked = {n.iter.name for n in ENV.parse(text).find_all(nodes.For) if isinstance(n.iter, nodes.Name)}
     walked |= {f.node.name for f in ENV.parse(text).find_all(nodes.Filter) if f.name in ("map", "join", "joined_by") and isinstance(f.node, nodes.Name)}
     out += [f"{n} is a list; give it an entry in SAMPLES" for n in sorted(walked & set(names) - set(SAMPLES)) if not isinstance(base[n], (list, dict))]
-    for name in names:
+    for name in (n for n in names if n not in compared):
         spots = list(places(base[name]))
         if not spots:
             out.append(f"{name} is empty by default; give it an entry in SAMPLES")
@@ -405,6 +408,14 @@ class Templates(unittest.TestCase):
         for value in ("512m", "2G", "64k", "1%", "100%"):
             self.assertEqual(ENV.filters["size_limit"](value), value)
 
+    def test_every_size_of_a_temporary_folder_is_written_as_a_size_limit(self):
+        found = []
+        for path in glob.glob(os.path.join(ROOT, "ansible/roles/os-hardening/**/*.yml"), recursive=True):
+            with open(path, encoding="utf-8") as f:
+                found += re.findall(r"\{\{ *oshardening_\w*tmpfs_size([^}]*)\}\}", f.read())
+        self.assertGreaterEqual(len(found), 4)
+        self.assertEqual({x.strip() for x in found}, {"| size_limit"})
+
     def test_the_numbers_that_scripts_calculate_with_are_written_as_numbers(self):
         for name in ("notify.env.j2", "vps-image-age.service.j2"):
             with open(os.path.join(ROOT, "ansible/roles/notify/templates", name), encoding="utf-8") as f:
@@ -415,6 +426,12 @@ class Templates(unittest.TestCase):
             for n in numbers:
                 with self.subTest(n):
                     self.assertNotIn(WORD, ENV.from_string(text).render({"ansible_managed": "x", **values, n: WORD}))
+
+    def test_a_version_that_is_only_compared_is_left_out(self):
+        text = "a={{ 1 if monitor_collector_version is version('0.7.0', '>=') else 0 }}\n"
+        self.assertEqual(faults(text, "lines"), [])
+        with self.assertRaises(Exception):
+            faults(text + "b={{ monitor_collector_version }}\n", "lines")
 
     def test_a_refusal_does_not_show_the_value(self):
         for name, args in (("one_line", ()), ("one_word", ()), ("user_name", ()), ("unit_value", ())):
@@ -427,7 +444,7 @@ class Templates(unittest.TestCase):
 # these filters, or its name is one that the play itself computes.
 ANY = {"quote", "one_line", "one_word", "user_name", "joined_by", "unit_value", "unit_text", "unit_env", "int", "to_json", "to_nice_json", "regex_escape", "bool", "aide_rule", "size_limit",
        "audit_rules_for_host", "audit_rules_add_setuid"}  # the last two write whole rules
-SHELL = {"quote", "one_word", "int", "bool"}
+SHELL = {"quote", "one_word", "int", "bool", "size_limit"}
 REPLACEMENT = {"re_text"}  # where a backslash and a digit stand for a part of what was found
 STDIN = {"to_json", "to_nice_json"}  # or a file of the role
 UNIT = {"one_word", "unit_value", "unit_text", "unit_env", "int"}

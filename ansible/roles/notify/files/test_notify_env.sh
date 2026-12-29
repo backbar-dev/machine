@@ -150,6 +150,19 @@ got="$(set -u; . "$TMP/export.env"; python3 -c 'import json, sys; print(json.dum
 [[ "$got" == "$(python3 -c 'import json, sys; print(json.dumps(list(json.load(open(sys.argv[1])).values())))' "$TMP/export.json")" ]] \
   && ok "log-export.env sources unchanged" || bad "log-export.env sourced as: $got"
 
+# A panic guard needs at least one second before it restarts the server.
+python3 - "$ROLE/tasks/main.yml" > "$TMP/panic.yml" <<'PY'
+import sys, yaml
+tasks = [t for t in yaml.safe_load(open(sys.argv[1])) if "panic guard that would never" in t["name"]]
+assert len(tasks) == 1
+print(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": tasks}]))
+PY
+for case in 10:0 1:0 0:2 -5:2 10s:2; do
+  rc=0
+  ansible-playbook -i localhost, -c local -e notify_panic_guard_enabled=true -e "notify_panic_guard_reboot_secs=${case%:*}" "$TMP/panic.yml" >"$TMP/render.log" 2>&1 || rc=$?
+  [[ $rc -eq ${case#*:} ]] && ok "the panic guard's wait ${case%:*} is judged" || bad "the panic guard's wait ${case%:*}: exit $rc, expected ${case#*:}"
+done
+
 # vps-image-age calculates with its hours, so it takes nothing but digits.
 rc=0; said="$(IMAGE_AGE_HOURS='two words' IMAGE_AGE_TREE="$TMP/none" bash "$ROLE/files/vps-image-age" --dry-run 2>&1)" || rc=$?
 [[ $rc -eq 2 && "$said" == *IMAGE_AGE_HOURS* && "$said" != *"two words"* ]] && ok "vps-image-age refuses hours that are not a number" \
