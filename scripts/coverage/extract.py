@@ -604,7 +604,7 @@ def interlock_catalogue(root: Path, f: Found) -> None:
     if not cat.is_file():
         f.problem("interlock", "snippet", "deploy/auth.caddy", "the Caddy catalogue is missing")
         return
-    in_header = False
+    in_header = in_match = False
     for n, line in enumerate(cat.read_text().splitlines(), 1):
         where = f"deploy/auth.caddy:{n}"
         m = re.match(r"^\(([a-z_][a-z0-9_]*)\)\s*\{", line)
@@ -615,6 +615,9 @@ def interlock_catalogue(root: Path, f: Found) -> None:
             continue
         if in_header:  # a line of a header block: a name with its value, or an option
             args = line.split()
+            if in_match or args == ["match", "{"]:  # which answers the block is for
+                in_match = args != ["}"]
+                continue
             in_header = args != ["}"]
             if in_header and args and args[0] not in ("defer", "match"):
                 line = f"header {line}"
