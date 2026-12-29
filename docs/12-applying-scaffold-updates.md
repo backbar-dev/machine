@@ -808,9 +808,10 @@ uses the value that its last site play applied, so a push cannot shorten the
 wait for its own changes. A wait shorter than 3 days also has to be in the
 inventory of the last play that succeeded. When the value is missing or
 malformed, the server waits 3 days. A lower value needs a person once: read the change, then run
-`sudo vps-host-apply --notes-done` on the server. Set it only after the server
-has applied the release that brings the setting, because an older release has no
-rule that asks for that approval. The server still applies releases in its
+`sudo vps-host-apply --notes-done` on the server. The commit that takes the
+release which brings the setting can set the value too, because that release's
+upgrade note asks for the same approval. Do not set the value on an older
+release, which has no rule that asks for the approval. The server still applies releases in its
 nightly window, not at the moment of the deploy.
 
 While the release is less than 3 days old, or the server's own number of days,

@@ -16,13 +16,21 @@ Auto-apply: no — approve, once for each server, the changed rules that decide 
 - The defaults of the `host-apply` role are now among the files that guard the
   server, because they hold this setting's default.
 
-**Operator actions.** Run `bash scaffold/scripts/server/check-inventory.sh` in
-the server repository once its scaffold is at this release. If the check says
-that a value is not a single line, write that value on one line in
-`ansible/inventory.yml`. If it says that a value may not end in a backslash,
-remove the backslash. Then commit the file and deploy it. A long value may still be
-folded over several lines of the file, as long as YAML reads it as one line.
-After that, read `docs/12-applying-scaffold-updates.md`, "Changes to the deploy
-boundary", and run `sudo vps-host-apply --notes-done` on the server.
-If the server's inventory already sets `host_apply_release_wait_days`, this
-approval covers that value too.
+**Operator actions.** This is the order for the whole release:
+
+1. Update Machine to this release in the server repository, and run
+   `bash scaffold/scripts/server/check-inventory.sh`. If the check says that a
+   value is not a single line, write that value on one line in
+   `ansible/inventory.yml`. If it says that a value may not end in a backslash,
+   remove the backslash. A long value may still be folded over several lines of
+   the file, as long as YAML reads it as one line.
+2. If your server has not had v2026.12.29, also do what the entry "Every site
+   says which opener policy a page keeps" asks.
+3. Commit, push, and let the server deploy the commit. A server that should
+   always run the latest release can set `host_apply_release_wait_days: 0` in the
+   same commit. The approval in step 4 covers that value too.
+4. Read `docs/12-applying-scaffold-updates.md`, "Changes to the deploy boundary",
+   and run `sudo vps-host-apply --notes-done` on the server, once.
+5. When you want the new sign-in gateway, change it in a later commit of its own,
+   as the entry "The sign-in gateway with guard contract 7" says. That commit
+   does not need the command again.
