@@ -9,13 +9,13 @@ Description=Weekly host audit (Lynis and the Docker benchmark)
 
 [Service]
 Type=oneshot
-Environment="DOCKER_BENCH_USERS={{ notify_docker_bench.docker_bench_trusted_users | join(',') }}"
+Environment={{ notify_docker_bench.docker_bench_trusted_users | map('user_name') | joined_by(',') | unit_env('DOCKER_BENCH_USERS') }}
 ExecStart=/usr/local/bin/vps-host-audit
 Slice=background.slice
 Nice=19
 CPUSchedulingPolicy=idle
 IOSchedulingClass=idle
-MemoryHigh={{ notify_host_audit_memory_high }}
-MemoryMax={{ notify_host_audit_memory_max }}
+MemoryHigh={{ notify_host_audit_memory_high | unit_value }}
+MemoryMax={{ notify_host_audit_memory_max | unit_value }}
 NoNewPrivileges=true
 TimeoutStartSec=1h
