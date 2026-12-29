@@ -1300,9 +1300,11 @@ def leaks(path):
 def unexpected():
     """Requests to an outside host that the journey does not know, from the logs of the stand-ins."""
     found = set()
-    with open(HERE + "/allowed-hosts.txt", encoding="utf-8") as f:
+    followed = WORLD + "/allowed-hosts"  # the list with its aliases, from world.sh
+    with open(followed if os.path.exists(followed) else HERE + "/allowed-hosts.txt", encoding="utf-8") as f:
         allowed = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
-    known = allowed + [DOMAIN, "amazonaws.com", "ntfy.sh", "hc-ping.com", "acme.journey.internal", MAIL_HOST, "arpa",
+    known = allowed + [DOMAIN, "s3.amazonaws.com", f"s3.{REGION}.amazonaws.com", f"s3.dualstack.{REGION}.amazonaws.com",
+                       "ntfy.sh", "hc-ping.com", "acme.journey.internal", MAIL_HOST, "arpa",
                        # Ubuntu's snap, Pro, firmware and time services ask for these by themselves, and get no answer here.
                        "api.snapcraft.io", "contracts.canonical.com", "cdn.fwupd.org", "ubuntu.pool.ntp.org"]
 

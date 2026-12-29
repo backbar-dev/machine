@@ -202,6 +202,21 @@
     mode: "0644"
   notify: Reload systemd
 
+# The locks that keep the server's jobs apart. The second task also corrects the
+# files that are there now, and a lock that a job holds stays valid.
+- name: Keep the lock files of the server's jobs to root
+  ansible.builtin.copy:
+    src: vps-locks.conf
+    dest: /etc/tmpfiles.d/vps-locks.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create the lock files, or correct the ones that are there
+  ansible.builtin.command:
+    argv: [systemd-tmpfiles, --create, /etc/tmpfiles.d/vps-locks.conf]
+  changed_when: false
+
 # unattended-upgrades and its download pass are packaged units, so they move
 # with a drop-in. Services that apt restarts are restarted in their own
 # slices; only dpkg and the maintainer scripts run here.
@@ -242,6 +257,7 @@
     content: |
       # Managed by Ansible (common role)
       [Service]
+      ExecStartPre=-/usr/bin/systemd-tmpfiles --create --prefix=/run/vps-heavy.lock /etc/tmpfiles.d/vps-locks.conf
       ExecStartPre=-/usr/bin/flock -w 14400 /run/vps-heavy.lock true
     owner: root
     group: root

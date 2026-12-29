@@ -367,7 +367,11 @@ def refuse(services, names, record=None):
     record's lock from reading to replacing it, as the reset does (its alone()).
     Without the lock another job could write the old record over this one, so
     then this check fails, and with it the deploy."""
-    with os.fdopen(os.open(DEMO_LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+") as lock:
+    if os.path.islink(DEMO_LOCK) or (os.path.exists(DEMO_LOCK) and not os.path.isfile(DEMO_LOCK)):
+        raise SystemExit(f"vps-deploy-precheck: {DEMO_LOCK} is not a regular file, so it cannot be used as a lock.")
+    with os.fdopen(os.open(DEMO_LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        if os.geteuid() == 0:
+            os.fchown(lock.fileno(), 0, 0)
         os.fchmod(lock.fileno(), 0o600)  # a reader could hold it too
         end = time.monotonic() + DEMO_LOCK_SECONDS
         while True:

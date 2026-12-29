@@ -1682,6 +1682,10 @@ main() {
   # it when the job ends or dies.
   if ! "$DRY_RUN"; then
     if command -v flock > /dev/null 2>&1; then
+      # Lock files belong to root and can be opened only by root (common role).
+      if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$BACKUP_LOCK" /etc/tmpfiles.d/vps-locks.conf; then
+        die "$BACKUP_LOCK cannot be used as a lock."
+      fi
       exec 9>> "$BACKUP_LOCK" || die "The backup lock $BACKUP_LOCK cannot be opened."
       if ! flock -n 9; then
         info "A restore holds $BACKUP_LOCK; waiting up to ${BACKUP_LOCK_WAIT}s for it to finish..."

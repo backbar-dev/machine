@@ -78,6 +78,9 @@ RUN_STATE="${VPS_DEPLOY_POLL_RUN_STATE:-/run/vps-deploy-poll.state}"
 FAILS="${VPS_DEPLOY_POLL_FAILS:-/run/vps-deploy-poll.fails}"
 FAIL_ALERT_AFTER="${VPS_DEPLOY_POLL_FAIL_ALERT_AFTER:-6}"
 JOURNAL="${VPS_DEPLOY_POLL_JOURNAL:-/var/lib/vps-deploy/journal}"
+LOCKS_CONF="${VPS_DEPLOY_POLL_LOCKS_CONF:-/etc/tmpfiles.d/vps-locks.conf}"
+LOCK_TOLD="${VPS_DEPLOY_POLL_LOCK_TOLD:-/run/vps-deploy-poll.lock-told}"
+LOCK_TOLD_DISK="${VPS_DEPLOY_POLL_LOCK_TOLD_DISK:-/var/lib/vps-deploy/poll-lock-told}"
 DEPLOY_LOCK="${VPS_DEPLOY_POLL_DEPLOY_LOCK:-/run/vps-deploy.lock}"
 ENGINE_OFF="${VPS_DEPLOY_POLL_ENGINE_OFF:-/etc/vps-scaffold/deploy-engine-off}"
 LAST_DEPLOYED="${VPS_DEPLOY_POLL_LAST_DEPLOYED:-/var/lib/vps-deploy/last-deployed}"
@@ -106,6 +109,33 @@ if [[ -x "$RESTORE_GATE" ]] && ! "$RESTORE_GATE" --alert; then
   exit 0
 fi
 
+# Lock files belong to root and can be opened only by root (common role).
+# vps-release needs its own too, and a failure there would read as a repository
+# that does not answer. Each such poll fails, and the alert goes out at once and
+# again after a day, as vps-restore-gate sends its own. The unit has no failure
+# alert (OnFailure), which would come every five minutes.
+odd=""
+if [[ -e "$LOCKS_CONF" ]]; then
+  for f in "$LOCK" /run/vps-release.lock; do
+    systemd-tmpfiles --create --prefix="$f" "$LOCKS_CONF" || odd+="${odd:+ and }$f"
+  done
+fi
+if [[ -n "$odd" ]]; then
+  effect="The daily automatic deploy still runs."
+  [[ "$odd" != */run/vps-release.lock ]] || effect="No deploy can run either."
+  log "$odd cannot be used as a lock, so this server does not check for new commits. $effect"
+  # The mark comes first, on the disk if /run takes none. An alert that cannot
+  # be marked in either place is not sent every five minutes.
+  if [[ -z "$(find "$LOCK_TOLD" "$LOCK_TOLD_DISK" -mmin -1435 2>/dev/null)" ]] && { : >"$LOCK_TOLD" || : >"$LOCK_TOLD_DISK"; } 2>/dev/null; then
+    "$NOTIFY" "The server does not check for new commits" \
+"$odd cannot be used as a lock, so the check for new commits, which runs every five minutes, does not run. $effect
+
+A lock is an ordinary file that belongs to root. sudo ls -ld /run/vps-*.lock shows what is there now. Once you have moved away anything else, the server creates the file again at the next check. The server sends this alert once a day until then." \
+      high warning || true
+  fi
+  exit 1
+fi
+rm -f "$LOCK_TOLD" "$LOCK_TOLD_DISK"
 exec 7>"$LOCK"
 flock -n 7 || exit 0
 

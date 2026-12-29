@@ -268,8 +268,8 @@ func run(args []string) int {
 }
 
 // takeLock opens the deploy lock and waits for it, as the shell wrapper's
-// flock -w 1800 on the same file does. The file is created 0600 (the
-// shell's is 0644, an intended difference: no other account may hold it)
+// flock -w 1800 on the same file does. The file is created 0600 (as
+// the shell's is, by vps-locks.conf: no other account may hold it)
 // and close-on-exec, so no hook or helper inherits it. When the wait runs
 // out the deploy exits 1 with nothing changed, as the shell's does.
 func takeLock(path string, wait time.Duration) (*os.File, int) {

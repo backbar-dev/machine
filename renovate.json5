@@ -4,8 +4,8 @@
   // scanner, Caddy base) and GitHub Actions. Image digest bumps automerge once
   // CI passes. GitHub Actions releases, and releases of the images workflows
   // run, wait 14 days and then automerge. A digest update of a workflow
-  // image is staged by its pull request's age; a moved Actions tag is
-  // escalated to a person (the rules below).
+  // image waits 14 days for a person; a moved Actions tag is escalated to a
+  // person at once (the rules below).
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "labels": ["dependencies"],
@@ -121,7 +121,7 @@
       "automerge": false,
     },
     {
-      // NO minimumReleaseAge on digest rules: Renovate cannot date a Docker
+      // NO minimumReleaseAge on this rule: Renovate cannot date every Docker
       // digest ("digest update of <image> has no releaseTimestamp to age
       // against"), and with the default timestamp-required behaviour an undated
       // update stays pending forever — the old 3-day "cooldown" silently froze
@@ -136,22 +136,25 @@
     {
       // The images a workflow runs (the Trivy scanner in the docker-run
       // lines) run with that workflow's token and secrets on every server,
-      // so they are workflow tooling and are staged like an action update
-      // (the rules at the end). A digest update, a rebuild of the same tag,
-      // cannot be staged by release age: Renovate gives a Docker digest no
-      // release timestamp ("digest update of <image> has no releaseTimestamp
-      // to age against"). It is staged by the age of its pull request
-      // instead: the label staged-by-pr-age makes Renovate Automerge hold it
-      // until the pull request has been open 14 days and every named check
-      // has passed. Its own group keeps it from holding back the image
-      // digests above.
-      "description": "Digest updates of images that workflows run: staged 14 days by pull request age",
+      // so they are workflow tooling and wait 14 days, like an action update
+      // (the rules at the end). Renovate dates a digest by the last push of its
+      // tag on Docker Hub, and a new push starts the wait again. Until then it
+      // opens no pull request and leaves an open one as it is. It has no date
+      // for an image on another registry (ghcr.io) or for a tag that is not a
+      // version ("latest"). Such an update stays on the Dependency Dashboard
+      // until a person asks for it there, and so does an image that is pushed
+      // more often than every 14 days. A person merges these pull requests:
+      // Renovate gives its own status renovate/stability-days no date for a
+      // digest, so it stays pending. The group keeps them from holding back the
+      // image digests above.
+      "description": "Digest updates of images that workflows run: 14-day wait from the last push, then a person",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "groupName": "workflow tool image digests",
-      "addLabels": ["staged-by-pr-age"],
-      "automerge": true,
+      "minimumReleaseAge": "14 days",
+      "minimumReleaseAgeBehaviour": "timestamp-required",
+      "automerge": false,
     },
     {
       "description": "Releases of images that workflows run: 14-day wait, then automerge, each on its own",

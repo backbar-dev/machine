@@ -7,9 +7,10 @@
 
 1. No packageRule that matches digest updates may set minimumReleaseAge,
    unless minimumReleaseAgeBehaviour is "timestamp-optional" (in the rule or
-   at the top level). Renovate cannot date a Docker digest, and under the
-   default "timestamp-required" an age requirement leaves every digest bump
-   pending for ever; the third-party digest group froze silently from July to
+   at the top level), or the rule itself says "timestamp-required". Renovate
+   dates a digest only for a version tag on Docker Hub, and under the default
+   an age requirement leaves every other digest bump pending for ever. A rule
+   that says so itself means it; the third-party digest group froze silently from July to
    September 2026 this way.
 
 2. Each --managed-workflow path must be skipped by the config's ignorePaths.
@@ -471,14 +472,16 @@ def main(argv):
         age = rule.get("minimumReleaseAge")
         behaviour = rule.get("minimumReleaseAgeBehaviour", top_behaviour)
         if ("digest" in types and age not in (None, "", "0", "0 days")
-                and behaviour != "timestamp-optional"):
+                and behaviour != "timestamp-optional"
+                and rule.get("minimumReleaseAgeBehaviour") != "timestamp-required"):
             label = rule.get("description") or rule.get("groupName") or f"packageRules[{n - 1}]"
             problems.append(
                 f"{path}: the rule '{label}' matches digest updates and sets "
-                f"minimumReleaseAge \"{age}\". Renovate cannot date a digest, so the "
-                "bump would wait for ever; remove minimumReleaseAge from that rule, "
+                f"minimumReleaseAge \"{age}\". Renovate cannot date every digest, so a "
+                "bump could wait for ever; remove minimumReleaseAge from that rule, "
                 "or set \"minimumReleaseAgeBehaviour\": \"timestamp-optional\" at "
-                "the top of the config.")
+                "the top of the config. A rule that is meant to hold them says "
+                "\"timestamp-required\" itself.")
 
     ignored = [p for p in as_list(config.get("ignorePaths")) if isinstance(p, str)]
     for wf in managed:

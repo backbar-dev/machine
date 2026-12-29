@@ -113,6 +113,13 @@ def totp():
     return f"{(struct.unpack('>I', d[d[-1] & 15:][:4])[0] & 0x7fffffff) % 10**6:06d}"
 
 
+def after_code(to):
+    """The status of a right code that goes on to TO. From guard contract 7, a page and not a redirect leaves the sign-in
+    host. For an address that the gateway does not serve, a redirect goes to the sign-in host's own welcome page."""
+    leaves = not urllib.parse.urljoin(AUTH, to).startswith(AUTH + "/")
+    return 200 if leaves and int(os.environ["CONTRACT"]) >= 7 else 302
+
+
 def by_email(email):
     """Sign in with the emailed code, and return the page that asks for the authenticator."""
     jar.clear()
@@ -132,8 +139,8 @@ def by_email(email):
     if not code:
         die("the email has no six-digit code")
     status, to, _ = ask(AUTH + "/verify-code", {**hidden(body), "code": code[0]})
-    if status != (200 if int(os.environ["CONTRACT"]) >= 7 else 302) or not to:
-        die(f"the code from the email answered {status}")
+    if not to or status != after_code(to):
+        die(f"the code from the email answered {status} and goes on to {to.split('?')[0] or 'no page'}")
     status, door, _ = ask(AUTH + "/admin/")
     if status != 302 or not urllib.parse.urljoin(AUTH, door).startswith(AUTH + "/totp"):
         die(f"the administration page answered {status} and did not ask for the authenticator")

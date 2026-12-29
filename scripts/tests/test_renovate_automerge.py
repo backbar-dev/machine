@@ -238,20 +238,12 @@ def cases():
         s["required"] = "\n"
     yield "an empty REQUIRED_CHECKS", with_checks(b, empty_list), False
 
-    def staged_young(s):
-        s["pr"]["labels"] = [{"name": "staged-by-pr-age"}]
-        s["pr"]["created_at"] = iso_days_ago(3)
-    yield "a staged digest open 3 days of 14", with_checks(b, staged_young), False
-
-    def staged_old(s):
-        s["pr"]["labels"] = [{"name": "staged-by-pr-age"}]
-        s["pr"]["created_at"] = iso_days_ago(15)
-    yield "a staged digest open 15 days, every check passed", with_checks(b, staged_old), True
-
-    def staged_old_failing(s):
-        staged_old(s)
-        set_check("ci / Static Checks", conclusion="failure")(s)
-    yield "a staged digest open 15 days with a failed check", with_checks(b, staged_old_failing), False
+    def staged(label):
+        def fn(s):
+            s["pr"].update(labels=[{"name": label}], created_at=iso_days_ago(60))
+        return with_checks(b, fn)
+    yield "an old pull request that still has the label staged-by-pr-age", staged("staged-by-pr-age"), False
+    yield "an old pull request with another label", staged("dependencies"), True
 
     def gateway(s):
         s["files"] = [{"filename": "apps/auth/docker-compose.yml", "patch": ""}]
@@ -739,41 +731,6 @@ def run_table(step, table, workflow):
     return failures
 
 
-def staged_listing(workflow):
-    """Run the staged job's listing against a table of open pull requests."""
-    wf = yaml.safe_load(workflow.read_text())
-    step = wf["jobs"]["staged"]["steps"][0]
-    other = dict(base_state()["pr"], number=8, head={"sha": "d" * 40, "ref": "renovate/x"})
-    prs = [
-        dict(base_state()["pr"], number=1, head={"sha": "1" * 40, "ref": "renovate/old"},
-             labels=[{"name": "staged-by-pr-age"}], created_at=iso_days_ago(20)),
-        dict(base_state()["pr"], number=2, head={"sha": "2" * 40, "ref": "renovate/young"},
-             labels=[{"name": "staged-by-pr-age"}], created_at=iso_days_ago(5)),
-        dict(other, labels=[], created_at=iso_days_ago(30)),
-        dict(base_state()["pr"], number=9, user={"login": "someone"}, head={"sha": "9" * 40, "ref": "renovate/fake"},
-             labels=[{"name": "staged-by-pr-age"}], created_at=iso_days_ago(30)),
-    ]
-    with tempfile.TemporaryDirectory() as tmp:
-        d = pathlib.Path(tmp)
-        (d / "bin").mkdir()
-        gh = d / "bin" / "gh"
-        gh.write_text(FAKE_GH)
-        gh.chmod(0o755)
-        (d / "payloads.json").write_text(json.dumps({"paths": {f"repos/{REPO}/pulls": prs}}))
-        out = d / "out"
-        env = dict(os.environ, REPO=REPO, BOT=BOT, GH_TOKEN="x", STAGE_DAYS=step["env"]["STAGE_DAYS"],
-                   FAKE_GH_DIR=str(d), GITHUB_OUTPUT=str(out), PATH=f"{d / 'bin'}:{os.environ['PATH']}")
-        proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
-        line = out.read_text().strip() if out.exists() else ""
-    got = json.loads(line.split("=", 1)[1]) if line.startswith("prs=") else None
-    ok = proc.returncode == 0 and got == [{"branch": "renovate/old", "sha": "1" * 40}]
-    print(f"{'ok  ' if ok else 'FAIL'} {workflow.relative_to(ROOT)}: the daily listing names only Renovate's "
-          f"staged pull request open 14 days or more: {got}")
-    if not ok:
-        print("  stderr:", proc.stderr.strip())
-    return 0 if ok else 1
-
-
 def must_be_required(ci, required):
     """The names of the CI jobs that have to be required checks.
 
@@ -816,8 +773,7 @@ def main():
 
     failures += failing_answers(step)
 
-    # Only Machine produces staged-by-pr-age. On servers the successful
-    # CI run is the only source of a branch and commit to consider.
+    # The successful CI run is the only source of a branch and commit to consider.
     ci = {"workflows": ["CI"], "types": ["completed"]}
     gate = ("github.event_name == 'workflow_run' && "
             "github.event.workflow_run.event == 'pull_request' && "
@@ -825,22 +781,15 @@ def main():
             "github.event.workflow_run.head_repository.full_name == github.repository")
     server = server_wf["jobs"]["merge"]
     machine = scaffold_wf["jobs"]["merge"]
-    server_only_ci = (server_wf[True] == {"workflow_run": ci}  # PyYAML reads on as True
-                      and set(server_wf["jobs"]) == {"merge"}
-                      and "needs" not in server and "strategy" not in server
-                      and " ".join(server["if"].split()) == gate
-                      and step["env"]["BRANCH"] == "${{ github.event.workflow_run.head_branch }}"
-                      and step["env"]["SHA"] == "${{ github.event.workflow_run.head_sha }}")
-    print(f"{'ok  ' if server_only_ci else 'FAIL'} servers consider only the head of a successful CI run from this repository")
-    failures += 0 if server_only_ci else 1
-
-    staged = (scaffold_wf[True]["workflow_run"] == ci and scaffold_wf[True].get("schedule")
-              and machine["needs"] == "staged" and f"({gate})" in " ".join(machine["if"].split())
-              and scaffold_step["env"]["BRANCH"] == "${{ github.event.workflow_run.head_branch || matrix.pr.branch }}"
-              and scaffold_step["env"]["SHA"] == "${{ github.event.workflow_run.head_sha || matrix.pr.sha }}")
-    print(f"{'ok  ' if staged else 'FAIL'} Machine also checks staged pull requests on its schedule")
-    failures += 0 if staged else 1
-    failures += staged_listing(SCAFFOLD_WORKFLOW)
+    for who, wf, job, env in (("servers consider", server_wf, server, step["env"]),
+                              ("Machine considers", scaffold_wf, machine, scaffold_step["env"])):
+        only_ci = (wf[True] == {"workflow_run": ci}  # PyYAML reads on as True
+                   and set(wf["jobs"]) == {"merge"} and "needs" not in job and "strategy" not in job
+                   and " ".join(job["if"].split()) == gate
+                   and env["BRANCH"] == "${{ github.event.workflow_run.head_branch }}"
+                   and env["SHA"] == "${{ github.event.workflow_run.head_sha }}")
+        print(f"{'ok  ' if only_ci else 'FAIL'} {who} only the head of a successful CI run from this repository")
+        failures += 0 if only_ci else 1
 
     def shared_env(step):
         return {k: v for k, v in step["env"].items() if k not in {"REQUIRED_CHECKS", "BRANCH", "SHA"}}

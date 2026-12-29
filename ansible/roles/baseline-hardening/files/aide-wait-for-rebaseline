@@ -1,6 +1,7 @@
 #!/bin/bash
 # aide-wait-for-rebaseline — hold the daily AIDE check while a trusted-channel
-# re-baseline is pending or running (ExecStartPre of dailyaidecheck.service).
+# re-baseline is pending or running (ExecCondition of dailyaidecheck.service,
+# before it takes the heavy-operation lock, which the re-baseline needs too).
 #
 # The check races the acknowledgment flow: a deploy or apt run changes
 # monitored paths, then the debounced aide-rebaseline timer records and

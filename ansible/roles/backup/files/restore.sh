@@ -557,10 +557,18 @@ take_run_locks() {
     warn "The command flock is not installed, so the restore holds neither the deploy lock nor the backup lock."
     return 0
   fi
+  # Lock files belong to root and can be opened only by root (common role).
+  if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$RESTORE_DEPLOY_LOCK" /etc/tmpfiles.d/vps-locks.conf; then
+    die "$RESTORE_DEPLOY_LOCK cannot be used as a lock, so nothing$(more) has been restored."
+  fi
   exec 6>> "$RESTORE_DEPLOY_LOCK" || die "The deploy lock $RESTORE_DEPLOY_LOCK cannot be opened, so nothing$(more) has been restored."
   if ! flock -n 6; then
     info "Waiting for the deploy lock ($RESTORE_DEPLOY_LOCK)..."
     flock -w 1800 6 || die "A deploy has held $RESTORE_DEPLOY_LOCK for 30 minutes, so nothing$(more) has been restored. Try again once the deploy has finished."
+  fi
+  # Lock files belong to root and can be opened only by root (common role).
+  if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$BACKUP_LOCK" /etc/tmpfiles.d/vps-locks.conf; then
+    die "$BACKUP_LOCK cannot be used as a lock, so nothing$(more) has been restored."
   fi
   exec 7>> "$BACKUP_LOCK" || die "The backup lock $BACKUP_LOCK cannot be opened, so nothing$(more) has been restored."
   if ! flock -n 7; then

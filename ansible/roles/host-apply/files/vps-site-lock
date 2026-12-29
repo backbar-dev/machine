@@ -50,6 +50,10 @@ INTERVENTION=/usr/local/sbin/vps-intervention   # the ledger of a person's actio
 die() { echo "vps-site-lock: $*" >&2; exit "${2:-1}"; }
 
 [[ "$(id -u)" -eq 0 ]] || die "must run as root"
+# Lock files belong to root and can be opened only by root (common role).
+if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$LOCK" /etc/tmpfiles.d/vps-locks.conf; then
+  die "$LOCK cannot be used as a lock"
+fi
 
 active() { systemctl is-active --quiet "$UNIT"; }
 

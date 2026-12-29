@@ -401,6 +401,17 @@ vps-release hold "$tip" other 2>/dev/null && fail "hold accepted an unknown reas
 vps-release unhold; [[ -z "$(vps-release held)$(vps-release held-why)" ]] || fail "unhold"
 ok "hold and unhold"
 
+# A lock file that cannot be used is a fault, and never "another run is at work"
+# (75) or, from check-commit, a verdict on the commit (1).
+mkdir -p /etc/tmpfiles.d; touch /etc/tmpfiles.d/vps-locks.conf
+printf '#!/bin/sh\nexit 73\n' >/usr/local/bin/systemd-tmpfiles; chmod 0755 /usr/local/bin/systemd-tmpfiles
+rc=0; vps-release current >/dev/null 2>/tmp/lock.err || rc=$?
+{ [[ $rc -eq 1 ]] && grep -q 'vps-release.lock cannot be used as a lock' /tmp/lock.err; } || fail "an unusable lock file ended with $rc: $(cat /tmp/lock.err)"
+rc=0; vps-release check-commit "$(printf 'a%.0s' {1..40})" >/dev/null 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "check-commit with an unusable lock file ended with $rc"
+rm -f /etc/tmpfiles.d/vps-locks.conf /usr/local/bin/systemd-tmpfiles
+ok "a lock file that cannot be used is a fault with its cause"
+
 # Two runs are serialised by the lock.
 ( exec 8>/run/vps-release.lock; flock 8; sleep 3 ) &
 sleep 0.5; t0=$(date +%s); vps-release prune 2>/tmp/lock.err; t1=$(date +%s); wait

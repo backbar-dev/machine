@@ -88,9 +88,6 @@ jobs:
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
           BOT: uppertoe-fleet-bot[bot]
-          # Keep the age check on a labelled pull request even though
-          # only Machine's own Renovate rules now set this label.
-          STAGE_DAYS: "14"
           # The checks a pull request must pass, one per line:
           #   check name | workflow file that runs it | files that require it
           # The third field, a regular expression over the changed paths, is
@@ -149,15 +146,11 @@ jobs:
             config="$(jq -r '.body // ""' <<<"$pr" | tr -d '\r' | awk '/^### Configuration$/ { buf = ""; on = 1; next } on { buf = buf $0 "\n" } END { printf "%s", buf }')"
             grep -qxF '🚦 **Automerge**: Enabled.' <<<"$config" || skip "#$number is not marked for automerge"
 
-            # Staged by age: a digest that cannot be dated waits until its pull
-            # request has been open STAGE_DAYS. Renovate updates the same pull
-            # request for a newer digest, so the clock restarts only when the
-            # pull request is recreated.
+            # The label staged-by-pr-age asked for a wait that this gate no longer
+            # measures. Renovate itself holds a young digest back (docs/12), so a
+            # person merges a pull request that still has the label.
             staged="$(jq -r 'any(.labels[]?; .name == "staged-by-pr-age")' <<<"$pr")"
-            if [ "$staged" != false ]; then
-              age="$(jq -r '((now - (.created_at | fromdateiso8601)) / 86400) | floor' <<<"$pr")"
-              [ "$age" -ge "$STAGE_DAYS" ] || skip "#$number is staged by age: open $age of $STAGE_DAYS days"
-            fi
+            [ "$staged" = false ] || skip "#$number has the label staged-by-pr-age, so a person merges it"
 
             # Never the sign-in gateway, whatever the description says.
             if grep -qE '^apps/auth(-[^/]+)?/' <<<"$mine"; then

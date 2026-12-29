@@ -52,6 +52,11 @@ NOTICE="${VPS_HEAVY_LOCK_NOTICE_SEC:-300}"
 
 die() { echo "vps-heavy-lock: $*" >&2; exit "${2:-1}"; }
 [[ "$(id -u)" -eq 0 ]] || die "must run as root"
+# 255, because a lower status in an ExecCondition skips the unit without an alert.
+# Lock files belong to root and can be opened only by root (common role).
+if [[ -e /etc/tmpfiles.d/vps-locks.conf ]] && ! systemd-tmpfiles --create --prefix="$LOCK" /etc/tmpfiles.d/vps-locks.conf; then
+  die "$LOCK cannot be used as a lock" 255
+fi
 
 unit_active() { [[ "$(systemctl show -p ActiveState --value "$1" 2>/dev/null || true)" == active ]]; }
 # Whether anyone holds the flock right now.

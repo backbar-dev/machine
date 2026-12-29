@@ -616,7 +616,9 @@ One heavy operation runs at a time. Deploys (by hand, by push and by the
 daily auto-deploy), site plays (from a laptop or `vps-host-apply`), the hourly
 backup, the weekly backup verify, the monthly restore drill, the daily AIDE
 check and the AIDE re-baseline all take the same lock, an flock on
-`/run/vps-heavy.lock`. `sudo vps-heavy-lock status` names the holder.
+`/run/vps-heavy.lock`. `sudo vps-heavy-lock status` names the holder. Lock files
+belong to root and can be opened only by root: the `common` role lists them in
+`/etc/tmpfiles.d/vps-locks.conf`.
 
 Each job waits for the lock for a bounded time, and then does the following:
 
@@ -627,6 +629,10 @@ Each job waits for the lock for a bounded time, and then does the following:
 | The hourly backup | 25 minutes | skips that hour; `vps-job-freshness` alerts if runs keep being skipped |
 | The backup verify and the restore drill | 2 hours | fails, so the usual failure alert is sent |
 | The daily AIDE check and the re-baseline | 4 hours | runs without the lock |
+
+The daily AIDE check first waits up to 30 minutes for a re-baseline that is due,
+and only then for the lock, because the re-baseline needs the lock too. When a
+wait runs out or breaks, the check still runs.
 
 A command that waits says at once which job holds the lock, since when, and how
 long it waits at most. A deploy says so again every 5 minutes, and a site play
@@ -1228,11 +1234,8 @@ Two earlier options affect upgrades.
   preset, remove the extra reference before updating the tag. Keep the
   server preset. It already supplies the third-party wait. The old file is
   gone, so moving both references to the new tag fails validation.
-- A server that adds `staged-by-pr-age` locally still waits until the pull
-  request has been open for 14 days. The server checks it when pull request
-  CI succeeds. If CI finished early, rerun CI for the current commit once
-  the wait has elapsed. This also applies to already labelled pull requests.
-  Only Machine's own repository still runs the daily scan.
+- A pull request with the label `staged-by-pr-age` waits for a person, also when
+  a server's own `renovate.json5` adds the label.
 
 A server extends it:
 
