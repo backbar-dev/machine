@@ -29,6 +29,8 @@ Auto-apply: no — approve, once for each server, the changed rules that decide 
 3. Commit, push, and let the server deploy the commit. A server that should
    always run the latest release can set `host_apply_release_wait_days: 0` in the
    same commit. The approval in step 4 covers that value too.
+   The settings that the entries about Monitor and about the weekly Lynis and Docker
+   audit offer can go in that commit as well.
 4. Read `docs/12-applying-scaffold-updates.md`, "Changes to the deploy boundary",
    and run `sudo vps-host-apply --notes-done` on the server, once.
 5. When you want the new sign-in gateway, change it in a later commit of its own,
