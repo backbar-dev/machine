@@ -12,8 +12,11 @@
 monitor_collector_enabled: false
 
 # The release to install, and the SHA-256 of each architecture's binary.
-monitor_collector_version: "0.4.1"
+monitor_collector_version: "0.6.0"
 monitor_collector_checksums:
+  "0.6.0":
+    amd64: "sha256:e9075a8f370fc97004b0c6183f57b9bd2d9838cc59fbb3cf5b9a1731b2093532"
+    arm64: "sha256:62267b4d005739e1ffb4ab328396c54980e87c374a203a34812343062f2386cb"
   "0.4.1":
     amd64: "sha256:778c82a706b80358612fa38c0100087f77d19a7fd0b07e6d0bdcb7fb5fdc72b8"
     arm64: "sha256:e8fbf5ef804007ac5458430d6ac7d1f8a9f8588f1be0dc3583fb5b818c88ce98"

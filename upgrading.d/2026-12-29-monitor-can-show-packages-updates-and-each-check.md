@@ -2,6 +2,7 @@
 
 Auto-apply: yes
 
+- Servers that run Monitor's collector get monitor-collector 0.6.0, from 0.4.1.
 - `monitor_collector_publish_details: true` lets Monitor show what the server is
   made of and how it is kept up to date: the operating system and every
   installed package, each update with its packages and who made it, each app's
@@ -19,6 +20,7 @@ Auto-apply: yes
   and what writes them.
 
 **Operator actions.** None. To use it, set `monitor_collector_publish_details: true`
-in the inventory, with `monitor_collector_version` 0.6.0 or later. For the CIS
+in the inventory. A server whose inventory sets `monitor_collector_version` itself
+needs 0.6.0 or later there. For the CIS
 benchmark's results, also set `notify_cis_scan_enabled: true`; the weekly scan
 holds about 300 MB of memory for half a minute.
