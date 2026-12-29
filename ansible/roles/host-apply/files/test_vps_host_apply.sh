@@ -496,6 +496,9 @@ g "$repo" reset -q --hard "$r2"
 chmod +x "$repo/ansible/inventory.yml"; settle "executable"
 refused "must be a plain YAML file" "an executable inventory" "Remove its executable bit"
 g "$repo" reset -q --hard "$r2"
+sed -i 's/^          ansible_user: admin/&\n          x_note: "first\\nsecond"/' "$repo/ansible/inventory.yml"; settle "a note on two lines"
+refused "x_note' is not a single line" "a value on two lines" "write it on one line"
+g "$repo" reset -q --hard "$r2"
 
 # 6g. A failed inventory check is told along with any other reason, and a run
 #     made on a person's word says what it went ahead with.
@@ -843,6 +846,11 @@ waits_days() { # waits_days [DAYS]: without DAYS, the last play was of an older 
 still_waits() { # still_waits LABEL
   [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --status)" == *"less than 3 days old"* ]] && ok || bad "$1: $($HA --status) $(cat "$NOTES")"
 }
+# A server whose last play applied a wait of 0 days has it in its inventory too.
+g "$repo" checkout -q -B no-wait "$r2"
+sed -i 's/^          ansible_user: admin/&\n          host_apply_release_wait_days: 0/' "$repo/ansible/inventory.yml"
+settle "no wait"; grep -q 'host_apply_release_wait_days: 0' "$repo/ansible/inventory.yml" && ok || bad "the example inventory did not take the setting"
+usual="$r2"; r2="$settled"
 waits_days 0; publish 0; fresh; run
 applied_now && grep -q '^protect' "$GUARDLOG" && [[ "$(plays)" -eq 2 ]] && ok || bad "a server that waits 0 days did not apply a new release at once, after a check and under the guard: $($HA --status)"
 # No other condition goes with the wait.
@@ -857,12 +865,13 @@ waits_days; fresh; run; still_waits "no setting"
 for days in 3 "" none False -1 0.5 00 0x0 "0 days" 31 '{{ 0 }}'; do
   waits_days "$days"; fresh; run; still_waits "a wait of '$days'"
 done
+r2="$usual"
+# The play that wrote 0 failed and was not recorded, and the inventory of the
+# last recorded play has no such setting.
+waits_days 0; fresh; run; still_waits "a 0 from a play that was not recorded"
 # A 0 that is pushed and not yet applied. The inventory change asks a person,
 # and where the applied scaffold does not know the setting, it changes no wait.
 waits_days
-g "$repo" checkout -q -B no-wait "$r2"
-sed -i 's/^          ansible_user: admin/&\n          host_apply_release_wait_days: 0/' "$repo/ansible/inventory.yml"
-settle "no wait"; grep -q 'host_apply_release_wait_days: 0' "$repo/ansible/inventory.yml" && ok || bad "the example inventory did not take the setting"
 fresh; release_for "$cn" "$settled"; run
 [[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -q "host_apply_release_wait_days may shorten" "$NOTES" && ok || bad "a shorter wait applied without a person: $(cat "$NOTES")"
 unaware() { printf 'raise SystemExit(0)\n' > "$scaf/scripts/server/inventory-widening.py"; }
@@ -879,8 +888,8 @@ from_c5 defaults; asks_person "the role's default" "host-apply/defaults/main.yml
 c5="$ruled"
 # A checker from before the setting keeps its own wait.
 older() { sed -i 's/"--wait-days"/"--none"/' "$scaf/scripts/server/machine-release.py"; }
-waits_days 0; from_c5 older; c5="$cn"; from_c5 trust "$VR"; publish 0; fresh; run; still_waits "an older checker"
-c5="$ruled"; waits_days
+waits_days 0; r2="$settled"; from_c5 older; c5="$cn"; from_c5 trust "$VR"; publish 0; fresh; run; still_waits "an older checker"
+c5="$ruled"; r2="$usual"; waits_days
 g "$repo" checkout -q main; g "$repo" push -q -f /var/lib/vps-deploy/repo.git main:main
 from_c5 trust "$VR"
 

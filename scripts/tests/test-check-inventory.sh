@@ -113,6 +113,17 @@ repo; add_host_var 'x: [1, 1.5, true, null, 2026-12-22, 2026-12-22 10:00:00, {a:
 repo; add_host_var 'x: [&a [b], *a]'; expect 0 OK "a value may be used twice"
 sed '/^for _t in/,/^    Loader/d' "$CHECK" > "$tmp/check.sh"
 repo; add_host_var 'x: !!set {a}'; CHECK="$tmp/check.sh" expect 3 "a kind the check does not read (set)" "a kind of value the check does not know is refused"
+# Names and values are single lines, wherever they are.
+for v in 'x: "first\nsecond"' 'x: "first\rsecond"' 'x: "first\tsecond"' 'x: "first\u0085second"' 'x: "first\u2028second"' 'x: "one\n\n"' \
+         'x: ["one", "first\nsecond"]' 'x: {y: [{z: "first\nsecond"}]}' 'x: {"first\nsecond": 1}' 'x: {"one\n": 1}'; do
+  repo; add_host_var "$v"; expect 3 "is not a single line" "$v is refused"
+done
+repo; add_host_var $'x: |\n            first\n            second'; expect 3 "myserver.x' is not a single line" "a block of two lines is refused by name"
+said="$(SERVER_ROOT="$tmp/r" bash "$CHECK" 2>&1 || true)"
+if [[ "$said" == *second* ]]; then fail=$((fail + 1)); echo "FAIL: the refusal shows the value: $said"; else pass=$((pass + 1)); fi
+repo; add_host_var $'x: first\n            second'; expect 0 OK "a plain value folded over two lines passes"
+repo; add_host_var $'x: |\n            one'; expect 0 OK "a block of one line passes"
+repo; add_host_var $'x: >\n            first\n            second'; expect 0 OK "a folded text of one line passes"
 repo; add_host_var 'x: &a [*a]'; expect 3 "a value that contains itself" "a value that contains itself is refused"
 for k in children hosts; do
   repo; printf '    others:\n      %s: [a]\n' "$k" >> "$tmp/r/ansible/inventory.yml"; expect 3 "group others: $k is not a mapping" "$k must be a mapping"

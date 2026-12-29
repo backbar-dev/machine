@@ -250,7 +250,8 @@ MEM_MAX="$(setting HOST_APPLY_MEMORY_MAX 900M)"
 SWAP_MAX="$(setting HOST_APPLY_MEMORY_SWAP_MAX 256M)"
 RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX_SEC 10800)"
 # The last play wrote this too, so nothing that is only deployed can shorten
-# the wait. Anything but a whole number from 0 to 30 means the usual 3 days.
+# the wait, and release_check holds a short one to the recorded inventory.
+# Anything but a whole number from 0 to 30 means the usual 3 days.
 WAIT_DAYS="$(setting HOST_APPLY_RELEASE_WAIT_DAYS 3)"
 [[ "$WAIT_DAYS" =~ ^([0-9]|[12][0-9]|30)$ ]] || WAIT_DAYS=3
 [[ "$MEM_HIGH" =~ ^[0-9]+[KMG]$ && "$MEM_MAX" =~ ^[0-9]+[KMG]$ && "$SWAP_MAX" =~ ^[0-9]+[KMG]$ \
@@ -723,7 +724,16 @@ wait_to_ask() {
 }
 release_check() {
   local w_applied="" w_deployed="" w_status="" runs=0 young=0 status why="" until left
-  local checker="$TRUSTED/scripts/server/machine-release.py" days=()
+  local checker="$TRUSTED/scripts/server/machine-release.py" days=() recorded="$workdir/inventory-recorded.yml" agreed
+  # A play that failed can have written its settings without being recorded as
+  # applied. A wait below the usual one therefore counts only as far as the
+  # inventory of the last recorded server commit gives it too.
+  if (( WAIT_DAYS < 3 )); then
+    agreed="$(rgit --git-dir="$REPO_GIT" show "$applied_repo:ansible/inventory.yml" 2>/dev/null > "$recorded" \
+      && python3 -I -B "$TRUSTED/scripts/server/inventory-widening.py" --release-wait "$INV_HOST" "$recorded" 2>/dev/null)" || agreed=3
+    [[ "$agreed" =~ ^([0-9]|[12][0-9]|30)$ ]] || agreed=3
+    if (( agreed > WAIT_DAYS )); then WAIT_DAYS="$agreed"; fi
+  fi
   # The applied scaffold's checker can be older than this script, when a play
   # failed after installing it. It then keeps its own wait of 3 days.
   if [[ "$WAIT_DAYS" != 3 ]] && grep -qsF -e '"--wait-days"' "$checker"; then days=(--wait-days "$WAIT_DAYS"); fi

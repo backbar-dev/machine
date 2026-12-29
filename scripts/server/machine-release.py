@@ -20,10 +20,11 @@ the deploy boundary").
         days old, and the Release workflow must have released COMMIT from
         main. No mark on a release shortens this wait. DAYS, from 0 to 30,
         replaces the 3 days on a server whose last site play set another wait
-        (host_apply_release_wait_days), and changes no other rule. Prints one sentence, and exits
+        (host_apply_release_wait_days), and changes no other rule. Prints
+        one sentence, and exits
         0 when all of that holds, 3 when the release is too recent, 4 when the
-        answer could not be had, such as when GitHub cannot be reached or no
-        longer keeps the record of the run, and 5 when the commit is not an official release. Python
+        answer could not be had, such as when GitHub cannot be reached, no
+        longer keeps the record of the run or has not finished the run's release step, and 5 when the commit is not an official release. Python
         itself exits 1 on a fault, which therefore decides nothing. When
         several release tags name the commit, one that passes is enough.
 
@@ -122,6 +123,7 @@ def released_from_main(release, commit, now, api=ACTIONS_API):
     so the lack of one says nothing about an older release."""
     tag = release["tag_name"]
     missing = "GitHub has no record that the Release workflow on Machine's main released this commit"
+    running = False
     try:
         for run in listed(f"{api}workflows/release.yml/runs?head_sha={commit}", "workflow_runs", tag, missing):
             if not (run["path"] == RELEASE_WORKFLOW and run["head_sha"] == commit and run["head_branch"] == "main"
@@ -130,14 +132,19 @@ def released_from_main(release, commit, now, api=ACTIONS_API):
                 continue
             # Every attempt counts: a later one finds the commit released and skips the step.
             for job in listed(f"{api}runs/{run['id']}/jobs?filter=all", "jobs", tag, missing):
-                if job["name"] == RELEASE_JOB and any(
-                        step["name"] == RELEASE_STEP and step["conclusion"] == "success" for step in job["steps"]):
+                if job["name"] != RELEASE_JOB:
+                    continue
+                ends = [step["conclusion"] for step in job["steps"] if step["name"] == RELEASE_STEP]
+                if "success" in ends:
                     return
+                running = running or None in ends
     except (KeyError, TypeError):
         raise unchecked(tag, "its reply was not a record of workflow runs") from None
     except Stop as stop:
         if stop.status != REFUSED:
             raise
+    if running:
+        raise unchecked(tag, "the Release workflow has not finished creating it")
     if usable_from(release, RECORD_DAYS) < now:
         raise unchecked(tag, "GitHub keeps this record for 90 days, and this release is about that old or older")
     raise Stop(REFUSED, f"the release {tag} is not eligible: {missing}")

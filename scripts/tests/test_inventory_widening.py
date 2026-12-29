@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for scripts/server/inventory-widening.py."""
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -112,6 +113,92 @@ class Widening(unittest.TestCase):
                          (says("x"), says("x"))):
             with self.subTest(old=old, new=new):
                 self.assertEqual(judge(old, new)[0], 0)
+
+    def test_each_host_is_compared_with_itself(self):
+        def two(name, one, other):
+            return f"all:\n  hosts:\n    one: {{{name}: {one}}}\n    other: {{{name}: {other}}}\n"
+        for name, a, b in (("host_apply_release_wait_days", 3, 0), ("deploy_admin_public_key", "k1", "k2"),
+                           ("deploy_restricted_mode", "true", "false"), ("deploy_allowed_signers", "[a]", "[b]")):
+            with self.subTest(name=name):
+                rc, out = judge(two(name, a, b), two(name, b, a))
+                self.assertEqual(rc, 1)
+                self.assertIn(name, out)
+                self.assertEqual(judge(two(name, a, b), two(name, a, b)), (0, ""))
+        # The same values in the same order, under the other names.
+        rc, out = judge("all: {hosts: {one: {host_apply_release_wait_days: 3}, other: {host_apply_release_wait_days: 0}}}",
+                        "all: {hosts: {other: {host_apply_release_wait_days: 3}, one: {host_apply_release_wait_days: 0}}}")
+        self.assertEqual((rc, out), (1, "host_apply_release_wait_days may shorten the wait for a release\n"))
+        # A new host has no recorded value, so it starts from the usual wait.
+        old = "all:\n  hosts:\n    one: {host_apply_release_wait_days: 0}\n"
+        self.assertEqual(judge(old, old + "    new: {host_apply_release_wait_days: 0}\n")[0], 1)
+        self.assertEqual(judge(old, old + "    new: {}\n")[0], 0)
+
+    def test_a_group_gives_its_hosts_a_value_and_the_host_comes_first(self):
+        def grouped(group, host):
+            return ("all:\n  children:\n    servers:\n      children:\n        web:\n          hosts:\n            myserver: {" + host
+                    + "}\n      vars: {" + group + "}\n")
+        zero = "host_apply_release_wait_days: 0"
+        self.assertEqual(judge(grouped("", ""), grouped(zero, ""))[0], 1)
+        self.assertEqual(judge(grouped("", zero), grouped(zero, ""))[0], 0)
+        for text, days in ((grouped("", ""), "3"), (grouped(zero, ""), "0"), (grouped(zero, "host_apply_release_wait_days: 7"), "7"),
+                           (grouped("", "host_apply_release_wait_days: x"), "3")):
+            with self.subTest(text=text), tempfile.NamedTemporaryFile("w", suffix=".yml") as f:
+                f.write(text)
+                f.flush()
+                for host, want in (("myserver", days), ("unknown", "3")):
+                    self.assertEqual(subprocess.run([sys.executable, TOOL, "--release-wait", host, f.name],
+                                                    capture_output=True, text=True).stdout, want + "\n")
+
+
+class FromInventoryToServer(unittest.TestCase):
+    """An inventory value, through the role's template, to what the server reads."""
+    ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+
+    def text(self, path):
+        with open(os.path.join(self.ROOT, path), encoding="utf-8") as f:
+            return f.read()
+
+    def read_on_the_server(self, given):
+        import jinja2
+        import yaml
+        example = self.text("ansible/inventory/inventory.example.yml")
+        inventory = example.replace("          ansible_user: admin", "          ansible_user: admin\n" + given, 1)
+        self.assertNotEqual(inventory, example)
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "ansible"))
+            with open(os.path.join(d, "ansible/inventory.yml"), "w", encoding="utf-8") as f:
+                f.write(inventory)
+            check = subprocess.run(["bash", os.path.join(self.ROOT, "scripts/server/check-inventory.sh")],
+                                   env={**os.environ, "SERVER_ROOT": d}, capture_output=True, text=True)
+            self.assertLess(check.returncode, 2, check.stderr)
+            (host, settings), = yaml.safe_load(inventory)["all"]["children"]["servers"]["hosts"].items()
+            env = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True, keep_trailing_newline=True)
+            env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1", "on")
+            defaults = yaml.safe_load(self.text("ansible/roles/host-apply/defaults/main.yml"))
+            conf = os.path.join(d, "host-apply.env")
+            with open(conf, "w", encoding="utf-8") as f:
+                f.write(env.from_string(self.text("ansible/roles/host-apply/templates/host-apply.env.j2")).render(
+                    {**defaults, **settings}, ansible_managed="x", inventory_hostname=host))
+            reader = re.search(r"(?ms)^setting\(\) \{.*?^WAIT_DAYS=.*?^\[\[ \"\$WAIT_DAYS\".*?$",
+                               self.text("ansible/roles/host-apply/files/vps-host-apply"))
+            return subprocess.run(["bash", "-euc", reader.group(0) + '\necho "$WAIT_DAYS $MEM_HIGH $INV_HOST"'], env={**os.environ, "CONF": conf},
+                                  capture_output=True, text=True, check=True).stdout.split()
+
+    def test_the_server_reads_the_wait_that_its_inventory_gives(self):
+        name = "          host_apply_release_wait_days: "
+        for given, days in (("", "3"), (name + "0", "0"), (name + '"0"', "0"), (name + "14", "14"), (name + "30", "30"),
+                            (name + "31", "3"), (name + "0.5", "3"), (name + "false", "3"), (name + "", "3"), (name + "soon", "3")):
+            with self.subTest(given=given):
+                self.assertEqual(self.read_on_the_server(given + "\n          host_apply_memory_high: 512M"), [days, "512M", "myserver"])
+
+    def test_the_settings_files_keep_their_order(self):
+        def lines(path):
+            return [line for line in self.text(path).splitlines() if re.match("[A-Z_]+=", line)]
+        apply = lines("ansible/roles/host-apply/templates/host-apply.env.j2")
+        self.assertTrue(apply.pop().startswith("HOST_APPLY_RELEASE_WAIT_DAYS="))
+        for found in (apply, lines("ansible/roles/deploy-user/templates/release.env.j2")):
+            converted = [bool(re.search(r"\| (bool|int)\b", line)) for line in found]
+            self.assertEqual(converted, sorted(converted), found)
 
 
 if __name__ == "__main__":

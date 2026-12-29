@@ -18,7 +18,11 @@ value for where root's own tools are downloaded from or the checksum they must
 have (SOURCES below), or any change to which repository and branch the server
 deploys or whether it trusts GitHub's merge commits (CHANGES below), or
 deploy_two_signature turned off, or a host_apply_release_wait_days that is lower
-than before or is not a plain whole number.
+than before or is not a plain whole number. The comparison is made for the
+whole file and for each host in it.
+
+inventory-widening.py --release-wait HOST INVENTORY prints how many days that
+inventory makes HOST wait for a release.
 """
 import re
 import sys
@@ -55,7 +59,7 @@ def collect(doc, out):
     """Every value each watched variable takes anywhere in the inventory."""
     if isinstance(doc, dict):
         for k, v in doc.items():
-            if k in KEYS + SECURE_TRUE + LOOSE_FALSE + LISTS + (*CHANGES, TWO_SIGNATURE, RELEASE_WAIT) or (isinstance(k, str) and SOURCES.fullmatch(k)):
+            if watched(k):
                 out.setdefault(k, []).append(v)
             collect(v, out)
     elif isinstance(doc, list):
@@ -72,10 +76,81 @@ def wait(v, unclear):
     return int(str(v)) if re.fullmatch(r"[0-9]|[12][0-9]|30", str(v)) else unclear
 
 
+def watched(k):
+    return k in KEYS + SECURE_TRUE + LOOSE_FALSE + LISTS + (*CHANGES, TWO_SIGNATURE, RELEASE_WAIT) \
+        or (isinstance(k, str) and SOURCES.fullmatch(k))
+
+
+def mapping(v):
+    return v if isinstance(v, dict) else {}
+
+
+def by_host(doc):
+    """{host: {name: values}}: the watched settings that each host has. A value
+    on the host counts before those of its groups, as in Ansible. Several groups
+    can set the same name, and then all of their values are kept."""
+    group_vars, members, parents, host_vars = {}, {}, {}, {}
+
+    def read(name, group):
+        group = mapping(group)
+        group_vars.setdefault(name, []).append(mapping(group.get("vars")))
+        for host, own in mapping(group.get("hosts")).items():
+            host_vars.setdefault(str(host), []).append(mapping(own))
+            members.setdefault(str(host), set()).add(name)
+        for child, body in mapping(group.get("children")).items():
+            parents.setdefault(child, set()).add(name)
+            read(child, body)
+
+    for top, group in mapping(doc).items():
+        read(top, group)
+    out = {}
+    for host, own in host_vars.items():
+        above, todo = {"all"}, list(members[host])
+        while todo:
+            name = todo.pop()
+            if name not in above or name == "all":
+                above.add(name)
+                todo += [p for p in parents.get(name, ()) if p not in above]
+        out[host] = {}
+        for level in ([v for name in sorted(above, key=str) for v in group_vars.get(name, [])], own):
+            found = {}
+            for settings in level:
+                for k, v in settings.items():
+                    if watched(k):
+                        found.setdefault(k, []).append(v)
+            out[host].update(found)
+    return out
+
+
+def release_wait(host, path):
+    """The longest wait for a release that the inventory at PATH can give HOST."""
+    values = by_host(load(path)).get(host, {}).get(RELEASE_WAIT, [USUAL_WAIT])
+    print(max(wait(v, USUAL_WAIT) for v in values))
+    return 0
+
+
 def main(old_path, new_path):
+    before, after = load(old_path), load(new_path)
     old, new = {}, {}
-    collect(load(old_path), old)
-    collect(load(new_path), new)
+    collect(before, old)
+    collect(after, new)
+    reasons = widened(old, new)
+    # Host by host as well: two servers' values can change places in one file.
+    old_hosts = by_host(before)
+    for host, now in by_host(after).items():
+        if host in old_hosts:
+            reasons += widened(old_hosts[host], now)
+        was, days = old_hosts.get(host, {}).get(RELEASE_WAIT, [USUAL_WAIT]), now.get(RELEASE_WAIT, [USUAL_WAIT])
+        if was != days and min(wait(v, 0) for v in days) < max(wait(v, USUAL_WAIT) for v in was):
+            reasons.append(f"{RELEASE_WAIT} may shorten the wait for a release")
+    reasons = list(dict.fromkeys(reasons))
+    for r in reasons:
+        print(r)
+    return 1 if reasons else 0
+
+
+def widened(old, new):
+    """Why the values in NEW, {name: values}, add access to those in OLD."""
     reasons = []
     for k in KEYS:
         o = {str(v).strip() for v in old.get(k, []) if str(v).strip() not in ("", "None")}
@@ -115,18 +190,15 @@ def main(old_path, new_path):
     was, now = old.get(TWO_SIGNATURE, []), new.get(TWO_SIGNATURE, [])
     if was != now and any(map(truth, was)) and not (now and all(map(truth, now))):
         reasons.append(f"{TWO_SIGNATURE} is turned off")
-    was, now = old.get(RELEASE_WAIT, [USUAL_WAIT]), new.get(RELEASE_WAIT, [USUAL_WAIT])
-    if was != now and min(wait(v, 0) for v in now) < max(wait(v, USUAL_WAIT) for v in was):
-        reasons.append(f"{RELEASE_WAIT} may shorten the wait for a release")
     for k in new:
         if SOURCES.fullmatch(k) and any(v not in old.get(k, []) for v in new[k]):
             reasons.append(f"{k} changes where a root tool comes from, or its checksum")
-    for r in reasons:
-        print(r)
-    return 1 if reasons else 0
+    return reasons
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--release-wait":
+        sys.exit(release_wait(sys.argv[2], sys.argv[3]))
     if len(sys.argv) != 3:
-        raise SystemExit("usage: inventory-widening.py OLD NEW")
+        raise SystemExit("usage: inventory-widening.py OLD NEW | --release-wait HOST INVENTORY")
     sys.exit(main(sys.argv[1], sys.argv[2]))

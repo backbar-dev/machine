@@ -199,6 +199,15 @@ class CouldNotCheck(unittest.TestCase):
                 self.assertEqual(self.released(listing("workflow_runs", RUN), answer)[0], machine["REFUSED"])
         self.assertEqual(self.released(listing("workflow_runs"))[0], machine["REFUSED"])
 
+    def test_a_release_step_that_has_not_ended_decides_nothing(self):
+        for days in (0, 200):
+            status, sentence, _ = self.released(listing("workflow_runs", {**RUN, "conclusion": None}), jobs(None), days=days)
+            self.assertEqual(status, machine["UNKNOWN"])
+            self.assertIn("the Release workflow has not finished creating it", sentence)
+        # Another run that released the commit still counts, before or after it.
+        both = listing("jobs", *[{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": c}]} for c in (None, "success")])
+        self.assertEqual(self.released(listing("workflow_runs", RUN), both)[0], machine["OFFICIAL"])
+
     def test_a_record_that_github_no_longer_keeps_decides_nothing(self):
         gone = listing("jobs", {"name": "Tag a release", "steps": []})
         for runs, answer in ((listing("workflow_runs"), None), (404, None), (listing("workflow_runs", RUN), gone)):
