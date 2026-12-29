@@ -956,7 +956,7 @@
 # are jittered across the whole hour, so no schedule avoids it). Hold the
 # check while a re-baseline is armed or running; see the helper for why an
 # intruder can't abuse the wait.
-- name: Install AIDE wait-for-rebaseline ExecStartPre helper
+- name: Install AIDE wait-for-rebaseline helper
   ansible.builtin.copy:
     src: aide-wait-for-rebaseline
     dest: /usr/local/bin/aide-wait-for-rebaseline
@@ -986,14 +986,18 @@
     mode: "0644"
     content: |
       # Managed by Ansible (baseline-hardening role)
-      # ExecStartPre ('+' = run privileged, outside the unit's sandbox): hold
-      # the check while a deploy/apt re-baseline is pending so it doesn't page
-      # on churn the re-baseline is about to acknowledge.
+      # ExecCondition: hold the check while a deploy/apt re-baseline is pending
+      # so it doesn't page on churn the re-baseline is about to acknowledge.
+      # systemd runs every ExecCondition before any ExecStartPre, and drop-ins
+      # in the order of their names. This wait therefore ends before
+      # site-lock.conf takes the lock, which the re-baseline needs too. "-"
+      # because a condition that fails would skip the check without an alert,
+      # and "+" runs it privileged, outside the unit's sandbox.
       # ExecStartPost: the dailyaidecheck wrapper exits 0 even when AIDE finds
       # changes; re-assert that finding as the unit's exit status so
       # OnFailure=notify@… (notify role) pushes an alert.
       [Service]
-      ExecStartPre=+/usr/local/bin/aide-wait-for-rebaseline
+      ExecCondition=-+/usr/local/bin/aide-wait-for-rebaseline
       ExecStartPost=/usr/local/bin/aide-fail-on-change
       MemoryHigh={{ baseline_aide_memory_high | unit_value }}
       CPUQuota={{ baseline_aide_cpu_quota | unit_value }}
@@ -1038,8 +1042,9 @@
 # for its whole run: a site play rewrites monitored files, and a deploy or a
 # backup under the check would miss its deadline on the single vCPU. It waits
 # up to 4 hours and then runs regardless, as it does where the helper is not
-# installed yet; the "+" runs the wait outside the unit's sandbox. The
-# start timeout is set because the wait counts towards it.
+# installed yet; the "+" runs the wait outside the unit's sandbox. With "-" a
+# lock that cannot be taken never skips the check. The start timeout is set
+# because the wait counts towards it, and a run that exceeds it fails and alerts.
 - name: Hold the daily AIDE check for the heavy-operation lock
   ansible.builtin.copy:
     dest: /etc/systemd/system/dailyaidecheck.service.d/site-lock.conf
@@ -1049,7 +1054,7 @@
     content: |
       # Managed by Ansible (baseline-hardening role)
       [Service]
-      ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the daily AIDE check" --wait 14400 --max-seconds 10800 --on-timeout proceed'
+      ExecCondition=-+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the daily AIDE check" --wait 14400 --max-seconds 10800 --on-timeout proceed'
       TimeoutStartSec=8h
   notify: Reload systemd daemon
   when: baseline_enable_aide | bool
@@ -1320,7 +1325,9 @@
         # Managed by Ansible (baseline-hardening role)
         [Unit]
         Description=Rebuild the AIDE baseline (acknowledge legitimate changes)
-        After=dailyaidecheck.service
+        # No After=dailyaidecheck.service: systemd would then hold this start
+        # until a check that waits for it has finished. The lock below keeps
+        # the two apart.
         [Service]
         Type=oneshot
         # The heavy-operation lock (vps-heavy-lock, docs/12) for the whole

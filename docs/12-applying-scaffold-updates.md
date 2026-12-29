@@ -628,6 +628,10 @@ Each job waits for the lock for a bounded time, and then does the following:
 | The backup verify and the restore drill | 2 hours | fails, so the usual failure alert is sent |
 | The daily AIDE check and the re-baseline | 4 hours | runs without the lock |
 
+The daily AIDE check first waits up to 30 minutes for a re-baseline that is due,
+and only then for the lock, because the re-baseline needs the lock too. When a
+wait runs out or breaks, the check still runs.
+
 A command that waits says at once which job holds the lock, since when, and how
 long it waits at most. A deploy says so again every 5 minutes, and a site play
 prints a line for each of its six tries of 5 minutes.
