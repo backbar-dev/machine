@@ -211,7 +211,7 @@ esac
         self.assertEqual((d["failed"], d["bans"]), (["b.service"], {"now": 2, "total": 9}))
         self.assertEqual(d["timers"], [{"timer": "backup.timer", "unit": "backup.service", "last": 0, "next": 1796173323}])
         # systemd names no next run of the job that is making this record.
-        answers["list-timers"] = json.dumps([{"next": None, "last": 1796173000000000, "unit": "w.timer", "activates": u}
+        answers["list-timers"] = json.dumps([{"next": None, "last": 1796173000000000, "unit": "vps-container-watch.timer", "activates": u}
                                              for u in ("vps-container-watch.service", "other.service")])
         self.mod.status()
         self.assertEqual([t["next"] for t in self.get("status.json")["timers"]], [1796173300, 0])
