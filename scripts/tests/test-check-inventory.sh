@@ -119,8 +119,20 @@ for v in 'x: "first\nsecond"' 'x: "first\rsecond"' 'x: "first\tsecond"' 'x: "fir
   repo; add_host_var "$v"; expect 3 "is not a single line" "$v is refused"
 done
 repo; add_host_var $'x: |\n            first\n            second'; expect 3 "myserver.x' is not a single line" "a block of two lines is refused by name"
-said="$(SERVER_ROOT="$tmp/r" bash "$CHECK" 2>&1 || true)"
-if [[ "$said" == *second* ]]; then fail=$((fail + 1)); echo "FAIL: the refusal shows the value: $said"; else pass=$((pass + 1)); fi
+# A value may not end in a backslash, wherever it is.
+for v in "x: one\\" "x: 'one\\  '" 'x: "one\\\n"' 'x: ["one\\", two]' 'x: {y: [{z: "one\\"}]}' 'x: {"one\\": 1}'; do
+  repo; add_host_var "$v"; expect 3 "may not end in a backslash" "$v is refused"
+done
+repo; add_host_var $'x: |\n            one\\'; expect 3 "the value of 'all.*myserver.x' may not end in a backslash" "a block that ends in a backslash is refused by name"
+repo; add_host_var 'x: "one\\two"'; expect 0 OK "a backslash inside a value passes"
+repo; add_host_var 'x: "second\\"'; expect 3 - "a value that ends in a backslash is refused"
+shows_no_value() {
+  local said; said="$(SERVER_ROOT="$tmp/r" bash "$CHECK" 2>&1 || true)"
+  if [[ "$said" == *second* ]]; then fail=$((fail + 1)); echo "FAIL: the refusal shows the value: $said"; else pass=$((pass + 1)); fi
+}
+shows_no_value
+repo; add_host_var $'x: |\n            first\n            second'
+shows_no_value
 repo; add_host_var $'x: first\n            second'; expect 0 OK "a plain value folded over two lines passes"
 repo; add_host_var $'x: |\n            one'; expect 0 OK "a block of one line passes"
 repo; add_host_var $'x: >\n            first\n            second'; expect 0 OK "a folded text of one line passes"

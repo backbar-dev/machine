@@ -375,7 +375,7 @@ in the tracked file. It also holds these rules:
   numbers, dates, true or false, lists and mappings.
 - **Inventory values are single lines,** and so are the names. A value holds no
   line break, tab or other control character. The check allows the closing line
-  break of a block that has one line.
+  break of a block that has one line. A value may not end in a backslash.
 - **The inventory that is judged is the one that is applied.** The server
   compares the released inventory and secret file with the ones in the
   commit, and refuses to apply when they differ.
@@ -390,7 +390,7 @@ name.
 
 The check exits with status 3 for settings no play may run with: such a file,
 an `ansible_*` setting outside the list, a template, a value that is not a
-single line, or an inventory that is
+single line or ends in a backslash, or an inventory that is
 not plain, readable YAML. What happens next depends on how the play is run:
 
 - **The nightly apply and `sudo vps-host-apply --notes-done`** apply nothing,
