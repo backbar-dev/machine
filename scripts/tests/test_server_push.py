@@ -946,6 +946,22 @@ exec sh -c "$*"
         self.assertEqual(r.returncode, EXIT["not_ready"], r.stderr)
         self.assertIn("enforce", r.stderr)
 
+    def test_a_user_that_cannot_be_read_on_this_computer_is_a_warning(self):
+        # The image is not here, and nothing pulls it. The server decides.
+        absent = "vps-scaffold-test-absent:1@sha256:" + "0" * 64
+        for user in ('user: "app"', ""):
+            fx = Fixture(self, scaffold_copy=(HARDEN,), inventory_extra="          deploy_stack_gate: enforce\n")
+            app = fx.srv / "apps" / "ntfy" / "docker-compose.yml"
+            text = app.read_text()
+            self.assertIn('user: "10011:10011"', text)
+            app.write_text(re.sub(r"(?m)^    image: .*$", "    image: " + absent,
+                                  text.replace('    user: "10011:10011"\n', f"    {user}\n" if user else "", 1)))
+            r = fx.sp("--json", "check")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            found = [c for c in json.loads(r.stdout)["checks"] if c["name"] == "stack gate: privileges"]
+            self.assertTrue(found and found[0]["ok"] and found[0].get("warning"), r.stderr)
+            self.assertIn("The server looks it up when it deploys.", r.stderr)
+
     def test_a_setting_the_checks_do_not_know_is_refused_in_warn_mode(self):
         for setting in ("a_later_setting: true", "annotations: {a: b}", "privileged: true",
                         "cap_add: [SYS_ADMIN]", "env_file: /opt/deploy/apps/ntfy/.env"):

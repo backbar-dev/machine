@@ -37,11 +37,13 @@ Writes, in OUT_DIR:
 
 The second form,
 
-    render-app-uids.py --verify [REPO_ROOT] [--images] < config.json
+    render-app-uids.py --verify [REPO_ROOT] [--images [--not-the-server]] < config.json
 
 checks the stack as docker compose config resolves it: each init's volumes
 are plain named volumes of the project, mounted by that app alone.
 vps-deploy runs it before each deploy, and the server's CI after rendering.
+With --not-the-server, a user name that Docker could not look up here is a
+warning, because the server decides.
 
 Both files are removed when no app has a uid of its own and none ever had. Prints
 on stdout each app's uid and the apps that still share one; warnings go to
@@ -372,25 +374,21 @@ def _docker(*args):
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60)
 
 
-def image_user_named(image, name):
-    """A user name given in a compose file, looked up in the image."""
-    return lib.passwd_uid(image, name)
-
-
 def image_user(image):
-    """The uid an image runs as by default: None when the image is not here
-    (the deploy pulls before it checks), "unresolved:<name>" when a name is
-    not in the image's /etc/passwd."""
+    """The user an image runs as by default: (uid, name, why it has no uid).
+    (None, "", "") when the image is not here: the deploy pulls before it
+    checks."""
     p = _docker("image", "inspect", "-f", "{{json .Config.User}}", "--", image)
     if p.returncode != 0:
-        return None
+        return None, "", ""
     user = (json.loads(p.stdout or '""') or "").split(":", 1)[0]
     if user.isdigit():
-        return int(user)
-    u = lib.passwd_uid(image, user)
-    return u if u is not None else f"unresolved:{user}"
+        return int(user), user, ""
+    uid, why = lib.passwd_uid(image, user)
+    return uid, user, why
 
-def verify(cfg, root=None, images=False):
+
+def verify(cfg, root=None, images=False, unsure=None):
     """Check the resolved stack (docker compose config --format json): every
     volume an <app>-uid-init changes the owner of must be a plain named volume
     of this project, mounted by that app's services alone. With the server
@@ -398,7 +396,8 @@ def verify(cfg, root=None, images=False):
     service that runs as an app's uid, or carries vps-scaffold.app, must be
     one that file moved for that app, and no service may take another's
     volumes with volumes_from. The renderer reads compose files line by line;
-    this reads what compose will run."""
+    this reads what compose will run. A look-up that Docker did not answer is
+    a refusal, or goes to the list unsure where one is given."""
     project = cfg.get("name", "")
     vols = cfg.get("volumes") or {}
     services = cfg.get("services") or {}
@@ -454,10 +453,10 @@ def verify(cfg, root=None, images=False):
         user = str(svc.get("user") or "").split(":", 1)[0]
         if images and not user and svc.get("image"):
             # No user: in the compose files, so the image decides (M5).
-            u = image_user(str(svc["image"]))
-            if isinstance(u, str):
-                refusals.append(f"{name}: the image runs as \"{u.split(':', 1)[1]}\", a name its /etc/passwd does "
-                                "not resolve; set user: in the compose file")
+            u, by_name, why = image_user(str(svc["image"]))
+            if u is None and why:
+                (refusals if unsure is None or why == lib.NO_PLAIN_UID else unsure).append(
+                    f"{name}: the image runs as \"{by_name}\", and {why}; set user: in the compose file")
                 continue
             if u is not None:
                 user = str(u)
@@ -465,10 +464,10 @@ def verify(cfg, root=None, images=False):
                     refusals.append(f"{name}: runs as 65532 by its image's default in apps/{owner[name]}, which has a "
                                     "uid of its own; set user: \"65532:65532\" so the renderer moves it")
         elif images and user and not user.isdigit() and svc.get("image"):
-            u = image_user_named(str(svc["image"]), user)
+            u, why = lib.passwd_uid(str(svc["image"]), user)
             if u is None:
-                refusals.append(f"{name}: runs as \"{user}\", a name the image's /etc/passwd does not resolve; use "
-                                "a number")
+                (refusals if unsure is None or why == lib.NO_PLAIN_UID else unsure).append(
+                    f"{name}: runs as \"{user}\", and {why}; use a number")
                 continue
             user = str(u)
         lab = labels(svc).get(LABEL)
@@ -494,14 +493,16 @@ def verify(cfg, root=None, images=False):
 
 def main(argv):
     if len(argv) >= 2 and argv[1] == "--verify":
-        # render-app-uids.py --verify [REPO_ROOT] [--images] < config.json
         try:
             cfg = json.load(sys.stdin)
         except ValueError as e:
             print(f"ERROR: the compose config could not be read: {e}", file=sys.stderr)
             return 2
-        args = [a for a in argv[2:] if a != "--images"]
-        refusals = verify(cfg, args[0] if args else None, images="--images" in argv[2:])
+        args = [a for a in argv[2:] if not a.startswith("--")]
+        unsure = [] if "--not-the-server" in argv[2:] else None
+        refusals = verify(cfg, args[0] if args else None, images="--images" in argv[2:], unsure=unsure)
+        for r in unsure or []:
+            print(f"WARNING: app-uid: {r}. The server looks it up when it deploys.", file=sys.stderr)
         for r in refusals:
             print(f"ERROR: app-uid: {r}", file=sys.stderr)
         return 1 if refusals else 0

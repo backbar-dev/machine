@@ -27,9 +27,12 @@ import io
 import json
 from collections import Counter
 import re
+import secrets
 import stat
 import subprocess
 import tarfile
+import threading
+import unicodedata
 from pathlib import Path
 
 SPEC = Path(__file__).resolve().parents[2] / "spec" / "backbar-yaml" / "v1"
@@ -459,42 +462,92 @@ def image_repository(image: str) -> str:
     return image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
 
 
-def passwd_uid(image: str, name: str) -> int | None:
-    """The uid of a user name in an image's own /etc/passwd, read from a
-    container that is created and never started. None when the name is not
-    there or the file cannot be read. It reads the file as Docker does: the
-    first line with the name decides, and a uid that is no number is 0."""
+# Why passwd_uid() has no answer. The first is the image's own doing. After the
+# others the image has not been read, and another computer may know more.
+NO_PLAIN_UID = "the image's list of users does not give it a plain number"
+IMAGE_ABSENT = "the image is not on this computer"
+NO_ANSWER = "Docker did not answer in time"
+NOT_READ = "Docker could not read the image"
+PASSWD_LIMIT = 1 << 20
+DOCKER_WAIT = 60
+
+
+def passwd_uid(image: str, name: str) -> tuple[int | None, str]:
+    """The uid of a user name in an image's own /etc/passwd, or None and the
+    reason. The file is read from a container that is created and never
+    started. Whatever is not plainly readable has no uid here: this does not
+    guess how Docker would read it."""
     if name in ("", "root"):
-        return 0
-
-    def docker(*args):
-        return subprocess.run(["docker", *args], capture_output=True, timeout=60)
-
-    cid = ""
+        return 0, ""
+    names = []
     try:
-        # An entrypoint is named so that an image with none can still be
-        # created; the container is never started.
-        c = docker("create", "--network", "none", "--entrypoint", "/nonexistent", "--", image)
-        if c.returncode != 0:
-            return None
-        cid = c.stdout.decode().strip()
-        # -L: in some images the file is a link.
-        out = docker("cp", "-L", f"{cid}:/etc/passwd", "-")
-        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as t:
-            text = next((t.extractfile(m).read().decode("utf-8", "replace") for m in t if m.isfile()), "")
-    except (tarfile.TarError, OSError, subprocess.TimeoutExpired):
-        return None
-    finally:
-        if cid:
+        for _ in range(2):  # Docker can be slow once, on a small server
+            names.append("vps-name-look-up-" + secrets.token_hex(8))
             try:
-                docker("rm", "-f", cid)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-    for line in text.split("\n"):
+                return _passwd_uid(image, name, names[-1])
+            except subprocess.TimeoutExpired:
+                _remove_containers(names)
+            except OSError:
+                return None, NOT_READ
+        return None, NO_ANSWER
+    finally:
+        _remove_containers(names)
+
+
+def _remove_containers(names):
+    """Remove the look-up's containers and the volumes that the image gave
+    them. By name, because a create that ran out of time gave no ID."""
+    try:
+        subprocess.run(["docker", "rm", "-f", "-v", *names], capture_output=True, timeout=DOCKER_WAIT)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _passwd_uid(image, name, container):
+    # An entrypoint is named so that an image with none can still be created.
+    c = subprocess.run(["docker", "create", "--pull", "never", "--name", container, "--network", "none",
+                        "--entrypoint", "/nonexistent", "--", image], capture_output=True, timeout=DOCKER_WAIT)
+    if c.returncode != 0:
+        return None, IMAGE_ABSENT if b"no such image" in c.stderr.lower() else NOT_READ
+    # -L: in some images the file is a link.
+    p = subprocess.Popen(["docker", "cp", "-L", f"{container}:/etc/passwd", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    late = threading.Event()
+    clock = threading.Timer(DOCKER_WAIT, lambda: (late.set(), p.kill()))
+    clock.start()
+    try:
+        data = p.stdout.read(PASSWD_LIMIT + 1)
+    finally:
+        clock.cancel()
+        p.kill()
+        p.stdout.close()
+        p.wait()
+    if late.is_set():
+        raise subprocess.TimeoutExpired("docker cp", DOCKER_WAIT)
+    if len(data) > PASSWD_LIMIT:
+        return None, NO_PLAIN_UID
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            first = t.next()
+            if first is None or not first.isreg():
+                return None, NO_PLAIN_UID
+            text = t.extractfile(first).read(PASSWD_LIMIT).decode("utf-8")
+    except (tarfile.TarError, ValueError, EOFError):  # ValueError: not UTF-8
+        return None, NO_PLAIN_UID
+    uid = plain_uid(text, name)
+    return uid, "" if uid is not None else NO_PLAIN_UID
+
+
+def plain_uid(passwd: str, name: str) -> int | None:
+    """The uid that the first line for this name gives, if the file has no
+    control character and the line's uid is a plain number that Docker takes."""
+    if any(unicodedata.category(ch) == "Cc" and ch not in "\t\n\r" for ch in passwd):
+        return None
+    for line in passwd.split("\n"):
         f = line.strip().split(":")
         if f[0] == name:
-            uid = f[2] if len(f) > 2 else ""
-            return int(uid) if re.fullmatch(r"[+-]?[0-9]+", uid) else 0
+            plain = len(f) > 2 and line.startswith(name) and re.fullmatch(r"0|[1-9][0-9]{0,9}", f[2])
+            return int(f[2]) if plain and int(f[2]) < 1 << 31 else None
     return None
 
 

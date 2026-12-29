@@ -510,16 +510,19 @@ def docker(args):
 
 
 def image_user(image):
-    """Effective USER baked into the image (for containers that don't override it)."""
+    """Effective USER baked into the image (for containers that don't override
+    it), or None when the image is not here."""
     try:
         out = docker(["image", "inspect", image])
         return (json.loads(out)[0].get("Config") or {}).get("User", "") or ""
     except Exception:
-        return ""
+        return None
 
 
 FORBIDDEN_UIDS = set()
 LOOK_UP = []   # --images: look up in its image a user name that a compose file gives
+NOT_THE_SERVER = []   # --not-the-server: a look-up that Docker did not answer is no finding
+SERVER_DECIDES = "The server looks it up when it deploys."
 NAMED_UIDS = {}
 
 # A user is uid, uid:gid, name or name:group. Docker reads a number more
@@ -555,12 +558,14 @@ def real_uid(c):
 
 
 def named_uid(user, c):
-    """The uid that a user name stands for in the service's image, or None
-    when the image does not say. Each name is looked up once."""
+    """The uid that a user name stands for in the service's image, or None,
+    then the reason, and whether the image itself is the reason. Each name is
+    looked up once."""
     key = (str((c.get("Config") or {}).get("Image") or ""), user.split(":")[0])
     if key not in NAMED_UIDS:
-        uid = _backbarlib().passwd_uid(*key)
-        NAMED_UIDS[key] = None if uid is None else str(uid)
+        lib = _backbarlib()
+        uid, why = lib.passwd_uid(*key)
+        NAMED_UIDS[key] = None if uid is None else str(uid), why, why == lib.NO_PLAIN_UID
     return NAMED_UIDS[key]
 
 
@@ -595,11 +600,14 @@ def user_ok(user, granted, c):
         uid = (user or "").split(":")[0].strip()
         real = real_uid(c)
         if real is None and LOOK_UP and "_compose" in c and not is_root(user) and not uid.isdigit():
-            real = named_uid(user, c)
+            real, why, by_image = named_uid(user, c)
+            if real is None and NOT_THE_SERVER and not by_image:
+                c["_user_note"] = f'its user "{uid}" was not looked up, because {why}. {SERVER_DECIDES}'
+                return None
             if real in (None, "0"):
                 c["_user_note"] = f'its user "{uid}" ' + (
                     "stands for root in the image" if real else
-                    "could not be looked up in the image; give a number, for example 10001:10001")
+                    f"could not be looked up: {why}. Give a number, for example 10001:10001")
                 return False
         if is_root(user) or real == "0":
             return False
@@ -1356,6 +1364,12 @@ def evaluate(c):
     sec = host.get("SecurityOpt") or []
     cap_drop = [x.upper() for x in (host.get("CapDrop") or [])]
     user = cfg.get("User") or image_user(cfg.get("Image", ""))
+    if user is None and "_compose" in c:
+        c["_user_note"] = "its compose file sets no user:, and the image is not on this computer. " + (
+            SERVER_DECIDES if NOT_THE_SERVER else "Declare user: in the compose file")
+    elif user == "" and "_compose" in c:
+        c["_user_note"] = "its compose file sets no user:, and the image runs as root"
+    user_absent, user = user is None, user or ""
     hc = cfg.get("Healthcheck") or {}
     hc_test = hc.get("Test") or []
     granted = relax_granted(c)
@@ -1368,7 +1382,7 @@ def evaluate(c):
         "read_only": bool(host.get("ReadonlyRootfs", False)) or "writable_root" in granted,
         "mem_limit": (host.get("Memory") or 0) > 0,
         "pids_limit": (host.get("PidsLimit") or 0) > 0,
-        "non_root": user_ok(user, granted, c),
+        "non_root": None if user_absent and NOT_THE_SERVER else user_ok(user, granted, c),
         "healthcheck": len([t for t in hc_test if t not in ("", "NONE")]) > 0 or declared_without_health(c),
         "network_none": host.get("NetworkMode") == "none",
         "no_sensitive_mounts": not sensitive_mounts(c),
@@ -2251,7 +2265,11 @@ def main():
     )
     ap.add_argument("--images", action="store_true",
                     help="with --compose-config: look up in the service's image, which must be here, a user given by name")
+    ap.add_argument("--not-the-server", action="store_true",
+                    help="this computer may lack an image that the server has: a user that cannot be read here is noted and "
+                    "not judged")
     args = ap.parse_args()
+    NOT_THE_SERVER[:] = [True] if args.not_the_server else []
     LOOK_UP[:] = [True] if args.images else []
     args.forbid_uid = [u.strip() for u in args.forbid_uid]
     for u in args.forbid_uid:
@@ -2327,9 +2345,6 @@ def main():
     for name in names:
         c = inspected[name]
         results = evaluate(c)
-        if args.compose_config and not (c.get("Config") or {}).get("User") and results["non_root"] is False:
-            print(f"[NOTE] {name}: its compose file sets no user: and the image is not present "
-                  "locally, so the image USER cannot be read; declare user: in the compose file")
         controls = list(INIT_CONTROLS if is_scaffold_init(c) else CONTROLS)
         if not is_scaffold_init(c):
             results.update(evaluate_tier(c))
@@ -2389,7 +2404,7 @@ def main():
                 need.setdefault(ekey, []).append(key)
             report["containers"][name][key] = status
             print(f"[{status}] {name}: {label}")
-            if key == "non_root" and status == "WARN" and "_user_note" in c:
+            if key == "non_root" and status in ("WARN", "NOT CHECKED") and "_user_note" in c:
                 print(f"[NOTE] {name}: {c['_user_note']}")
             if key in ("copy_compose_allowed", "init_shape") and status == "WARN":
                 print(f"[NOTE] {name}: its compose file holds {c.get('_copy_refusal', 'something')}")

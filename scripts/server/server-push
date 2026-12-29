@@ -487,12 +487,15 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
                               "--release", tmp, *common], cwd=tmp, env=env)
             e = "\n".join(ln for ln in (o + e).splitlines() if not ln.startswith("[INFO]"))
         ok = step("stack gate: Compose settings", code == 0, trim(e))
-        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--images", "--compose-config", cfg_path, *common]
+        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--images", "--not-the-server", "--compose-config", cfg_path, *common]
         code, o, e = run(args, cwd=tmp, env=env)
         label = "stack gate: privileges"
         text = o + e
+        # This computer may lack an image that the server has. A user that could
+        # not be read here is a warning, because the server decides.
+        unread = [ln for ln in text.splitlines() if ln.startswith("[NOTE]") and ln.endswith("The server looks it up when it deploys.")]
         if code == 0:
-            step(label, True)
+            step(label, True, trim("\n".join(unread)), warn=bool(unread))
         else:
             # As the box reads it: exit 1 with a [WARN] line is a finding (shown
             # with the entries that would excuse it); anything else is a check
@@ -513,7 +516,7 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
     # The Docker on this computer says nothing about the server's, whose own
     # version vps-deploy-stack-gate checks at every deploy.
     gate = [("render-egress.py", ["--verify", tmp], "stack gate: outbound access"),
-            ("render-app-uids.py", ["--verify", tmp, "--images"], "stack gate: volume owners")]
+            ("render-app-uids.py", ["--verify", tmp, "--images", "--not-the-server"], "stack gate: volume owners")]
     for script, args, label in gate:
         path = os.path.join(tmp, "scaffold", "docker", script)
         if not os.path.isfile(path):
@@ -524,7 +527,7 @@ def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
             continue
         code, o, e = run(["python3", "-I", "-B", path, *args],
                          cwd=tmp, env=env, stdin=out.encode())
-        ok = step(label, code == 0, trim(e + o)) and ok
+        ok = step(label, code == 0, trim(e + o), warn=code == 0 and "WARNING: app-uid: " in e) and ok
     ok = declarations_gate(tmp, aux, cfg_path, env) and ok
     return ok
 

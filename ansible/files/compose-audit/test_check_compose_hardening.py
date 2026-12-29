@@ -598,19 +598,24 @@ def main():
     # --images: a compose file's user name is looked up in the image.
     asked, there = [], {"zero": 0, "app": 1500, "deploy": 1000}
     class Lib:
+        NO_PLAIN_UID = "the image does not say"
         @staticmethod
         def passwd_uid(image, name):
             asked.append((image, name))
-            return there.get(name)
+            if name == "slow":
+                return None, "Docker did not answer in time"
+            return there.get(name), "" if name in there else Lib.NO_PLAIN_UID
     old_lib, cch._backbarlib = cch._backbarlib, lambda: Lib
-    def looked_up(user, granted=(), images=True, forbid=(), **more):
+    def looked_up(user, granted=(), images=True, forbid=(), server=True, **more):
         cch.LOOK_UP[:] = [True] if images else []
+        cch.NOT_THE_SERVER[:] = [] if server else [True]
         cch.NAMED_UIDS.clear()
         cch.FORBIDDEN_UIDS.update(forbid)
         c = {"Config": {"Image": "x:1", "User": user}, "_compose": {}, **more}
         got = cch.user_ok(user, granted, c)
         cch.FORBIDDEN_UIDS.clear()
         cch.LOOK_UP.clear()
+        cch.NOT_THE_SERVER.clear()
         return got, c.get("_user_note", "")
     for label, got, want in [
         ("a name for root", looked_up("zero")[0], False),
@@ -620,11 +625,41 @@ def main():
         ("a name for a reserved uid", looked_up("deploy", forbid=["1000"])[0], False),
         ("a name the image does not have", looked_up("ghost")[0], False),
         ("a name for root, without --images", looked_up("zero", images=False)[0], None),
+        ("a look-up that Docker did not answer", looked_up("slow")[0], False),
+        ("a look-up that Docker did not answer, away from the server", looked_up("slow", server=False)[0], None),
+        ("its note says why", "Docker did not answer in time" in looked_up("slow", server=False)[1], True),
+        ("a name for root, away from the server", looked_up("zero", server=False)[0], False),
+        ("a name the image does not have, away from the server", looked_up("ghost", server=False)[0], False),
         ("the note for root", looked_up("zero")[1], 'its user "zero" stands for root in the image'),
         ("the note for a missing name", "could not be looked up" in looked_up("ghost")[1], True),
     ]:
         by_name.append((f"--images: {label}", got if isinstance(got, bool) or got is None else got == want,
                         want if isinstance(want, bool) or want is None else True))
+    # No user: in the file, so the image decides, if it is here.
+    old_docker = cch.docker
+    def by_image(user, server=True):
+        def inspect(_):
+            if user is None:
+                raise OSError
+            return __import__("json").dumps([{"Config": {"User": user}}])
+        cch.docker = inspect
+        cch.NOT_THE_SERVER[:] = [] if server else [True]
+        cch.NAMED_UIDS.clear()
+        cch.LOOK_UP[:] = [True]
+        c = {"Name": "/x", "Config": {"Image": "x:1"}, "HostConfig": {}, "State": {}, "_compose": {}}
+        got = cch.evaluate(c)["non_root"], c.get("_user_note", "")
+        cch.LOOK_UP.clear(), cch.NOT_THE_SERVER.clear()
+        cch.docker = old_docker
+        return got
+    for label, got, want, note in [
+        ("an absent image", by_image(None), False, "not on this computer"),
+        ("an absent image, away from the server", by_image(None, server=False), None, "The server looks it up"),
+        ("an image with no user", by_image(""), False, "the image runs as root"),
+        ("an image whose name stands for root", by_image("zero"), False, "stands for root"),
+        ("an image with an ordinary name", by_image("app"), True, ""),
+    ]:
+        by_name += [(f"no user: {label}", got[0], want),
+                    (f"no user: the note for {label}", note in got[1] and (bool(note) or not got[1]), True)]
     asked.clear()
     for user in ("10001:10001", "0", "root", ""):
         looked_up(user)

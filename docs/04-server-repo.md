@@ -377,7 +377,8 @@ of every profile, and refuses a setting that it does not know. It does so in
 warn mode as well. For a rollback that a person runs, the gate sends an alert
 instead, because that release has already run. The refusal names the service
 and the setting. `python3 scripts/server-push check` makes the same check
-before you push.
+before you push. It pulls no image. A user that it cannot read on your computer
+is a warning, because the server decides.
 
 | Settings of a service | How the gate judges them |
 |---|---|

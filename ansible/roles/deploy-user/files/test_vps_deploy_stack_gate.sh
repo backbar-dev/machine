@@ -59,10 +59,9 @@ if [ "$1" = "version" ]; then echo 29.0.0; exit 0; fi
 # The image named:1, and by-name:1, whose own user is a name. Each has a passwd.
 if [ "$1" = create ]; then
   echo "$*" >>/tmp/created; for image; do :; done
-  case "$image" in named:1|by-name:1) echo cid;; *) exit 1;; esac; exit 0
+  case "$image" in named:1|by-name:1) echo cid;; *) echo "Error response from daemon: No such image: $image" >&2; exit 1;; esac; exit 0
 fi
-if [ "$1 $2 $3" = "cp -L cid:/etc/passwd" ]; then tar -C /tmp/passwd -c passwd; exit 0; fi
-if [ "$1 $2 $3" = "rm -f cid" ]; then exit 0; fi
+case "$1 $2 $3" in "cp -L vps-name-look-up-"*) tar -C /tmp/passwd -c passwd; exit 0;; "rm -f -v") exit 0;; esac
 if [ "$1 $2 $3" = "image inspect by-name:1" ]; then echo '[{"Config":{"User":"zero"}}]'; exit 0; fi
 exit 1   # image inspect: no image is present, so only a user: in the file counts
 EOF
@@ -118,11 +117,12 @@ mkdir -p /tmp/passwd
 printf 'root:x:0:0::/:/bin/sh\nzero:x:0:0::/:/bin/sh\nblank:x:::/:/bin/sh\napp:x:1500:1500::/:/bin/sh\napp:x:0:0::/:/bin/sh\n' >/tmp/passwd/passwd
 refused "a name that stands for root" '{"image":"named:1","user":"zero"}'
 [[ "$out" == *'"zero" stands for root in the image'* ]] || fail "the refusal does not give the reason: $out"
-refused "a name with no uid, which Docker reads as root" '{"image":"named:1","user":"blank"}'
+refused "a name whose uid is not a plain number" '{"image":"named:1","user":"blank"}'
 refused "a name of the image's own that stands for root" '{"image":"by-name:1","user":""}'
 refused "a name the image does not have" '{"image":"named:1","user":"ghost"}'
-[[ "$out" == *'"ghost" could not be looked up in the image'* ]] || fail "the refusal does not give the reason: $out"
+[[ "$out" == *'"ghost" could not be looked up: '* ]] || fail "the refusal does not give the reason: $out"
 refused "a name in an image that is not here" '{"image":"absent:1","user":"app"}'
+[[ "$out" == *'the image is not on this computer'* ]] || fail "the refusal does not give the reason: $out"
 passes "a name that stands for an ordinary uid" '{"image":"named:1","user":"app"}'
 : >/tmp/created
 passes "a user given as a number" '{"image":"named:1"}'
