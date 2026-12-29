@@ -451,8 +451,10 @@ class MirrorMatchesTheCollector(unittest.TestCase):
         for struct, keys in lib.KEYS.items():
             m = re.search(r"type " + struct + r" struct \{(.*?)\n\}", self.go, re.S)
             self.assertTrue(m, struct)
-            tags = set(re.findall(r'json:"([a-z_]+)"', m.group(1)))
-            self.assertEqual(tags, set(keys), struct)
+            tags = re.findall(r'json:"([a-z_]+)(,omitempty)?"', m.group(1))
+            # The mirror may leave out a field that the collector does not need.
+            self.assertLessEqual({t for t, optional in tags if not optional}, set(keys), struct)
+            self.assertLessEqual(set(keys), {t for t, _ in tags}, struct)
 
     def test_target_classes(self):
         m = re.search(r"TargetClasses = map\[string\]bool\{(.*?)\}", self.go, re.S)
