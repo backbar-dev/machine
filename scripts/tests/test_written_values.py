@@ -26,7 +26,7 @@ import yaml
 from jinja2 import nodes
 
 ROOT = os.path.abspath(os.environ.get("WRITTEN_VALUES_ROOT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-WORD, OTHER, FILLER = "PLAINWORD", "OTHERWORD", "filler"
+WORD, OTHER, FILLER = "plainword", "otherword", "filler"
 AWKWARD = ("two words", "it's", 'a "quoted" word', "$HOME", "$(name)", "`name`", "100%n", "50%", "a;b", "a & b", "a|b", "#b", "a #b",
            "back\\slash", "end\\", "a:b", "a,b", "a=b", "*", "<a>", "(a)", "~a", "{a,b}", "- a", "!a")
 FORMATS = {  # path under ansible/roles : format, for a name that does not say it
@@ -367,6 +367,24 @@ class Templates(unittest.TestCase):
         self.assertEqual(filters["one_word"](5353), "5353")
         self.assertEqual(filters["joined_by"]([], " "), "")
 
+    def test_the_text_of_a_replacement_is_not_read_as_a_reference(self):
+        for value in AWKWARD + ("a\\1b", "\\g<0>", "a\\tb"):
+            self.assertEqual(re.sub("found", ENV.filters["re_text"](value), "found"), value)
+
+    def test_names_that_sudoers_reads_in_its_own_way_are_refused(self):
+        for value in ("ALL", "ADMINS", "Defaults", "User_Alias", "%sudo", "#0", "+group", "a,b", "a b", ""):
+            with self.assertRaises(Exception):
+                ENV.filters["user_name"](value)
+        for value in ("deploy", "admin", "_ops", "ops-2", "a.b"):
+            self.assertEqual(ENV.filters["user_name"](value), value)
+
+    def test_an_aide_rule_selects_files_and_nothing_else(self):
+        for value in ("@@define A b", "/a@@{B} R", "report_level=summary", "Full = R", "ALL", ""):
+            with self.assertRaises(Exception):
+                ENV.filters["aide_rule"](value)
+        for value in DEFAULTS["baseline_aide_rule_overrides"] + ["!" + p for p in DEFAULTS["baseline_aide_exclude_paths"]]:
+            self.assertEqual(ENV.filters["aide_rule"](value), value)
+
     def test_a_refusal_does_not_show_the_value(self):
         for name, args in (("one_line", ()), ("one_word", ()), ("user_name", ()), ("unit_value", ())):
             with self.assertRaises(Exception) as caught:
@@ -376,9 +394,11 @@ class Templates(unittest.TestCase):
 
 # The text written inside a task, and command lines. Each value ends in one of
 # these filters, or its name is one that the play itself computes.
-ANY = {"quote", "one_line", "one_word", "user_name", "joined_by", "unit_value", "unit_text", "unit_env", "int", "to_json", "to_nice_json", "regex_escape", "bool",
+ANY = {"quote", "one_line", "one_word", "user_name", "joined_by", "unit_value", "unit_text", "unit_env", "int", "to_json", "to_nice_json", "regex_escape", "bool", "aide_rule",
        "audit_rules_for_host", "audit_rules_add_setuid"}  # the last two write whole rules
 SHELL = {"quote", "one_word", "int", "bool"}
+REPLACEMENT = {"re_text"}  # where a backslash and a digit stand for a part of what was found
+STDIN = {"to_json", "to_nice_json"}  # or a file of the role
 UNIT = {"one_word", "unit_value", "unit_text", "unit_env", "int"}
 COMPUTED = {
     "ansible_managed", "role_path", "playbook_dir", "ansible_facts", "ansible_check_mode",
@@ -391,7 +411,6 @@ COMPUTED = {
 }
 # Left as they are here, with the reason.
 SKIPPED = {
-    ("ansible/audit-docker.yml", "Run docker-bench-security"),  # the names of accounts, given by hand to an audit
     ("ansible/audit-lynis.yml", "Run Lynis audit"),  # a path in the playbook's own vars
     ("ansible/audit-lynis.yml", "Read the hardening index and the warnings"),  # the same path
     ("ansible/audit-all.yml", "Write bundle INDEX"),  # a report for a reader
@@ -401,13 +420,17 @@ SKIPPED = {
     ("ansible/tasks/site-record-applied.yml", "Record the server repo commit applied by this play"),  # what git printed
 }
 WRITERS = {"copy": ("content",), "lineinfile": ("line",), "blockinfile": ("block",), "replace": ("replace",), "ini_file": ("value",),
-           "cron": ("job",), "shell": ("cmd", "_raw_params"), "command": ("cmd", "_raw_params"), "raw": ("_raw_params",), "script": ("cmd", "_raw_params")}
+           "cron": ("job",), "shell": ("cmd", "_raw_params", "stdin"), "command": ("cmd", "_raw_params", "stdin"), "raw": ("_raw_params",), "script": ("cmd", "_raw_params")}
 
 
 def safe(node, allowed, known):
     """Whether the expression NODE ends in a filter that writes one value."""
     if isinstance(node, (nodes.Const, nodes.TemplateData)):
         return True
+    if isinstance(node, nodes.Call):  # a file of this repository
+        return (isinstance(node.node, nodes.Name) and node.node.name == "lookup" and len(node.args) == 2 and not node.kwargs
+                and isinstance(node.args[0], nodes.Const) and node.args[0].value in ("file", "ansible.builtin.file")
+                and safe(node.args[1], set(), known))
     if isinstance(node, nodes.Filter):
         if node.name in allowed:
             return True
@@ -456,22 +479,29 @@ def inline_faults(task):
         module = key.rsplit(".", 1)[-1]
         if module not in WRITERS:
             continue
-        args = value if isinstance(value, dict) else {"_raw_params": value}
+        args = {**(value if isinstance(value, dict) else {"_raw_params": value}), **(task.get("args") or {})}
         where = str(args.get("dest") or args.get("path") or "")
         allowed = SHELL if module in ("shell", "command", "raw", "script") else UNIT if "/systemd/" in where else ANY
+        if module == "replace" or args.get("backrefs"):
+            allowed = REPLACEMENT
+        # A setting may not choose the file: the role names the ones it writes.
+        chosen = re.fullmatch(r"\{\{\s*(item|" + "|".join(map(re.escape, DEFAULTS)) + r")\b(?![^{}]*\bone_of\b)[^{}]*\}\}", where, re.S)
+        if chosen and not (chosen.group(1) == "item" and (spelt or not set(DEFAULTS) & set(re.findall(r"\w+", str(loop))))):
+            out.append(f"{task.get('name')}: a setting names the file that is written; use one_of")
         fields = [(field, args.get(field)) for field in WRITERS[module]]
         if spelt and any("item" in str(text) for _, text in fields):
             fields += [("loop", text) for text in strings(loop)]
         for field, text in fields:
+            allowed_here = STDIN if field == "stdin" else allowed
             if not isinstance(text, str) or "{" not in text:
                 continue
             for output in ENV.parse(text).find_all(nodes.Output):
                 for node in output.nodes:
                     if isinstance(node, nodes.TemplateData):
                         continue
-                    if not safe(node, allowed, known):
+                    if not safe(node, allowed_here, known):
                         names = ", ".join(sorted({n.name for n in node.find_all(nodes.Name)} | ({node.name} if isinstance(node, nodes.Name) else set())))
-                        out.append(f"{task.get('name')}: {field} writes {names} without a filter from {sorted(allowed)}")
+                        out.append(f"{task.get('name')}: {field} writes {names} without a filter from {sorted(allowed_here)}")
     return out
 
 
@@ -492,9 +522,16 @@ class Inline(unittest.TestCase):
     def test_a_task_without_a_filter_is_found(self):
         for task in ({"copy": {"dest": "/etc/a", "content": "A={{ new_setting }}"}}, {"ansible.builtin.command": "run {{ new_setting }}"},
                      {"shell": {"cmd": "run {{ new_setting | one_line }}"}}, {"copy": {"dest": "/etc/systemd/a", "content": "A={{ new_setting | quote }}"}},
-                     {"shell": "run {{ new_list | join(' ') }}"}):
+                     {"shell": "run {{ new_list | join(' ') }}"}, {"command": {"argv": ["awk"], "stdin": "{{ new_setting | quote }}"}},
+                     {"command": "awk", "args": {"stdin": "{{ new_setting }}"}}, {"replace": {"path": "/etc/a", "replace": "{{ new_setting | one_line }}"}},
+                     {"lineinfile": {"path": "/etc/a", "backrefs": True, "line": "{{ new_setting | one_line }}"}},
+                     {"copy": {"dest": "{{ item.file }}", "content": "a"}, "loop": "{{ firewall_ufw_drop_default_lines }}"},
+                     {"copy": {"dest": "{{ log_export_state_dir }}", "content": "a"}}):
             self.assertNotEqual(inline_faults(task), [], task)
-        for task in ({"command": {"argv": ["run", "{{ new_setting }}"]}}, {"shell": "run {{ new_list | map('quote') | join(' ') }}"}):
+        for task in ({"command": {"argv": ["run", "{{ new_setting }}"]}}, {"shell": "run {{ new_list | map('quote') | join(' ') }}"},
+                     {"command": {"argv": ["awk"], "stdin": "{{ lookup('file', 'a.awk') }}"}},
+                     {"replace": {"path": "/etc/a", "replace": "# {{ new_setting | re_text }}"}},
+                     {"copy": {"dest": "{{ item.file | one_of(['/etc/a']) }}", "content": "a"}, "loop": "{{ firewall_ufw_drop_default_lines }}"}):
             self.assertEqual(inline_faults(task), [], task)
 
 

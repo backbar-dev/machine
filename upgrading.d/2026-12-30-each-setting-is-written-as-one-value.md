@@ -10,10 +10,21 @@ Auto-apply: no — approve, once for each server, the changed rules that decide 
   space in the name of a network interface. The message does not show the value.
 - A new value for `vuln_scan_trivy_image` or `audit_vuln_trivy_image` in
   `ansible/inventory.yml` needs a person once.
+- So does any change to `deploy_user`, `deploy_admin_user`, `sshd_custom_options`,
+  `sysctl_overwrite`, `baseline_host_sysctls`, `baseline_aide_rule_overrides` or
+  `firewall_ufw_drop_default_lines`.
+- An entry of a list is a single line too. An entry that is written over several
+  lines, such as two signers in one entry of `deploy_allowed_signers`, stops the
+  play. Write each as an entry of its own.
+- The name of an account begins with a small letter. An entry of
+  `baseline_aide_rule_overrides` begins with a path, and an entry of
+  `firewall_ufw_drop_default_lines` names one of the two rules files of ufw.
 - `host_apply_release_wait_days` can be lowered from any value only by a play that
   succeeds. A lower value from a play that failed does not count.
 - A host that is in no group now has the values of the group `ungrouped` when the
   server judges a change to its inventory, as it has in Ansible.
 
-**Operator actions.** Read `docs/12-applying-scaffold-updates.md`, "Changes to the
-deploy boundary", and run `sudo vps-host-apply --notes-done` on the server.
+**Operator actions.** Look for entries written over several lines in
+`ansible/inventory.yml`, and write each as an entry of its own. Read
+`docs/12-applying-scaffold-updates.md`, "Changes to the deploy boundary", and run
+`sudo vps-host-apply --notes-done` on the server.

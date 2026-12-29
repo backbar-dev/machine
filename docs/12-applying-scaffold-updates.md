@@ -310,7 +310,10 @@ maintenance window. In order, it:
      `deploy_access_exceptions` or `deploy_allowed_signers`,
      `deploy_restricted_mode`, `deploy_verify_signature` or
      `deploy_two_signature` turned off, any change to `deploy_repo_url`,
-     `deploy_branch` or `deploy_trust_github_merges`, a lower
+     `deploy_branch`, `deploy_trust_github_merges`, `deploy_user`,
+     `deploy_admin_user`, `sshd_custom_options`, `sysctl_overwrite`,
+     `baseline_host_sysctls`, `baseline_aide_rule_overrides` or
+     `firewall_ufw_drop_default_lines`, a lower
      `host_apply_release_wait_days`, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
      to `deploy_allowed_app_manage_commands`, or a new address or checksum for

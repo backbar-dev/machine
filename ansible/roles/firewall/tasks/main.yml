@@ -204,9 +204,9 @@
 # user rules, which this does not touch.
 - name: Comment out UFW's shipped allows that a server does not need
   ansible.builtin.replace:
-    path: "{{ item.file }}"
+    path: "{{ item.file | one_of(['/etc/ufw/before.rules', '/etc/ufw/before6.rules']) }}"
     regexp: "^{{ item.line | regex_escape }}$"
-    replace: "# vps-scaffold (firewall role): {{ item.why | one_line }}\n# {{ item.line | one_line }}"
+    replace: "# vps-scaffold (firewall role): {{ item.why | re_text }}\n# {{ item.line | re_text }}"
   loop: "{{ firewall_ufw_drop_default_lines }}"
   loop_control:
     label: "{{ item.file | basename }}: {{ item.line }}"

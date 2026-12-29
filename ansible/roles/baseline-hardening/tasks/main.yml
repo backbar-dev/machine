@@ -139,7 +139,7 @@
     - name: Check the shape of the pam_faillock lines in the stack
       ansible.builtin.command:
         argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
-        stdin: "{{ baseline_pam_faillock_shape_check }}"
+        stdin: "{{ lookup('file', 'pam-faillock-shape.awk') }}"
       register: baseline_pam_faillock_shape
       changed_when: false
       failed_when: false
@@ -191,13 +191,13 @@
     - name: Check that pam_faillock sits around pam_unix in the stack
       ansible.builtin.command:
         argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
-        stdin: "{{ baseline_pam_faillock_shape_check }}"
+        stdin: "{{ lookup('file', 'pam-faillock-shape.awk') }}"
       changed_when: false
 
     - name: Check that a correct password in the auth stack reaches pam_permit
       ansible.builtin.command:
         argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth]
-        stdin: "{{ baseline_pam_jump_check }}"
+        stdin: "{{ lookup('file', 'pam-jump.awk') }}"
       changed_when: false
 
     - name: Configure pwquality policy in main config
@@ -1136,7 +1136,7 @@
     # forces no whole-host re-baseline. The checkout mode keeps watching /opt/deploy.
     block: |
       {% for p in baseline_aide_exclude_paths + (['/opt/deploy-releases', '/opt/deploy'] if deploy_release_tree | default(false) | bool else []) %}
-      !{{ p | one_line }}
+      {{ ('!' ~ p) | aide_rule }}
       {% endfor %}
   register: baseline_aide_exclusions
   when:
@@ -1158,7 +1158,7 @@
     marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold AIDE rule overrides"
     block: |
       {% for r in baseline_aide_rule_overrides %}
-      {{ r | one_line }}
+      {{ r | aide_rule }}
       {% endfor %}
   register: baseline_aide_ruleoverrides
   when:
