@@ -199,6 +199,15 @@ class CouldNotCheck(unittest.TestCase):
                 self.assertEqual(self.released(listing("workflow_runs", RUN), answer)[0], machine["REFUSED"])
         self.assertEqual(self.released(listing("workflow_runs"))[0], machine["REFUSED"])
 
+    def test_a_release_step_that_has_not_ended_decides_nothing(self):
+        for days in (0, 200):
+            status, sentence, _ = self.released(listing("workflow_runs", {**RUN, "conclusion": None}), jobs(None), days=days)
+            self.assertEqual(status, machine["UNKNOWN"])
+            self.assertIn("the Release workflow has not finished creating it", sentence)
+        # Another run that released the commit still counts, before or after it.
+        both = listing("jobs", *[{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": c}]} for c in (None, "success")])
+        self.assertEqual(self.released(listing("workflow_runs", RUN), both)[0], machine["OFFICIAL"])
+
     def test_a_record_that_github_no_longer_keeps_decides_nothing(self):
         gone = listing("jobs", {"name": "Tag a release", "steps": []})
         for runs, answer in ((listing("workflow_runs"), None), (404, None), (listing("workflow_runs", RUN), gone)):
@@ -242,6 +251,28 @@ class CouldNotCheck(unittest.TestCase):
             raise machine["Stop"](machine["REFUSED"], "the run says no")
         with patch("urllib.request.urlopen", answer), patch.dict(machine["judge"].__globals__, released_from_main=refuse):
             self.assertEqual(machine["judge"](TAG, COMMIT), (machine["REFUSED"], "the run says no"))
+
+    def test_only_a_plain_number_of_days_replaces_the_wait(self):
+        asked = []
+
+        def verify(git_dir, commit, days):
+            asked.append((git_dir, commit, days))
+            return 0, "said"
+        with patch.dict(machine["main"].__globals__, verify=verify), patch("sys.stdout"), patch("sys.stderr"):
+            for given, days in (((), 3), (("--wait-days", "0"), 0), (("--wait-days", "30"), 30)):
+                self.assertEqual(machine["main"](["verify", "--git-dir", "d", *given, COMMIT]), 0)
+                self.assertEqual(asked.pop(), ("d", COMMIT, days))
+            for given in (("--wait-days",), ("--wait-days", ""), ("--wait-days", "-1"), ("--wait-days", "0.5"),
+                          ("--wait-days", "00"), ("--wait-days", "31"), ("--other", "0")):
+                self.assertEqual(machine["main"](["verify", "--git-dir", "d", *given, COMMIT]), 2)
+        self.assertEqual(asked, [])
+
+    def test_no_wait_leaves_every_other_rule(self):
+        self.assertIsNone(machine["require"](GOOD, TAG, COMMIT, 0, PUBLISHED))
+        for more in ({"immutable": False}, {"prerelease": True}, {"author": None}, {"target_commitish": "b" * 40}):
+            with self.subTest(more), self.assertRaises(machine["Stop"]) as caught:
+                machine["require"]({**GOOD, **more}, TAG, COMMIT, 0, PUBLISHED + datetime.timedelta(days=9))
+            self.assertEqual(caught.exception.status, machine["REFUSED"])
 
     def test_the_names_match_the_release_workflow(self):
         never = ("Do not rename this file, its release job or its release step. Installed servers look for these names in "

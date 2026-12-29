@@ -37,3 +37,16 @@
         systemctl is-active cloud-init-hotplugd.socket
         systemctl is-failed cloud-init-hotplugd.service
       changed_when: false
+
+    # audit-lynis.yml left Ubuntu's own daily timer running on servers;
+    # converge must stop and mask it (verify.yml asserts it).
+    - name: Give the server the Lynis package, with its own timer running
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
+      ansible.builtin.shell: |
+        set -eu
+        apt-get install -y lynis
+        systemctl start lynis.timer
+        systemctl is-active lynis.timer
+      changed_when: false

@@ -10,7 +10,8 @@
 #     a sanitised snapshot to /var/lib/backbar-monitor/public, which the
 #     server repo's apps/monitor binds read-only into Monitor.
 # With it false (the default), the role stops the timer if it exists and
-# installs nothing; it deletes nothing.
+# installs nothing. It keeps the evidence it has collected, and removes only
+# what detailed publishing added to other roles' jobs (records-off.yml).
 # =============================================================================
 
 - name: Look for the collector's timer from an earlier play
@@ -27,6 +28,10 @@
   when:
     - not (monitor_collector_enabled | bool)
     - monitor_collector_timer_file.stat.exists | default(false)
+
+- name: Remove what detailed publishing added to other jobs when the collector is off
+  ansible.builtin.import_tasks: records-off.yml
+  when: not (monitor_collector_enabled | bool)
 
 - name: Leave the role when the collector is off
   ansible.builtin.meta: end_role
@@ -65,6 +70,9 @@
     - {path: /var/lib/backbar-monitor, mode: "0755"}
     - {path: /var/lib/backbar-monitor/public, mode: "0755"}
     - {path: /var/lib/backbar-monitor/state, mode: "0700"}
+
+- name: Keep the records that detailed publishing needs, or stop keeping them
+  ansible.builtin.import_tasks: records.yml
 
 - name: Write the collector's configuration
   ansible.builtin.template:

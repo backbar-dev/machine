@@ -11,8 +11,11 @@ Auto-apply: yes
 - The renderer refuses a site in `apps/` whose Caddy file sets
   `Cross-Origin-Opener-Policy` itself, and names the line. An app may still
   send the header, and a `header_down` line in its proxy may still set it.
-- The sign-in gateway's image stays as it is for now. This entry changes nothing
-  in `apps/auth`.
+- This entry changes nothing in `apps/auth`. The entry "The sign-in gateway with
+  guard contract 7" says when to change the gateway's image, whichever image
+  your server pins now.
+- An app that sends its own `Cross-Origin-Opener-Policy` and saves pages in a
+  service worker passes `ignoreVary: true` to `match` and `delete`.
 
 **Operator actions.** If the renderer refuses a site, remove the line it names,
 run `bash scaffold/docker/render-caddy-routes.sh` and commit `.generated`.

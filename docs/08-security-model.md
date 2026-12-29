@@ -816,6 +816,8 @@ chains), and one that adds access, waits for a person.
 A change to the files that enforce the deploy boundary also applies by itself,
 provided the server confirms that it comes from an official Machine release
 published at least 3 days earlier (docs/12, "Changes to the deploy boundary").
+`host_apply_release_wait_days` can shorten that wait for one server, and a
+person approves the shorter wait once.
 The owner accepted the risk on 22 December 2026: a compromised Machine release
 process, or anyone else who can write to Machine, could reach every server
 without a person seeing the change. The wait

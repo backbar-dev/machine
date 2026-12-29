@@ -1,0 +1,88 @@
+---
+# What Monitor's details need and the collector cannot read by itself
+# (files/vps-monitor-record). Each part runs after the job that has the facts,
+# so there is no new timer. With monitor_collector_publish_details false, the
+# drop-ins, the tool and its records are removed (records-off.yml).
+
+- name: Remove what keeps the records when the details are off
+  ansible.builtin.import_tasks: records-off.yml
+  when: not (monitor_collector_publish_details | bool)
+
+- name: Keep the records when the details are on
+  when: monitor_collector_publish_details | bool
+  block:
+    - name: Create the folders of the records and of the live-state checks
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /var/lib/backbar-monitor/host-records, mode: "0700"}
+        - {path: /usr/local/lib/vps-scaffold, mode: "0755"}
+
+    - name: Install the live-state checks
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../../../scripts/cis/live-state.sh"
+        dest: /usr/local/lib/vps-scaffold/live-state.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the recorder
+      ansible.builtin.copy:
+        src: vps-monitor-record
+        dest: /usr/local/sbin/vps-monitor-record
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the drop-in folders of the jobs that leave a record
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item.unit }}.d"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ monitor_collector_record_jobs }}"
+      loop_control:
+        label: "{{ item.unit }}"
+
+    # "-" keeps a failed record from failing the job, but not one that runs past
+    # the job's stop limit, which is 90 seconds unless a unit sets it. The
+    # recorder stops itself after four minutes, so five are enough; Ubuntu's
+    # apt-daily-upgrade already allows fifteen. "+" runs the recorder as
+    # root outside the job's sandbox, as the notify role's job-result.conf does.
+    - name: Leave a record for Monitor after each of these jobs
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.unit }}.d/monitor-record.conf"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (monitor-collector role): what Monitor shows of this job.
+          [Service]
+          {% if item.unit != 'apt-daily-upgrade.service' %}
+          TimeoutStopSec=5min
+          {% endif %}
+          {% if item.part == 'status' %}
+          Environment=VPS_MONITOR_RECORD_STATUS_EVERY={{ monitor_collector_status_every }}
+          {% endif %}
+          ExecStopPost=-+/usr/local/sbin/vps-monitor-record {{ item.part }}
+      loop: "{{ monitor_collector_record_jobs }}"
+      loop_control:
+        label: "{{ item.unit }}"
+      notify: Reload systemd
+
+    # The weekly and daily jobs would otherwise leave Monitor waiting for days.
+    # A part whose job has not run yet is left to that job.
+    - name: Make the first records at once
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/vps-monitor-record all
+        creates: /var/lib/backbar-monitor/host-records/packages.json
+      environment:
+        VPS_MONITOR_RECORD_STATUS_EVERY: "{{ monitor_collector_status_every }}"
+      changed_when: true
+      failed_when: false
+      when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']

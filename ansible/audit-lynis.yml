@@ -39,6 +39,9 @@
     local_report_dir: "{{ local_reports_root }}/reports/lynis-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}"
 
   tasks:
+    - name: Keep the Lynis package's own daily timer from running
+      ansible.builtin.include_tasks: roles/notify/tasks/lynis-timer.yml
+
     - name: Install Lynis
       ansible.builtin.apt:
         name: lynis

@@ -69,7 +69,9 @@
 #      A changed TRUST_FILE applies by itself once this server has confirmed
 #      with GitHub that the deployed scaffold is exactly the commit of an
 #      official, stable, immutable Machine release published at least 3 days
-#      ago (scripts/server/machine-release.py). Machine's Release workflow
+#      ago (scripts/server/machine-release.py), or as many days as the server's
+#      inventory said at the last site play (host_apply_release_wait_days, which
+#      the play writes to $CONF). Machine's Release workflow
 #      publishes a release only after the upgrade test has passed. While the
 #      release is too recent, or GitHub cannot be asked, nothing is applied
 #      and the check is made again in the next window. When GitHub cannot be
@@ -247,6 +249,11 @@ MEM_HIGH="$(setting HOST_APPLY_MEMORY_HIGH 640M)"
 MEM_MAX="$(setting HOST_APPLY_MEMORY_MAX 900M)"
 SWAP_MAX="$(setting HOST_APPLY_MEMORY_SWAP_MAX 256M)"
 RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX_SEC 10800)"
+# The last play wrote this too, so nothing that is only deployed can shorten
+# the wait, and release_check holds a short one to the recorded inventory.
+# Anything but a whole number from 0 to 30 means the usual 3 days.
+WAIT_DAYS="$(setting HOST_APPLY_RELEASE_WAIT_DAYS 3)"
+[[ "$WAIT_DAYS" =~ ^([0-9]|[12][0-9]|30)$ ]] || WAIT_DAYS=3
 [[ "$MEM_HIGH" =~ ^[0-9]+[KMG]$ && "$MEM_MAX" =~ ^[0-9]+[KMG]$ && "$SWAP_MAX" =~ ^[0-9]+[KMG]$ \
    && "$RUNTIME_MAX" =~ ^[0-9]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] \
   || { echo "vps-host-apply: $CONF holds a malformed setting" >&2; exit 1; }
@@ -492,6 +499,8 @@ TRUST_FILES=(
   scripts/host/access-widening.py
   ansible/roles/host-apply/templates/vps-access-revert-boot.service.j2
   ansible/roles/host-apply/templates/host-apply.env.j2
+  'ansible/roles/host-apply/defaults/*'
+  'ansible/roles/host-apply/vars/*'
   ansible/files/compose-audit/check-compose-hardening.py
   ansible/host-apply-needs-person.tsv
   scripts/upgrading-notes.py
@@ -715,7 +724,19 @@ wait_to_ask() {
 }
 release_check() {
   local w_applied="" w_deployed="" w_status="" runs=0 young=0 status why="" until left
-  local checker="$TRUSTED/scripts/server/machine-release.py"
+  local checker="$TRUSTED/scripts/server/machine-release.py" days=() recorded="$workdir/inventory-recorded.yml" agreed
+  # A play that failed can have written its settings without being recorded as
+  # applied. A wait below the usual one therefore counts only as far as the
+  # inventory of the last recorded server commit gives it too.
+  if (( WAIT_DAYS < 3 )); then
+    agreed="$(rgit --git-dir="$REPO_GIT" show "$applied_repo:ansible/inventory.yml" 2>/dev/null > "$recorded" \
+      && python3 -I -B "$TRUSTED/scripts/server/inventory-widening.py" --release-wait "$INV_HOST" "$recorded" 2>/dev/null)" || agreed=3
+    [[ "$agreed" =~ ^([0-9]|[12][0-9]|30)$ ]] || agreed=3
+    if (( agreed > WAIT_DAYS )); then WAIT_DAYS="$agreed"; fi
+  fi
+  # The applied scaffold's checker can be older than this script, when a play
+  # failed after installing it. It then keeps its own wait of 3 days.
+  if [[ "$WAIT_DAYS" != 3 ]] && grep -qsF -e '"--wait-days"' "$checker"; then days=(--wait-days "$WAIT_DAYS"); fi
   if [[ -f "$RELEASE_WAIT" ]]; then read -r w_applied w_deployed runs w_status young why < "$RELEASE_WAIT" || true; fi
   # An older version kept no count of young runs, so that word begins the reason.
   if [[ -n "$young" && ! "$young" =~ ^[0-9]+$ ]]; then why="$young${why:+ $why}"; fi
@@ -728,7 +749,7 @@ release_check() {
       until="${VPS_HOST_APPLY_ASK_UNTIL:-$(( $(date +%s) + RELEASE_ASK_FOR ))}"
       while :; do
         status=0
-        why="$(timeout --kill-after=5 900 python3 -I -B "$checker" verify --git-dir "$SCAFFOLD_GIT" "$deployed" 2>/dev/null)" || status=$?
+        why="$(timeout --kill-after=5 900 python3 -I -B "$checker" verify --git-dir "$SCAFFOLD_GIT" "${days[@]}" "$deployed" 2>/dev/null)" || status=$?
         left=$(( until - $(date +%s) ))
         # 4 is the checker's "the answer could not be had".
         (( status == 4 && left > 0 )) || break

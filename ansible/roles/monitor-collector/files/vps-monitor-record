@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""vps-monitor-record: write down what a scheduled job has just established,
+so that Monitor can show it.
+
+  vps-monitor-record packages         what apt says of each installed package
+  vps-monitor-record status           systemd's timers and failed units, how many
+                                      addresses fail2ban keeps out, and each
+                                      container's health
+  vps-monitor-record live-state       the live-state checks' output
+  vps-monitor-record images           which image each service runs, and each change
+  vps-monitor-record vulnerabilities  the findings of the last Trivy scan
+  vps-monitor-record all              each of the above
+
+Installed by the monitor-collector role, only where
+monitor_collector_publish_details is on. The role's drop-ins run one part each
+after the job that has the facts (ExecStopPost), so nothing here has a timer
+of its own. Monitor's collector runs every 30 seconds and starts no program;
+these few facts need one, so they are written here, to a folder that only
+root can read. The collector checks every field again before it publishes it.
+
+Each record is JSON (backbar.host-record/1 with the time it was made), except
+live-state.txt, which is the script's own output. A record is replaced
+atomically, and a part that fails leaves the last record in place. A part
+stops itself after four minutes: systemd would fail the healthy job it
+follows if it ran past the job's stop limit (five minutes or more, tasks/records.yml).
+It also stops within seconds of the server starting to shut down, which would
+otherwise wait for it.
+"""
+
+import faulthandler
+import glob
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+OUT = os.environ.get("VPS_MONITOR_RECORD_DIR", "/var/lib/backbar-monitor/host-records")
+DEPLOY_STATE = os.environ.get("VPS_MONITOR_RECORD_DEPLOY_STATE", "/var/lib/vps-deploy")
+APPLIED = os.environ.get("VPS_MONITOR_RECORD_APPLIED", "/var/lib/vps-site-applied")
+LIVE_STATE = os.environ.get("VPS_MONITOR_RECORD_LIVE_STATE", "/usr/local/lib/vps-scaffold/live-state.sh")
+SCAN_DIR = os.environ.get("STATE_DIR", "/var/lib/vuln-scan")
+TRIVY_CACHE = os.environ.get("CACHE_DIR", "/var/cache/trivy")
+SCHEMA = "backbar.host-record/1"
+MAX_CHANGES = 500
+WATCH_EVERY = 5
+PART_LIMIT = int(os.environ.get("VPS_MONITOR_RECORD_LIMIT", "240"))
+# Seconds between two "status" records, from which the collector knows when a
+# container's health is too old to show.
+STATUS_EVERY = int(os.environ.get("VPS_MONITOR_RECORD_STATUS_EVERY", "300"))
+MAX_HEALTH_OUTPUT = 4 << 10
+APT_LISTS = os.environ.get("VPS_MONITOR_RECORD_APT_LISTS", "/var/lib/apt/lists")
+APT_CHECKED = os.environ.get("VPS_MONITOR_RECORD_APT_CHECKED", "/var/lib/apt/periodic/vps-complete-update-stamp")
+
+
+class Stopped(BaseException):
+    """The part has to end now. Not an Exception, so that no part's own
+    handling of a command that failed can take it for one and go on."""
+
+
+def run(argv, timeout=60):
+    """The command's output, or None when it did not answer."""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write(name, text):
+    os.makedirs(OUT, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".record.", dir=OUT)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, os.path.join(OUT, name))
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def record(name, doc, at=None):
+    write(name, json.dumps(dict(doc, schema=SCHEMA, time=int(at or time.time())), sort_keys=True) + "\n")
+
+
+# ------------------------------------------------------------------- packages
+
+def update_sources(cfg):
+    """The archives unattended-upgrades may install from, in plain words."""
+    names = []
+    for value in cfg.value_list("Unattended-Upgrade::Allowed-Origins"):
+        origin, _, archive = value.partition(":")
+        pocket = archive.rpartition("-")[2] if "-" in archive else ""
+        if origin.startswith("${distro_id}ESM") or origin.startswith("UbuntuESM"):
+            name = "Ubuntu extended security maintenance"
+        elif origin in ("${distro_id}", "Ubuntu"):
+            name = ("Ubuntu " + pocket).strip()
+        else:
+            name = origin
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def archives_of(version):
+    """The archives that offer VERSION, without dpkg's own list."""
+    return [f for f, _ in version.file_list if f.archive != "now"]
+
+
+def checked_at():
+    """When apt last fetched every list (pending-security-updates leaves the
+    stamp), or 0 when no complete check is on record. Raises without lists,
+    because apt then knows of no update at all."""
+    if not glob.glob(os.path.join(APT_LISTS, "*_Packages*")):
+        raise RuntimeError("apt has no package lists")
+    try:
+        return int(os.stat(APT_CHECKED).st_mtime)
+    except FileNotFoundError:
+        return 0
+
+
+def packages():
+    checked = checked_at()
+    # apt_pkg rather than the apt module, which makes an object for every
+    # package the archives know (some 70,000) instead of the installed ones.
+    import apt_pkg
+
+    apt_pkg.init()
+    cache = apt_pkg.Cache(None)
+    chosen = apt_pkg.DepCache(cache)
+    rows = {}
+    for pkg in cache.packages:
+        now = pkg.current_ver
+        if now is None:
+            continue
+        # The archives that offer the installed version. When none does any
+        # more, it still came from one that offers another version of it.
+        archives = archives_of(now) or [a for v in pkg.version_list for a in archives_of(v)]
+        row = {"version": now.ver_str, "origin": (archives[0].origin if archives else "") or "other"}
+        new = chosen.get_candidate_ver(pkg)
+        if new is not None and apt_pkg.version_compare(new.ver_str, now.ver_str) > 0:
+            row["update"] = new.ver_str
+            # Security: a version above the installed one is in a security archive.
+            row["security"] = any(a.archive.endswith("-security") for v in pkg.version_list
+                                  if apt_pkg.version_compare(v.ver_str, now.ver_str) > 0 for a in archives_of(v))
+            row["phased"] = bool(chosen.phasing_applied(pkg))
+        rows[f"{pkg.name}:{now.arch}"] = row
+    cfg = apt_pkg.config
+    record("packages.json", {"checked": checked, "packages": rows, "policy": {
+        "automatic": cfg.find_i("APT::Periodic::Unattended-Upgrade", 0) > 0,
+        "sources": update_sources(cfg),
+        "restart": cfg.find_b("Unattended-Upgrade::Automatic-Reboot", False),
+        "restart_time": cfg.find("Unattended-Upgrade::Automatic-Reboot-Time", ""),
+    }})
+
+
+# --------------------------------------------------------------------- status
+
+def status():
+    timers = []
+    raw = run(["systemctl", "list-timers", "--all", "--no-pager", "--output=json"])
+    if raw is None:
+        raise RuntimeError("systemctl did not list the timers")
+    for t in json.loads(raw):
+        # Microseconds since 1970; 0 or null for never.
+        last, due = int(t.get("last") or 0) // 1000000, int(t.get("next") or 0) // 1000000
+        # This record is made while the container watch ends, and systemd names
+        # no next run of a job that is still running.
+        if not due and last and t.get("activates") == "vps-container-watch.service":
+            due = last + STATUS_EVERY
+        timers.append({"timer": t.get("unit"), "unit": t.get("activates"), "last": last, "next": due})
+    raw = run(["systemctl", "list-units", "--failed", "--all", "--no-pager", "--output=json"])
+    failed = None if raw is None else [u.get("unit") for u in json.loads(raw)]
+    asked = int(time.time())
+    record("status.json", {"timers": timers, "failed": failed, "containers": container_health(), "containers_at": asked,
+                           "every": STATUS_EVERY, "bans": bans()})
+
+
+def container_health():
+    """The health of each running container, or None when Docker does not
+    answer. Docker keeps this in memory; its own files do not say it. The start
+    time goes with the id, so that a container started again since does not
+    keep the health it had before."""
+    for _ in range(2):  # a container removed between the two commands fails the second
+        ids = run(["docker", "ps", "-q", "--no-trunc"], 30)
+        if ids is None:
+            return None
+        if not ids.split():
+            return []
+        raw = run(["docker", "container", "inspect", *ids.split()], 30)
+        if raw is not None:
+            break
+    else:
+        return None
+    out = []
+    for c in json.loads(raw):
+        state = c.get("State") or {}
+        health = state.get("Health") or {}
+        mode, at = identity_mode(health.get("Log") or [])
+        out.append({"id": c.get("Id"), "started": state.get("StartedAt"), "health": health.get("Status") or "none",
+                    "identity": mode, "identity_at": at})
+    return out
+
+
+def identity_mode(log):
+    """The mode that the newest healthcheck named, on a line of its own, and
+    when that check ended. Nothing else of the output is kept."""
+    if not log:
+        return None, None
+    output = log[-1].get("Output") or ""
+    if len(output.encode("utf-8", "replace")) > MAX_HEALTH_OUTPUT:
+        return None, None
+    modes = [m.group(1) for m in (re.fullmatch(r"gateway-assertion=(off|warn|enforce)\r?", line)
+                                  for line in output.split("\n")) if m]
+    return (modes[0], log[-1].get("End")) if len(modes) == 1 else (None, None)
+
+
+def bans():
+    """How many addresses fail2ban keeps out. The addresses are not kept."""
+    raw = run(["fail2ban-client", "status", "sshd"], 20)
+    if raw is None:
+        return None
+    now = re.search(r"Currently banned:\s*(\d+)", raw)
+    total = re.search(r"Total banned:\s*(\d+)", raw)
+    return {"now": int(now.group(1)), "total": int(total.group(1))} if now and total else None
+
+
+# ----------------------------------------------------------------- live state
+
+def live_state():
+    # The script ends with 1 when a check fails, which is a result too.
+    p = subprocess.run(["bash", LIVE_STATE], capture_output=True, text=True)
+    if not re.search(r"^(PASS|FAIL) ", p.stdout, re.M):
+        raise RuntimeError("the live-state checks gave no result")
+    write("live-state.txt", p.stdout[:60000])
+
+
+# --------------------------------------------------------------------- images
+
+def commit_of(path, key=""):
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.fullmatch(re.escape(key) + r"([0-9a-f]{40})", line.strip())
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return ""
+
+
+def machine_release(commit):
+    """The published Machine release COMMIT is, from the tags that the deploy
+    keeps in its own copy of Machine, or ""."""
+    repo = os.path.join(DEPLOY_STATE, "scaffold.git")
+    if not commit or not os.path.isdir(repo):
+        return ""
+    raw = run(["git", f"--git-dir={repo}", "for-each-ref", f"--points-at={commit}",
+               "--format=%(refname)", "refs/backbar", "refs/tags"]) or ""
+    tags = [r.rsplit("/", 1)[-1] for r in raw.split() if "/tags/v" in r]
+    return max(tags, key=lambda t: [int(n) for n in re.findall(r"\d+", t)], default="")
+
+
+def side_of(row):
+    digest = row.get("pinned_digest") or ""
+    if not digest and row.get("repo_digests"):
+        digest = row["repo_digests"][0].partition("@")[2]
+    return {"digest": digest, "version": row.get("version") or "", "commit": row.get("revision") or "",
+            "source": row.get("source") or "", "id": row.get("image_id") or ""}
+
+
+def images():
+    """Compare the version manifest, which vps-version-manifest has just
+    written, with the last record, and add each service whose image changed."""
+    man = read_json(os.path.join(DEPLOY_STATE, "version-manifest.json"))
+    if not man or man.get("services") is None:
+        raise RuntimeError("the version manifest names no services")
+    old = read_json(os.path.join(OUT, "images.json")) or {}
+    first = not old.get("current")
+    current, changes, now = dict(old.get("current") or {}), list(old.get("changes") or []), int(time.time())
+    release, seen = (man.get("server_repo") or {}).get("live") or "", set()
+    for row in man["services"]:
+        name = row.get("service")
+        if not name or name in seen or row.get("state") != "running":
+            continue
+        seen.add(name)
+        new, was = side_of(row), current.get(name)
+        if was is None or was["id"] != new["id"]:
+            # The services found on the first run are the starting point,
+            # not updates.
+            if not first:
+                changes.append({"at": now, "service": name, "image": (row.get("image") or "").partition("@")[0],
+                                "from": was, "to": new, "release": release, "evidence": "running containers"})
+            current[name] = new
+    applied = commit_of(APPLIED)
+    record("images.json", {"since": old.get("since") or now, "current": current, "changes": changes[-MAX_CHANGES:],
+                           "machine": {"release": machine_release(applied),
+                                       "deployed": (man.get("machine") or {}).get("live") or ""}})
+
+
+# ------------------------------------------------------------ vulnerabilities
+
+def running_images():
+    """{image ID: (reference, services)} of the running containers. Raises
+    when Docker does not answer, so that no answer is never "no images"."""
+    ids = run(["docker", "ps", "-q", "--no-trunc"])
+    if ids is None:
+        raise RuntimeError("docker did not list the containers")
+    if not ids.split():
+        return {}
+    raw = run(["docker", "container", "inspect", *ids.split()])
+    if raw is None:
+        raise RuntimeError("docker did not describe the containers")
+    out = {}
+    for c in json.loads(raw):
+        cfg = c.get("Config") or {}
+        ref, services = out.setdefault(c.get("Image"), (cfg.get("Image") or "", set()))
+        if (cfg.get("Labels") or {}).get("com.docker.compose.service"):
+            services.add(cfg["Labels"]["com.docker.compose.service"])
+    return out
+
+
+def vulnerabilities():
+    """The newest scan, one row for each image that runs now. vuln-scan makes
+    its folder before it can scan, so the folder alone is no result: without a
+    report, or a line in failed.txt, the last record stays."""
+    days = sorted(d for d in glob.glob(os.path.join(SCAN_DIR, "20??-??-??")) if os.path.isdir(d))
+    if not days:
+        return  # no scan yet, which the collector says
+    day = days[-1]
+    running = running_images()
+    reports = sorted(glob.glob(os.path.join(day, "trivy-*.json")))
+    failed = os.path.join(day, "failed.txt")
+    tried = [p for p in reports + [failed] if os.path.exists(p) and os.path.getsize(p) > 0]
+    if not tried:
+        raise RuntimeError("the last scan gave no result")
+    seen = read_json(os.path.join(SCAN_DIR, "first-seen.json")) or {}
+    docs, version = {}, ""
+    for path in reports:
+        doc = read_json(path)
+        if isinstance(doc, dict):
+            version = (doc.get("Trivy") or {}).get("Version") or version
+            # The scan names the image by its ID.
+            for key in (doc.get("ArtifactName"), (doc.get("Metadata") or {}).get("ImageID")):
+                if key:
+                    docs[key] = doc
+    rows = []
+    for image, (ref, services) in sorted(running.items(), key=lambda kv: kv[1][0]):
+        doc = docs.get(image)
+        row = {"ref": ref, "services": sorted(services), "scanned": doc is not None, "findings": []}
+        rows.append(row)
+        if doc is None:
+            continue  # its scan failed, or it started after the scan
+        meta = doc.get("Metadata") or {}
+        named = ((meta.get("RepoDigests") or []) + (meta.get("RepoTags") or []) + [ref])[0]
+        if "@" not in ref and "@" in named:
+            row["ref"] = named
+        for res in doc.get("Results") or []:
+            for v in res.get("Vulnerabilities") or []:
+                row["findings"].append({
+                    "id": v.get("VulnerabilityID") or "", "package": v.get("PkgName") or "",
+                    "installed": v.get("InstalledVersion") or "", "fixed": v.get("FixedVersion") or "",
+                    "severity": v.get("Severity") or "", "title": v.get("Title") or "",
+                    "first_seen": seen.get(f"{v.get('VulnerabilityID')}|{v.get('PkgName')}|{named.partition('@')[0]}", "")})
+    if not version:
+        version = os.environ.get("TRIVY_IMAGE", "").partition("@")[0].rpartition(":")[2]
+    db = (read_json(os.path.join(TRIVY_CACHE, "db", "metadata.json")) or {}).get("UpdatedAt") or ""
+    m = re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", db)
+    updated = 0
+    if m:
+        import calendar
+        updated = calendar.timegm(time.strptime(m.group(0), "%Y-%m-%dT%H:%M:%S"))
+    record("vulnerabilities.json", {"version": version, "database": updated, "images": rows},
+           at=max(os.path.getmtime(p) for p in tried))
+
+
+PARTS = {"packages": packages, "status": status, "live-state": live_state, "images": images,
+         "vulnerabilities": vulnerabilities}
+
+
+def watch(deadline):
+    """Raise Stopped at the deadline, or when the server is shutting down."""
+    def look(signum, frame):
+        if time.monotonic() >= deadline:
+            raise Stopped(f"stopped after {PART_LIMIT} seconds")
+        try:
+            state = subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            state = ""
+        if state.strip() == "stopping":
+            raise Stopped("the server is shutting down")
+        arm()
+
+    def arm():
+        signal.setitimer(signal.ITIMER_REAL, max(0.01, min(WATCH_EVERY, deadline - time.monotonic())))
+
+    signal.signal(signal.SIGALRM, look)
+    arm()
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1] not in (*PARTS, "all"):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    os.umask(0o077)
+    bad = 0
+    for name in PARTS if argv[1] == "all" else [argv[1]]:
+        # Python looks only between its own steps. This ends the process even
+        # when a library call does not return.
+        faulthandler.dump_traceback_later(PART_LIMIT + 20, exit=True)
+        try:
+            watch(time.monotonic() + PART_LIMIT)
+            PARTS[name]()
+        except (Exception, Stopped) as exc:  # the other parts still run, and the last record stays
+            print(f"vps-monitor-record: {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            bad = 1
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            faulthandler.cancel_dump_traceback_later()
+    return bad
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

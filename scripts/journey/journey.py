@@ -208,7 +208,8 @@ def quote(s):
 
 
 def browser(command, **kw):
-    return op(f"DOMAIN={DOMAIN} MAILBOX=http://{STAND_INS}:8025 python3 -I /journey/browser.py {command}", where=".", **kw)
+    contract = "$(sed -n '1s/^# guard-contract: //p' server/apps/auth/auth.caddy)"
+    return op(f"DOMAIN={DOMAIN} MAILBOX=http://{STAND_INS}:8025 CONTRACT={contract} python3 -I /journey/browser.py {command}", where=".", **kw)
 
 
 def until(what, minutes, probe, every=10):

@@ -30,6 +30,14 @@ def is_stop_and_disable(row):
             and state in (None, "stopped") and not a.get("daemon_reload"))
 
 
+def is_records_removal(row):
+    """The removal of what detailed publishing added to other roles' jobs
+    (records-off.yml), and only where its recorder is on the host."""
+    return (os.path.basename(row["file"]) == "records-off.yml" and row["module"] == "file"
+            and row["args"].get("state") == "absent"
+            and "monitor_collector_recorder.stat.exists" in row["when"])
+
+
 class Defaults(unittest.TestCase):
     def test_off_by_default(self):
         d = lib.defaults()
@@ -53,7 +61,7 @@ class StaticGuards(unittest.TestCase):
         before, after = lib.tasks_with_end_role()
         loose = []
         for r in before:
-            if r["module"] in lib.WRITERS and not lib.guarded_on(r["when"]) and not is_stop_and_disable(r):
+            if r["module"] in lib.WRITERS and not lib.guarded_on(r["when"]) and not is_stop_and_disable(r) and not is_records_removal(r):
                 loose.append(f"{r['task'].get('name', r['module'])} ({os.path.basename(r['file'])})")
         self.assertEqual(loose, [], "these tasks change the host while monitor_collector_enabled is false: "
                          "put them under `when: monitor_collector_enabled | bool` or after a meta end_role "
@@ -62,13 +70,27 @@ class StaticGuards(unittest.TestCase):
         self.assertTrue(after or any(lib.guarded_on(r["when"]) for r in before), "no task waits for the switch")
 
     def test_the_disabled_path_deletes_nothing(self):
-        for r in lib.flatten():
+        # What runs before the end_role that leaves the role while it is off.
+        for r in lib.tasks_with_end_role()[0]:
             a = r["args"]
+            if is_records_removal(r):
+                paths = [str(a["path"])] if "item.unit" in str(a["path"]) else r["task"]["loop"]
+                for p in paths:
+                    self.assertNotIn(p, (lib.PUBLIC, lib.STATE, lib.BASE), "the evidence stays")
+                continue
             if r["module"] == "file":
                 self.assertNotEqual(a.get("state"), "absent", f"{r['task'].get('name')} deletes a file")
             if r["module"] in ("command", "shell", "raw"):
                 cmd = str(a.get("_raw", a.get("cmd", a.get("argv", ""))))
                 self.assertNotRegex(cmd, r"\brm\b|\bshred\b|\bunlink\b", f"{r['task'].get('name')} deletes")
+
+    def test_switching_off_removes_the_records_from_other_jobs(self):
+        rows = [r for r in lib.tasks_with_end_role()[0] if is_records_removal(r)]
+        removed = [str(r["args"]["path"]) for r in rows] + [p for r in rows if isinstance(r["task"]["loop"], list) for p in r["task"]["loop"]]
+        self.assertIn("/etc/systemd/system/{{ item.unit }}.d/monitor-record.conf", removed)
+        self.assertIn("/usr/local/sbin/vps-monitor-record", removed)
+        for r in rows:
+            self.assertTrue(lib.guarded_off(r["when"]))
 
     def test_switching_off_stops_and_disables_the_timer(self):
         rows = [r for r in lib.flatten() if is_stop_and_disable(r)]

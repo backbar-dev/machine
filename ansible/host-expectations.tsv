@@ -47,6 +47,7 @@ vps-sqlite-watch.timer           var:notify_sqlite_watch_enabled:true           
 vps-ownership-watch.timer        var:notify_ownership_watch_enabled:true                9d
 vps-image-age.timer              var:notify_image_age_enabled:true                      7h
 vps-cis-scan.timer               var:notify_cis_scan_enabled:false                      8d
+vps-host-audit.timer             var:notify_host_audit_enabled:false                    8d
 vps-container-watch.timer        var:notify_container_watch_enabled:true                1h
 vps-notify-retry.timer           always                                                 1h
 vps-earlyoom-watch.timer         var:notify_earlyoom_watch_enabled:true&var:host_earlyoom_enabled:true 1h
@@ -56,6 +57,7 @@ vps-trim-report.timer            var:trim_enabled:true                          
 backbar-monitor-collector.timer  var:monitor_collector_enabled:false                  5min
 availability-fetch.timer         var:availability_fetch_enabled:false                 30min
 
+exempt lynis.timer                        masked: Ubuntu's own daily run, which vps-host-audit.timer replaces
 exempt aide-rebaseline-after-apt.timer     a debounce timer started by apt, idle between package changes
 exempt aide-rebaseline-after-deploy.timer  a debounce timer started by deploys and plays, idle between them
 exempt vps-panic-guard-stable.timer        fires once after each boot to re-arm the panic guard

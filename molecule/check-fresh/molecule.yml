@@ -53,6 +53,9 @@ provisioner:
         # external heartbeat, or that it has none.
         log_export_accept_none: true
         notify_deadman_accept_none: true
+        # Off by default, and a server may switch it on before Lynis is there.
+        notify_host_audit_enabled: true
+        notify_host_audit_in_containers: true
         deploy_restricted_mode: true
         deploy_release_tree: false
         deploy_access_exceptions:

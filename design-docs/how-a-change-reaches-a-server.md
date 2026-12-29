@@ -30,8 +30,11 @@ has deployed. If they match, nothing happens. If they differ, the server
 reads the upgrade notes between the two. When any note says a person must
 act, the server sends one "Host play needs you" alert naming the actions,
 and waits. It does the same when the change adds access, or when it alters the
-files that guard the server and does not come from an official release that
-GitHub published at least 3 days earlier. Otherwise it takes the lock that every site play takes, so that
+files that guard the server and does not come from an official release. Such a
+release must also be at least 3 days old, and until then the server waits
+without an alert. A server that should always run the latest release sets that
+wait to 0 days in its inventory, which a person approves once. Otherwise the
+server takes the lock that every site play takes, so that
 a play started from a laptop can never overlap it, and runs the play
 against itself from the verified release, first as a dry run and then for
 real. A failure raises one alert with the lines that failed, and the server
@@ -231,7 +234,9 @@ time a commit changes something a server uses, CI passes on it, and a virtual
 server on the last release has upgraded itself to it. The
 release notes list the upgrade notes added since the last release, with the
 actions a person must take first. Every server takes each release once
-GitHub published it 3 days earlier, with no setting of its own.
+GitHub published it 3 days earlier, with no setting of its own. The demo server
+takes each release as soon as it is published, so that a fault shows there
+first.
 
 ## What is trusted rather than checked
 
