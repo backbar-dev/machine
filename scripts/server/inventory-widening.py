@@ -16,7 +16,9 @@ the role default), or deploy_allow_direct_docker_for_admin moved to true, or a c
 deploy_allowed_app_manage_commands (deploy's sudo on vps-app-manage), or a new
 value for where root's own tools are downloaded from or the checksum they must
 have (SOURCES below; the image of the vulnerability scanner is one of them), or any change to which repository and branch the server
-deploys or whether it trusts GitHub's merge commits (CHANGES below), or
+deploys, whether it trusts GitHub's merge commits, the names of its accounts,
+or a setting that holds lines for sshd, AIDE or the firewall, or kernel
+settings (CHANGES below), or
 deploy_two_signature turned off, or a host_apply_release_wait_days that is lower
 than before or is not a plain whole number. The comparison is made for the
 whole file and for each host in it.
@@ -38,7 +40,11 @@ LISTS = ("deploy_access_exceptions", "deploy_allowed_signers", "deploy_stack_exc
 SECURE_TRUE = ("deploy_restricted_mode", "deploy_verify_signature")
 LOOSE_FALSE = ("deploy_allow_direct_docker_for_admin",)
 # Any change to these needs a person. An absent setting has the role's default.
-CHANGES = {"deploy_repo_url": "", "deploy_branch": "main", "deploy_trust_github_merges": True}
+CHANGES = {"deploy_repo_url": "", "deploy_branch": "main", "deploy_trust_github_merges": True,
+           "deploy_user": "deploy", "deploy_admin_user": "admin",
+           # These hold lines or kernel settings that can weaken the server.
+           "sshd_custom_options": "", "sysctl_overwrite": "", "baseline_host_sysctls": "",
+           "baseline_aide_rule_overrides": "", "firewall_ufw_drop_default_lines": ""}
 TWO_SIGNATURE = "deploy_two_signature"  # off by default
 # The days before an official release may change the files that guard the server.
 RELEASE_WAIT, USUAL_WAIT = "host_apply_release_wait_days", 3

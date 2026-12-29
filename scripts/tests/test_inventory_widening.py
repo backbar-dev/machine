@@ -151,6 +151,17 @@ class Widening(unittest.TestCase):
                                                     capture_output=True, text=True).stdout, want + "\n")
 
 
+    def test_the_account_names_and_the_settings_that_hold_rules_need_a_person(self):
+        for name, one, other in (("deploy_user", "deploy", "ops"), ("deploy_admin_user", "admin", "ops"), ("sshd_custom_options", "[A yes]", "[A yes, B no]"),
+                                 ("sysctl_overwrite", "{a.b: 1}", "{a.b: 0}"), ("baseline_host_sysctls", "{a.b: 1}", "{a.b: 0}"),
+                                 ("baseline_aide_rule_overrides", "[/a R]", "[/b R]"), ("firewall_ufw_drop_default_lines", "[]", "[{line: a}]")):
+            with self.subTest(name):
+                a, b = (BASE + f"      {name}: {v}\n" for v in (one, other))
+                self.assertEqual(judge(a, b), (1, f"{name} changes\n"))
+                self.assertEqual(judge(a, a)[0], 0)
+                self.assertEqual(judge(BASE, b)[0], 1)
+        self.assertEqual(judge(BASE, BASE + "      deploy_user: deploy\n      deploy_admin_user: admin\n")[0], 0)
+
     def test_a_host_in_no_group_has_the_values_of_ungrouped(self):
         wait = "host_apply_release_wait_days: "
         def alone(vars_, host="", group="ungrouped"):

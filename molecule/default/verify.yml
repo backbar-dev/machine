@@ -709,14 +709,10 @@
           - (common_auth_fixed.content | b64decode) is search('success=2')
         msg: "the duplicate pam_faillock line or the success=3 jump is still there"
 
-    - name: Load the role's shape check
-      ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../../ansible/roles/baseline-hardening/defaults/main.yml"
-
     - name: Check that the normalised stack passes the role's own checks
       ansible.builtin.command:
         argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
-        stdin: "{{ baseline_pam_faillock_shape_check }}"
+        stdin: "{{ lookup('file', playbook_dir ~ '/../../ansible/roles/baseline-hardening/files/pam-faillock-shape.awk') }}"
       changed_when: false
 
     - name: Sign in with the correct password on the normalised stack

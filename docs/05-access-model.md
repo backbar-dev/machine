@@ -325,8 +325,10 @@ A change that adds access is a decision, so a server does not apply it by
 itself: a new or changed admin or deploy key, a declared access exception,
 `deploy_restricted_mode`, `deploy_verify_signature` or `deploy_two_signature`
 turned off, or `deploy_allow_direct_docker_for_admin` turned on. Any change to
-`deploy_repo_url`, `deploy_branch` or `deploy_trust_github_merges` waits for a
-person too. The nightly apply sends a
+`deploy_repo_url`, `deploy_branch` or `deploy_trust_github_merges`, to
+`deploy_user` or `deploy_admin_user`, or to a setting that holds rules for sshd,
+the kernel, AIDE or the firewall waits for a person too
+([12-applying-scaffold-updates.md](12-applying-scaffold-updates.md) names them). The nightly apply sends a
 "Host play needs you" alert, and `sudo vps-host-apply --notes-done` applies it
 under the guard once you have read the diff. A key rotation therefore needs
 that one command; removing a key does not.
@@ -486,6 +488,9 @@ reads the file gets the one value that the inventory gives:
 | Any other systemd setting, such as `MemoryMax=` | `unit_value` |
 | JSON | `to_json` |
 | sudoers | `user_name` |
+| `aide.conf` | `aide_rule` |
+| The new text of a `replace` task, or of `lineinfile` with `backrefs` | `re_text` |
+| A setting that says which file a task writes | `one_of([...])`, with the files that the role knows |
 | A file or a list that has no quotes | `one_word`, or `one_line` for the rest of a line |
 | A list that becomes one value | `joined_by(' ')`, before the filter of the file |
 
@@ -493,7 +498,8 @@ reads the file gets the one value that the inventory gives:
 `ansible/roles/written-values`, which a role names as a dependency in its
 `meta/main.yml`. A filter stops the play when the file cannot hold the value as
 one value, and its message does not show the value. A command with no shell takes
-`argv` and needs no filter. `scripts/tests/test_written_values.py` renders every
+`argv` and needs no filter. A program that a task passes to a command as `stdin`
+is a file of the role, never a setting. `scripts/tests/test_written_values.py` renders every
 template and fails when a new one writes a setting without its filter.
 
 ## Access Review Cadence

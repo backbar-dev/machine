@@ -17,7 +17,10 @@ except ImportError:  # the tests can run without Ansible
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 WORD = re.compile(r"[A-Za-z0-9_@%+=:,./-]+")
-USER = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
+# sudoers gives words that begin with a capital a meaning of their own.
+USER = re.compile(r"[a-z_][A-Za-z0-9_.-]*")
+# A selection line of aide.conf, or the one group that the role defines.
+AIDE = re.compile(r"[-!=]?/.*|DeployConf\s*=\s*InodeData\+Checksums")
 
 
 def one_line(value):
@@ -41,7 +44,27 @@ def user_name(value):
     """The name of an account, for sudoers."""
     text = one_line(value)
     if not USER.fullmatch(text):
-        raise Refused("a value written here must be the name of one account")
+        raise Refused("a value written here must be the name of one account, and begin with a small letter")
+    return text
+
+
+def re_text(value):
+    """The replacement text of a `replace` task, in which a backslash is special."""
+    return one_line(value).replace("\\", "\\\\")
+
+
+def one_of(value, choices):
+    """One of the values that the role knows, such as the two files it may edit."""
+    if value not in choices:
+        raise Refused(f"a value used here must be one of {', '.join(choices)}")
+    return value
+
+
+def aide_rule(value):
+    """A line of aide.conf that selects files. Other lines set options of AIDE."""
+    text = one_line(value).strip()
+    if not AIDE.fullmatch(text) or "@@" in text:
+        raise Refused("an AIDE rule written here must begin with a path, with !, - or = before it where needed, and hold no @@")
     return text
 
 
@@ -74,4 +97,4 @@ def unit_env(value, name):
 
 class FilterModule:
     def filters(self):
-        return {f.__name__: f for f in (one_line, one_word, user_name, joined_by, unit_value, unit_text, unit_env)}
+        return {f.__name__: f for f in (one_line, one_word, user_name, re_text, one_of, aide_rule, joined_by, unit_value, unit_text, unit_env)}
