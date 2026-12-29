@@ -566,6 +566,35 @@ def main():
         ("a name that runs as root, where root is allowed", "0", "node", ("root",), True),
     ]:
         by_name.append((f"user_ok: {label}", cch.user_ok(user, granted, running(uid, {})), want))
+    # Docker reads a sign and leading zeros in a number, so only plain numbers
+    # and names pass, in a compose file and on a stopped container alike.
+    running(None, {})
+    for user, plain in [
+        ("", True), ("0", True), ("0:0", True), ("1000", True), ("65532:65532", True), ("node", True), ("root:root", True),
+        ("nonroot:nonroot", True), ("www-data", True), ("_apt:nogroup", True), ("1000:staff", True), ("app.v2", True),
+        ("00", False), ("+0", False), ("-0", False), ("-1", False), (" 0", False), ("0 ", False), ("0x0", False), ("0o0", False),
+        ("01000", False), ("+1000", False), ("00:0", False), ("1000:00", False), ("1000:+0", False), ("1000:", False),
+        (":1000", False), (":", False), ("1000:1000:0", False), ("\u0660", False), ("\u00b2", False), ("1000\n", False), (" node", False),
+    ]:
+        by_name.append((f"the spelling of user {user!r}", cch.user_spelt_plainly(user), plain))
+        if not plain:
+            by_name.append((f"user_ok: {user!r}", cch.user_ok(user, (), {}), False))
+            by_name.append((f"user_ok: {user!r}, where root is allowed", cch.user_ok(user, ("root",), {}), False))
+            by_name.append((f"uid_matches_app: {user!r}", cch.uid_matches_app(uc(user), uids), False))
+        said = [s for s, _ in cch.settings_refusals(dict(uc(user), _compose={"user": user}), {"no_sensitive_mounts": True})]
+        by_name.append((f"the setting user: {user!r}", all("must be plain numbers or names" in s for s in said) and len(said) == (not plain), True))
+    old_argv, sys.argv = sys.argv, ["x", "--forbid-uid", "01000", "--compose-config", "/nonexistent"]
+    old_err, sys.stderr = sys.stderr, __import__("io").StringIO()
+    try:
+        cch.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code
+    except OSError:
+        code = "read the file"
+    said = sys.stderr.getvalue()
+    sys.argv, sys.stderr = old_argv, old_err
+    by_name.append(("a reserved uid that is not a plain number stops the check", code == 2 and "plain number" in said, True))
     cch.real_uid = old_real
     for label, got, want in by_name:
         if got is want:
@@ -829,6 +858,8 @@ def main():
             ("extra_hosts to the host", copy_cfg(extra_hosts=["x=host-gateway"]), False),
             ("a label of its own", copy_cfg(labels={"traefik.enable": "true"}), False),
             ("a shm_size", copy_cfg(shm_size="1g"), False),
+            ("a uid with a leading zero", copy_cfg(user="065532:65532"), False),
+            ("a gid with a leading zero", copy_cfg(user="65532:065532"), False),
         ]
         # The raw renderer writes only internal. Compose resolves the name
         # and may add an empty ipam map. Neither form permits a custom network.

@@ -520,6 +520,18 @@ def image_user(image):
 
 FORBIDDEN_UIDS = set()
 
+# A user is uid, uid:gid, name or name:group. Docker reads a number more
+# freely than this check does: it takes a sign and leading zeros. So a number
+# has the one spelling that reads the same everywhere.
+PLAIN_ID = r"(?:0|[1-9][0-9]*)"
+PLAIN_USER = re.compile(rf"(?:{PLAIN_ID}|[A-Za-z_][A-Za-z0-9_.-]*)(?::(?:{PLAIN_ID}|[A-Za-z_][A-Za-z0-9_.-]*))?")
+
+
+def user_spelt_plainly(user):
+    """Whether the user and group are plain numbers or names. An empty user
+    is none at all: the image's applies."""
+    return not user or PLAIN_USER.fullmatch(user) is not None
+
 
 def is_root(user):
     u = (user or "").split(":")[0].strip()
@@ -560,7 +572,10 @@ def is_forbidden_uid(user, c=None):
 def user_ok(user, granted, c):
     """Whether the container runs neither as root nor as a reserved uid, or
     None when it cannot be told which uid it runs as. A name says nothing
-    about the number: an image may give the name `app` the uid 0."""
+    about the number: an image may give the name `app` the uid 0. A user that
+    is not spelt plainly is refused, whatever the service is granted."""
+    if not user_spelt_plainly(user):
+        return False
     if "root" not in granted:
         uid = (user or "").split(":")[0].strip()
         real = real_uid(c)
@@ -946,7 +961,7 @@ def copy_compose_refusal(c):
     for key in ("command", "entrypoint"):
         if svc.get(key) is not None and not _strings(svc.get(key)):
             return f"{key} that is not a list of strings"
-    if not re.fullmatch(r"[0-9]+:[0-9]+", str(svc.get("user") or "")):
+    if not re.fullmatch(rf"{PLAIN_ID}:{PLAIN_ID}", str(svc.get("user") or "")):
         return "a user that is not uid:gid"
     if svc.get("cap_drop") != ["ALL"]:
         return "cap_drop other than [ALL]"
@@ -1134,7 +1149,8 @@ SETTINGS_PLAIN = frozenset({
     "mem_limit", "mem_reservation", "pids_limit", "profiles", "read_only", "restart", "shm_size",
     "stop_grace_period", "stop_signal", "tmpfs", "working_dir",
 })
-# Judged by the controls above, in every mode but for a service's user:
+# Judged by the controls above, in every mode but for a service's user, whose
+# spelling alone settings_refusals() judges:
 SETTINGS_CONTROLLED = frozenset({
     "cap_add", "cap_drop", "cgroup_parent", "network_mode", "oom_score_adj", "security_opt", "sysctls", "user",
 })
@@ -1213,6 +1229,9 @@ def settings_refusals(c, results, excepted=frozenset()):
     if svc is None:
         return []
     out = []
+    if not user_spelt_plainly(str(svc.get("user") or "")):
+        out.append((f"user {json.dumps(str(svc['user']))} (user and group must be plain numbers or names, "
+                    "for example 10001:10001)", None))
     for key, value in sorted(svc.items()):
         if key in SETTINGS_PLAIN or key in SETTINGS_CONTROLLED or _empty(value):
             continue
@@ -1669,7 +1688,10 @@ def uid_matches_app(c, uids, moved=None):
     A user name is looked up in the running process, and the answer is None
     when nothing says which uid it stands for. An app's label needs the
     number itself in the compose file, so a name there is refused."""
-    user = str((c.get("Config") or {}).get("User") or "").split(":", 1)[0]
+    user = str((c.get("Config") or {}).get("User") or "")
+    if not user_spelt_plainly(user):
+        return False
+    user = user.split(":", 1)[0]
     label = app_label(c)
     named = not user.isdigit()
     if named:
@@ -2206,9 +2228,13 @@ def main():
         "fails the non-root control for containers using it",
     )
     args = ap.parse_args()
+    args.forbid_uid = [u.strip() for u in args.forbid_uid]
+    for u in args.forbid_uid:
+        if not re.fullmatch(PLAIN_ID, u):
+            ap.error(f"--forbid-uid {u!r}: a uid must be a plain number, for example 1000")
     if args.release:
         RELEASE.append(args.release)
-    FORBIDDEN_UIDS.update(str(u).strip() for u in args.forbid_uid)
+    FORBIDDEN_UIDS.update(args.forbid_uid)
 
     exceptions = {}
     if args.exceptions:

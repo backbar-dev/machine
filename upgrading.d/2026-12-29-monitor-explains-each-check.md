@@ -20,6 +20,9 @@ Auto-apply: no — read what the access rule no longer judges, described below, 
 - A container that names its user instead of giving a number is judged by the
   number that its process runs as. It no longer passes when that is root, or when
   nothing says which number the name stands for.
+- User and group must be plain numbers or names, for example `10001:10001` or
+  `node`. The server refuses a deploy with a sign, a leading zero or a space in
+  `user:`, in warn mode as well.
 - `access-widening.py` decides whether a Machine release adds access, so that a
   person has to start its host apply. It no longer judges the words in
   `cis-host.json` and `docker-host.json` in `ansible/cis/catalogue`, because these

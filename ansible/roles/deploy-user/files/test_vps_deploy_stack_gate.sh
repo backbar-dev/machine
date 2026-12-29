@@ -470,6 +470,9 @@ for setting in annotations attach blkio_config build configs container_name cpu_
   setting_refused "web: $setting" "{\"$setting\":\"x\"}"
 done
 setting_refused "web: a_later_setting" '{"a_later_setting":false}'
+for user in 00 +0 -1 " 0" 0x0 01000 10001:00 10001:+0 10001:; do
+  setting_refused "web: user \"$user\" (user and group must be plain numbers or names" "{\"user\":\"$user\"}"
+done
 setting_refused "web: privileged" '{"privileged":true}'
 setting_refused "web: devices" '{"devices":["/dev/sda"]}'
 setting_refused "web: pid" '{"pid":"host"}'
