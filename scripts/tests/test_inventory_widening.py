@@ -100,6 +100,19 @@ class Widening(unittest.TestCase):
         for old, new in ((off, on), (BASE, on), (BASE, off), (off, BASE), (on, on)):
             self.assertEqual(judge(old, new)[0], 0)
 
+    def test_a_shorter_wait_for_a_release_needs_a_person_and_a_longer_one_does_not(self):
+        def says(*values):
+            return BASE + "".join(f"      host_apply_release_wait_days: {v}\n" for v in values)
+        asked = (1, "host_apply_release_wait_days may shorten the wait for a release\n")
+        for old, new in ((BASE, says(0)), (says(3), says(0)), (says(2), says(1)), (says(7), BASE), (says("x"), says(2)),
+                         (BASE, says("'{{ 0 }}'")), (BASE, says("false")), (BASE, says("0x0"))):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(judge(old, new), asked)
+        for old, new in ((says(0), says(0)), (says(0), BASE), (says(0), says(3)), (BASE, says(3)), (BASE, says(7)),
+                         (says("x"), says("x"))):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(judge(old, new)[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

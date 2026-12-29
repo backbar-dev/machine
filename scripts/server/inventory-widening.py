@@ -17,7 +17,8 @@ deploy_allowed_app_manage_commands (deploy's sudo on vps-app-manage), or a new
 value for where root's own tools are downloaded from or the checksum they must
 have (SOURCES below), or any change to which repository and branch the server
 deploys or whether it trusts GitHub's merge commits (CHANGES below), or
-deploy_two_signature turned off.
+deploy_two_signature turned off, or a host_apply_release_wait_days that is lower
+than before or is not a plain whole number.
 """
 import re
 import sys
@@ -35,6 +36,8 @@ LOOSE_FALSE = ("deploy_allow_direct_docker_for_admin",)
 # Any change to these needs a person. An absent setting has the role's default.
 CHANGES = {"deploy_repo_url": "", "deploy_branch": "main", "deploy_trust_github_merges": True}
 TWO_SIGNATURE = "deploy_two_signature"  # off by default
+# The days before an official release may change the files that guard the server.
+RELEASE_WAIT, USUAL_WAIT = "host_apply_release_wait_days", 3
 # host_apply_* is the Ansible that root runs; the rest are other root tools.
 SOURCES = re.compile(r"host_apply_(ansible_core_[a-z0-9_]+|galaxy_artifacts|collections)"
                      r"|[a-z0-9_]+_(checksums?|sha256|release_urls|binary_src)")
@@ -52,7 +55,7 @@ def collect(doc, out):
     """Every value each watched variable takes anywhere in the inventory."""
     if isinstance(doc, dict):
         for k, v in doc.items():
-            if k in KEYS + SECURE_TRUE + LOOSE_FALSE + LISTS + (*CHANGES, TWO_SIGNATURE) or (isinstance(k, str) and SOURCES.fullmatch(k)):
+            if k in KEYS + SECURE_TRUE + LOOSE_FALSE + LISTS + (*CHANGES, TWO_SIGNATURE, RELEASE_WAIT) or (isinstance(k, str) and SOURCES.fullmatch(k)):
                 out.setdefault(k, []).append(v)
             collect(v, out)
     elif isinstance(doc, list):
@@ -62,6 +65,11 @@ def collect(doc, out):
 
 def truth(v):
     return str(v).strip().lower() in ("true", "yes", "1", "on")
+
+
+def wait(v, unclear):
+    """The days that V says, or UNCLEAR, as for a template that Ansible fills in."""
+    return int(str(v)) if re.fullmatch(r"[0-9]|[12][0-9]|30", str(v)) else unclear
 
 
 def main(old_path, new_path):
@@ -107,6 +115,9 @@ def main(old_path, new_path):
     was, now = old.get(TWO_SIGNATURE, []), new.get(TWO_SIGNATURE, [])
     if was != now and any(map(truth, was)) and not (now and all(map(truth, now))):
         reasons.append(f"{TWO_SIGNATURE} is turned off")
+    was, now = old.get(RELEASE_WAIT, [USUAL_WAIT]), new.get(RELEASE_WAIT, [USUAL_WAIT])
+    if was != now and min(wait(v, 0) for v in now) < max(wait(v, USUAL_WAIT) for v in was):
+        reasons.append(f"{RELEASE_WAIT} may shorten the wait for a release")
     for k in new:
         if SOURCES.fullmatch(k) and any(v not in old.get(k, []) for v in new[k]):
             reasons.append(f"{k} changes where a root tool comes from, or its checksum")

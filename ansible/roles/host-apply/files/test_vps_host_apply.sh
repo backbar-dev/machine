@@ -835,6 +835,55 @@ done
 # The same release applies once it is old enough.
 publish 1; fresh; run; publish 3.1; run; applied_now && [[ ! -e /var/lib/vps-host-apply/release-wait ]] && ok || bad "a release that had waited did not apply"
 
+# host_apply_release_wait_days, as the last site play wrote it.
+waits_days() { # waits_days [DAYS]: without DAYS, the last play was of an older scaffold
+  sed -i '/^HOST_APPLY_RELEASE_WAIT_DAYS=/d' /etc/vps-scaffold/host-apply.env
+  [[ $# -eq 0 ]] || echo "HOST_APPLY_RELEASE_WAIT_DAYS=$1" >> /etc/vps-scaffold/host-apply.env
+}
+still_waits() { # still_waits LABEL
+  [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --status)" == *"less than 3 days old"* ]] && ok || bad "$1: $($HA --status) $(cat "$NOTES")"
+}
+waits_days 0; publish 0; fresh; run
+applied_now && grep -q '^protect' "$GUARDLOG" && [[ "$(plays)" -eq 2 ]] && ok || bad "a server that waits 0 days did not apply a new release at once, after a check and under the guard: $($HA --status)"
+# No other condition goes with the wait.
+publish 0 '{"prerelease": true}'; asks_person "a prerelease, with no wait" "draft or a prerelease"
+publish 0 '{"immutable": false}'; asks_person "a mutable release, with no wait" "not immutable"
+publish 0; ran push "$cn";        asks_person "a release by another workflow, with no wait" "no record that the Release workflow on Machine's main"
+waits_days 1; publish 0.9; fresh; run
+[[ ! -s "$PLAYLOG" && "$($HA --status)" == *"less than 1 days old"* ]] && ok || bad "a wait of 1 day: $($HA --status)"
+publish 1.1; run; applied_now && ok || bad "a wait of 1 day did not end: $($HA --status)"
+publish 0
+waits_days; fresh; run; still_waits "no setting"
+for days in 3 "" none False -1 0.5 00 0x0 "0 days" 31 '{{ 0 }}'; do
+  waits_days "$days"; fresh; run; still_waits "a wait of '$days'"
+done
+# A 0 that is pushed and not yet applied. The inventory change asks a person,
+# and where the applied scaffold does not know the setting, it changes no wait.
+waits_days
+g "$repo" checkout -q -B no-wait "$r2"
+sed -i 's/^          ansible_user: admin/&\n          host_apply_release_wait_days: 0/' "$repo/ansible/inventory.yml"
+settle "no wait"; grep -q 'host_apply_release_wait_days: 0' "$repo/ansible/inventory.yml" && ok || bad "the example inventory did not take the setting"
+fresh; release_for "$cn" "$settled"; run
+[[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -q "host_apply_release_wait_days may shorten" "$NOTES" && ok || bad "a shorter wait applied without a person: $(cat "$NOTES")"
+unaware() { printf 'raise SystemExit(0)\n' > "$scaf/scripts/server/inventory-widening.py"; }
+from_c5 unaware; c5="$cn"
+pushed() { # the pushed scaffold says 0 as well
+  trust "$VR"; mkdir -p "$scaf/ansible/roles/host-apply/defaults"
+  echo 'host_apply_release_wait_days: 0' > "$scaf/ansible/roles/host-apply/defaults/main.yml"
+}
+from_c5 pushed; publish 0; fresh; release_for "$cn" "$settled"; run; still_waits "a pushed 0 that no play has applied"
+# That default alone is a change to the deploy boundary.
+rm -rf "${RELEASES:?}/$TAG"
+defaults() { note "$N5" "$N4" "$N3" "$N2" "$N1"; mkdir -p "$scaf/ansible/roles/host-apply/defaults"; echo 'host_apply_release_wait_days: 0' > "$scaf/ansible/roles/host-apply/defaults/main.yml"; }
+from_c5 defaults; asks_person "the role's default" "host-apply/defaults/main.yml"
+c5="$ruled"
+# A checker from before the setting keeps its own wait.
+older() { sed -i 's/"--wait-days"/"--none"/' "$scaf/scripts/server/machine-release.py"; }
+waits_days 0; from_c5 older; c5="$cn"; from_c5 trust "$VR"; publish 0; fresh; run; still_waits "an older checker"
+c5="$ruled"; waits_days
+g "$repo" checkout -q main; g "$repo" push -q -f /var/lib/vps-deploy/repo.git main:main
+from_c5 trust "$VR"
+
 # GitHub's clock says the wait is not over, although this server's does.
 publish 4; date -u -d '3 days ago' '+%a, %d %b %Y %H:%M:%S GMT' > "$RELEASES/date"; fresh; run
 [[ ! -s "$PLAYLOG" && ! -s "$NOTES" ]] && ok || bad "a server whose clock runs ahead applied early"

@@ -310,7 +310,8 @@ maintenance window. In order, it:
      `deploy_access_exceptions` or `deploy_allowed_signers`,
      `deploy_restricted_mode`, `deploy_verify_signature` or
      `deploy_two_signature` turned off, any change to `deploy_repo_url`,
-     `deploy_branch` or `deploy_trust_github_merges`, or
+     `deploy_branch` or `deploy_trust_github_merges`, a lower
+     `host_apply_release_wait_days`, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
      to `deploy_allowed_app_manage_commands`, or a new address or checksum for
      a tool that root runs, such as `host_apply_collections`
@@ -379,7 +380,7 @@ What to do about each alert, and the commands on the box (as admin):
 | Situation | What to do |
 |---|---|
 | **"Host play needs you"** | Settle what the alert names: an upgrade note's `Auto-apply: no` action (a decision or a prerequisite only a person can supply), an inventory that fails its check, a file under `ansible/` that has to move into the inventory, or a rolled-back scaffold. Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`, which is the break-glass override and runs under the access guard like the nightly apply. |
-| **"Urgent host change is waiting"** | Read the upgrade note that the alert names. To apply the fix now, run `sudo vps-host-apply --notes-done` on the box. Otherwise the server applies it once the release is 3 days old ("Changes to the deploy boundary", below). |
+| **"Urgent host change is waiting"** | Read the upgrade note that the alert names. To apply the fix now, run `sudo vps-host-apply --notes-done` on the box. Otherwise the server applies it once the release is 3 days old, or as old as `host_apply_release_wait_days` says ("Changes to the deploy boundary", below). |
 | **"Host apply reverted to protect access"** | Nothing is urgent: the box has already put its old configuration back, and says in the alert whether the access checks pass again. Read `sudo cat /var/lib/vps-access-guard/last.json` for the checks that failed and the newest log in `/var/lib/vps-host-apply/logs`, fix the cause in the scaffold or the inventory, and leave the box to try again, or `sudo vps-host-apply --retry`. If the alert says checks still fail after the revert, use the provider's console. |
 | **"Host play failed"** or **"Host play still failing"** | Read the newest log in `/var/lib/vps-host-apply/logs` and fix the cause. Then run `sudo vps-host-apply --retry`, or leave the server to try again on its own, nightly at first and then weekly. |
 | **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
@@ -782,9 +783,9 @@ itself only when it has confirmed all of these with GitHub
   the Release workflow on Machine's `main` published. When several
   release tags name the commit, one that passes every rule is enough;
 - GitHub published the release at least 3 days earlier, by GitHub's clock and by
-  the server's own. An `Urgent: yes` note and the demo server's shorter wait
-  change when a server receives a release, and neither shortens this wait. The
-  demo server therefore also waits 3 days for these files.
+  the server's own. An `Urgent: yes` note and the preset for the demo server
+  change when a server receives a release, and neither shortens this wait. Only
+  `host_apply_release_wait_days` does, below.
 
 Machine's Release workflow publishes a release only after the upgrade test has
 passed ("What the upgrade test covers", below). The server confirms that by
@@ -799,8 +800,20 @@ The server judges the change with the list and the checks that its last play
 installed, so a new scaffold cannot shorten the list for its own arrival. The
 real run is made under the access guard, as every unattended apply is.
 
-While the release is less than 3 days old, the server applies nothing and checks
-again the next night. When GitHub cannot be reached, or a server that shares its
+**A server that always runs the latest release** sets
+`host_apply_release_wait_days: 0` in `ansible/inventory.yml`. The setting is a
+whole number of days from 0 to 30, and 3 when it is absent. Every other condition
+above still applies, and so do the check run and the access guard. The server
+uses the value that its last site play applied, so a push cannot shorten the
+wait for its own changes. When that value is missing or malformed, the server
+waits 3 days. A lower value needs a person once: read the change, then run
+`sudo vps-host-apply --notes-done` on the server. Set it only after the server
+has applied the release that brings the setting, because an older release has no
+rule that asks for that approval. The server still applies releases in its
+nightly window, not at the moment of the deploy.
+
+While the release is less than 3 days old, or the server's own number of days,
+the server applies nothing and checks again the next night. When GitHub cannot be reached, or a server that shares its
 address with others finds GitHub's limit on requests already spent, the server
 asks again every 10 minutes for half an hour, and then the next night. It holds
 no lock while it waits, so a deploy or a backup can run. If a deploy, a site
@@ -1121,7 +1134,9 @@ clone.
 The platform's demo server takes each release as soon as it is published,
 and production servers follow 3 days later. The demo server extends
 `renovate/server-demo.json5` in place of `server.json5`; that preset changes
-only the Machine release wait, to 0 days. The update gate in
+only the Machine release wait, to 0 days. That server also sets
+`host_apply_release_wait_days: 0`, so that its host layer does not wait either
+("Changes to the deploy boundary", above). The update gate in
 `check-server-files.sh --fix` reads the wait from the server's Renovate config
 on `origin/main`, never from the update branch, so a production server cannot
 drop its wait in the same pull request. Every other server extends
@@ -1144,7 +1159,8 @@ Dashboard, so that Renovate opens the pull request at its next run.
 
 Once an urgent release is on the server, apps and most host files follow in the
 usual window. If the release changes a file that enforces the deploy boundary,
-the server's whole host layer still waits until the release is 3 days old. The
+the server's whole host layer still waits until the release is 3 days old, or as
+old as the server's `host_apply_release_wait_days` says. The
 server sends one alert, and `sudo vps-host-apply --notes-done` applies the fix
 without the wait.
 

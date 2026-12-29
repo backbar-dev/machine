@@ -11,14 +11,16 @@ vps-host-apply asks it again, on the server, before a change to the files that
 enforce the deploy boundary applies with nobody present (docs/12, "Changes to
 the deploy boundary").
 
-    machine-release.py verify --git-dir DIR COMMIT
+    machine-release.py verify --git-dir DIR [--wait-days DAYS] COMMIT
         DIR is a git directory that already holds COMMIT (root's scaffold
         mirror); nothing is written to it. Machine's main and its release tags
         are fetched from the fixed address below, whatever .gitmodules names.
         COMMIT must be on that main, a release tag must name it, GitHub's
         record of the release must pass "refusal" below and be at least 3
         days old, and the Release workflow must have released COMMIT from
-        main. No exception shortens this wait. Prints one sentence, and exits
+        main. No mark on a release shortens this wait. DAYS, from 0 to 30,
+        replaces the 3 days on a server whose last site play set another wait
+        (host_apply_release_wait_days), and changes no other rule. Prints one sentence, and exits
         0 when all of that holds, 3 when the release is too recent, 4 when the
         answer could not be had, such as when GitHub cannot be reached or no
         longer keeps the record of the run, and 5 when the commit is not an official release. Python
@@ -207,7 +209,7 @@ def release_tags(git_dir, commit):
         return sorted(tags, key=tag_key, reverse=True), ""
 
 
-def judge(tag, commit):
+def judge(tag, commit, days=WAIT_DAYS):
     try:
         release, github_time = fetch(tag)
         try:
@@ -217,14 +219,14 @@ def judge(tag, commit):
             now = min(github_now, datetime.datetime.now(datetime.timezone.utc))
         except (ValueError, TypeError, AttributeError):
             raise unchecked(tag, "its reply did not say what time it is") from None
-        require(release, tag, commit, WAIT_DAYS, now)
+        require(release, tag, commit, days, now)
         released_from_main(release, commit, now)
     except Stop as stop:
         return stop.status, str(stop)
     return OFFICIAL, f"{tag} is an official Machine release, published {release['published_at']}"
 
 
-def verify(git_dir, commit):
+def verify(git_dir, commit, days=WAIT_DAYS):
     try:
         tags, why = release_tags(git_dir, commit)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -233,15 +235,19 @@ def verify(git_dir, commit):
         return REFUSED, why
     # The statuses run from the best answer to the worst. A stray tag on the
     # commit does not hide the release that another tag names.
-    return min((judge(tag, commit) for tag in tags), key=lambda answer: answer[0])
+    return min((judge(tag, commit, days) for tag in tags), key=lambda answer: answer[0])
 
 
 def main(argv):
+    days = WAIT_DAYS
+    if len(argv) == 6 and argv[3] == "--wait-days" and re.fullmatch(r"[0-9]|[12][0-9]|30", argv[4]):
+        days = int(argv[4])
+        argv = argv[:3] + argv[5:]
     if len(argv) == 4 and argv[:2] == ["verify", "--git-dir"] and re.fullmatch(r"[0-9a-f]{40}", argv[3]):
-        status, sentence = verify(argv[2], argv[3])
+        status, sentence = verify(argv[2], argv[3], days)
         print(sentence)
         return status
-    print("usage: machine-release.py verify --git-dir DIR COMMIT", file=sys.stderr)
+    print("usage: machine-release.py verify --git-dir DIR [--wait-days DAYS] COMMIT", file=sys.stderr)
     return 2
 
 
