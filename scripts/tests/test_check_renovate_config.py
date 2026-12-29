@@ -80,10 +80,10 @@ for manager in ("github-actions", "custom.regex"):
                 report(e["automerge"] is False,
                        f"scaffold config: a {what} {update_type} update in {wf} is read by a person", str(e))
             else:
-                report(crc.age_days(e["minimumReleaseAge"]) == 14 and not e["addLabels"]
+                report(e["automerge"] is False and crc.age_days(e["minimumReleaseAge"]) == 14 and not e["addLabels"]
                        and e["minimumReleaseAgeBehaviour"] == "timestamp-required",
                        f"scaffold config: a {what} {update_type} update in {wf} waits for a date that is "
-                       "14 days old", str(e))
+                       "14 days old, and for a person", str(e))
 e = effective(config, "custom.regex", "digest", "ansible/roles/vuln-scan/defaults/main.yml")
 report(e["automerge"] is True and e["minimumReleaseAge"] is None, "scaffold config: an Ansible-pinned image digest still automerges", str(e))
 e = effective(config, "docker-compose", "digest", "docker/caddy.base.yml")

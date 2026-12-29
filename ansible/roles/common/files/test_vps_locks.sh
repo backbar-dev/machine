@@ -89,6 +89,27 @@ rc=0; VPS_RESTORE_RECORDS=/run/vps-locks-test/records VPS_RESTORE_GATE_TOLD=/run
   bash "$ROLES/deploy-user/files/vps-restore-gate" --alert 2>/dev/null || rc=$?
 [[ $rc -eq 75 && -s /run/vps-locks-test/sent ]] && ok || bad "the gate with an odd lock file ended with $rc and sent no alert"
 
+# The deploy poll as a unit, with a folder in the place of its lock: the run is
+# recorded as failed each time, and the real vps-notify hands over one alert.
+bin="$(mktemp -d /var/tmp/vps-locks-test.XXXXXX)"
+printf '#!/bin/sh\nexit 0\n' > "$bin/systemctl"; cp "$bin/systemctl" "$bin/vps-release"; cp "$ROLES/notify/files/vps-notify" "$bin/"
+printf '#!/bin/sh\n{ printf "%%s\\n" "$@"; cat; echo; echo END; } >> %s/posted\n' "$bin" > "$bin/curl"
+chmod 0755 "$bin" "$bin"/*; echo NTFY_URL=http://ntfy.invalid/test > "$bin/notify.env"; : > "$bin/release.env"; : > "$bin/posted"
+poll() {
+  systemd-run --quiet --wait --collect -p Type=oneshot -E PATH="$bin:$PATH" -E VPS_DEPLOY_POLL_RELEASE="$bin/vps-release" -E VPS_DEPLOY_POLL_CONF="$bin/release.env" \
+    -E VPS_DEPLOY_POLL_NOTIFY="$bin/vps-notify" -E VPS_NOTIFY_CONF="$bin/notify.env" -E VPS_NOTIFY_SPOOL="$bin/spool" \
+    -E VPS_DEPLOY_POLL_LOCK_TOLD="$bin/told" -E VPS_DEPLOY_POLL_RESTORE_GATE=/none -E VPS_DEPLOY_POLL_GATE=/none \
+    /bin/bash "$ROLES/deploy-user/files/vps-deploy-poll"
+}
+rm -rf /run/vps-deploy-poll.lock; mkdir /run/vps-deploy-poll.lock
+one=0; poll || one=$?; two=0; poll || two=$?
+[[ "$one $two" == "1 1" ]] && ok || bad "a poll with an odd lock file ended with $one and then $two"
+[[ "$(grep -c '^END$' "$bin/posted")" -eq 1 ]] && grep -q '^/run/vps-deploy-poll.lock cannot be used as a lock' "$bin/posted" && ok || bad "the alerts handed over: $(cat "$bin/posted")"
+rmdir /run/vps-deploy-poll.lock
+rc=0; poll || rc=$?
+[[ $rc -eq 0 && ! -e "$bin/told" && "$(state /run/vps-deploy-poll.lock)" == "600 root:root "* ]] && ok || bad "the poll with its lock file back ended with $rc"
+rm -rf "$bin"
+
 # Each lock that a role uses is in the list, and whoever opens one prepares it.
 while IFS=: read -r file path; do
   printf '%s\n' "${locks[@]}" | grep -qxF "$path" && ok || bad "$path in $file is not in vps-locks.conf"

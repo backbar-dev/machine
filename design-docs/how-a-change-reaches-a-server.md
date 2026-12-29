@@ -202,7 +202,8 @@ escalate it (level 4), don't automate it: a person reads and merges that
 pull request. In Machine itself, Renovate proposes a digest update of an
 image a workflow runs 14 days after the last push of its tag on Docker Hub,
 and a person merges it. An image that Renovate has no date for stays on the
-Dependency Dashboard until a person asks for the update.
+Dependency Dashboard until a person asks for the update. An image that is
+pushed more often than every 14 days never becomes due, and shows only there.
 
 When Renovate changes a file under `.github/`, the merge gate accepts only new
 pins: an action's commit and version, or an image's version and digest. The

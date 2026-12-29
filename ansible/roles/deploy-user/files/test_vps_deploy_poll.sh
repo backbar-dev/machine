@@ -454,14 +454,34 @@ if command -v flock >/dev/null && flock --version 2>/dev/null | grep -q util-lin
   [ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 0 ] && ok "while a restore runs the poll waits, and sends no alert" || bad "during a restore: $(starts) deploys, $(alerts) alerts"
 fi
 
-# A lock file that cannot be used fails the unit once, which sends the alert,
-# and is not reported as a repository that does not answer.
-reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/locks.conf"
-printf '#!/bin/sh\nexit 73\n' > "$B/systemd-tmpfiles"; chmod +x "$B/systemd-tmpfiles"
-odd() { env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_CONF="$TMP/release.env" VPS_DRILL_MARKER="$TMP/drill" \
-  VPS_DEPLOY_POLL_LOCK="$TMP/lock" VPS_DEPLOY_POLL_LOCKS_CONF="$TMP/locks.conf" VPS_DEPLOY_POLL_LOCK_TOLD="$TMP/s/lock-told" bash "$HERE/vps-deploy-poll" > "$TMP/out" 2>&1; }
-first=0; odd || first=$?; second=0; odd || second=$?
-[ "$first $second $(starts)" = "1 0 0" ] && grep -q 'cannot be used as a lock' "$TMP/out" && ok "a lock file that cannot be used fails the unit once and says why" || bad "an unusable lock file: $first, $second, $(cat "$TMP/out")"
+# While a lock file cannot be used, every poll fails, and one alert a day names
+# the file. The stand-in for systemd-tmpfiles refuses the files named in "odd".
+cat > "$B/systemd-tmpfiles" <<STUB
+#!/bin/sh
+for a in "\$@"; do case "\$a" in --prefix=*) ! grep -qxF "\${a#--prefix=}" "$TMP/odd" || exit 73 ;; esac; done
+STUB
+chmod +x "$B/systemd-tmpfiles"; : > "$TMP/locks.conf"
+locked() {  # locked [VAR=VALUE...]: one poll, and its status in rc
+  rc=0; env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_NOTIFY="$B/vps-notify" VPS_DEPLOY_POLL_CONF="$TMP/release.env" VPS_DRILL_MARKER="$TMP/drill" \
+    VPS_DEPLOY_POLL_STATE="$TMP/s/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/s/run-state" VPS_DEPLOY_POLL_FAILS="$TMP/s/fails" VPS_DEPLOY_POLL_LOCK="$TMP/lock" \
+    VPS_DEPLOY_POLL_LOCKS_CONF="$TMP/locks.conf" VPS_DEPLOY_POLL_LOCK_TOLD="$TMP/s/lock-told" VPS_DEPLOY_POLL_LOCK_TOLD_DISK="$TMP/s/lock-told-disk" \
+    "$@" bash "$HERE/vps-deploy-poll" > "$TMP/out" 2>&1 || rc=$?
+}
+yesterday="$(date -d '1 day ago' +%Y%m%d%H%M 2>/dev/null || date -v-1d +%Y%m%d%H%M)"
+reset; echo "$A" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$TMP/lock" > "$TMP/odd"
+locked; one=$rc; locked; two=$rc; locked
+[ "$one $two $rc $(starts) $(alerts)" = "1 1 1 0 1" ] && ok "while the poll's lock cannot be used every poll fails, and one alert goes out" || bad "an unusable poll lock: $one $two $rc, $(starts) deploys, $(alerts) alerts"
+grep -qF "$TMP/lock cannot be used" "$TMP/sent" && grep -q 'daily automatic deploy still runs' "$TMP/sent" && ok "the alert names the lock and says that the daily deploy still runs" || bad "the alert says: $(cat "$TMP/sent")"
+touch -t "$yesterday" "$TMP/s/lock-told"; locked; locked
+[ "$rc $(alerts)" = "1 2" ] && ok "a day later the alert is sent again, once" || bad "a day later: $rc, $(alerts) alerts"
+: > "$TMP/odd"; locked
+[ "$rc" -eq 0 ] && [ ! -e "$TMP/s/lock-told" ] && ok "once the lock can be used the poll succeeds and the mark is gone" || bad "after the lock: $rc"
+reset; echo /run/vps-release.lock > "$TMP/odd"; locked; locked
+[ "$rc $(alerts)" = "1 1" ] && grep -q 'No deploy can run either' "$TMP/sent" && ok "for the release lock the alert says that no deploy can run" || bad "an unusable release lock: $rc, $(cat "$TMP/sent")"
+reset; locked VPS_DEPLOY_POLL_LOCK_TOLD="$TMP/none/told"; locked VPS_DEPLOY_POLL_LOCK_TOLD="$TMP/none/told"
+[ "$rc $(alerts)" = "1 1" ] && ok "with no room for the mark in /run it goes on the disk, and one alert goes out" || bad "no mark in /run: $rc, $(alerts) alerts"
+: > "$TMP/odd"; reset; echo "$A" > "$TMP/live"; : > "$TMP/net-down"; locked; one=$rc; locked
+[ "$one $rc $(alerts)" = "0 0 0" ] && ok "a short network fault neither fails the poll nor sends an alert" || bad "a network fault: $one $rc, $(cat "$TMP/sent")"
 rm "$B/systemd-tmpfiles"
 
 [ "$fails" -eq 0 ] && echo "all vps-deploy-poll tests passed" || { echo "$fails failed"; exit 1; }

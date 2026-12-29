@@ -142,11 +142,11 @@
       // opens no pull request and leaves an open one as it is. It has no date
       // for an image on another registry (ghcr.io) or for a tag that is not a
       // version ("latest"). Such an update stays on the Dependency Dashboard
-      // until a person asks for it there. Renovate also gives its own status
-      // renovate/stability-days no date for a digest, so that status stays
-      // pending, and Renovate Automerge merges nothing with a pending status.
-      // A person therefore merges these pull requests. The group keeps them
-      // from holding back the image digests above.
+      // until a person asks for it there, and so does an image that is pushed
+      // more often than every 14 days. A person merges these pull requests:
+      // Renovate gives its own status renovate/stability-days no date for a
+      // digest, so it stays pending. The group keeps them from holding back the
+      // image digests above.
       "description": "Digest updates of images that workflows run: 14-day wait from the last push, then a person",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
@@ -154,7 +154,7 @@
       "groupName": "workflow tool image digests",
       "minimumReleaseAge": "14 days",
       "minimumReleaseAgeBehaviour": "timestamp-required",
-      "automerge": true,
+      "automerge": false,
     },
     {
       "description": "Releases of images that workflows run: 14-day wait, then automerge, each on its own",
