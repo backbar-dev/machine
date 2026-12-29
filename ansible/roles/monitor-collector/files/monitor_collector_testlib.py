@@ -322,7 +322,7 @@ KEYS = {
                 "backup_stamps": str, "passwd_file": str, "machine_id": str, "records_dir": str, "external_records_dir": str,
                 "job_results": str, "interventions": str, "caddy_access_log": str},
     "Traffic": {"low_volume_threshold": int},
-    "Publish": {"backup_age": bool, "release_ids": bool},
+    "Publish": {"backup_age": bool, "release_ids": bool, "details": bool},
 }
 
 

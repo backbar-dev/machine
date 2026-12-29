@@ -94,6 +94,10 @@ GOOD = {
     "strings-true": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
                          monitor_collector_publish_backup_age="yes",
                          monitor_collector_publish_release_ids="True"),
+    # Detailed publishing needs a collector that knows it.
+    "details": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
+                    monitor_collector_publish_details="true", monitor_collector_version="0.6.0",
+                    monitor_collector_checksums={"0.6.0": {"amd64": "sha256:" + "a" * 64}}),
     # An INI inventory gives the hours as a string; the config holds a number.
     "string-hours": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
                          monitor_collector_backups=[{"service": "planka", "limit_hours": "26"}]),
@@ -113,6 +117,8 @@ def with_app(**over):
 
 
 BAD = {
+    "details-old-collector": {"monitor_collector_apps": [app("web", "Web", ["web"])], "ansible_architecture": "x86_64",
+                              "monitor_collector_publish_details": True, "monitor_collector_version": "0.4.1"},
     "apps-empty": {"monitor_collector_apps": [], "ansible_architecture": "x86_64"},
     "apps-missing": {"ansible_architecture": "x86_64"},
     "apps-string": {"monitor_collector_apps": "website", "ansible_architecture": "x86_64"},
@@ -291,6 +297,8 @@ class Rendered(unittest.TestCase):
                 self.assertEqual(self.cfg(name)["publish"], off)
         self.assertEqual(self.cfg("demo")["publish"], {"backup_age": True, "release_ids": True})
         self.assertEqual(self.cfg("strings-true")["publish"], {"backup_age": True, "release_ids": True})
+        # Written only when it is on: a collector before 0.6.0 refuses the field.
+        self.assertEqual(self.cfg("details")["publish"], dict(off, details=True))
 
     def test_low_volume_threshold(self):
         self.assertEqual(self.cfg("server-a")["traffic"]["low_volume_threshold"], 10)

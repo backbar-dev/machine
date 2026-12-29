@@ -66,6 +66,9 @@
     - {path: /var/lib/backbar-monitor/public, mode: "0755"}
     - {path: /var/lib/backbar-monitor/state, mode: "0700"}
 
+- name: Keep the records that detailed publishing needs, or stop keeping them
+  ansible.builtin.import_tasks: records.yml
+
 - name: Write the collector's configuration
   ansible.builtin.template:
     src: collector.json.j2

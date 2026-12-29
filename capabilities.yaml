@@ -415,6 +415,7 @@ capabilities:
       - ansible/roles/availability-fetch
     tests:
       - ansible/roles/monitor-collector/files/test_monitor_collector_config.py
+      - ansible/roles/monitor-collector/files/test_monitor_collector_record.py
       - ansible/roles/availability-fetch/files/test_availability_fetch_fetcher.py
 
   # ---- proxy, apps and containers ----

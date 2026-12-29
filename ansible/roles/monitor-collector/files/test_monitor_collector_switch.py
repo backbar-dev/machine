@@ -62,7 +62,8 @@ class StaticGuards(unittest.TestCase):
         self.assertTrue(after or any(lib.guarded_on(r["when"]) for r in before), "no task waits for the switch")
 
     def test_the_disabled_path_deletes_nothing(self):
-        for r in lib.flatten():
+        # What runs before the end_role that leaves the role while it is off.
+        for r in lib.tasks_with_end_role()[0]:
             a = r["args"]
             if r["module"] == "file":
                 self.assertNotEqual(a.get("state"), "absent", f"{r['task'].get('name')} deletes a file")

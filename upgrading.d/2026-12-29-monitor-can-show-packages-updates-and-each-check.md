@@ -1,0 +1,21 @@
+## 2026-12-29 — Monitor can show packages, updates and what each check found
+
+Auto-apply: yes
+
+- `monitor_collector_publish_details: true` lets Monitor show what the server is
+  made of and how it is kept up to date: the operating system and every
+  installed package, each update with its packages and who made it, each app's
+  change of image, the scheduled jobs and failed services, the known
+  vulnerabilities in the running images, and the words of each check. Every
+  container has a row. It is false by default.
+- Anyone who can open Monitor can then read this. The collector publishes no
+  secret, address, account name or log line.
+- Six existing jobs write a record for the collector when they end
+  (`vps-monitor-record`, in `/var/lib/backbar-monitor/host-records`). There is no
+  new timer. The weekly conformance check also runs the live-state checks.
+- Setting it back to false removes the records and what writes them.
+
+**Operator actions.** None. To use it, set `monitor_collector_publish_details: true`
+in the inventory, with `monitor_collector_version` 0.6.0 or later. For the CIS
+benchmark's results, also set `notify_cis_scan_enabled: true`; the weekly scan
+holds about 300 MB of memory for half a minute.

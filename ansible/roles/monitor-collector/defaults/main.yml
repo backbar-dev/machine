@@ -44,6 +44,15 @@ monitor_collector_backups: []
 monitor_collector_publish_backup_age: false
 monitor_collector_publish_release_ids: false
 
+# Publish everything Monitor can tell about how the server is built, updated and
+# hardened: the operating system and every installed package, each update and
+# who made it, the scheduled jobs and failed services, the vulnerabilities
+# known in the running images, the words of each check, and every container
+# with its version. Anyone who can open Monitor can read it. It never holds a
+# secret, an address, an account name or a line of a log. It needs collector
+# 0.6.0 or later.
+monitor_collector_publish_details: false
+
 # The fewest requests a published traffic figure may rest on (at least 5).
 monitor_collector_low_volume_threshold: 10
 
