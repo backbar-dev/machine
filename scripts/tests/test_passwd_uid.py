@@ -3,7 +3,6 @@
 a stand-in for Docker. docker/tests/test_render_app_uids.py uses a real one."""
 import importlib.util
 import os
-import subprocess
 import tempfile
 import textwrap
 import time
