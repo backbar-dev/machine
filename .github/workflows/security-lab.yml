@@ -16,7 +16,7 @@ on:
   pull_request:
     paths:
       - pins/interlock.json
-      - scripts/coverage/check.py
+      - scripts/interlock-pin.py
       - server-files/.scaffold-server.yml
       - scripts/security-lab/**
       - scripts/containment/lib.sh
@@ -72,7 +72,7 @@ jobs:
             --source-ref refs/heads/main --source-digest "$pin"
 
       - name: Check the lab uses the verified Interlock pin
-        run: python3 -IB scripts/coverage/check.py --print-pin
+        run: python3 -IB scripts/interlock-pin.py
 
       - name: labctl's unit tests
         working-directory: scripts/security-lab/labctl

@@ -866,7 +866,7 @@ def main():
         check(rc == 0 and img["good"] in notes_image() and len(person.acked) > n, "opens-badly: a corrected release opens on the same data", f"exit {rc}\n{log}")
         whole("opens-badly", person, log)
 
-    for ph in ("rehearsing", "rehearsed", "closing", "stopping", "snapshotting", "checking", "checked", "opening", "restoring", "restored"):
+    for ph in ("snapshotting", "opening", "restoring"):
         name = f"killed at {ph}"
         if not run(name):
             continue

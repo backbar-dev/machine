@@ -340,7 +340,7 @@ status() {
   fi
   [[ -x $LAB/bin/labctl ]] || build_labctl
   local secret gateway_commit spki=""
-  gateway_commit=$(python3 -IB "$REPO/scripts/coverage/check.py" --print-pin)
+  gateway_commit=$(python3 -IB "$REPO/scripts/interlock-pin.py")
   secret=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["totp_secret"])' "$STATE")
   if compose cp caddy:/data/caddy/pki/authorities/local/intermediate.crt "$SRV/lab/intermediate.crt" >/dev/null 2>&1; then
     spki=$(labctl spki "$SRV/lab/intermediate.crt")

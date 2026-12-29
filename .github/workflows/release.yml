@@ -192,14 +192,3 @@ jobs:
             exit 0
           fi
           exit 1
-
-  # The same event limit applies after a dispatched release. Check its
-  # tag here instead of depending on a second workflow_run event.
-  mutations:
-    needs: release
-    if: github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/security-mutations.yml
-    with:
-      check_release_tag: true

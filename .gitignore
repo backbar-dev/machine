@@ -49,4 +49,3 @@ scripts/drillbox/tool/tool
 complexity.json
 
 # The Interlock checkout CI fetches for the coverage table
-.coverage-interlock/

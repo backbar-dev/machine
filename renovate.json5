@@ -95,7 +95,7 @@
     {
       // The lab's module moves with the rest of the Interlock pin
       // (pins/interlock.json), in one pull request:
-      // scripts/coverage/check.py fails while they differ.
+      // scripts/interlock-pin.py fails while they differ.
       "description": "The security lab's Interlock module follows Machine's Interlock pin, by hand",
       "matchManagers": ["gomod"],
       "matchFileNames": ["scripts/security-lab/labctl/go.mod"],

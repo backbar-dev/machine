@@ -2,9 +2,6 @@ name: Compliance Audits
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
   schedule:
     - cron: "23 3 * * 1"
 

@@ -66,7 +66,6 @@ RULES = (
     ("upgrading.d/", NONE),
     ("scripts/assurance/", NONE),
     ("scripts/security-lab/", NONE),
-    ("scripts/mutations/", NONE),
     ("scripts/tests/", NONE),
     ("LICENSE", NONE),
     (".gitleaks.toml", NONE),

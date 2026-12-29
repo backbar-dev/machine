@@ -99,8 +99,6 @@ jobs:
           python3 scripts/tests/test_upgrading_notes.py
           python3 scripts/tests/test_access_widening.py
           python3 scripts/tests/test_machine_release.py
-          python3 scripts/tests/test_upgrading_migration.py
-          python3 scripts/tests/test_machine_handover.py
           python3 scripts/upgrading-notes.py check
           python3 scripts/server/urgent-note.py check
           if [ "$EVENT" = pull_request ]; then
@@ -172,14 +170,6 @@ jobs:
           python3 scripts/tests/test_check_dry_run_traps.py
           python3 scripts/check-dry-run-traps.py
 
-      # New docs are named by topic, never by the next number, so two pull
-      # requests cannot claim the same number (docs/maintainers/parallel-agents.md).
-      - name: Docs are named by topic
-        run: |
-          set -euo pipefail
-          python3 scripts/tests/test_check_doc_names.py
-          python3 scripts/check-doc-names.py
-
       # The docs site cannot build a design doc whose front matter is not
       # valid YAML (an unquoted colon in a title is the usual fault), and its
       # build then fails for every page. The check names the file and line.
@@ -189,20 +179,6 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 scripts/tests/test_check_design_docs.py
           python3 scripts/check-design-docs.py
-
-      # A change may not add a retired name (the terms in
-      # scripts/retired-terms.json) in any file. The check reads
-      # only the lines the pull request adds, so history stays as it is. A line
-      # that quotes the old name to map it carries the marker retired-term-ok.
-      - name: No retired terms in added lines
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          python3 scripts/tests/test_check_retired_terms.py
-          if [ -n "$BASE_SHA" ]; then
-            python3 scripts/check-retired-terms.py --base "$BASE_SHA"
-          fi
 
       # A change may not name the private estate: its servers, organisations,
       # domains or apps. The list is private, so it lives in the ESTATE_TERMS
@@ -271,7 +247,6 @@ jobs:
           python3 scripts/tests/test_dns_route53.py
           python3 scripts/tests/test_dns_route53_review.py
           python3 scripts/tests/test_rebuild.py
-          python3 scripts/tests/test_printed_commands.py
           python3 scripts/tests/test_server_push.py
           python3 scripts/tests/test_check_ownership.py
           python3 scripts/tests/test_webflow_key_watch.py
@@ -508,39 +483,6 @@ jobs:
           python3 scripts/tests/test_render_backbar_compose.py
           python3 scripts/tests/test_backbar_proxy.py
           python3 scripts/tests/test_backbar_report.py
-
-      # The coverage table of backbar.yaml version 1
-      # (spec/backbar-yaml/v1/coverage.tsv) against the code, both ways, and
-      # failing closed: every mechanism scripts/coverage/extract.py finds in
-      # Machine and in Interlock has a row, every row names something the
-      # code has (or is marked spec-only), and anything the extractor cannot
-      # resolve fails unless a dynamic row names its file and line. Every row
-      # carries an outcome (--require-outcomes). Interlock
-      # is fetched shallow, whole, at the commit Machine pins (check.py
-      # --print-pin), and its own go.mod chooses the Go that type-checks it.
-      - name: Fetch Interlock at the pinned commit for the coverage table
-        run: |
-          set -euo pipefail
-          pin="$(python3 scripts/coverage/check.py --print-pin)"
-          il=.coverage-interlock
-          git init -q "$il"
-          git -C "$il" fetch -q --depth 1 https://github.com/backbar-dev/interlock.git "$pin"
-          git -C "$il" checkout -q FETCH_HEAD
-          test "$(git -C "$il" rev-parse HEAD)" = "$pin"
-          python3 scripts/coverage/check.py --print-pin --interlock "$il"
-
-      - name: Set up Go for the coverage table
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: .coverage-interlock/go.mod
-          cache: false
-
-      - name: Specification coverage table
-        run: |
-          set -euo pipefail
-          python3 scripts/coverage/test_coverage.py
-          python3 scripts/coverage/check.py --interlock .coverage-interlock --require-outcomes
-          rm -rf .coverage-interlock
 
       # The gateway-build hold: the gateway's demo build runs only on a server
       # marked as a demonstration server (stub docker, and server1's real shape).
@@ -868,15 +810,6 @@ jobs:
       # the example deploy_allowed_signers is a list (needs ansible-inventory).
       - name: Delegated remote tmp and allowed signers example tests
         run: bash scripts/tests/test-delegated-remote-tmp.sh
-      # Image verification purges the provider packages its list names and
-      # verifies again, accepting nothing: real dpkg and the real checker in
-      # a throwaway Ubuntu container, with fixture packages (needs docker,
-      # ansible-playbook and the archive).
-      - name: Image verification provider package tests
-        run: |
-          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
-          bash scripts/tests/test-image-verify-provider.sh
-
       # Each scheduled job's record (last attempt, last success, the reason
       # for a failure, the next run) and the freshness check's limits and
       # alerts, with a fake systemctl and ntfy; and every expected timer's

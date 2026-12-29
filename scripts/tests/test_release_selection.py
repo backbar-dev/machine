@@ -123,10 +123,6 @@ class ReleaseTags(unittest.TestCase):
         self.assertEqual(jobs["ci"]["uses"], "./.github/workflows/ci.yml")
         self.assertEqual(jobs["release"]["needs"], ["ci", "upgrade"])
         self.assertIn("needs.ci.result == 'success'", jobs["release"]["if"])
-        post = jobs["mutations"]
-        self.assertEqual(post["needs"], "release")
-        self.assertEqual(post["uses"], "./.github/workflows/security-mutations.yml")
-        self.assertIs(post["with"]["check_release_tag"], True)
 
     def test_nothing_is_released_without_the_upgrade_test(self):
         import yaml

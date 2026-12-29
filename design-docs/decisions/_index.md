@@ -42,6 +42,5 @@ of its own. The record of the decision that was made says what it replaced.
 
 ## Words that have been retired
 
-A record quotes a retired name only to map it to its replacement, and marks that
-line so that `scripts/check-retired-terms.py` allows it. The [glossary](../glossary.md)
+A record quotes a retired name only to map it to its replacement. The [glossary](../glossary.md)
 lists each retired name beside the word that replaces it.
