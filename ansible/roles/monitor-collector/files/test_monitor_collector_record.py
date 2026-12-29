@@ -100,6 +100,17 @@ class Records(unittest.TestCase):
         self.assertEqual((web["services"], web["scanned"], web["findings"][0]["first_seen"]), (["web"], True, "2026-11-30"))
         self.assertEqual((redis["ref"], redis["scanned"]), ("redis:8", False))
 
+    def test_what_the_scan_could_not_say_is_unknown(self):
+        self.put("scan_dir/2026-12-02/trivy-web.json", {"Metadata": {"ImageID": "id1", "RepoTags": ["web:1"]}})
+        self.put("scan_dir/2026-12-02/trivy-cut.json", "{")
+        self.mod.vulnerabilities()
+        cut, web = self.get("vulnerabilities.json")["images"]
+        self.assertEqual((cut["ref"], cut["scanned"]), ("", False))
+        self.assertIsNone(web["services"])
+        os.makedirs(os.path.join(self.root, "scan_dir/2026-12-02/failed.txt"))
+        with self.assertRaises(OSError):  # the last record stays
+            self.mod.vulnerabilities()
+
     def test_status_keeps_counts_and_no_address(self):
         answers = {
             "list-timers": json.dumps([{"next": 1796173323000000, "last": 0, "unit": "backup.timer", "activates": "backup.service"}]),

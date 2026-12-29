@@ -39,7 +39,6 @@ SCAN_DIR = os.environ.get("STATE_DIR", "/var/lib/vuln-scan")
 TRIVY_CACHE = os.environ.get("CACHE_DIR", "/var/cache/trivy")
 SCHEMA = "backbar.host-record/1"
 MAX_CHANGES = 500
-MAX_FINDINGS = 3000
 
 
 def run(argv, timeout=60):
@@ -240,15 +239,19 @@ def vulnerabilities():
         return  # no scan yet, which the collector says
     day = days[-1]
     seen = read_json(os.path.join(SCAN_DIR, "first-seen.json")) or {}
-    man = read_json(os.path.join(DEPLOY_STATE, "version-manifest.json")) or {}
+    # Without the manifest, which services run an image is unknown (null),
+    # not "none".
+    running = (read_json(os.path.join(DEPLOY_STATE, "version-manifest.json")) or {}).get("services")
     services = {}
-    for row in man.get("services") or []:
+    for row in running or []:
         if row.get("service"):
             services.setdefault(row.get("image_id"), set()).add(row["service"])
-    rows, left, version = [], MAX_FINDINGS, ""
+    rows, version = [], ""
     for path in sorted(glob.glob(os.path.join(day, "trivy-*.json"))):
         doc = read_json(path)
         if doc is None:
+            # Named without its image, so that the collector counts it.
+            rows.append({"ref": "", "services": None, "scanned": False, "findings": []})
             continue
         meta = doc.get("Metadata") or {}
         version = (doc.get("Trivy") or {}).get("Version") or version
@@ -256,19 +259,16 @@ def vulnerabilities():
         found = []
         for res in doc.get("Results") or []:
             for v in res.get("Vulnerabilities") or []:
-                if left <= 0:
-                    break
-                left -= 1
                 found.append({
                     "id": v.get("VulnerabilityID") or "", "package": v.get("PkgName") or "",
                     "installed": v.get("InstalledVersion") or "", "fixed": v.get("FixedVersion") or "",
                     "severity": v.get("Severity") or "", "title": v.get("Title") or "",
                     "first_seen": seen.get(f"{v.get('VulnerabilityID')}|{v.get('PkgName')}|{ref.partition('@')[0]}", "")})
-        rows.append({"ref": ref, "services": sorted(services.get(meta.get("ImageID"), [])), "scanned": True, "findings": found})
+        rows.append({"ref": ref, "services": None if running is None else sorted(services.get(meta.get("ImageID"), [])), "scanned": True, "findings": found})
     try:
         with open(os.path.join(day, "failed.txt"), encoding="utf-8") as f:
-            rows += [{"ref": r.strip(), "services": [], "scanned": False, "findings": []} for r in f if r.strip()]
-    except OSError:
+            rows += [{"ref": r.strip(), "services": None, "scanned": False, "findings": []} for r in f if r.strip()]
+    except FileNotFoundError:
         pass
     if not version:
         version = os.environ.get("TRIVY_IMAGE", "").partition("@")[0].rpartition(":")[2]
