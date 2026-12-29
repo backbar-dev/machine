@@ -217,5 +217,49 @@ class Journey(unittest.TestCase):
             self.j.leaks("/nonexistent/logs")
 
 
+class OutsideHosts(unittest.TestCase):
+    """The names that the servers may reach: the list, and what its hosts stand for."""
+    ALIAS = "s3-r-w.dualstack.us-east-1.amazonaws.com"
+
+    def follow(self, target):
+        """allowed_hosts of world.sh, with a look-up that gives one host the alias TARGET."""
+        folder = os.path.join(HERE, "..", "journey")
+        with open(folder + "/world.sh", encoding="utf-8") as f:
+            text = f.read()
+        start = text.index("allowed_hosts() {")
+        script = (text[start:text.index("\n}\n", start) + 3]
+                  + 'dig() { [[ "$*" != *docker-images-prod* ]] || echo "$TARGET."; echo 192.0.2.7; }\nallowed_hosts 192.0.2.53\n')
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True, check=True,
+                           env={"PATH": os.environ["PATH"], "HERE": folder, "S3_REGION": "ap-southeast-2", "TARGET": target})
+        return r.stdout.split(), r.stderr
+
+    def test_an_alias_of_an_allowed_host_is_allowed(self):
+        names, said = self.follow(self.ALIAS)
+        self.assertIn(self.ALIAS, names)
+        self.assertIn("ghcr.io", names)
+        self.assertNotIn("192.0.2.7", names)
+        self.assertEqual(said, "")
+
+    def test_the_names_of_the_stand_in_for_s3_stay_with_it(self):
+        for name in ("s3.amazonaws.com", "x.s3.ap-southeast-2.amazonaws.com", "s3.dualstack.ap-southeast-2.amazonaws.com"):
+            with self.subTest(name):
+                names, said = self.follow(name)
+                self.assertNotIn(name, names)
+                self.assertIn("belongs to the stand-in", said)
+
+    def test_an_alias_that_is_not_allowed_is_reported(self):
+        j = importlib.util.module_from_spec(SPEC)
+        SPEC.loader.exec_module(j)
+        with tempfile.TemporaryDirectory() as folder:
+            j.WORLD = j.LOG = folder
+            with open(folder + "/dns.log", "w", encoding="utf-8") as f:
+                f.write(f"dnsmasq[1]: query[A] {self.ALIAS} from 192.88.99.10\n"
+                        "dnsmasq[1]: query[A] clinic-example-logs.s3.ap-southeast-2.amazonaws.com from 192.88.99.10\n")
+            self.assertEqual(j.unexpected(), [f"DNS asked for {self.ALIAS}, which is not on the list"])
+            with open(folder + "/allowed-hosts", "w", encoding="utf-8") as f:
+                f.write(self.ALIAS + "\n")
+            self.assertEqual(j.unexpected(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

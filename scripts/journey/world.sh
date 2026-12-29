@@ -15,7 +15,7 @@
 # because the runner answers DNS for them and its own certificate authority is
 # in the trust store of the server and of the operator's computer. Nothing in
 # the product is told that this is a test. DNS answers only for the stand-ins
-# and for allowed-hosts.txt, and the router forwards only to the addresses
+# and for allowed-hosts.txt with its aliases, and the router forwards only to the addresses
 # that those answers held.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -28,6 +28,22 @@ ROUTER=192.88.99.1 STAND_INS=192.88.99.2 NET=192.88.99.0/24 BRIDGE=br-journey OP
 export WORLD ROUTER STAND_INS
 WORLD_UID=$(id -u) WORLD_GID=$(id -g)
 export WORLD_UID WORLD_GID
+
+# The hosts of allowed-hosts.txt, and the names that they stand for now. A
+# server's resolver asks for such a name by itself once it has learnt it.
+allowed_hosts() {
+  local up=$1 host alias
+  while read -r host; do
+    echo "$host"
+    while read -r alias; do
+      case .${alias%.} in
+        *.s3.amazonaws.com | *".s3.$S3_REGION.amazonaws.com" | *".s3.dualstack.$S3_REGION.amazonaws.com")
+          echo "world.sh: $host stands for ${alias%.}, which belongs to the stand-in for S3" >&2 ;;
+        *) echo "${alias%.}" ;;
+      esac
+    done < <(dig +short +time=2 +tries=3 "@$up" "$host" A | grep -E '^[^ ;]+\.$')
+  done < <(grep -v '^#' "$HERE/allowed-hosts.txt") | sort -u
+}
 
 network() {
   local up host
@@ -65,6 +81,7 @@ table inet journey {
 }
 NFT
   up=$(awk '$1 == "nameserver" { print $2; exit }' /run/systemd/resolve/resolv.conf)
+  allowed_hosts "$up" >"$WORLD/allowed-hosts"
   {
     cat <<CONF
 interface=$BRIDGE
@@ -87,7 +104,7 @@ address=/amazonaws.com/ntfy.sh/hc-ping.com/api.github.com/acme.journey.internal/
 CONF
     while read -r host; do
       printf 'server=/%s/%s\nnftset=/%s/4#inet#journey#allowed\n' "$host" "$up" "$host"
-    done < <(grep -v '^#' "$HERE/allowed-hosts.txt")
+    done <"$WORLD/allowed-hosts"
   } >"$WORLD/dnsmasq.conf"
   # Only for a Machine commit that is not released yet. The front passes
   # everything else at github.com on to GitHub.
@@ -148,7 +165,7 @@ case $cmd in
   up)
     # DOMAIN, MAIL_HOST, MAIL_USER, MAIL_PASSWORD, S3_REGION, S3_KEY_ID and S3_SECRET come from journey.py.
     sudo apt-get update -qq
-    sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils dnsmasq-base nftables openssh-server socat >/dev/null
+    sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils bind9-dnsutils dnsmasq-base nftables openssh-server socat >/dev/null
     sudo chmod 0666 /dev/kvm
     mkdir -p "$WORLD"/{log,s3/data,s3/meta,vm,github/repos}
     chmod 0777 "$WORLD/log"
