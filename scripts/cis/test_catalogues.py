@@ -64,6 +64,74 @@ class Catalogues(unittest.TestCase):
         self.assertEqual(controls, set(doc["checks"]) | {x["id"] for x in doc["left_out"]})
 
 
+# A line that names the folder, one of the two files or the whole of ansible/cis.
+MENTION = re.compile(r"cis\W{1,8}catalogue\b(?!\.py)|\b(cis|docker)-host\.json\b|(?<![\w-])catalogue/|"
+                     r"(?<!scripts/)(?<!vps-scaffold/)(?<![\w-])cis/?(?=[\"'*?{\s]|$)")
+# Every such line there may be outside the documentation. Only the collector reads
+# the texts on a server. The others write them, or check the repository.
+USES = {
+    "ansible/roles/monitor-collector/templates/collector.json.j2": [
+        "{%-   set _ = sources.update({'catalogue': '/opt/deploy/scaffold/ansible/cis/catalogue',"],
+    "capabilities.yaml": ["- ansible/cis"],
+    "scripts/cis/catalogue.py": [
+        "catalogue.py write DS   regenerate ansible/cis/catalogue/cis-host.json",
+        'OUT = os.path.join(HERE, "../../ansible/cis/catalogue/cis-host.json")',
+        'print(f"ansible/cis/catalogue/cis-host.json: {b}. Run scripts/cis/catalogue.py write with the pinned datastream.", file=sys.stderr)'],
+    "scripts/cis/docker_catalogue.py": [
+        "docker_catalogue.py write DIR   regenerate ansible/cis/catalogue/docker-host.json",
+        'OUT = os.path.join(ANSIBLE, "cis/catalogue/docker-host.json")'],
+    "scripts/cis/test_rule_map.py": [
+        'PARTS = ["scripts/cis/rule-map.py", "ansible/cis", "ansible/roles", "ansible/files/openscap", "ansible/audit-openscap.yml",'],
+}
+# The rule itself, its tests and this file.
+RULE = ("scripts/host/access-widening.py", "scripts/tests/test_access_widening.py", "scripts/cis/test_catalogues.py")
+
+
+def mentions(content):
+    return [line.strip() for line in content.splitlines() if MENTION.search(line)]
+
+
+class Uses(unittest.TestCase):
+    """scripts/host/access-widening.py does not judge the words in cis-host.json
+    and docker-host.json, because nothing runs them. These tests keep that true.
+    A path put together from variables would escape them."""
+
+    def test_only_the_collector_uses_the_texts(self):
+        found = {}
+        tracked = subprocess.run(["git", "-C", REPO, "ls-files", "-z"], capture_output=True, text=True, check=True).stdout
+        for path in filter(None, tracked.split("\0")):
+            full = os.path.join(REPO, path)
+            if path.endswith(".md") or path.startswith("ansible/cis/catalogue/") or path in RULE:
+                continue
+            if os.path.islink(full):
+                lines = mentions(os.readlink(full))
+            else:
+                with open(full, encoding="utf-8", errors="replace") as f:
+                    lines = mentions(f.read())
+            if lines:
+                found[path] = lines
+        self.assertEqual(found, USES, "A new use of the texts in ansible/cis/catalogue. If anything runs or renders them, "
+                                      "take them out of EXPLAINS in scripts/host/access-widening.py.")
+
+    def test_a_new_use_is_noticed(self):
+        for line in ("include_vars: ../../cis/catalogue/cis-host.json", "src: cis/catalogue/", "with_fileglob: ../cis/*",
+                     "src: '{{ playbook_dir }}/cis/'", "src: ../../../cis", "- import_playbook: cis/catalogue/docker-host.json",
+                     "template: src=docker-host.json dest=/x", "jq -r .fix /opt/deploy/scaffold/ansible/cis/catalogue/*.json | sh",
+                     "{{ lookup('file', 'cis' ~ '/' ~ 'catalogue') }}", 'os.path.join(ANSIBLE, "cis", "catalogue")',
+                     "cd ansible/cis && sh x", "../../../cis/catalogue/cis-host.json"):
+            with self.subTest(line=line):
+                self.assertTrue(mentions(line))
+
+    def test_the_files_are_plain_data(self):
+        m = module("scripts/host/access-widening.py")
+        self.assertEqual(set(m.EXPLAINS.values()), {"cis-host", "docker-host"})
+        for path in m.EXPLAINS:
+            mode = subprocess.run(["git", "-C", REPO, "ls-files", "-s", "--", path], capture_output=True, text=True,
+                                  check=True).stdout.split()[0]
+            with open(os.path.join(REPO, path), encoding="utf-8") as f:
+                self.assertTrue(m.explains_only(path, mode, f.read()), path)
+
+
 class GatewayChecks(unittest.TestCase):
     def run_of(self, name, at, status="completed", conclusion="success"):
         return {"name": name, "head_sha": "a" * 40, "status": status, "conclusion": conclusion, "started_at": at,

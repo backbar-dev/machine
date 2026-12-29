@@ -855,6 +855,13 @@ and asks for a person when a change under `ansible/` does any of these:
   template, in any way;
 - alters the rules that decide when a person is asked.
 
+Two files are not judged by their words: `cis-host.json` and `docker-host.json` in
+`ansible/cis/catalogue`. They hold the texts that Monitor shows beside each check,
+and some of those texts name commands such as `useradd`. The exception holds only
+while the file is ordinary JSON with the catalogue's fields, is not a link and is
+not executable. `scripts/cis/test_catalogues.py` fails when anything other than
+the Monitor collector starts to use the texts.
+
 The rule guards against an honest mistake, such as a grant that nobody noticed in
 review. It is not a defence against a malicious official release. It does not
 see:

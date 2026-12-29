@@ -1,6 +1,6 @@
 ## 2026-12-29 — Monitor can explain every check, and shows containers and SSH
 
-Auto-apply: yes
+Auto-apply: no — read what the access rule no longer judges, described below, and run `sudo vps-host-apply --notes-done` once the new Machine version has deployed
 
 - The weekly host audit (`notify_host_audit_enabled: true`) also checks every
   running container, as `audit-compose.yml` does, and runs ssh-audit against the
@@ -13,5 +13,15 @@ Auto-apply: yes
   and the signed identity check apply to it (`backup`, `identity`).
 - Monitor shows all of this only with `monitor_collector_publish_details: true`
   and monitor-collector 0.7.0 or later.
+- `access-widening.py` decides whether a Machine release adds access, so that a
+  person has to start its host apply. It no longer judges the words in
+  `cis-host.json` and `docker-host.json` in `ansible/cis/catalogue`, because these
+  texts name commands such as `useradd` and nothing runs them. The exception holds
+  only while each file is plain data. Every other file is judged as before.
+- A server judges a release with the rule it already has, so this release waits for
+  a person. Later changes to these two files do not.
+- This release gives no account any new access.
 
-**Operator actions.** None.
+**Operator actions.** Read the points about `access-widening.py`. Once the new
+Machine version has deployed, run `sudo vps-host-apply --notes-done`. If another
+note in the same release asks for that command too, running it once is enough.
