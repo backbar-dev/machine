@@ -1,0 +1,10 @@
+---
+# The jobs that leave a record for Monitor (files/vps-monitor-record), and the
+# part each one records.
+monitor_collector_record_jobs:
+  - {unit: pending-security-updates.service, part: packages}
+  - {unit: apt-daily-upgrade.service, part: packages}
+  - {unit: vps-container-watch.service, part: status}
+  - {unit: vps-conformance.service, part: live-state}
+  - {unit: vps-version-manifest.service, part: images}
+  - {unit: vuln-scan.service, part: vulnerabilities}

@@ -19,13 +19,17 @@ root can read. The collector checks every field again before it publishes it.
 
 Each record is JSON (backbar.host-record/1 with the time it was made), except
 live-state.txt, which is the script's own output. A record is replaced
-atomically, and a part that fails leaves the last record in place.
+atomically, and a part that fails leaves the last record in place. A part
+stops itself after four minutes: systemd would fail the healthy job it
+follows if it ran past the job's stop limit (five minutes or more, tasks/records.yml).
 """
 
+import faulthandler
 import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -34,11 +38,14 @@ import time
 OUT = os.environ.get("VPS_MONITOR_RECORD_DIR", "/var/lib/backbar-monitor/host-records")
 DEPLOY_STATE = os.environ.get("VPS_MONITOR_RECORD_DEPLOY_STATE", "/var/lib/vps-deploy")
 APPLIED = os.environ.get("VPS_MONITOR_RECORD_APPLIED", "/var/lib/vps-site-applied")
-LIVE_STATE = os.environ.get("VPS_MONITOR_RECORD_LIVE_STATE", "/usr/local/lib/vps-scaffold/cis/live-state.sh")
+LIVE_STATE = os.environ.get("VPS_MONITOR_RECORD_LIVE_STATE", "/usr/local/lib/vps-scaffold/live-state.sh")
 SCAN_DIR = os.environ.get("STATE_DIR", "/var/lib/vuln-scan")
 TRIVY_CACHE = os.environ.get("CACHE_DIR", "/var/cache/trivy")
 SCHEMA = "backbar.host-record/1"
 MAX_CHANGES = 500
+PART_LIMIT = int(os.environ.get("VPS_MONITOR_RECORD_LIMIT", "240"))
+APT_LISTS = os.environ.get("VPS_MONITOR_RECORD_APT_LISTS", "/var/lib/apt/lists")
+APT_CHECKED = os.environ.get("VPS_MONITOR_RECORD_APT_CHECKED", "/var/lib/apt/periodic/vps-complete-update-stamp")
 
 
 def run(argv, timeout=60):
@@ -70,8 +77,8 @@ def write(name, text):
         raise
 
 
-def record(name, doc):
-    write(name, json.dumps(dict(doc, schema=SCHEMA, time=int(time.time())), sort_keys=True) + "\n")
+def record(name, doc, at=None):
+    write(name, json.dumps(dict(doc, schema=SCHEMA, time=int(at or time.time())), sort_keys=True) + "\n")
 
 
 # ------------------------------------------------------------------- packages
@@ -98,7 +105,20 @@ def archives_of(version):
     return [f for f, _ in version.file_list if f.archive != "now"]
 
 
+def checked_at():
+    """When apt last fetched every list (pending-security-updates leaves the
+    stamp), or 0 when no complete check is on record. Raises without lists,
+    because apt then knows of no update at all."""
+    if not glob.glob(os.path.join(APT_LISTS, "*_Packages*")):
+        raise RuntimeError("apt has no package lists")
+    try:
+        return int(os.stat(APT_CHECKED).st_mtime)
+    except FileNotFoundError:
+        return 0
+
+
 def packages():
+    checked = checked_at()
     # apt_pkg rather than the apt module, which makes an object for every
     # package the archives know (some 70,000) instead of the installed ones.
     import apt_pkg
@@ -124,7 +144,7 @@ def packages():
             row["phased"] = bool(chosen.phasing_applied(pkg))
         rows[f"{pkg.name}:{now.arch}"] = row
     cfg = apt_pkg.config
-    record("packages.json", {"packages": rows, "policy": {
+    record("packages.json", {"checked": checked, "packages": rows, "policy": {
         "automatic": cfg.find_i("APT::Periodic::Unattended-Upgrade", 0) > 0,
         "sources": update_sources(cfg),
         "restart": cfg.find_b("Unattended-Upgrade::Automatic-Reboot", False),
@@ -162,7 +182,7 @@ def bans():
 
 def live_state():
     # The script ends with 1 when a check fails, which is a result too.
-    p = subprocess.run(["bash", LIVE_STATE], capture_output=True, text=True, timeout=240)
+    p = subprocess.run(["bash", LIVE_STATE], capture_output=True, text=True)
     if not re.search(r"^(PASS|FAIL) ", p.stdout, re.M):
         raise RuntimeError("the live-state checks gave no result")
     write("live-state.txt", p.stdout[:60000])
@@ -233,43 +253,68 @@ def images():
 
 # ------------------------------------------------------------ vulnerabilities
 
+def running_images():
+    """{image ID: (reference, services)} of the running containers. Raises
+    when Docker does not answer, so that no answer is never "no images"."""
+    ids = run(["docker", "ps", "-q", "--no-trunc"])
+    if ids is None:
+        raise RuntimeError("docker did not list the containers")
+    if not ids.split():
+        return {}
+    raw = run(["docker", "container", "inspect", *ids.split()])
+    if raw is None:
+        raise RuntimeError("docker did not describe the containers")
+    out = {}
+    for c in json.loads(raw):
+        cfg = c.get("Config") or {}
+        ref, services = out.setdefault(c.get("Image"), (cfg.get("Image") or "", set()))
+        if (cfg.get("Labels") or {}).get("com.docker.compose.service"):
+            services.add(cfg["Labels"]["com.docker.compose.service"])
+    return out
+
+
 def vulnerabilities():
+    """The newest scan, one row for each image that runs now. vuln-scan makes
+    its folder before it can scan, so the folder alone is no result: without a
+    report, or a line in failed.txt, the last record stays."""
     days = sorted(d for d in glob.glob(os.path.join(SCAN_DIR, "20??-??-??")) if os.path.isdir(d))
     if not days:
         return  # no scan yet, which the collector says
     day = days[-1]
+    running = running_images()
+    reports = sorted(glob.glob(os.path.join(day, "trivy-*.json")))
+    failed = os.path.join(day, "failed.txt")
+    tried = [p for p in reports + [failed] if os.path.exists(p) and os.path.getsize(p) > 0]
+    if not tried:
+        raise RuntimeError("the last scan gave no result")
     seen = read_json(os.path.join(SCAN_DIR, "first-seen.json")) or {}
-    # Without the manifest, which services run an image is unknown (null),
-    # not "none".
-    running = (read_json(os.path.join(DEPLOY_STATE, "version-manifest.json")) or {}).get("services")
-    services = {}
-    for row in running or []:
-        if row.get("service"):
-            services.setdefault(row.get("image_id"), set()).add(row["service"])
-    rows, version = [], ""
-    for path in sorted(glob.glob(os.path.join(day, "trivy-*.json"))):
+    docs, version = {}, ""
+    for path in reports:
         doc = read_json(path)
+        if isinstance(doc, dict):
+            version = (doc.get("Trivy") or {}).get("Version") or version
+            # The scan names the image by its ID.
+            for key in (doc.get("ArtifactName"), (doc.get("Metadata") or {}).get("ImageID")):
+                if key:
+                    docs[key] = doc
+    rows = []
+    for image, (ref, services) in sorted(running.items(), key=lambda kv: kv[1][0]):
+        doc = docs.get(image)
+        row = {"ref": ref, "services": sorted(services), "scanned": doc is not None, "findings": []}
+        rows.append(row)
         if doc is None:
-            # Named without its image, so that the collector counts it.
-            rows.append({"ref": "", "services": None, "scanned": False, "findings": []})
-            continue
+            continue  # its scan failed, or it started after the scan
         meta = doc.get("Metadata") or {}
-        version = (doc.get("Trivy") or {}).get("Version") or version
-        ref = ((meta.get("RepoDigests") or []) + (meta.get("RepoTags") or []) + [""])[0]
-        found = []
+        named = ((meta.get("RepoDigests") or []) + (meta.get("RepoTags") or []) + [ref])[0]
+        if "@" not in ref and "@" in named:
+            row["ref"] = named
         for res in doc.get("Results") or []:
             for v in res.get("Vulnerabilities") or []:
-                found.append({
+                row["findings"].append({
                     "id": v.get("VulnerabilityID") or "", "package": v.get("PkgName") or "",
                     "installed": v.get("InstalledVersion") or "", "fixed": v.get("FixedVersion") or "",
                     "severity": v.get("Severity") or "", "title": v.get("Title") or "",
-                    "first_seen": seen.get(f"{v.get('VulnerabilityID')}|{v.get('PkgName')}|{ref.partition('@')[0]}", "")})
-        rows.append({"ref": ref, "services": None if running is None else sorted(services.get(meta.get("ImageID"), [])), "scanned": True, "findings": found})
-    try:
-        with open(os.path.join(day, "failed.txt"), encoding="utf-8") as f:
-            rows += [{"ref": r.strip(), "services": None, "scanned": False, "findings": []} for r in f if r.strip()]
-    except FileNotFoundError:
-        pass
+                    "first_seen": seen.get(f"{v.get('VulnerabilityID')}|{v.get('PkgName')}|{named.partition('@')[0]}", "")})
     if not version:
         version = os.environ.get("TRIVY_IMAGE", "").partition("@")[0].rpartition(":")[2]
     db = (read_json(os.path.join(TRIVY_CACHE, "db", "metadata.json")) or {}).get("UpdatedAt") or ""
@@ -278,11 +323,16 @@ def vulnerabilities():
     if m:
         import calendar
         updated = calendar.timegm(time.strptime(m.group(0), "%Y-%m-%dT%H:%M:%S"))
-    record("vulnerabilities.json", {"version": version, "database": updated, "images": rows})
+    record("vulnerabilities.json", {"version": version, "database": updated, "images": rows},
+           at=max(os.path.getmtime(p) for p in tried))
 
 
 PARTS = {"packages": packages, "status": status, "live-state": live_state, "images": images,
          "vulnerabilities": vulnerabilities}
+
+
+def out_of_time(signum, frame):
+    raise TimeoutError(f"stopped after {PART_LIMIT} seconds")
 
 
 def main(argv):
@@ -290,13 +340,21 @@ def main(argv):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     os.umask(0o077)
+    signal.signal(signal.SIGALRM, out_of_time)
     bad = 0
     for name in PARTS if argv[1] == "all" else [argv[1]]:
+        signal.alarm(PART_LIMIT)
+        # Python runs the handler only between its own steps. This ends the
+        # process even when a library call does not return.
+        faulthandler.dump_traceback_later(PART_LIMIT + 20, exit=True)
         try:
             PARTS[name]()
         except Exception as exc:  # the other parts still run, and the last record stays
             print(f"vps-monitor-record: {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
             bad = 1
+        finally:
+            signal.alarm(0)
+            faulthandler.cancel_dump_traceback_later()
     return bad
 
 

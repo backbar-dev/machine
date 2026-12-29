@@ -13,7 +13,10 @@ Auto-apply: yes
 - Six existing jobs write a record for the collector when they end
   (`vps-monitor-record`, in `/var/lib/backbar-monitor/host-records`). There is no
   new timer. The weekly conformance check also runs the live-state checks.
-- Setting it back to false removes the records and what writes them.
+- The daily check for waiting security updates notes when apt last fetched every
+  package list, so Monitor never shows an old answer as a new one.
+- Setting it back to false, or switching the collector off, removes the records
+  and what writes them.
 
 **Operator actions.** None. To use it, set `monitor_collector_publish_details: true`
 in the inventory, with `monitor_collector_version` 0.6.0 or later. For the CIS
