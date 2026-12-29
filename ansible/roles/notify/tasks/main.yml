@@ -552,7 +552,8 @@
   ansible.builtin.meta: flush_handlers
 
 - name: Detect which OnFailure target units exist
-  ansible.builtin.command: "systemctl cat {{ item }}"
+  ansible.builtin.command:
+    argv: [systemctl, cat, "{{ item }}"]
   loop: "{{ notify_onfailure_units }}"
   register: notify_unit_checks
   changed_when: false

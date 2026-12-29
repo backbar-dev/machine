@@ -1,15 +1,15 @@
 # vps-host-audit.timer — the weekly host audit. Installed by the notify role.
 #
-# {{ notify_host_audit_schedule }} UTC by default: the CIS scan's quiet hour
+# {{ notify_host_audit_schedule | unit_text }} UTC by default: the CIS scan's quiet hour
 # (vps-cis-scan.timer says what it keeps clear of), on another day. No
 # Persistent=: an audit missed while the server was down waits a week.
 
 [Unit]
-Description=Weekly host audit — {{ notify_host_audit_schedule }}
+Description=Weekly host audit — {{ notify_host_audit_schedule | unit_text }}
 # NO Requires=<service>: see vps-sqlite-watch.timer.j2.
 
 [Timer]
-OnCalendar={{ notify_host_audit_schedule }}
+OnCalendar={{ notify_host_audit_schedule | unit_text }}
 RandomizedDelaySec=600
 Unit=vps-host-audit.service
 

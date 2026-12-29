@@ -58,6 +58,7 @@ SAMPLES = {
     "firewall_allowed_udp_ports": ["53"],
     "log_export_extra_paths": ["/var/log/one", "/var/log/two"],
     "notify_disk_watch_volume_limits_mb": {"volume": "10"},
+    "notify_docker_bench": {"docker_bench_trusted_users": ["admin", "deploy"]},
     "notify_image_age_exclude": ["one", "two"],
     "notify_image_age_namespaces": ["one", "two"],
     "availability_fetch_targets": ["one", "two"],
@@ -246,6 +247,18 @@ def defaults():
 DEFAULTS = defaults()
 
 
+def fixed_lists():
+    """The lists in the roles' vars, which an inventory cannot set."""
+    found = {}
+    for path in glob.glob(os.path.join(ROOT, "ansible/roles/*/vars/main.yml")):
+        with open(path, encoding="utf-8") as f:
+            found.update({k: v for k, v in (yaml.safe_load(f) or {}).items() if isinstance(v, list) and "{{" not in str(v)})
+    return found
+
+
+FIXED = fixed_lists()
+
+
 def settled(name, depth=0):
     """The setting's sample or default, with the templates inside it filled in."""
     if name in SAMPLES:
@@ -411,11 +424,8 @@ COMPUTED = {
 }
 # Left as they are here, with the reason.
 SKIPPED = {
-    ("ansible/audit-lynis.yml", "Run Lynis audit"),  # a path in the playbook's own vars
-    ("ansible/audit-lynis.yml", "Read the hardening index and the warnings"),  # the same path
     ("ansible/audit-all.yml", "Write bundle INDEX"),  # a report for a reader
     ("ansible/audit-all.yml", "Run evidence captures"),  # the playbook's own list of commands
-    ("ansible/roles/notify/tasks/main.yml", "Detect which OnFailure target units exist"),  # reads only, and systemctl takes several names
     ("ansible/tasks/site-record-applied.yml", "Record the scaffold commit applied by this play"),  # what git printed
     ("ansible/tasks/site-record-applied.yml", "Record the server repo commit applied by this play"),  # what git printed
 }
@@ -473,6 +483,8 @@ def inline_faults(task):
     out = []
     # The entries of a loop that the task spells out are held to the same rule.
     loop = task.get("loop", task.get("with_items"))
+    named = re.fullmatch(r"\{\{\s*(\w+)\s*\}\}", loop) if isinstance(loop, str) else None
+    loop = FIXED.get(named.group(1), loop) if named else loop
     spelt = isinstance(loop, (list, dict))
     known = COMPUTED | ({task.get("loop_control", {}).get("loop_var", "item")} if spelt else set())
     for key, value in task.items():

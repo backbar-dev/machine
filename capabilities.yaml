@@ -29,6 +29,8 @@ roots:
 not_capabilities:
   - path: ansible/roles/systemd-unit
     reason: A shared task that other roles include, with no behaviour of its own.
+  - path: ansible/roles/written-values
+    reason: Filters that other roles use, with no behaviour of its own.
   - path: scripts/server/lib
     reason: Shared shell helpers for the server scripts.
   - path: scripts/server/aws_setup_common.py
