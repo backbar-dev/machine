@@ -198,8 +198,10 @@ A check after the deploy failed, and the deploy is live, as the earlier alert sa
       git --git-dir=/var/lib/vps-deploy/repo.git -c core.hooksPath=/dev/null "$@"
   }
   if [[ "$local_head" == none ]] || ! mgit cat-file -e "$local_head^{commit}" 2>/dev/null; then
-    count=1; subjects="• $(mgit log -1 --format=%s "$remote_head")"
+    since="" subjects="• $(mgit log -1 --format=%s "$remote_head")"
   else
+    since="Commits since ${local_head:0:7}. A later one can replace an earlier one:
+"
     count="$(mgit rev-list --count "${local_head}..${remote_head}")"
     subjects="$(mgit log --reverse --format='• %s' "${local_head}..${remote_head}" | awk 'NR<=6')"
     if [ "$count" -gt 6 ]; then
@@ -207,9 +209,8 @@ A check after the deploy failed, and the deploy is live, as the earlier alert sa
 … and $((count - 6)) more"
     fi
   fi
-  s=""; [ "$count" -ne 1 ] && s="s"
-  /usr/local/bin/vps-notify "Auto-deploy: ${count} upstream change${s} applied" \
-"${subjects}
+  /usr/local/bin/vps-notify "Auto-deploy: the server now runs ${remote_head:0:7}" \
+"${since}${subjects}
 
 ${local_head:0:7} → ${remote_head:0:7} (CI-gated; full log: sudo vps-git log)${held_note}" \
     default package || true
@@ -257,10 +258,10 @@ if [ "$count" -gt 6 ]; then
   subjects="${subjects}
 … and $((count - 6)) more"
 fi
-s=""; [ "$count" -ne 1 ] && s="s"
 
-/usr/local/bin/vps-notify "Auto-deploy: ${count} upstream change${s} applied" \
-"${subjects}
+/usr/local/bin/vps-notify "Auto-deploy: the server now runs ${remote_head:0:7}" \
+"Commits since ${local_head:0:7}. A later one can replace an earlier one:
+${subjects}
 
 ${local_head:0:7} → ${remote_head:0:7} (CI-gated; full log: git -C /opt/deploy log)${held_note}" \
   default package || true
