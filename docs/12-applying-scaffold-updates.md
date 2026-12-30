@@ -926,10 +926,12 @@ and the access guard. The test passes when all of these hold:
 - the new commit is recorded as applied, and every access and conformance check
   that passed before is still there and still passes;
 - the new commit's own release checker can read the last release from GitHub;
-- the new commit's own `vps-release` and `vps-host-apply` take a change to the
-  inventory and apply it with no override, and its stack gate accepts a Caddy
-  with no app;
-- the checks pass again after a restart.
+- the weekly CIS scan and host audit and Monitor's collector, which the same
+  change switches on, are installed, with a `/run` as small as on a 1 GB server;
+- the checks pass again after a restart;
+- the new commit's own `vps-release` takes a later change to the inventory, its
+  `vps-host-apply` plans to apply it without a person, and its stack gate accepts
+  a Caddy with no app.
 
 It does not cover:
 
@@ -937,6 +939,8 @@ It does not cover:
   yet. The test passes `--notes-done`, and `test_vps_host_apply.sh` covers the
   confirmation with a stand-in for GitHub;
 - the actions that upgrade notes ask a person to take;
+- the new commit's own `vps-host-apply` making an apply. `test_vps_host_apply.sh`
+  covers it with a stand-in for Ansible;
 - `vps-deploy`, because the test calls `vps-release` and the stack gate itself;
 - a server that moves across several releases at once;
 - running containers, including apps and Caddy, and backups and stored data;

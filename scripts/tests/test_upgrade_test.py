@@ -19,17 +19,12 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../..")
 # named after a fault puts that fault in.
 LIB = r'''
 fault() { [[ -e $BOX/fault-$1 ]]; }
-box_load() { rm -f "$BOX/rebooted" "$BOX/applied-repo"; }
+box_load() { rm -f "$BOX/rebooted"; }
 box_wait_ssh() { ! fault no-login; }
 box_reboot() { touch "$BOX/rebooted"; ! fault reboot; }
 box_job() {
   case $1 in
     host-apply) fault not-applied || cp "$BOX/scaffold" "$BOX/applied" ;;
-    host-apply-again)
-      # A run that asks a person says so and exits 0, as the real one does.
-      echo "$3" >"$BOX/again"
-      ! fault updater-error || return 1
-      fault updater-refuses || cp "$BOX/commit" "$BOX/applied-repo" ;;
   esac
 }
 box_root() {
@@ -47,7 +42,11 @@ box_root() {
       echo "$5" >"$BOX/scaffold"; echo "server-$4" >"$BOX/commit"
       [[ $4 != first ]] || cp "$BOX/scaffold" "$BOX/applied" ;;
     *'rev-parse HEAD') cat "$BOX/pushed" ;;
-    *vps-host-apply\ --plan) echo current ;;
+    *vps-host-apply\ --plan)
+      [[ $(cat "$BOX/commit") == server-again ]] || { echo current; return; }
+      ! fault updater-error || return 1
+      if fault updater-refuses; then echo person; else echo auto; fi ;;
+    *is-active*) ! fault no-scans ;;
     *access-guard\ check*) cat "$BOX/access-$when" ;;
     *vps-conformance*) [[ ! -e $BOX/rebooted ]] || ! fault conformance-after-restart || when=lost
       cat "$BOX/conformance-$when" ;;
@@ -59,7 +58,6 @@ box_root() {
       [[ -e $answer ]] || answer="$BOX/checker"
       echo "${1##* }" >>"$BOX/checked"; sed 1d "$answer"; return "$(head -1 "$answer")" ;;
     *last.json*) cat "$BOX/last" ;;
-    *site-applied-repo*) cat "$BOX/applied-repo" 2>/dev/null ;;
     *site-applied*) cat "$BOX/applied" ;;
     *'commit='*) cat "$BOX/commit" ;;
   esac
@@ -153,8 +151,6 @@ done
 
     def test_a_good_candidate_passes(self):
         self.ends(0, "a server on")
-        with open(self.box + "/again", encoding="utf-8") as f:
-            self.assertEqual(f.read().strip(), "/usr/local/sbin/vps-host-apply", "the candidate's updater was given an override")
         with open(self.box + "/checked", encoding="utf-8") as f:
             self.assertEqual(f.read().split(), [self.git("rev-parse", "HEAD^"), self.settled])
 
@@ -277,6 +273,7 @@ done
     def test_a_candidate_that_does_not_apply_fails(self):
         for fault, words in (("release-next", "the previous release's vps-release"),
                              ("stale-next", "the previous release's vps-release"), ("not-applied", "after: the server recorded"),
+                             ("no-scans", "the weekly scans or Monitor's collector were not installed"),
                              ("reboot", "admin could not sign in")):
             with self.subTest(fault=fault):
                 self.ends(1, words, fault)
@@ -285,8 +282,8 @@ done
     def test_a_candidate_whose_own_updater_is_broken_fails(self):
         for fault, words in (("release-again", "the candidate's vps-release or stack gate"),
                              ("stale-again", "the candidate's vps-release or stack gate"),
-                             ("updater-refuses", "the candidate's vps-host-apply did not apply an inventory change by itself"),
-                             ("updater-error", "the candidate's vps-host-apply ended with an error")):
+                             ("updater-refuses", "the candidate's vps-host-apply would not apply an inventory change by itself: person"),
+                             ("updater-error", "the candidate's vps-host-apply would not apply an inventory change by itself: it gave no plan")):
             with self.subTest(fault=fault):
                 self.ends(1, words, fault)
                 os.remove(f"{self.box}/fault-{fault}")

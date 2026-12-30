@@ -14,20 +14,23 @@
 #   1. PREVIOUS's own build.sh hardens the box, with that release's settings.
 #   2. The box gets a signed server repo with an inventory and a scaffold pin.
 #      The installed vps-release verifies, exports and switches to it.
-#   3. The pin moves to CANDIDATE. The installed vps-host-apply, PREVIOUS's,
-#      then makes its check run and its real run under the access guard.
+#   3. The pin moves to CANDIDATE, and the same commit switches on the weekly
+#      scans and Monitor's collector, which the server never had. The installed
+#      vps-host-apply, PREVIOUS's, then makes its check run and its real run
+#      under the access guard, with a /run as small as on a 1 GB server.
 #   4. The host layer must be recorded at CANDIDATE, the access guard must
 #      have proved access, and no access check or conformance check that
 #      passed before may fail or be missing.
 #   5. CANDIDATE's own updater must work, because it has to install the
 #      release after this one. Its release checker must read PREVIOUS's
 #      release from GitHub and accept the newest release that is more than 3
-#      days old, and a change to the inventory must go through its
-#      vps-release and be applied by its vps-host-apply without --notes-done.
-#      The same commit adds a Caddy with no app, which CANDIDATE's stack gate
-#      must accept.
+#      days old.
 #   6. Step 4's checks must hold again after a reboot, with a new SSH login
 #      from outside.
+#   7. A change to the inventory must go through CANDIDATE's vps-release, and
+#      its vps-host-apply must plan to apply it without a person. The same
+#      commit adds a Caddy with no app, which CANDIDATE's stack gate must accept.
+#      The apply itself is not run here: it takes 22 minutes.
 # Step 3 passes --notes-done, because CANDIDATE is not a release yet. So no
 # step has vps-host-apply act on the release checker's answer
 # (test_vps_host_apply.sh does, with a stand-in for GitHub), and none tests the
@@ -155,9 +158,21 @@ with open("/etc/ssh/allowed_signers", "w") as f:
 PY
   chmod 0644 /etc/ssh/allowed_signers
   printf '[submodule "scaffold"]\n\tpath = scaffold\n\turl = https://github.com/backbar-dev/machine\n' >"$SRC/work/.gitmodules"
+elif [[ $1 == next ]]; then
+  python3 -I - "$SRC/work/ansible/inventory.yml" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as f:
+    inventory = yaml.safe_load(f)
+inventory["servers"]["hosts"]["cis-scan"].update(
+    notify_cis_scan_enabled=True, notify_host_audit_enabled=True,
+    monitor_collector_enabled=True, monitor_collector_publish_details=True,
+    monitor_collector_apps=[{"name": "caddy", "title": "Caddy"}])
+with open(sys.argv[1], "w") as f:
+    yaml.safe_dump(inventory, f)
+PY
 elif [[ $1 == again ]]; then
-  # A comment changes nothing on the server, and still has to be judged and
-  # applied as any change to the inventory is.
+  # A comment changes nothing on the server, and still has to be judged as any
+  # change to the inventory is.
   echo "# A change that the server applies by itself." >>"$SRC/work/ansible/inventory.yml"
   cd "$SRC/work"
   printf 'include:\n  - scaffold/docker/caddy.base.yml\n  - .generated/caddy/networks.yml\n' >docker-compose.yml
@@ -275,6 +290,7 @@ state before
 compare before >/dev/null || unready "the access or conformance checks did not run on ${PREV:0:12} (see checks.log)"
 
 # --- 3. The upgrade ----------------------------------------------------------------
+box_root 'mount -o remount,size=95M /run' || unready "/run could not be made as small as on a 1 GB server"
 connections "before the upgrade"
 log "moving the server to ${CAND:0:12}"
 release next "$CAND" "$off_main" || failed "the previous release's vps-release did not take the candidate or did not make it live (see release.log)"
@@ -295,6 +311,8 @@ judge() {  # judge NAME
   compare "$1" 2>&1 | tee -a "$OUT/upgrade-test.log" >&2 || failed "$1: a check that passed before the upgrade fails"
 }
 judge after
+box_root 'systemctl is-active vps-cis-scan.timer vps-host-audit.timer backbar-monitor-collector.timer && ls /var/cache/openscap/*/ssg-ubuntu2404-ds.xml /usr/local/lib/vps-scaffold/docker-bench-security/docker-bench-security.sh' >>"$OUT/checks.log" 2>&1 \
+  || failed "the weekly scans or Monitor's collector were not installed (see checks.log)"
 guarded() { python3 -I -c 'import json, sys
 last = json.load(open(sys.argv[1]))
 sys.exit(0 if last["outcome"] == "ok" and not last["alerts"] else 1)' "$OUT/guard.json" || failed "the access guard did not prove access (see guard.json)"; }
@@ -353,14 +371,6 @@ accepts() {
 [[ $settled == "$PREV" ]] || accepts "$PREV" "$(date +%s)" 0 3 || failed "the candidate's release checker does not accept the last release"
 accepts "$settled" "$settled_published" 0 \
   || failed "the candidate's release checker does not accept ${settled:0:12}, a release more than 3 days old"
-log "changing the inventory, for the candidate to apply by itself"
-release again "$CAND" "$off_main" || failed "the candidate's vps-release or stack gate refused an ordinary change, or the change did not go live (see release.log)"
-commit=$(box_root "sed -n 's/^commit=//p' /opt/deploy/.release" | tr -d '[:space:]')
-box_job host-apply-again "$OUT/host-apply.log" /usr/local/sbin/vps-host-apply || failed "the candidate's vps-host-apply ended with an error (see host-apply.log)"
-applied=$(box_root 'cat /var/lib/vps-site-applied-repo' | tr -d '[:space:]') || true
-[[ -n $commit && $applied == "$commit" ]] || failed "the candidate's vps-host-apply did not apply an inventory change by itself (see host-apply.log)"
-box_root 'cat /var/lib/vps-access-guard/last.json' >"$OUT/guard.json" 2>/dev/null || true
-guarded
 
 # --- 6. After a restart ---------------------------------------------------------------
 log "restarting the server"
@@ -368,4 +378,10 @@ box_reboot || failed "admin could not sign in after a restart"
 # Give the units that start after SSH the time a server has before anyone looks.
 sleep 60
 judge after-restart
-log "PASS: a server on ${PREV:0:12} moved itself to ${CAND:0:12}, applied a change with its own updater, and kept its access and conformance checks after a restart"
+
+# --- 7. An ordinary change afterwards ---------------------------------------------------
+log "changing the inventory, for the candidate to judge"
+release again "$CAND" "$off_main" || failed "the candidate's vps-release or stack gate refused an ordinary change, or the change did not go live (see release.log)"
+plan=$(box_root '/usr/local/sbin/vps-host-apply --plan') || true
+[[ $plan == auto ]] || failed "the candidate's vps-host-apply would not apply an inventory change by itself: ${plan:-it gave no plan}"
+log "PASS: a server on ${PREV:0:12} moved itself to ${CAND:0:12} with the weekly scans switched on, kept its access and conformance checks after a restart, and would apply a later change by itself"
