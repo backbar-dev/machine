@@ -20,7 +20,8 @@ def timers_named_in_ansible():
     for top, _, files in os.walk(os.path.join(ROOT, "ansible")):
         for name in files:
             path = os.path.join(top, name)
-            if path == TABLE or "/molecule/" in path:
+            # A timer that only a test makes is not one a server has.
+            if path == TABLE or "/molecule/" in path or name.startswith("test_"):
                 continue
             if name.endswith(".timer") or name.endswith(".timer.j2"):
                 found.setdefault(name[: -len(".j2")] if name.endswith(".j2") else name, path)
@@ -86,6 +87,27 @@ class Table(unittest.TestCase):
                     conf.load_table(f.name)
             finally:
                 os.unlink(f.name)
+
+
+class LastRun(unittest.TestCase):
+    def row(self, result):
+        import tempfile
+        from unittest import mock
+        unit = {"LoadState": "loaded", "UnitFileState": "enabled", "ActiveState": "active", "Result": result}
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "ansible"))
+            with open(os.path.join(d, "ansible", "host-expectations.tsv"), "w") as f:
+                f.write("backup.timer always 2h\n")
+            with mock.patch.object(conf, "show", lambda *a: unit), mock.patch.object(conf, "last_trigger_age", lambda *a: 720):
+                return conf.check(d, None)["results"][0]
+
+    def test_a_skipped_run_is_a_note_and_not_a_failure(self):
+        r = self.row("exec-condition")
+        self.assertEqual((r["status"], r["detail"]), ("ok", "its last run was skipped by the job's own condition; last fired 12 min ago"))
+
+    def test_a_failed_run_still_fails(self):
+        for result in ("exit-code", "timeout", "oom-kill"):
+            self.assertEqual(self.row(result)["status"], "fail")
 
 
 class AccessGuardRow(unittest.TestCase):

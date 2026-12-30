@@ -84,6 +84,41 @@ class Records(unittest.TestCase):
             self.mod.images()
         self.assertIn("web", self.get("images.json")["current"])
 
+    def test_the_release_is_named_without_a_tag_in_the_deploys_copy(self):
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        machine, copy = os.path.join(self.root, "machine"), os.path.join(self.mod.DEPLOY_STATE, "scaffold.git")
+        git("init", "-q", "-b", "main", machine)
+        git("-C", machine, "commit", "-q", "--allow-empty", "-m", "one")
+        commit = git("-C", machine, "rev-parse", "HEAD")
+        self.manifest(web="1")
+        git("clone", "-q", "--bare", "--no-tags", machine, copy)
+        self.put("applied", commit + "\n")
+        real, reached = self.mod.run, [True]
+
+        def run(argv, timeout=60):  # the real answer of git, from a folder in place of GitHub
+            if "ls-remote" not in argv:
+                return real(argv, timeout)
+            self.assertIn(self.mod.MACHINE_URL, argv)
+            return git("ls-remote", machine, argv[-1]) if reached[0] else None
+        self.mod.run = run
+
+        def named():
+            self.mod.images()
+            return self.get("images.json")["machine"]["release"]
+        self.assertEqual(named(), "")
+        # The release is published after the deploy, first as a plain tag.
+        git("-C", machine, "tag", "v2026.12.30")
+        self.assertEqual(named(), "v2026.12.30")
+        git("-C", machine, "tag", "-a", "-m", "t", "v2026.12.30.2")
+        self.assertEqual(named(), "v2026.12.30.2")
+        reached[0] = False
+        self.assertEqual(named(), "v2026.12.30.2")
+        # The name of one commit is never kept for another.
+        self.put("applied", B + "\n")
+        self.assertEqual(named(), "")
+
     def docker(self, *containers):
         """Docker answers with these (service, image ID, reference) rows, or not at all."""
         def run(argv, timeout=60):
@@ -286,8 +321,10 @@ class Switch(unittest.TestCase):
 
     def test_each_job_exists_in_machine(self):
         names = {f for _, _, files in os.walk(os.path.join(lib.ROOT, "ansible", "roles")) for f in files}
+        with open(os.path.join(lib.ROOT, "ansible", "roles", "deploy-user", "tasks", "main.yml")) as f:
+            self.assertIn("- name: vps-release-verify.service\n", f.read())
         for j in jobs():
-            if j["unit"] != "apt-daily-upgrade.service":  # Ubuntu's own
+            if j["unit"] not in ("apt-daily-upgrade.service", "vps-release-verify.service"):  # Ubuntu's own; written by a task
                 self.assertTrue({j["unit"], j["unit"] + ".j2"} & names, j["unit"])
 
 

@@ -229,7 +229,12 @@ def check(scaffold: str, release: str | None) -> dict:
             if t.get("ActiveState") != "active":
                 problems.append(f"not active ({t.get('ActiveState') or 'unknown'})")
             s = show(svc, "Result", "ActiveState")
-            if s.get("Result") not in ("", "success"):
+            if s.get("Result") == "exec-condition":
+                # The unit's own condition skipped the run, as the hourly backup
+                # does while another long job holds the lock. A job that keeps
+                # being skipped has no success, which vps-job-freshness reports.
+                notes.append("its last run was skipped by the job's own condition")
+            elif s.get("Result") not in ("", "success"):
                 problems.append(f"its last run ended with {s.get('Result')}")
             age = last_trigger_age(t, now)
             if age is None:

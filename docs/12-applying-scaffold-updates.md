@@ -686,7 +686,9 @@ in the deployed scaffold: every timer the server should have (from the
 inventory and the files on the box) must be installed, enabled and active,
 its last run must have succeeded, and it must have fired recently enough
 (backups within 2 h, backup verify within 8 d, the restore drill within
-35 d). It also checks that the applied scaffold is the deployed one. It runs
+35 d). A run that the job skipped by its own condition passes with a note, as
+the hourly backup's does while another long job holds the lock. It also checks
+that the applied scaffold is the deployed one. It runs
 after each host apply and weekly (Monday 07:35 UTC), alerts on a failure,
 and the Monday digest carries its summary. Run it by hand with
 `sudo vps-conformance` (or `--json`).
