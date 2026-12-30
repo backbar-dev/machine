@@ -440,7 +440,7 @@ silently with no output. Run it in the system manager instead:
 ```bash
 sudo systemd-run --unit=site-run \
   --uid=admin --gid=admin --setenv=HOME=/home/admin \
-  --setenv=PYTHONUNBUFFERED=1 --property=WorkingDirectory=/home/admin/server-repo \
+  --property=WorkingDirectory=/home/admin/server-repo \
   ansible-playbook -i ansible/hosts -c local -l <host> \
   scaffold/ansible/site-quick.yml
 ```
