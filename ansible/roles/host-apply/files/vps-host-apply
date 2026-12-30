@@ -1192,7 +1192,6 @@ run_play() {
     -p StandardOutput="append:$log" -p StandardError="append:$log" \
     --setenv=HOME=/root \
     --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    --setenv=PYTHONUNBUFFERED=1 \
     --setenv=PYTHONDONTWRITEBYTECODE=1 \
     --setenv=ANSIBLE_CONFIG="$release/scaffold/ansible/ansible.cfg" \
     --setenv=ANSIBLE_COLLECTIONS_PATH="$VENV/collections" \
