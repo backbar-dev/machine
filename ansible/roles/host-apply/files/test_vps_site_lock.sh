@@ -146,11 +146,16 @@ rc=0; systemctl start vps-heavy-test.service 2>/dev/null || rc=$?
 [[ $rc -ne 0 && ! -e /run/vps-heavy-test.out ]] && ok || bad "on-timeout fail should fail the run while a play holds the lock (rc=$rc)"
 systemctl reset-failed vps-heavy-test.service 2>/dev/null || true
 unit_with skip
+# systemd forgets how a unit ended that nothing refers to. A job's timer refers to it.
+printf '[Timer]\nOnCalendar=2100-01-01\n' > /run/systemd/system/vps-heavy-test.timer
+systemctl daemon-reload; systemctl start vps-heavy-test.timer
 rc=0; systemctl start vps-heavy-test.service || rc=$?
 [[ $rc -eq 0 && ! -e /run/vps-heavy-test.out ]] && ok || bad "on-timeout skip should skip the run without failing it (rc=$rc)"
 [[ "$(systemctl show -p ExecMainStatus --value vps-heavy-test.service)" == 0 ]] && ok || bad "a skipped run should not record a failure"
-# vps-conformance and vps-job-result tell a skip from a failure by this word.
-[[ "$(systemctl show -p Result --value vps-heavy-test.service) $(cat /run/vps-heavy-test.result)" == "exec-condition exec-condition" ]] && ok || bad "a skipped run should end with exec-condition, also for ExecStopPost"
+# vps-conformance reads the first of these words, and vps-job-result the second.
+words="$(systemctl show -p Result --value vps-heavy-test.service) $(cat /run/vps-heavy-test.result)"
+[[ "$words" == "exec-condition exec-condition" ]] && ok || bad "a skipped run should end with exec-condition for systemctl and for ExecStopPost: $words"
+systemctl stop vps-heavy-test.timer; rm -f /run/systemd/system/vps-heavy-test.timer
 VPS_HEAVY_LOCK_TOKEN="$tp" $H held && ok || bad "the play should still hold the lock after the units gave up"
 $L release --token "$tp" >/dev/null
 
