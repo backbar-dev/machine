@@ -77,7 +77,7 @@ fi
 # that catalogue, and Caddy refuses a matcher name defined twice in one site,
 # so a new pin can stop every site on a server. INTERLOCK_DIR may name a clone
 # that already holds the commit.
-pin="$(python3 "$REPO/scripts/coverage/check.py" --print-pin)"
+pin="$(python3 "$REPO/scripts/interlock-pin.py")"
 il="${INTERLOCK_DIR:-}"
 if [ -z "$il" ]; then
   il="$WORK/interlock"

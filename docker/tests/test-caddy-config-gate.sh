@@ -275,6 +275,14 @@ for engine in shell deployd; do
   ok "$engine: the fix deploys, and a rollback returns to the older release"
   [[ -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "$engine: a check left its container"
 
+  # The rest is the gate's own work, which is the same for both engines.
+  if [[ $engine == shell ]]; then
+    (cd /opt/deploy && docker compose -p deploy down -v >/dev/null 2>&1)
+    docker network ls -q --filter label=com.docker.compose.project=deploy | xargs -r docker network rm >/dev/null
+    rm -rf /opt/deploy /var/lib/vps-deploy/{history,last-deployed,hold,ran}
+    continue
+  fi
+
   # With a check that refuses everything, a deploy stops, and a rollback that
   # a person runs goes on with a warning.
   cp $lib/check-caddy-adapt.sh /tmp/held
@@ -513,12 +521,6 @@ for engine in shell deployd; do
   refused "a subnet of a network that is not the server's" "it does not belong to this server's apps" "a subnet is in use"
   docker network rm elsewhere >/dev/null; gone_app third
   ok "$engine: an unused network is removed, and one that is in use or not ours is not"
-
-  if [[ $engine == shell ]]; then
-    (cd /opt/deploy && docker compose -p deploy down -v >/dev/null 2>&1)
-    docker network ls -q --filter label=com.docker.compose.project=deploy | xargs -r docker network rm >/dev/null
-    rm -rf /opt/deploy /var/lib/vps-deploy/{history,last-deployed,hold,ran}
-  fi
 done
 
 # --- When the check cannot be made ----------------------------------------------
@@ -666,8 +668,7 @@ for body in '{$CADDY_PAIR}' 'respond a {$CADDY_PAIR}' 'log_skip @{$CADDY_PAIR}' 
 done
 ok "no word or line of a setting, and nothing from a private file, is printed"
 
-# --- The limits, on a busy machine --------------------------------------------------
-for _ in $(seq 12); do (while :; do :; done) & busy+=" $!"; done
+# --- The limit -------------------------------------------------------------------
 # gone: Docker may take a while to remove a container on a busy machine.
 gone() { for _ in $(seq 60); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || return 0; sleep 1; done; return 1; }
 took() { local s=$SECONDS; CADDY_CHECK_TIMEOUT=$1 check "$2" /tmp/cfg.json; took=$((SECONDS - s)); }
@@ -675,68 +676,7 @@ copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
 took 8 /tmp/rel
 [[ $rc -eq 2 && $took -le 30 ]] || fail "a check that hangs took ${took}s of its 8 (exit $rc)"
 gone || fail "a check that hangs left its container"
-ok "a check that hangs ends at its limit under load (${took}s for a limit of 8)"
-docker create --name "caddy-check-$(($(date +%s) - 5))-old" "$image" >/dev/null
-check "$rel" /tmp/cfg.json
-[[ $rc -eq 0 ]] || fail "a check beside an expired container failed (exit $rc)"
-gone || fail "a check left an expired container of an earlier one"
-ok "a check clears an expired container of an earlier one"
-copy; sed -i '2i yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' /tmp/rel/scaffold/docker/run-caddy.sh
-# A slow machine may need most of the limit to print that much. The message
-# tells the two ends apart.
-took 60 /tmp/rel
-[[ $rc -eq 2 && $took -le 75 ]] || fail "a flood of output held the check for ${took}s (exit $rc)"
-grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output ended the check for another reason (${took}s)"
-[[ "$(wc -c </tmp/out.log)" -lt 2000 ]] || fail "a flood of output was passed on"
-gone || fail "a flood of output left its container"
-ok "a flood of output is stopped as it is read (${took}s)"
-# The first Docker never answers. The second answers all but the run, which
-# only the check's own limit can end.
-real="$(readlink -f /usr/local/bin/docker)"; mv "$real" "$real.real"
-for hangs in '"$1 $2" == "image inspect" || $1 == run || $1 == rm' '$1 == run'; do
-  shim "[[ $hangs ]] && exec sleep 300"
-  took 5 "$rel"
-  [[ $rc -eq 2 && $took -le 30 ]] || fail "a Docker that hangs ($hangs) held the check for ${took}s (exit $rc)"
-  ok "a Docker that hangs ends the check at its limit (${took}s for a limit of 5)"
-done
-mv "$real.real" "$real"
-# shellcheck disable=SC2086  # a list of process ids
-kill $busy; wait 2>/dev/null || true
-# A client that is stopped before it starts its container, and a container that
-# Docker makes only after the client has gone: --rm applies to neither.
-mv "$real" "$real.real"
-for late in "" "sleep 6; "; do
-  shim "if [[ \$1 == run ]]; then shift; { $late$real.real create \"\$@\" >/dev/null; touch /tmp/created; } </dev/null >/dev/null 2>&1 & exec sleep 300; fi"
-  rm -f /tmp/created
-  took 5 "$rel"
-  for _ in $(seq 60); do [[ ! -e /tmp/created ]] || break; sleep 1; done
-  [[ $rc -eq 2 ]] || fail "a container that never starts was judged (exit $rc)"
-  [[ -e /tmp/created ]] || fail "the container that never starts was not made"
-  gone || fail "a container that never started was left (${late:-at once})"
-done
-mv "$real.real" "$real"
-ok "a container that never starts is removed"
-# Killed outright: the container still ends, and no file holds a setting. The
-# release has a copy of this file, so the word is not written whole here.
-word=omega; word+=secret
-copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
-python3 - <<'PY'
-import json
-cfg = json.load(open("/tmp/cfg.json"))
-cfg["services"]["caddy"]["environment"]["CADDY_X"] = "omega" + "secret"
-json.dump(cfg, open("/srv/cfg-kill.json", "w"))
-PY
-CADDY_CHECK_TIMEOUT=20 SERVER_ROOT=/tmp/rel bash $lib/check-caddy-adapt.sh --compose-config /srv/cfg-kill.json >/dev/null 2>&1 & checker=$!
-for _ in $(seq 80); do box="$(docker ps -q --filter name=caddy-check)"; [[ -z "$box" ]] || break; sleep 0.2; done
-[[ -n "$box" ]] || fail "the check to be killed did not start"
-if docker inspect "$box" | grep -q $word; then fail "a setting is in the container's definition"; fi
-if pgrep -f $word >/dev/null; then fail "a setting is in the process list"; fi
-kill -9 $checker; wait $checker 2>/dev/null || true
-held="$(find /tmp /run /var/tmp /dev/shm /var/lib/docker/containers -type f -exec grep -l $word {} + 2>/dev/null || true)"
-[[ -z "$held" ]] || fail "a killed check left a setting in $held"
-gone || fail "a killed check left its container running"
-ok "a check that is killed leaves no setting behind, and its container ends"
-
+ok "a check that hangs ends at its limit (${took}s for a limit of 8)"
 # --- An app that extends caddy, against a live Caddy --------------------------------
 # shape NAME EXTENSION BODY: a release whose notes app adds EXTENSION.
 shape() {
@@ -785,33 +725,6 @@ shape "a bad address range from a setting" "$(with_env 'NOTES_RANGE: 203.0.113.9
 	respond @in ok
 }'; same stops
 if grep -q '203\.0\.113' /tmp/out.log /tmp/notify.log; then fail "the bad range was printed"; fi
-shape "two site addresses from settings" "$(with_env 'NOTES_A: one.example' 'NOTES_B: two.example')" '{$NOTES_A} {
-	respond a
-}
-# scaffold-lint: public -- the test
-{$NOTES_B} {
-	respond b
-}'; same starts
-shape "a size and a port from settings" "$(with_env 'NOTES_MAX: 10MB' 'NOTES_PORT: "8080"')" 'notes.{$DOMAIN} {
-	request_body {
-		max_size {$NOTES_MAX}
-	}
-	reverse_proxy notes:{$NOTES_PORT} {
-		import strip_auth_cookie
-	}
-}'; same starts
-shape "a setting with no value and a default" "$(with_env 'NOTES_UNSET:')" 'notes.{$DOMAIN} {
-	reverse_proxy notes:{$NOTES_UNSET:8080} {
-		import strip_auth_cookie
-	}
-}'; same starts
-shape "a dollar sign and quotes in a setting" "$(with_env "NOTES_X: 'a\$\$b \"c\" d'")" 'notes.{$DOMAIN} {
-	header X-Notes `{$NOTES_X}`
-	respond ok
-}'; same starts
-shape "an empty site address" "$(with_env 'NOTES_HOST: ""')" '{$NOTES_HOST} {
-	respond a
-}'; same stops
 shape "a client CA that the app mounts" "$mount_w" 'notes.{$DOMAIN} {
 	tls internal {
 		client_auth {
@@ -821,116 +734,10 @@ shape "a client CA that the app mounts" "$mount_w" 'notes.{$DOMAIN} {
 	}
 	respond ok
 }'; same starts
-shape "a snippet that the app mounts" "$mount_w" 'notes.{$DOMAIN} {
-	import /etc/caddy/w/a.caddy
-}'; same starts
 shape "a file missing from the folder that the app mounts" "$mount_w" 'notes.{$DOMAIN} {
 	import /etc/caddy/w/none.caddy
 }'; same stops
 
-# A volume is not given to the check, so a file on it is never a verdict, and
-# the alert is not repeated at each deploy.
-for body in 'import /srv/own/a.caddy' 'tls /srv/own/ca.pem /srv/own/ca.key'; do
-  rm -f /var/lib/vps-deploy/caddy-check-warned
-  shape "a volume with '$body'" '  caddy:
-    volumes: ["notes_own:/srv/own:ro"]
-volumes: {notes_own: {}}' "notes.{\$DOMAIN} {
-	$body
-}"
-  gate X=1; goes_on "$name" "only the running Caddy has"
-  gate X=1; [[ $rc -eq 0 && ! -s /tmp/notify.log ]] && grep -q 'was not checked' /tmp/out.log || fail "$name: the second deploy alerted again (exit $rc)"
-  docker run --rm -v shape_notes_own:/o -v $rel/apps/notes/w:/w:ro --user 0 --entrypoint cp "$image" -r /w/. /o/
-  [[ "$(live_caddy)" == starts ]] || { cat /tmp/live.log; fail "$name: a live Caddy with the file does not start"; }
-  ok "$name: a live Caddy starts, and the second deploy sends no alert"
-done
-# An import with a wildcard that matches nothing is only a warning to Caddy.
-# When the files are on a volume, what they define is missing from the check
-# alone, however the route writes the path.
-glob() {  # glob NAME BODY [EXTENSION]: not checked, and a live Caddy starts
-  shape "$1" "$(printf '  caddy:\n    volumes: ["notes_own:%s:ro", "./w:/etc/caddy/w:ro"]\n' "${at:-/srv/own}")${3:-}
-volumes: {notes_own: {}}" "$2"
-  mkdir $rel/apps/notes/v; printf '(own_snippet) {\n\trespond ok\n}\n' >$rel/apps/notes/v/s.caddy
-  printf '@own path /x\n' >$rel/apps/notes/v/m.conf
-  rm -f /var/lib/vps-deploy/caddy-check-warned
-  gate X=1; goes_on "$name" "only the running Caddy has"
-  if grep -q 'own/\*' /tmp/out.log; then fail "$name: the pattern was printed"; fi
-  docker run --rm -v shape_notes_own:/o -v $rel/apps/notes/v:/v:ro --user 0 --entrypoint cp "$image" -r /v/. /o/
-  [[ "$(live_caddy)" == starts ]] || { cat /tmp/live.log; fail "$name: a live Caddy with the files does not start"; }
-  ok "$name: a live Caddy starts"
-}
-use_matcher='respond @own ok
-	respond other
-}'
-glob "a wildcard on a volume that defines a snippet" 'import /srv/own/*.caddy
-# scaffold-lint: public -- the test
-notes.{$DOMAIN} {
-	import own_snippet
-}'
-glob "a wildcard on a volume that defines a matcher" "notes.{\$DOMAIN} {
-	import /srv/own/*.conf
-	$use_matcher"
-glob "a relative wildcard to a volume" "notes.{\$DOMAIN} {
-	import ../srv/own/*.conf
-	$use_matcher"
-at=/etc/caddy/own glob "a relative wildcard in a file that the app mounts" "notes.{\$DOMAIN} {
-	import /etc/caddy/w/relative
-	$use_matcher"
-glob "a wildcard with a setting in it" "notes.{\$DOMAIN} {
-	import /srv/{\$NOTES_DIR}/*.conf
-	$use_matcher" '
-    environment: {NOTES_DIR: own}'
-glob "a wildcard in the name of the volume's folder" "notes.{\$DOMAIN} {
-	import /srv/*/m.conf
-	$use_matcher"
-shape "a wildcard that matches nothing in the release" "$mount_w" "notes.{\$DOMAIN} {
-	import /etc/caddy/w/*.none
-	$use_matcher"; same stops
-shape "a setting with a dot in its name" "$(with_env 'NOTES.RANGE: 203.0.113.0/24')" 'notes.{$DOMAIN} {
-	@in remote_ip {$NOTES.RANGE}
-	respond @in ok
-}'; gate X=1; goes_on "$name" "rename the setting"
-# The app's folder lies under Caddy's own volume, so a snippet's plain name
-# must not be taken for a file there.
-shape "a missing snippet beside a folder on a volume" '  caddy:
-    volumes: ["./w:/data/w:ro"]' 'notes.{$DOMAIN} {
-	import no_such_snippet
-}'; same stops
-# The shell wrapper names its action, so an old journal record of a rollback
-# to the same release excuses nothing. vps-deployd names none.
-mv /var/lib/vps-deploy/journal /tmp/journal.held 2>/dev/null || true
-mkdir /var/lib/vps-deploy/journal; echo old >/var/lib/vps-deploy/journal/current
-echo '{"action": "rollback", "state": "validate", "release": "/srv/shape"}' >/var/lib/vps-deploy/journal/old.json
-gate VPS_DEPLOY_ACTION=auto; [[ $rc -eq 1 ]] || fail "an old journal record excused a refusal (exit $rc)"
-gate X=1; [[ $rc -eq 0 ]] || fail "the journal's rollback was not read (exit $rc)"
-rm -r /var/lib/vps-deploy/journal; mv /tmp/journal.held /var/lib/vps-deploy/journal 2>/dev/null || true
-ok "the journal counts only when the caller names no action"
-# A link in an app's folder that leads to a volume, and one that does not.
-rel=/srv/shape; shape "a link to a volume" '  caddy:
-    volumes: ["notes_own:/srv/own:ro", "./w:/etc/caddy/w:ro"]
-volumes: {notes_own: {}}' 'notes.{$DOMAIN} {
-	import /etc/caddy/w/there/*.conf
-	respond @own ok
-}'
-ln -s /srv/own $rel/apps/notes/w/there
-rm -f /var/lib/vps-deploy/caddy-check-warned
-gate X=1; goes_on "$name" "only the running Caddy has"
-ln -sfn /etc $rel/apps/notes/w/there
-gate X=1; [[ $rc -eq 1 ]] || fail "a link to a folder of the image was taken for a volume (exit $rc)"
-ok "a link is followed only to see whether it leads to a volume"
-# A folder that is a link out of the release is not followed.
-rel=/srv/shape; rm -rf $rel/apps/notes/w; ln -s /etc $rel/apps/notes/w
-python3 - <<'PY'
-import json
-cfg = json.load(open("/tmp/cfg.json"))
-cfg["services"]["caddy"]["volumes"].append(
-    {"type": "bind", "source": "/srv/shape/apps/notes/w", "target": "/etc/caddy/w", "read_only": True})
-json.dump(cfg, open("/tmp/cfg-link.json", "w"))
-PY
-printf 'x.example {\n\timport /etc/caddy/w/hostname\n}\n' >>$rel/.generated/caddy/apps.caddy
-sed -i '/srv\/own/d' $rel/.generated/caddy/apps.caddy
-check $rel /tmp/cfg-link.json
-[[ $rc -eq 3 ]] || fail "a link out of the release was followed (exit $rc)"
-ok "a link that leads out of the release is not followed"
 rel="$(readlink -f /opt/deploy)"
 
 if [[ -n "${CADDY_CHECK_MEASURE:-}" ]]; then

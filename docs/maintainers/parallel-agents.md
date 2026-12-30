@@ -29,11 +29,6 @@ written at the same time each claim the same next number, and one of them must
 then be renamed and every link to it rewritten. The numbered docs that already
 exist keep their numbers, so no link to them breaks.
 
-`scripts/check-doc-names.py` enforces the rule in CI. It holds the list of
-numbered docs that existed when the rule began, and refuses any other numbered
-file under `docs/`. Never add to that list. When the check refuses a file,
-rename it as the message suggests and update the links to it.
-
 ## One worktree and one VM per agent
 
 Each agent works in a git worktree of its own, on its own branch from

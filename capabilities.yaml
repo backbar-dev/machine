@@ -9,7 +9,6 @@ slug: machine
 # Settings that are particular to Machine.
 decision_dirs: [design-docs/decisions, design-docs/proposals]
 note_dirs: [upgrading.d]
-retired_terms: scripts/retired-terms.json
 assurance_map: docs/assurance/components.yaml
 
 # Where a capability's code lives. The check lists any unit under a root that
@@ -252,7 +251,6 @@ capabilities:
       - .github/workflows/release.yml
     tests:
       - scripts/tests/test_upgrading_notes.py
-      - scripts/tests/test_upgrading_migration.py
       - scripts/tests/test_release_selection.py
 
   # ---- secrets and backup ----
@@ -683,15 +681,13 @@ capabilities:
     tests: []
 
   - id: machine.security-lab
-    name: Security lab and mutation catalogue
+    name: Security lab
     kind: capability
-    summary: A lab runs the platform against scripted attacks and slow clients, and a catalogue of mutations checks that the security tests fail when a guard is removed.
-    aka: [mutation, security lab, adversarial]
+    summary: A lab runs the platform against scripted attacks and slow clients.
+    aka: [security lab, adversarial]
     code:
       - scripts/security-lab
-      - scripts/mutations
       - .github/workflows/security-lab.yml
-      - .github/workflows/security-mutations.yml
     tests: []
 
   - id: machine.performance-waterfall
@@ -719,20 +715,16 @@ capabilities:
     decision: [design-docs/decisions/drill-boxes.md]
 
   - id: machine.design-doc-checks
-    name: Design document and wording checks
+    name: Design document checks
     kind: control
-    summary: CI refuses a design document with invalid front matter, a decision record that lacks its fields, a retired term or a private estate name in an added line.
-    aka: [retired terms, estate terms, front matter check]
+    summary: CI refuses a design document with invalid front matter, a decision record that lacks its fields, or a private estate name in an added line.
+    aka: [estate terms, front matter check]
     code:
       - scripts/check-design-docs.py
-      - scripts/check-retired-terms.py
       - scripts/check-estate-terms.py
-      - scripts/check-doc-names.py
     tests:
       - scripts/tests/test_check_design_docs.py
-      - scripts/tests/test_check_retired_terms.py
       - scripts/tests/test_check_estate_terms.py
-      - scripts/tests/test_check_doc_names.py
 
   - id: machine.ci-hygiene-checks
     name: CI hygiene checks

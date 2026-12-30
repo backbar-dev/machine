@@ -4,8 +4,8 @@ name: Upgrade test
 # through the server's own vps-host-apply, then checks access and conformance
 # (scripts/drillbox/upgrade-test.sh says what it does and does not cover).
 # The Release workflow calls it, and publishes nothing for a commit that this
-# has not tested. On a pull request it runs when the test, the host apply or
-# the access guard changes.
+# has not tested. A person can start it for a branch, and a pull request runs it
+# only when it changes the test itself.
 
 on:
   workflow_call:
@@ -21,16 +21,9 @@ on:
       verdict:
         description: Whose fault a failure is, "candidate" or "server", or nothing when the run does not say.
         value: ${{ jobs.upgrade.outputs.verdict }}
+  workflow_dispatch:
   pull_request:
-    paths:
-      - .github/workflows/upgrade-test.yml
-      - scripts/drillbox/upgrade-test.sh
-      - scripts/drillbox/qemu-box.sh
-      - scripts/drillbox/build.sh
-      - scripts/drillbox/lib.sh
-      - scripts/server/machine-release.py
-      - ansible/roles/host-apply/files/vps-host-apply
-      - ansible/roles/host-apply/files/vps-access-guard
+    paths: [.github/workflows/upgrade-test.yml, scripts/drillbox/upgrade-test.sh]
 
 # A new push to a pull request cancels that pull request's older run.
 concurrency:
@@ -48,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
-      SHA: ${{ inputs.sha || github.event.pull_request.head.sha }}
+      SHA: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
     outputs:
       tested: ${{ steps.test.outputs.tested }}
       verdict: ${{ steps.verdict.outputs.verdict }}

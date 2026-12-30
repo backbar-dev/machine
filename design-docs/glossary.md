@@ -10,8 +10,8 @@ one sentence of definition, then the names it replaces, then a note where the co
 older page still uses the old name. The access words were decided on 8 December 2026 and
 are set out in Interlock's [administration pages](../gateway/proposals/admin-pages/index.md).
 Where this page and Interlock's code differ, the code is the source of truth, and the
-notes below say where it differs today. A line that names a retired word carries the marker
-that `scripts/check-retired-terms.py` allows; the rule is in the [decision records](decisions/_index.md).
+notes below say where it differs today. The rule for
+retired words is in the [decision records](decisions/_index.md).
 
 ## The components
 
