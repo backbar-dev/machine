@@ -278,7 +278,7 @@ audit_smoke() {
 stage audit-smoke audit_smoke
 
 audit_cis() {
-  local arch over=()
+  local arch
   arch=$(box_root 'uname -m' | tr -d '\r')
   box_job audit-cis-scan "$OUT/audit-cis.log" \
     'cd /root/vps-base-template && rm -rf reports && bash scripts/cis/vm-apply.sh play audit-openscap' \
@@ -288,9 +288,11 @@ audit_cis() {
     || { echo "the scan's results.xml was not found"; return 1; }
   python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/cis-results.xml"
   # A Lima VM differs from a server in known ways (ansible/cis/expected-lima.tsv).
-  [[ $CLOUD == 1 ]] || over=(--overrides "$REPO/ansible/cis/expected-lima.tsv")
+  # A cloud box shares only the two rows that say that no app runs on it.
+  cp "$REPO/ansible/cis/expected-lima.tsv" "$OUT/cis-overrides.tsv"
+  [[ $CLOUD != 1 ]] || grep 'No app runs' "$REPO/ansible/cis/expected-lima.tsv" >"$OUT/cis-overrides.tsv"
   python3 -I "$REPO/scripts/cis/cis-results.py" compare "$OUT/cis-results.xml" "$REPO/ansible/cis/expected-results.tsv" \
-    --arch "$arch" ${over[@]+"${over[@]}"} || { echo "the CIS scan differs from expected-results.tsv ($arch)"; return 1; }
+    --arch "$arch" --overrides "$OUT/cis-overrides.tsv" || { echo "the CIS scan differs from expected-results.tsv ($arch)"; return 1; }
   echo "the CIS scan matches expected-results.tsv ($arch)"
 }
 stage audit-cis audit_cis

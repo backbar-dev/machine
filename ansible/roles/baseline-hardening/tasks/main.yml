@@ -835,15 +835,15 @@
       when: os_auditd_enabled | bool
 
     - name: Restrict audit rules files to 0600
+      tags:
+        - cis:file_permissions_etc_audit_rulesd
       ansible.builtin.file:
         path: "{{ item }}"
         mode: "0600"
         owner: root
         group: root
       loop: "{{ baseline_lax_audit_rules.stdout_lines | default([]) }}"
-      when:
-        - os_auditd_enabled | bool
-        - baseline_cis_l2_audit_rules | bool
+      when: os_auditd_enabled | bool
       register: baseline_pkgconf_9
       # A dry run (--check) installs and creates nothing, so what an earlier task
       # provides for the first time is not there yet; the real run provides it.

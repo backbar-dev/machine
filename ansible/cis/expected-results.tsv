@@ -279,7 +279,7 @@ file_permissions_sshd_drop_in_config	pass	any
 file_permissions_sshd_private_key	pass	any
 file_permissions_sshd_pub_key	pass	any
 file_permissions_unauthorized_world_writable	pass	any
-file_permissions_ungroupowned	pass	any
+file_permissions_ungroupowned	fail	any	Docker's volumes hold files of the containers' own groups, which have no account on the server; the scan searches those volumes too.
 file_permissions_var_log_apt	pass	any
 file_permissions_var_log_audit	pass	any
 file_permissions_var_log_auth	pass	any
@@ -345,7 +345,7 @@ nftables_ensure_default_deny_policy	notapplicable	any
 no_dirs_unowned_by_root	pass	any
 no_empty_passwords_etc_shadow	pass	any
 no_empty_passwords_unix	pass	any
-no_files_unowned_by_user	pass	any
+no_files_unowned_by_user	fail	any	Docker's volumes hold files of the containers' own users, which have no account on the server; the scan searches those volumes too.
 no_forward_files	pass	any
 no_invalid_shell_accounts_unlocked	pass	any
 no_netrc_files	pass	any

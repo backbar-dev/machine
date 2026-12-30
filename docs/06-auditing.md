@@ -204,8 +204,9 @@ applicable on aarch64; their rows name each architecture, and the x86_64 result
 comes from the servers' own scans.
 
 `ansible/cis/expected-lima.tsv` lists the few rules where the Lima VM differs
-from a server, with the reason: Lima's own login user, and Lima reinstalling
-rsync at every boot. `make cis-scan` applies those rows; a server does not.
+from a server, with the reason: Lima's own login user, Lima reinstalling rsync
+at every boot, and no app running on the VM. `make cis-scan` applies those rows;
+a server does not.
 
 #### The CIS v2.0.0 scorer
 
@@ -251,7 +252,7 @@ pinned ComplianceAsCode release (refused unless its SHA-256 matches), the
 tailoring, the expected results and `vps-cis-scan`, and starts
 `vps-cis-scan.timer`. The scan runs on Sunday at 18:20 UTC (Monday 05:20 in
 Melbourne) at idle CPU and IO priority, in the background slice, and takes
-about half a minute.
+about a minute.
 
 Monday's weekly digest carries one line from the scan: the counts, and the
 rules whose result differs from the expected results. A rule that newly fails
@@ -259,12 +260,16 @@ or errors, and is not expected to, also raises one ntfy alert; a difference
 that persists is not alerted again. The latest results, the differences and
 the previous week's are in `/var/lib/vps-notify/cis-scan/`.
 
-The scan is off by default because it holds about 300 MiB while it runs
-(measured on a 1 GiB VM). That suits a 2 GB server, but a 1 GB server running
-apps is better left to `make cis-scan` and the occasional `audit-openscap.yml`.
+The scan is off by default because it holds between 300 and 450 MiB while it
+runs (measured on a server with 1.4 GiB; the service limits it to about 450 MiB).
+That suits a 2 GB server, but a 1 GB server running apps is better left to
+`make cis-scan` and the occasional `audit-openscap.yml`.
 The expected results assume the CIS Level 2 audit rules
 (`baseline_cis_l2_audit_rules: true`), as the production servers have; on a
-server without them, the audit rules show as differences every week.
+server without them, the audit rules show as differences every week. Two rules
+are expected to fail on a server, because they ask for an owner of every file:
+the files in Docker's volumes belong to the containers' own users and groups,
+which have no account on the server.
 
 ### The weekly host audit on a server
 

@@ -129,8 +129,13 @@ MET = {
     "4.5": ("open", "Machine does not use Docker's older signatures. It pins each image by its digest instead, so that no other image can take its place."),
     "4.6": ("open", "The benchmark looks at the image. Machine asks for the health check in the app's Compose file, which the containers suite checks."),
     "5.3": ("not applicable", "Ubuntu uses AppArmor and not SELinux."),
+    "5.8": ("open", "Caddy is the public web server, so it publishes ports 80 and 443. No other container of Machine's uses a port below 1024."),
+    "5.9": ("open", "Caddy publishes ports 80 and 443. Where ntfy is installed, it publishes one port on the loopback address, which only the server itself can reach. Apps need no published port, because Caddy reaches them on private networks."),
+    "5.12": ("open", "Machine gives no container a CPU priority of its own, and accepts this gap. Only groups of containers have a priority: Caddy's group goes ahead of the apps, and batch work comes last."),
+    "5.14": ("open", "Caddy is a public web server and has to listen on every address of the server."),
+    "5.25": ("open", "The check fails as soon as a container names a group. Machine puts containers in its own memory groups on purpose, because the groups limit the memory that the apps use together. The containers suite checks that no container names another group."),
 }
-for _id in ("5.2", "5.4", "5.5", "5.6", "5.10", "5.11", "5.13", "5.16", "5.17", "5.18", "5.21", "5.22", "5.25", "5.26", "5.27",
+for _id in ("5.2", "5.4", "5.5", "5.6", "5.10", "5.11", "5.13", "5.16", "5.17", "5.18", "5.21", "5.22", "5.26", "5.27",
             "5.29", "5.32"):
     MET[_id] = ("machine", CONTAINER)
 
