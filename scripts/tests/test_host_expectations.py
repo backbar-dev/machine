@@ -20,7 +20,8 @@ def timers_named_in_ansible():
     for top, _, files in os.walk(os.path.join(ROOT, "ansible")):
         for name in files:
             path = os.path.join(top, name)
-            if path == TABLE or "/molecule/" in path:
+            # A timer that only a test makes is not one a server has.
+            if path == TABLE or "/molecule/" in path or name.startswith("test_"):
                 continue
             if name.endswith(".timer") or name.endswith(".timer.j2"):
                 found.setdefault(name[: -len(".j2")] if name.endswith(".j2") else name, path)
