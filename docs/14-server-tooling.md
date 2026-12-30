@@ -221,8 +221,8 @@ such as `ansible.cfg`, `Caddyfile.local`,
 `docker-compose.override.yml.example` and the `.gitignore` block, and seed
 `.scaffold-server.yml`; a file left unstaged fails CI on drift.
 
-The scaffold must sit at a Machine release, the one the preset tag names,
-and CI fails otherwise. Renovate's scaffold update changes only that tag and
+The scaffold must sit at the Machine release that the preset tag names. A later
+commit on Machine's main gives a warning, and CI fails for anything else. Renovate's scaffold update changes only that tag and
 runs the same `check-server-files.sh --fix` as a post-upgrade task in the
 branch (the shared preset holds it, allow-listed on the fleet runner), which
 moves the scaffold to the release, so the pull request carries the refreshed

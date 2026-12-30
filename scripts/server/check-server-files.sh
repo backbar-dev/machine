@@ -501,8 +501,9 @@ if [[ -n "$renovate_cfg" ]]; then
   fi
 fi
 
-# The scaffold gitlink must be exactly the commit of the release the preset
-# tag names; a tag at another commit, or a gitlink between releases, fails.
+# The scaffold gitlink must be the commit of the release the preset tag names.
+# A later commit on Machine's main is a correction taken before its release,
+# and only gives a warning. Anything else fails.
 want="$(preset_tag)"
 if [[ -n "$want" ]] && ! git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" >/dev/null 2>&1; then
   git -C "$ROOT_DIR/scaffold" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/$want:refs/tags/$want" 2>/dev/null || true
@@ -511,7 +512,12 @@ if [[ -n "$want" ]]; then
   if ! tagged="$(git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" 2>/dev/null)"; then
     note "differs: the preset tag $want could not be read from $MACHINE_URL, so the scaffold gitlink could not be compared with it. Run the check again when the network is available."
     drift=$((drift + 1)); hand=1
-  elif [[ "$tagged" != "$scaffold_commit" ]]; then
+  elif [[ "$tagged" == "$scaffold_commit" ]]; then :
+  elif git -C "$ROOT_DIR/scaffold" fetch --quiet --no-tags "$MACHINE_URL" "+refs/heads/main:refs/remotes/machine/main" 2>/dev/null \
+    && git -C "$ROOT_DIR/scaffold" merge-base --is-ancestor "$tagged" "$scaffold_commit" \
+    && git -C "$ROOT_DIR/scaffold" merge-base --is-ancestor "$scaffold_commit" refs/remotes/machine/main; then
+    note "warning: the scaffold is at $scaffold_commit on Machine's main, ahead of the preset tag $want."
+  else
     note "differs: the scaffold is at $scaffold_commit, but the preset tag $want names $tagged. Run bash scripts/check-server-files.sh --fix, which moves the scaffold to the tag."
     drift=$((drift + 1))
   fi
