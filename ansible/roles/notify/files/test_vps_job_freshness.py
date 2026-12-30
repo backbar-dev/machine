@@ -141,6 +141,20 @@ class Recorder(unittest.TestCase):
             self.assertTrue(rec["person_needed"])
             self.assertEqual(oct((e.results / "backup.service.json").stat().st_mode & 0o777), "0o640")
 
+    def test_a_job_that_keeps_being_skipped_becomes_overdue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e, unit = Env(tmp), "backup.service"
+            e.config.write_text(f"{unit} 3h\n")
+            e.set_systemd(installed=[unit], enabled=["backup.timer"])
+            for hours, status in ((2, "ok"), (4, "overdue")):
+                success = int(time.time()) - hours * HOUR
+                e.write_record(unit, success)
+                e.record(unit, SERVICE_RESULT="exec-condition", EXIT_CODE="exited", EXIT_STATUS="1")
+                self.assertEqual((e.read(unit)["result"], e.read(unit)["last_success"]), ("exec-condition", success))
+                self.assertEqual(e.statuses()[unit], status)
+            e.check("--notify")
+            self.assertEqual(len(e.notes_sent()), 1)
+
     def test_failure_with_no_history_and_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)

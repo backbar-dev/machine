@@ -7,6 +7,8 @@ monitor_collector_record_jobs:
   - {unit: vps-container-watch.service, part: status}
   - {unit: vps-conformance.service, part: live-state}
   - {unit: vps-version-manifest.service, part: images}
+  # Once a day, for a Machine release that is published after the host apply.
+  - {unit: vps-release-verify.service, part: images}
   - {unit: vuln-scan.service, part: vulnerabilities}
 
 # Seconds between two status records: the container watch's own interval.

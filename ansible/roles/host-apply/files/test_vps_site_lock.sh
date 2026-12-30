@@ -130,6 +130,7 @@ unit_with() {  # unit_with ON_TIMEOUT
 Type=oneshot
 ExecCondition=+$H hold-for %n --owner "the test unit" --wait 2 --max-seconds 60 --on-timeout $1
 ExecStart=/bin/sh -c '$H status > /run/vps-heavy-test.out; sleep 1'
+ExecStopPost=/bin/sh -c 'echo \$\$SERVICE_RESULT > /run/vps-heavy-test.result'
 UNIT
   systemctl daemon-reload
   rm -f /run/vps-heavy-test.out
@@ -148,6 +149,8 @@ unit_with skip
 rc=0; systemctl start vps-heavy-test.service || rc=$?
 [[ $rc -eq 0 && ! -e /run/vps-heavy-test.out ]] && ok || bad "on-timeout skip should skip the run without failing it (rc=$rc)"
 [[ "$(systemctl show -p ExecMainStatus --value vps-heavy-test.service)" == 0 ]] && ok || bad "a skipped run should not record a failure"
+# vps-conformance and vps-job-result tell a skip from a failure by this word.
+[[ "$(systemctl show -p Result --value vps-heavy-test.service) $(cat /run/vps-heavy-test.result)" == "exec-condition exec-condition" ]] && ok || bad "a skipped run should end with exec-condition, also for ExecStopPost"
 VPS_HEAVY_LOCK_TOKEN="$tp" $H held && ok || bad "the play should still hold the lock after the units gave up"
 $L release --token "$tp" >/dev/null
 

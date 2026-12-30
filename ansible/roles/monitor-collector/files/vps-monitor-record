@@ -41,6 +41,7 @@ import time
 OUT = os.environ.get("VPS_MONITOR_RECORD_DIR", "/var/lib/backbar-monitor/host-records")
 DEPLOY_STATE = os.environ.get("VPS_MONITOR_RECORD_DEPLOY_STATE", "/var/lib/vps-deploy")
 APPLIED = os.environ.get("VPS_MONITOR_RECORD_APPLIED", "/var/lib/vps-site-applied")
+MACHINE_URL = "https://github.com/backbar-dev/machine"
 LIVE_STATE = os.environ.get("VPS_MONITOR_RECORD_LIVE_STATE", "/usr/local/lib/vps-scaffold/live-state.sh")
 SCAN_DIR = os.environ.get("STATE_DIR", "/var/lib/vuln-scan")
 TRIVY_CACHE = os.environ.get("CACHE_DIR", "/var/cache/trivy")
@@ -260,14 +261,25 @@ def commit_of(path, key=""):
     return ""
 
 
-def machine_release(commit):
-    """The published Machine release COMMIT is, from the tags that the deploy
-    keeps in its own copy of Machine, or ""."""
-    repo = os.path.join(DEPLOY_STATE, "scaffold.git")
-    if not commit or not os.path.isdir(repo):
+def machine_release(commit, known=""):
+    """The published Machine release COMMIT is, or "". The deploy's own copy of
+    Machine has the tags only on a server with the two-signature rule, and not
+    a tag that was made after the deploy, so Machine's repository is asked when
+    the copy has none. KNOWN is the answer when it cannot be reached."""
+    if not commit:
         return ""
-    raw = run(["git", f"--git-dir={repo}", "for-each-ref", f"--points-at={commit}",
-               "--format=%(refname)", "refs/backbar", "refs/tags"]) or ""
+    raw, repo = "", os.path.join(DEPLOY_STATE, "scaffold.git")
+    if os.path.isdir(repo):
+        raw = run(["git", f"--git-dir={repo}", "for-each-ref", f"--points-at={commit}",
+                   "--format=%(refname)", "refs/backbar", "refs/tags"]) or ""
+    if "/tags/v" not in raw:
+        raw = run(["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+                   "-c", "http.followRedirects=false", "-c", "credential.helper=",
+                   "ls-remote", MACHINE_URL, "refs/tags/v*"])
+        if raw is None:
+            return known
+        # An annotated tag has a second line, with ^{}, for the commit it names.
+        raw = " ".join(ln.split()[1].removesuffix("^{}") for ln in raw.splitlines() if ln.startswith(commit))
     tags = [r.rsplit("/", 1)[-1] for r in raw.split() if "/tags/v" in r]
     return max(tags, key=lambda t: [int(n) for n in re.findall(r"\d+", t)], default="")
 
@@ -303,9 +315,10 @@ def images():
                 changes.append({"at": now, "service": name, "image": (row.get("image") or "").partition("@")[0],
                                 "from": was, "to": new, "release": release, "evidence": "running containers"})
             current[name] = new
-    applied = commit_of(APPLIED)
+    applied, before = commit_of(APPLIED), old.get("machine") or {}
+    known = before.get("release") or "" if before.get("applied") == applied else ""
     record("images.json", {"since": old.get("since") or now, "current": current, "changes": changes[-MAX_CHANGES:],
-                           "machine": {"release": machine_release(applied),
+                           "machine": {"release": machine_release(applied, known), "applied": applied,
                                        "deployed": (man.get("machine") or {}).get("live") or ""}})
 
 
