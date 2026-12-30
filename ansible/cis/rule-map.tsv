@@ -263,7 +263,7 @@ file_permissions_cron_weekly	implemented	os-hardening		2.4.1.5
 file_permissions_crontab	implemented	os-hardening		2.4.1.2
 file_permissions_etc_audit_auditd	default		Ubuntu 24.04 meets it as installed, and no task changes it.	6.2.4.5
 file_permissions_etc_audit_rules	default		Ubuntu 24.04 meets it as installed, and no task changes it.	6.2.4.5
-file_permissions_etc_audit_rulesd	default		Ubuntu 24.04 meets it as installed, and no task changes it.	6.2.4.5
+file_permissions_etc_audit_rulesd	implemented	baseline-hardening		6.2.4.5
 file_permissions_etc_group	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.3
 file_permissions_etc_gshadow	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.7
 file_permissions_etc_issue	default		Ubuntu 24.04 meets it as installed, and no task changes it.	1.6.7
@@ -281,7 +281,7 @@ file_permissions_sshd_drop_in_config	implemented	baseline-hardening		5.1.1
 file_permissions_sshd_private_key	default		Ubuntu 24.04 meets it as installed, and no task changes it.	5.1.2
 file_permissions_sshd_pub_key	default		Ubuntu 24.04 meets it as installed, and no task changes it.	5.1.3
 file_permissions_unauthorized_world_writable	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.11
-file_permissions_ungroupowned	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.12
+file_permissions_ungroupowned	default		Ubuntu 24.04 meets it as installed. A server with apps fails it, because files in Docker's volumes belong to the containers' own groups, which have no account on the server.	7.1.12
 file_permissions_var_log_apt	default		Ubuntu 24.04 meets it as installed, and no task changes it.	6.1.3.1
 file_permissions_var_log_audit	implemented	baseline-hardening		6.2.4.2
 file_permissions_var_log_auth	default		Ubuntu 24.04 meets it as installed, and no task changes it.	6.1.3.1
@@ -351,7 +351,7 @@ nftables_rules_permanent	excepted	docs/08#the-firewall-is-ufw		-
 no_dirs_unowned_by_root	default		Ubuntu 24.04 meets it as installed, and no task changes it.	5.4.2.5
 no_empty_passwords_etc_shadow	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.2.2
 no_empty_passwords_unix	implemented	baseline-hardening		5.3.3.4.1
-no_files_unowned_by_user	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.12
+no_files_unowned_by_user	default		Ubuntu 24.04 meets it as installed. A server with apps fails it, because files in Docker's volumes belong to the containers' own users, which have no account on the server.	7.1.12
 no_forward_files	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.2.10
 no_invalid_shell_accounts_unlocked	default		Ubuntu 24.04 meets it as installed, and no task changes it.	5.4.2.8
 no_netrc_files	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.2.10

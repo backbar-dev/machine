@@ -2546,8 +2546,8 @@
   },
   "xccdf_org.ssgproject.content_rule_file_permissions_etc_audit_rulesd": {
    "fix": "# Remediation is applicable only in certain platforms\nif dpkg-query --show --showformat='${db:Status-Status}' 'linux-base' 2>/dev/null | grep -q '^installed$'; then\n\nfind -P /etc/audit/rules.d/ -maxdepth 1 -perm /u+xs,g+xwrs,o+xwrt  -type f -regextype posix-extended -regex '^.*rules$' -exec chmod u-xs,g-xwrs,o-xwrt {} \\;\n\nelse\n    >&2 echo 'Remediation is not applicable, nothing was done'\nfi",
-   "met_by": "ubuntu",
-   "met_by_text": "Ubuntu 24.04 meets it as installed, and no task changes it.",
+   "met_by": "machine",
+   "met_by_text": "Machine sets this in its role baseline-hardening.",
    "requires": "To properly set the permissions of /etc/audit/rules.d/*.rules, run the command:\n\n$ sudo chmod 0600 /etc/audit/rules.d/*.rules",
    "section": "6.2.4.5",
    "severity": "medium",
@@ -2727,7 +2727,7 @@
   "xccdf_org.ssgproject.content_rule_file_permissions_ungroupowned": {
    "fix": null,
    "met_by": "ubuntu",
-   "met_by_text": "Ubuntu 24.04 meets it as installed, and no task changes it.",
+   "met_by_text": "Ubuntu 24.04 meets it as installed. A server with apps fails it, because files in Docker's volumes belong to the containers' own groups, which have no account on the server.",
    "requires": "If any file is not group-owned by a valid defined group, the cause of the lack of\ngroup-ownership must be investigated. Following this, those files should be deleted or\nassigned to an appropriate group. The groups need to be defined in /etc/group\nor in /usr/lib/group if nss-altfiles are configured to be used\nin /etc/nsswitch.conf.\n\nLocate the mount points related to local devices by the following command:\n\n$ findmnt -n -l -k -it $(awk '/nodev/ { print $2 }' /proc/filesystems | paste -sd,)\n\nFor all mount points listed by the previous command, it is necessary to search for files which\ndo not belong to a valid group using the following command:\n\n$ sudo find MOUNTPOINT -xdev -nogroup 2>/dev/null",
    "section": "7.1.12",
    "severity": "medium",
@@ -3391,7 +3391,7 @@
   "xccdf_org.ssgproject.content_rule_no_files_unowned_by_user": {
    "fix": null,
    "met_by": "ubuntu",
-   "met_by_text": "Ubuntu 24.04 meets it as installed, and no task changes it.",
+   "met_by_text": "Ubuntu 24.04 meets it as installed. A server with apps fails it, because files in Docker's volumes belong to the containers' own users, which have no account on the server.",
    "requires": "If any files are not owned by a user, then the cause of their lack of ownership should be\ninvestigated. Following this, the files should be deleted or assigned to an appropriate user.\n\nLocate the mount points related to local devices by the following command:\n\n$ findmnt -n -l -k -it $(awk '/nodev/ { print $2 }' /proc/filesystems | paste -sd,)\n\nFor all mount points listed by the previous command, it is necessary to search for files which\ndo not belong to a valid user using the following command:\n\n$ sudo find MOUNTPOINT -xdev -nouser 2>/dev/null",
    "section": "7.1.12",
    "severity": "medium",
