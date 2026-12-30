@@ -100,7 +100,7 @@ ok "a run killed in the middle stops nothing afterwards"
 # The poll with the real auto-deploy. The deploy itself is a stand-in that
 # prepares the release, as both deploy paths do.
 export VPS_RELEASE_NET_LIMIT=2
-printf '#!/bin/bash\necho "$1" >>/tmp/sent\n' >/usr/local/bin/vps-notify
+printf '#!/bin/bash\nprintf "%%s\\n" "$1" "$2" >>/tmp/sent\n' >/usr/local/bin/vps-notify
 printf '#!/bin/bash\nset -e\nd="$(vps-release prepare)"\nln -sfn "$d" /opt/deploy\nsed -n "s/^commit=//p" "$d/.release" >/var/lib/vps-deploy/last-deployed\n' >/usr/local/sbin/vps-deploy
 printf '#!/bin/bash\ncase "$1" in show) echo inactive ;; start) shift; exec /usr/local/sbin/auto-deploy >>/tmp/unit 2>&1 ;; esac\n' >/usr/local/sbin/systemctl
 chmod 0755 /usr/local/bin/vps-notify /usr/local/sbin/vps-deploy /usr/local/sbin/systemctl
@@ -119,7 +119,7 @@ done
 ok "a poll that loses contact at any of its steps alerts nobody and is counted"
 next; vps-deploy-poll >/tmp/out 2>&1
 [[ "$(vps-release current)" == "$c4" && ! -e /run/vps-deploy-poll.fails ]] || fail "the next poll did not deploy: $(cat /tmp/out /tmp/unit)"
-grep -q 'Auto-deploy: 1 upstream change applied' /tmp/sent || fail "the deploy was not announced: $(cat /tmp/sent)"
+{ grep -q "Auto-deploy: the server now runs ${c4:0:7}" /tmp/sent && grep -q "Commits since ${c3:0:7}\. A later one can replace an earlier one:" /tmp/sent; } || fail "the deploy was not announced: $(cat /tmp/sent)"
 ok "the next poll with contact deploys the commit"
 
 # --- A run that is ended in the middle, then a boot and a poll ----------------------
