@@ -215,6 +215,32 @@ sudo() {
                     self.assertIn("backup_timers_enabled=true and vps_drill_box=false", result.stdout)
                     self.assertIn("Keep the timers off on drill boxes", result.stdout)
 
+    def test_weekly_digest_counts_the_bans_in_fail2bans_log(self):
+        import subprocess
+        import tempfile
+        script = os.path.join(ROOT, "ansible", "roles", "notify", "files", "vps-log-digest")
+        with tempfile.TemporaryDirectory() as d:
+            for tool, does in (("journalctl", "exit 0"), ("ss", "exit 0"), ("docker", "exit 0"), ("vps-notify", "exit 0"),
+                               ("date", 'case "$*" in "-d "*) echo "2026-12-23 12:00:00";; *) exec /bin/date "$@";; esac')):
+                with open(os.path.join(d, tool), "w") as f:
+                    f.write(f"#!/bin/sh\n{does}\n")
+                os.chmod(os.path.join(d, tool), 0o755)
+            log = os.path.join(d, "fail2ban.log")
+
+            def line(at, text):
+                return f"{at},123 fail2ban.actions        [7]: NOTICE  {text}\n"
+
+            def run():
+                env = {"PATH": d + ":/usr/bin:/bin", "VPS_NOTIFY_CONF": "/dev/null", "VPS_NOTIFY_STATE_DIR": d, "FAIL2BAN_LOG": log}
+                return subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=60).stdout
+            self.assertIn("unknown fail2ban bans", run())
+            with open(log + ".1", "w") as f:
+                f.write(line("2026-12-23 11:59:59", "[sshd] Ban 192.0.2.1") + line("2026-12-23 12:00:00", "[sshd] Ban 192.0.2.2"))
+            with open(log, "w") as f:
+                f.write(line("2026-12-29 01:00:00", "[sshd] Ban 192.0.2.3") + line("2026-12-29 01:00:00", "[sshd] Restore Ban 192.0.2.3")
+                        + line("2026-12-29 02:00:00", "[sshd] Unban 192.0.2.3") + line("2026-12-29 02:00:00", "[sshd] Found 192.0.2.3"))
+            self.assertIn(" 2 fail2ban bans", run())
+
     def test_weekly_digest_names_each_marker(self):
         import subprocess
         import tempfile
