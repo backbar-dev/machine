@@ -24,7 +24,12 @@ add() { msg="${msg}${1}
 # --- SSH abuse and bans -------------------------------------------------------
 ssh_fail="$(journalctl -u ssh --since "$SINCE" --no-pager 2>/dev/null \
   | grep -cE 'Invalid user|Failed publickey|Connection closed by (invalid|authenticating)')" || ssh_fail=0
-bans="$(journalctl -u fail2ban --since "$SINCE" --no-pager 2>/dev/null | grep -c ' Ban ')" || bans=0
+# fail2ban writes its bans to its own log only. logrotate keeps the week before
+# uncompressed. A ban that is restored at a start ("Restore Ban") is not new.
+F2B_LOG="${FAIL2BAN_LOG:-/var/log/fail2ban.log}"
+bans="unknown"
+[ -r "$F2B_LOG" ] && bans="$(cat "$F2B_LOG.1" "$F2B_LOG" 2>/dev/null \
+  | awk -v since="$(date -d "$SINCE" '+%Y-%m-%d %H:%M:%S')" '$1 " " $2 >= since && /\[sshd\] Ban / {n++} END {print n + 0}')"
 add "SSH: ${ssh_fail} failed/invalid attempts, ${bans} fail2ban bans"
 
 # --- sudo sessions -------------------------------------------------------------
