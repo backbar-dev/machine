@@ -468,8 +468,10 @@ The shell's per-app gates run next, through the same helpers: `check-app-declara
 own scaffold (an image that declares more than the server allows), and
 `vps-deploy-precheck` (an app's own settings check, told to `--skip` every
 service a declaration held, so it never runs a held image). A held app keeps the
-containers it has, gets no candidate, and its hook is not run; the rest of
-the deploy goes ahead, and the run exits 4. A gate that cannot run refuses
+containers it has, gets no candidate, and its hook is not run. The one-shot
+services that prepare its data, such as `<app>-uid-init`, are held with it. The
+rest of the deploy goes ahead, and the run exits 4 for a pre-deploy check's hold
+and 0 for a declaration's. A gate that cannot run refuses
 the deploy before anything changes. An automatic rollback checks the
 release it restores with the new release's checker (`--root` set to the
 previous release, as the shell does): a held image there keeps the

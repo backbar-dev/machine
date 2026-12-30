@@ -1007,6 +1007,7 @@ func (e *Engine) declarationsAndPrecheck(p *plan.Plan) error {
 		}
 		summary = append(summary, h.App+": "+h.Why)
 	}
+	holdOneShots(e.newProj, held)
 	if len(holds) > 0 {
 		var names []string
 		for a := range apps {
@@ -1041,6 +1042,7 @@ func (e *Engine) declarationsAndPrecheck(p *plan.Plan) error {
 		apps[s] = true
 		pheld[s] = true
 	}
+	holdOneShots(e.newProj, held)
 	r.HeldServices, r.HeldApps, r.PrecheckHeld = sortedKeys(held), sortedKeys(apps), sortedKeys(pheld)
 	if len(held) > 0 {
 		e.logf("holding back %s (services %s); deploying the rest.", strings.Join(r.HeldApps, ", "), strings.Join(r.HeldServices, " "))
@@ -1053,7 +1055,38 @@ func (e *Engine) declarationsAndPrecheck(p *plan.Plan) error {
 	return nil
 }
 
-// notHeld lists a stack's services less the held ones.
+// holdOneShots also holds each service that runs once before a held one. It
+// prepares what the held service uses, so it must not run for a version that
+// does not start, and compose up --wait fails on a service that has ended
+// unless one that waits for it comes up in the same call.
+func holdOneShots(p *plan.Project, held map[string]bool) {
+	for more := true; more; {
+		more = false
+		for n, s := range p.Services {
+			if !held[n] && slices.ContainsFunc(s.AwaitedBy, func(by string) bool { return held[by] }) {
+				held[n], more = true, true
+			}
+		}
+	}
+}
+
+// withWaiting adds the services that wait for a one-shot service of the list,
+// so that Compose runs it first and does not take its end for a failure.
+func withWaiting(p *plan.Project, svcs []string) []string {
+	for i := 0; i < len(svcs); i++ { // it grows
+		if s := p.Services[svcs[i]]; s != nil {
+			for _, by := range s.AwaitedBy {
+				if !slices.Contains(svcs, by) {
+					svcs = append(svcs, by)
+				}
+			}
+		}
+	}
+	return svcs
+}
+
+// notHeld lists a stack's services less the held ones, and first holds the
+// one-shot services that this release gives the held ones.
 func (e *Engine) notHeld(dir string) []string {
 	b, err := e.W.Stack.Config(dir)
 	if err != nil {
@@ -1063,6 +1096,12 @@ func (e *Engine) notHeld(dir string) []string {
 	if err != nil {
 		return nil
 	}
+	held := map[string]bool{}
+	for _, s := range e.rec.HeldServices {
+		held[s] = true
+	}
+	holdOneShots(proj, held)
+	e.rec.HeldServices = sortedKeys(held)
 	var out []string
 	for n := range proj.Services {
 		out = append(out, n)
@@ -1341,6 +1380,7 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 			mountSvcs = append(mountSvcs, c.Name)
 		}
 	}
+	netSvcs, mountSvcs = withWaiting(e.newProj, netSvcs), withWaiting(e.newProj, mountSvcs)
 	// The services whose data changed open first: each is closed to people
 	// until it does, and nothing after it can then send its data back.
 	for _, svc := range p.ByStrategy(plan.SafeUpdate) {
@@ -1927,15 +1967,16 @@ func (e *Engine) restoreUp(prevHead, prevScaffold string) error {
 		}
 	}
 	held := len(r.HeldServices) > 0
+	back := UpOptions{}
+	if held {
+		back = UpOptions{Services: e.notHeld(e.C.Link), NoDeps: true}
+		mounted, onNets = e.withoutHeld(mounted), e.withoutHeld(onNets)
+	}
 	if len(onNets) > 0 {
 		e.logf("recreating services on networks whose definition changed: %s", strings.Join(onNets, " "))
 		if err := e.up(UpOptions{Services: onNets, ForceRecreate: true, NoDeps: held}); err != nil {
 			return err
 		}
-	}
-	back := UpOptions{}
-	if held {
-		back = UpOptions{Services: e.notHeld(e.C.Link), NoDeps: true}
 	}
 	if !held || len(back.Services) > 0 {
 		if err := e.up(back); err != nil {
@@ -1986,7 +2027,7 @@ func (e *Engine) restoreChanges(from, to, fromScaffold, toScaffold string) (moun
 			onNets = append(onNets, c.Name)
 		}
 	}
-	return mounted, onNets
+	return withWaiting(proj, mounted), withWaiting(proj, onNets)
 }
 
 // ---- commit --------------------------------------------------------------
