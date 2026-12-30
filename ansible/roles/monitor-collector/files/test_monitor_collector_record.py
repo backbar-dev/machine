@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,7 +28,7 @@ def load(root):
     mod = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
     loader.exec_module(mod)
-    for name in ("OUT", "DEPLOY_STATE", "SCAN_DIR", "TRIVY_CACHE", "APPLIED"):
+    for name in ("OUT", "DEPLOY_STATE", "SCAN_DIR", "TRIVY_CACHE", "APPLIED", "F2B_LOG"):
         setattr(mod, name, os.path.join(root, name.lower()))
     return mod
 
@@ -203,7 +204,7 @@ esac
         answers = {
             "list-timers": json.dumps([{"next": 1796173323000000, "last": 0, "unit": "backup.timer", "activates": "backup.service"}]),
             "list-units": json.dumps([{"unit": "b.service", "active": "failed"}]),
-            "ps": "", "status": "|- Currently banned:\t2\n|- Total banned:\t9\n`- Banned IP list:\t192.0.2.1 192.0.2.2\n",
+            "show": "", "ps": "", "status": "|- Currently banned:\t2\n|- Total banned:\t9\n`- Banned IP list:\t192.0.2.1 192.0.2.2\n",
         }
         self.mod.run = lambda argv, timeout=60: answers[argv[1]]
         self.mod.status()
@@ -219,6 +220,61 @@ esac
         answers["status"] = None
         self.mod.status()
         self.assertIsNone(self.get("status.json")["bans"])
+
+    def test_status_says_how_each_job_last_ended(self):
+        answers = {"list-timers": json.dumps([{"last": 1796173000000000, "next": 0, "unit": f"{u}.timer", "activates": a} for u, a in
+                                              (("ok", "ok.service"), ("bad", "bad.service"), ("busy", "busy.service"),
+                                               ("skip", "skip.service"), ("lock", "lock.service"), ("never", "never.service"), ("gone", None))]),
+                   "list-units": "[]"}
+
+        def unit(name, state="inactive", result="success", start="", end="", condition="yes", checked=""):
+            return (f"Id={name}.service\nActiveState={state}\nResult={result}\nConditionResult={condition}\nConditionTimestamp={checked}\n"
+                    f"InactiveExitTimestamp={start}\nInactiveEnterTimestamp={end}\n")
+
+        def runs():
+            return {t["unit"]: tuple(t.get(k) for k in ("started", "finished", "result", "success"))
+                    for t in self.get("status.json")["timers"]}
+        answers["show"] = "\n".join([unit("ok", start="@100", end="@110", checked="@100"),
+                                     unit("bad", "failed", "exit-code", "@200", "@210", checked="@200"),
+                                     unit("busy", "activating", start="@300", end="@290", checked="@300"),
+                                     unit("skip", condition="no", checked="@400"),
+                                     unit("lock", result="exec-condition", start="@600", end="@601", condition="no", checked="@600"),
+                                     unit("never", condition="no")])
+        self.mod.run = lambda argv, timeout=60: answers.get(argv[1])
+        self.mod.container_health = dict
+        self.mod.status()
+        first = {"ok.service": (100, 110, "success", 100), "bad.service": (200, 210, "exit-code", 0), "busy.service": (None,) * 4,
+                 "skip.service": (400, 400, "condition", 0), "lock.service": (600, 600, "exec-condition", 0), "never.service": (None,) * 4}
+        self.assertEqual(runs(), first)
+        # After a restart systemd has forgotten every run. One job has failed since.
+        answers["show"] = "\n".join([unit("ok", "failed", "timeout", "@500", "@510", checked="@500"),
+                                     *(unit(n, condition="no") for n in ("bad", "busy", "skip", "lock", "never"))])
+        self.mod.status()
+        self.assertEqual(runs(), {**first, "ok.service": (500, 510, "timeout", 100)})
+        answers["show"] = None
+        self.mod.status()
+        self.assertEqual(runs()["bad.service"], first["bad.service"])
+
+    def test_the_bans_of_the_day_before_are_counted_from_the_log(self):
+        log = os.path.join(self.root, "fail2ban.log")
+        self.mod.F2B_LOG = log
+        day = 1796083200  # a midnight, UTC
+
+        def line(at, text):
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) + f",123 fail2ban.actions        [7]: NOTICE  {text}\n"
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(line(day, "[sshd] Ban 192.0.2.1") + line(day + 14399, "[sshd] Restore Ban 192.0.2.1") + "no time\n"
+                    + line(day + 14400, "[sshd] Found 192.0.2.2 - 2026-12-01 04:00:00") + line(day + 86399, "[sshd] Ban 192.0.2.2")
+                    + line(day + 50000, "[sshd] Unban 192.0.2.1") + line(day + 50000, "[other] Ban 192.0.2.1")
+                    + line(day + 86400, "[sshd] Ban 192.0.2.3"))
+        now = day + 86400 + 300
+        self.assertIsNone(self.mod.access(None, now), "the log starts within the day")
+        with open(log + ".1", "w", encoding="utf-8") as f:
+            f.write(line(day - 5, "[sshd] Ban 192.0.2.9"))
+        got = self.mod.access(None, now)
+        self.assertEqual(got, {"start": day, "ssh_bans": [1, 0, 0, 0, 0, 1], "ssh_failures": 1})
+        os.unlink(log)
+        self.assertEqual(self.mod.access(got, now + 3600), got, "a day is counted once")
 
     def identity(self, *outputs):
         return self.mod.identity_mode([{"End": f"t{i}", "Output": o} for i, o in enumerate(outputs)])
