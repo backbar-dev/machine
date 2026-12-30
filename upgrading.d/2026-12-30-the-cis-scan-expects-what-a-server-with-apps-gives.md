@@ -9,5 +9,7 @@ Auto-apply: yes
 - The host play now sets every file in `/etc/audit/rules.d` to 0600 on every
   server. Before, it did so only with `baseline_cis_l2_audit_rules: true`, and the
   scan reported Ubuntu's own `audit.rules` as a failure on the other servers.
+- For Docker's own benchmark, Monitor now says why a server does not pass the
+  checks 5.8, 5.9, 5.12, 5.14 and 5.25. The text for 5.25 said that Machine met it.
 
 **Operator actions.** None.

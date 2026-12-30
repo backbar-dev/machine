@@ -838,8 +838,8 @@
    "requires": "Ensure privileged ports are not mapped within containers.",
    "why": "Ports below 1024 belong to the well-known services, so only the web server should have them.",
    "fix": "You should not map container ports to privileged host ports when starting a container. You should also, ensure that there is no such container to host privileged port mapping declarations in the Dockerfile.",
-   "met_by": null,
-   "met_by_text": null
+   "met_by": "open",
+   "met_by_text": "Caddy is the public web server, so it publishes ports 80 and 443. No other container of Machine's uses a port below 1024."
   },
   "5.9": {
    "title": "Ensure that only needed ports are open on the container",
@@ -848,8 +848,8 @@
    "requires": "Ensure that only needed ports are open on the container.",
    "why": "Each open port is a way in.",
    "fix": "You should ensure that the Dockerfile for each container image only exposes needed ports.",
-   "met_by": null,
-   "met_by_text": null
+   "met_by": "open",
+   "met_by_text": "Caddy publishes ports 80 and 443. Where ntfy is installed, it publishes one port on the loopback address, which only the server itself can reach. Apps need no published port, because Caddy reaches them on private networks."
   },
   "5.10": {
    "title": "Ensure that the host's network namespace is not shared",
@@ -878,8 +878,8 @@
    "requires": "Ensure that CPU priority is set appropriately on containers.",
    "why": "When the processor is busy, the priority decides which app goes first.",
    "fix": "You should manage the CPU runtime between your containers dependent on their priority within your organization. To do so start the container using the --cpu-shares argument.\n\nWhat it changes: If you do not correctly assign CPU thresholds, the container process may run out of resources and become unresponsive. If CPU resources on the host are not constrainted, CPU shares do not place any restrictions on individual resources.",
-   "met_by": null,
-   "met_by_text": null
+   "met_by": "open",
+   "met_by_text": "Machine gives no container a CPU priority of its own, and accepts this gap. Only groups of containers have a priority: Caddy's group goes ahead of the apps, and batch work comes last."
   },
   "5.13": {
    "title": "Ensure that the container's root filesystem is mounted as read only",
@@ -898,8 +898,8 @@
    "requires": "Ensure that incoming container traffic is bound to a specific host interface.",
    "why": "A port that is bound to every address is also open on networks nobody thought of.",
    "fix": "You should bind the container port to a specific host interface on the desired host port. Example: docker run --detach --publish 10.2.3.4:49153:80 nginx In this example, the container port 80 is bound to the host port on 49153 and would accept incoming connection only from the 10.2.3.4 external interface.",
-   "met_by": null,
-   "met_by_text": null
+   "met_by": "open",
+   "met_by_text": "Caddy is a public web server and has to listen on every address of the server."
   },
   "5.15": {
    "title": "Ensure that the 'on-failure' container restart policy is set to '5'",
@@ -1008,8 +1008,8 @@
    "requires": "Ensure that cgroup usage is confirmed.",
    "why": "A group of another choosing could pass over the limits for memory and processor time.",
    "fix": "You should not use the --cgroup-parent option within the docker run command unless strictly required.",
-   "met_by": "machine",
-   "met_by_text": "The containers suite shows the setting for each container."
+   "met_by": "open",
+   "met_by_text": "The check fails as soon as a container names a group. Machine puts containers in its own memory groups on purpose, because the groups limit the memory that the apps use together. The containers suite checks that no container names another group."
   },
   "5.26": {
    "title": "Ensure that the container is restricted from acquiring additional privileges",
