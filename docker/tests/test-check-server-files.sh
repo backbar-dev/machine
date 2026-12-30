@@ -402,12 +402,16 @@ if out="$(run --fix 2>&1)" && grep -qF "moved the scaffold to v2026.12.20" <<<"$
   ok "--fix moves the gitlink to exactly the tag's commit and writes the callers from it"
 else bad "--fix moves the gitlink to exactly the tag's commit and writes the callers from it"; echo "$out"; fi
 expect_pass "after the move the check passes" run
-# A gitlink between releases (main's head) is drift even with a matching tag.
+# A gitlink ahead of the tag passes with a warning on Machine's main, and fails off it.
 git -C "$srv/scaffold" fetch -q "$TMP/machine.git" main && git -C "$srv/scaffold" checkout -q --detach FETCH_HEAD
 run --fix >/dev/null 2>&1 || true
-if out="$(run 2>&1)"; then bad "a gitlink between releases is drift"
-elif grep -qF "names $newcommit" <<<"$out"; then ok "a gitlink between releases is drift"
-else bad "a gitlink between releases is drift"; echo "$out"; fi
+if out="$(run 2>&1)" && grep -qF "ahead of the preset tag v2026.12.20" <<<"$out"; then ok "a gitlink ahead of the tag on Machine's main is a warning"
+else bad "a gitlink ahead of the tag on Machine's main is a warning"; echo "$out"; fi
+g -C "$srv/scaffold" commit -q --allow-empty -m "not on main"
+run --fix >/dev/null 2>&1 || true
+if out="$(run 2>&1)"; then bad "a gitlink ahead of the tag and off Machine's main is drift"
+elif grep -qF "names $newcommit" <<<"$out"; then ok "a gitlink ahead of the tag and off Machine's main is drift"
+else bad "a gitlink ahead of the tag and off Machine's main is drift"; echo "$out"; fi
 git -C "$srv/scaffold" checkout -q --detach "$newcommit"
 run --fix >/dev/null 2>&1 || true
 expect_pass "back at the release, the check passes" run
