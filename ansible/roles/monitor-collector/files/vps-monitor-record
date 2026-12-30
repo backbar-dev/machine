@@ -3,9 +3,10 @@
 so that Monitor can show it.
 
   vps-monitor-record packages         what apt says of each installed package
-  vps-monitor-record status           systemd's timers and failed units, how many
-                                      addresses fail2ban keeps out, and each
-                                      container's health
+  vps-monitor-record status           systemd's timers, how each one's job last
+                                      ended, the failed units, how many addresses
+                                      fail2ban keeps out, its bans on the day
+                                      before, and each container's health
   vps-monitor-record live-state       the live-state checks' output
   vps-monitor-record images           which image each service runs, and each change
   vps-monitor-record vulnerabilities  the findings of the last Trivy scan
@@ -48,6 +49,7 @@ TRIVY_CACHE = os.environ.get("CACHE_DIR", "/var/cache/trivy")
 SCHEMA = "backbar.host-record/1"
 MAX_CHANGES = 500
 WATCH_EVERY = 5
+F2B_LOG = os.environ.get("VPS_MONITOR_RECORD_FAIL2BAN_LOG", "/var/log/fail2ban.log")
 PART_LIMIT = int(os.environ.get("VPS_MONITOR_RECORD_LIMIT", "240"))
 # Seconds between two "status" records, from which the collector knows when a
 # container's health is too old to show.
@@ -235,6 +237,88 @@ def bans():
     now = re.search(r"Currently banned:\s*(\d+)", raw)
     total = re.search(r"Total banned:\s*(\d+)", raw)
     return {"now": int(now.group(1)), "total": int(total.group(1))} if now and total else None
+
+
+def access(before, now):
+    """What fail2ban's log holds of SSH on the last whole UTC day: its bans, in
+    six bins of four hours, and the failed sign-ins it found. A ban that
+    fail2ban restores when it starts is not a new one. None when the log does
+    not reach back to the start of that day. BEFORE is the last answer."""
+    start = now - now % 86400 - 86400
+    if before and before.get("start") == start:
+        return before
+    bins, failures, whole = [0] * 6, 0, False
+    # logrotate keeps the week before uncompressed.
+    for path in (F2B_LOG + ".1", F2B_LOG):
+        try:
+            f = open(path, encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        with f:
+            for line in f:
+                m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*?\[sshd\] (Ban|Found) ", line)
+                stamp = m.group(1) if m else line[:19]
+                try:
+                    at = time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
+                except ValueError:
+                    continue
+                whole = whole or at < start
+                if not m or not start <= at < start + 86400:
+                    continue
+                if m.group(2) == "Ban":
+                    bins[int(at - start) // 14400] += 1
+                else:
+                    failures += 1
+    return {"start": start, "ssh_bans": bins, "ssh_failures": failures} if whole else None
+
+
+def last_runs(units, before):
+    """{unit: how its last run ended}, as systemd tells it. systemd forgets
+    that at a restart, and has no answer while the job runs, so BEFORE, the
+    last record's rows, then still holds."""
+    out = {r["unit"]: {k: r[k] for k in ("started", "finished", "result", "success") if k in r} for r in before}
+    raw = run(["systemctl", "show", "--timestamp=unix", "-p", "Id,ActiveState,Result,ConditionResult,ConditionTimestamp,"
+               "InactiveExitTimestamp,InactiveEnterTimestamp", "--", *units]) if units else ""
+    for block in (raw or "").split("\n\n"):
+        p = dict(ln.split("=", 1) for ln in block.splitlines() if "=" in ln)
+
+        def at(name):
+            return int(p.get(name, "").lstrip("@") or 0)
+        started, finished, result = at("InactiveExitTimestamp"), at("InactiveEnterTimestamp"), p.get("Result", "")
+        if p.get("ConditionResult") == "no" and at("ConditionTimestamp"):
+            started = finished = at("ConditionTimestamp")
+            # systemd names an ExecCondition= in the result, and the unit's own not.
+            result = result if result == "exec-condition" else "condition"
+        elif p.get("ActiveState") not in ("inactive", "failed") or not started or not finished:
+            continue
+        was = out.get(p["Id"]) or {}
+        out[p["Id"]] = {"started": started, "finished": finished, "result": result,
+                        "success": started if result == "success" else was.get("success") or 0}
+    return out
+
+
+def status():
+    old, timers = read_json(os.path.join(OUT, "status.json")) or {}, []
+    raw = run(["systemctl", "list-timers", "--all", "--no-pager", "--output=json"])
+    if raw is None:
+        raise RuntimeError("systemctl did not list the timers")
+    # A timer whose files were removed activates nothing.
+    listed = [t for t in json.loads(raw) if t.get("activates")]
+    runs = last_runs(sorted({t["activates"] for t in listed}), old.get("timers") or [])
+    for t in listed:
+        # Microseconds since 1970; 0 or null for never.
+        last, due = int(t.get("last") or 0) // 1000000, int(t.get("next") or 0) // 1000000
+        # This record is made while the container watch ends, and systemd names
+        # no next run of a job that is still running.
+        if not due and last and t["activates"] == "vps-container-watch.service":
+            due = last + STATUS_EVERY
+        timers.append({"timer": t.get("unit"), "unit": t["activates"], "last": last, "next": due,
+                       **runs.get(t["activates"], {})})
+    raw = run(["systemctl", "list-units", "--failed", "--all", "--no-pager", "--output=json"])
+    failed = None if raw is None else [u.get("unit") for u in json.loads(raw)]
+    asked = int(time.time())
+    record("status.json", {"timers": timers, "failed": failed, "containers": container_health(), "containers_at": asked,
+                           "every": STATUS_EVERY, "bans": bans(), "access": access(old.get("access"), asked)})
 
 
 # ----------------------------------------------------------------- live state

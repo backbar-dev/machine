@@ -182,6 +182,7 @@ notify_job_result_units:
   - vps-release-verify.service
   - vps-deploy-poll.service
   - dailyaidecheck.service
+  - aide-rebaseline.service
   - vuln-scan.service
   - pending-security-updates.service
   - apt-daily-upgrade.service
