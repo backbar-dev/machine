@@ -2,7 +2,8 @@
 """journey.py -- walk the whole way of a server, as the person who runs it does.
 
   journey.py server            set up a server, install three copies of Gas, save records, update, cut the
-                               power in the middle of an update, back up twice, and keep what a rebuild needs
+                               power in the middle of an update, let the server apply a setting by itself, back
+                               up twice, and keep what a rebuild needs
   journey.py rebuild drill     rebuild on a new server as a drill, and compare every record
   journey.py rebuild real      the old server is gone: rebuild, move DNS, sign in again, and compare
   journey.py leaks PATH        refuse to publish an archive or a folder while it holds a credential of the runner
@@ -972,6 +973,22 @@ def start_unit(unit):
         raise Failure(box(FIRST, f"sudo -n journalctl -u {unit}.service -o cat --no-pager -n 40", ok=None) + f"\nERROR: {unit}.service did not succeed")
 
 
+@step("Change a setting of the server, which the server then applies by itself")
+def host_apply():
+    """Nobody runs a play here. The unit is started as its timer starts it every night."""
+    op(f"sed -i 's/^        {ALIAS}:$/&\\n          host_apply_window_text: the window of the journey/' ansible/inventory.yml && grep host_apply_window_text ansible/inventory.yml")
+    commit = push("Name the window in which the server applies its settings")
+    live(commit)
+    box(FIRST, "sudo -n systemctl start --no-block vps-host-apply.service")
+    until("the end of the host apply", 60, lambda: re.search(r"^(inactive|failed)$", box(
+        FIRST, "systemctl show vps-host-apply.service -p ActiveState --value", ok=None, quiet=True), re.M), 30)
+    applied = box(FIRST, "sudo -n cat /var/lib/vps-site-applied-repo /etc/vps-scaffold/host-apply.env", quiet=True)
+    if commit not in applied or "HOST_APPLY_WINDOW=the window of the journey\n" not in applied:
+        raise Failure(box(FIRST, "sudo -n journalctl -u vps-host-apply.service -o cat --no-pager -n 40", ok=None)
+                      + f"\nERROR: the server did not apply the setting of {commit[:7]} by itself")
+    still_there()
+
+
 @step("Make a group and suspend a person")
 def people():
     browser(f"group theatre-staff {STAYS} {LEAVES}")
@@ -1200,6 +1217,8 @@ def server(product):
     if os.environ.get("THEATRE_UPDATE"):
         newer_theatre(os.environ["THEATRE_UPDATE"])
     power_cut()
+    browser(f"signin {OWNER}")
+    host_apply()
     browser(f"signin {OWNER}")
     save_records("second")
     back_up()
