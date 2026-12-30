@@ -1,13 +1,12 @@
 name: CI
 
-# The slow jobs (Deploy Wrapper, the three Molecule scenarios and Backup
-# Integration) always start and always report, because a required check that
-# never reports holds a pull request forever: so no workflow-level paths
-# filter here. On a pull request, each one's first step asks
-# scripts/ci-scope.py whether any changed file touches what it tests, and
-# when none does, the job passes in seconds without running. A push to main,
-# the daily schedule and a run by hand run every job in full. Lint and the
-# quick checks run in full every time.
+# A pull request is tested in jobs that run side by side, each at most about 10
+# minutes. A push to main and a release repeat nothing when their pull request
+# passed with the same files (scripts/ci-already-tested.sh). Tests that take
+# longer are in the job nightly. A required check has to report on every pull
+# request, so no workflow-level paths filter here: the Molecule jobs, Deploy
+# Wrapper and Backup Integration ask scripts/ci-scope.py whether a changed file
+# touches what they test, and pass in seconds when none does.
 on:
   push:
     branches:
@@ -37,17 +36,40 @@ permissions:
   contents: read
 
 jobs:
-  lint:
-    name: Lint (shellcheck, python, playbook syntax)
+  # A push to main and a release repeat nothing when their pull request passed
+  # with exactly these files. When that cannot be shown, everything runs.
+  tested:
+    name: Look for a passed run of the same files
     runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.look.outputs.run }}
     steps:
       - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Look for it
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-already-tested.sh
+
+  lint-repository:
+    name: Lint 1 (repository and host scripts)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The upgrade-notes check compares a pull request with its merge base.
           fetch-depth: 0
       # Docker Hub limits the pulls that runners make without an account.
-      - name: Pull Docker Hub images through a mirror
+      - &mirror
+        name: Pull Docker Hub images through a mirror
         run: bash scripts/ci-docker-mirror.sh
 
       # CI lists its tests by hand, so a test file nobody listed would never
@@ -215,7 +237,8 @@ jobs:
       # The per-app proxy-network wiring relies on Compose include-merge of
       # partial service stanzas, which the runner's bundled compose predates.
       # Install the same docker-compose-plugin production hosts get.
-      - name: Install current docker-compose-plugin (match production)
+      - &compose
+        name: Install current docker-compose-plugin (match production)
         run: |
           sudo install -m 0755 -d /etc/apt/keyrings
           curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
@@ -270,13 +293,24 @@ jobs:
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/baseline-hardening/files/test_aide_units.sh
           bash ansible/roles/common/files/test_vps_locks.sh
-          bash ansible/roles/host-apply/files/test_vps_host_apply.sh
           python3 ansible/roles/host-apply/files/test_vps_version_manifest.py
           python3 ansible/roles/baseline-hardening/files/test_vps_pam_normalise_faillock.py
           python3 ansible/roles/host-apply/files/test_vps_access_guard.py
           # The checks that sign in need root, who owns the probe key file.
           sudo python3 ansible/roles/host-apply/files/test_vps_access_guard.py
           python3 scripts/tests/test_inventory_widening.py
+
+  lint-host-apply:
+    name: Lint 2 (host apply and proxy)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *mirror
+      - *compose
+      - name: Host apply tests
+        run: bash ansible/roles/host-apply/files/test_vps_host_apply.sh
 
       - name: Compose-audit control unit checks
         run: |
@@ -306,6 +340,15 @@ jobs:
           python3 docker/tests/test_render_egress.py
           python3 docker/tests/test_stack_gate_evidence.py
 
+  lint-server-files:
+    name: Lint 3 (server files and updates)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *mirror
+      - *compose
       # Declared links between two apps (render-app-links.py): markers, the
       # rendered network, the deploy check and the drift check.
       - name: App link renderer tests
@@ -436,6 +479,15 @@ jobs:
       - name: Backup coverage check tests
         run: bash docker/tests/test-check-backup-coverage.sh
 
+  lint-apps:
+    name: Lint 4 (apps and demonstrations)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *mirror
+      - *compose
       # What the app declaration check refuses and what it only warns about,
       # that a refusal holds back only the image concerned, and that a
       # declaration it cannot read is refused (stub docker, no network).
@@ -571,6 +623,20 @@ jobs:
             python3 scripts/tests/test_host_tools.py --publisher
           fi
 
+  lint-setup:
+    name: Lint 5 (secrets and a new server)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *mirror
+      - *compose
+      - &secret-tools
+        name: Install SOPS and age
+        run: |
+          python3 scripts/host-tools.py install /tmp/host-tools sops age
+          sudo install -m 0755 /tmp/host-tools/* /usr/local/bin/
       # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
       # The real-encryption tests need sops and age-keygen: each is the pinned,
       # checksum-verified release the deploy-user role installs
@@ -580,8 +646,6 @@ jobs:
       - name: Secrets checks
         run: |
           set -euo pipefail
-          python3 scripts/host-tools.py install /tmp/host-tools sops age
-          sudo install -m 0755 /tmp/host-tools/* /usr/local/bin/
           age-keygen --version
           bash docker/tests/test-secrets-tool-update.sh
           python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py
@@ -654,16 +718,34 @@ jobs:
       - name: Release bytecode tests
         run: python3 scripts/tests/test_release_bytecode.py
 
-      # The box's Python (Ubuntu 24.04) and ansible-core (host_apply_ansible_core_version):
-      # 2.21 is the last series that runs on 3.12.
-      - name: Set up Python
+  lint-preflight:
+    name: Lint 6 (preflight, probes and image updates)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *mirror
+      - *compose
+      # The pinned Caddy and nginx replace each version a server could be
+      # running, and go back to it, on real volumes: what caddy.base.yml
+      # declares and the rollback above relies on.
+      - name: Run the image update tests
+        run: bash docker/tests/test-image-updates.sh
+      # 2.21 is the last ansible-core series that runs on 3.12.
+      - &python
+        name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-
-      - name: Install ansible-core
+      - &ansible
+        name: Install ansible-core
         run: python -m pip install --quiet ansible-core==2.21.7
-
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: deployd/go.mod
+          cache: false
+      - *secret-tools
       # What the pinned Ansible loads from beside an inventory, and that the
       # host apply and check-inventory.sh keep it out of an unattended play.
       - name: Host settings outside the inventory
@@ -755,6 +837,17 @@ jobs:
           go vet ./...
           go test ./...
 
+  lint-watchers:
+    name: Lint 7 (watchers and playbooks)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *mirror
+      - *compose
+      - *python
+      - *ansible
       # notify.env and deploy-trigger.env are sourced as shell by root: render
       # both templates with URLs full of shell metacharacters and check every
       # value comes back unchanged and runs nothing (needs ansible-playbook).
@@ -851,8 +944,28 @@ jobs:
             ansible/audit-compose.yml ansible/audit-lynis.yml ansible/audit-vuln.yml \
             ansible/image-verify.yml
 
+  # The required check: each of the jobs above passed, or the same files passed
+  # on their pull request.
+  lint:
+    name: Lint (shellcheck, python, playbook syntax)
+    needs: [tested, lint-repository, lint-host-apply, lint-server-files, lint-apps, lint-setup, lint-preflight, lint-watchers]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every lint job passed
+        env:
+          TESTED: ${{ needs.tested.result }} ${{ needs.tested.outputs.run }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || [ "$TESTED $result" = "success false skipped" ]
+          done
+
   deploy-wrapper:
     name: Deploy Wrapper
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
     # The checkout-mode vps-deploy refusals (docs/05) and the release tree's
     # vps-release (docs/15), each exercised for real in a throwaway container
     # as root: the first against a deploy-owned checkout, the second against
@@ -886,12 +999,6 @@ jobs:
             -v "$PWD/docker/caddy.base.yml":/docker/caddy.base.yml:ro \
             ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /t/files/test_vps_deploy.sh
-      # The pinned Caddy and nginx replace each version a server could be
-      # running, and go back to it, on real volumes: what caddy.base.yml
-      # declares and the rollback above relies on.
-      - name: Run the image update tests
-        if: steps.scope.outputs.run == 'true'
-        run: bash docker/tests/test-image-updates.sh
       # The default-mode deploy script runs the same declaration check.
       - name: Run the default-mode deploy checks
         run: |
@@ -962,15 +1069,11 @@ jobs:
           docker run --rm -v "$PWD":/r:ro \
             ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /r/ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
-      # Both deploy paths refuse a release that the pinned Caddy refuses, and
-      # leave the running Caddy and the release link as they were. Everything
-      # runs in a Docker daemon of its own.
-      - name: Run the Caddy configuration gate tests
-        if: steps.scope.outputs.run == 'true'
-        run: bash docker/tests/test-caddy-config-gate.sh
 
   deploy-engine:
     name: Deploy Engine
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
     # vps-deployd (docs/deploy-engine.md): formatting, vet, the unit tests and the crash
     # tests (each kills a real process at every durable step), all with the
     # pinned toolchain; then the reproducible build of both architectures,
@@ -1026,12 +1129,6 @@ jobs:
         run: bash scripts/tests/test_engine_gate_parity.sh
       - name: Reproducible build matches SHA256SUMS
         run: bash deployd/build.sh
-      # The binary just built, in a Docker-in-Docker container of its own:
-      # updates that change an app's data succeed, fail, hang and are killed at
-      # each phase while someone saves through Caddy, and no save is lost.
-      - name: Updates that change data, against real containers
-        if: ${{ !cancelled() }}
-        run: bash deployd/e2e/data/test-data-updates.sh
       # A server installs the binary named by deployd/VERSION from the
       # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
       # a published version would fail every host play, so a change to
@@ -1059,9 +1156,12 @@ jobs:
 
   molecule-default:
     name: Molecule Default
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     env:
       ANSIBLE_HOME: /tmp/ansible
+      ANSIBLE_PIPELINING: "true"
       XDG_CACHE_HOME: /tmp/.cache
       ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
       ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
@@ -1103,9 +1203,12 @@ jobs:
 
   molecule-backup:
     name: Molecule Backup
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     env:
       ANSIBLE_HOME: /tmp/ansible
+      ANSIBLE_PIPELINING: "true"
       XDG_CACHE_HOME: /tmp/.cache
       ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
       ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
@@ -1147,9 +1250,12 @@ jobs:
 
   molecule-ssh-socket:
     name: Molecule SSH Socket
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     env:
       ANSIBLE_HOME: /tmp/ansible
+      ANSIBLE_PIPELINING: "true"
       XDG_CACHE_HOME: /tmp/.cache
       ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
       ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
@@ -1193,9 +1299,12 @@ jobs:
   # makes its first deploy with it.
   molecule-engine:
     name: Molecule Deploy Engine
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     env:
       ANSIBLE_HOME: /tmp/ansible
+      ANSIBLE_PIPELINING: "true"
       XDG_CACHE_HOME: /tmp/.cache
       ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
       ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
@@ -1255,9 +1364,12 @@ jobs:
   # request that touches what it tests and in the daily full run.
   molecule-check-fresh:
     name: Molecule First Dry Run
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     env:
       ANSIBLE_HOME: /tmp/ansible
+      ANSIBLE_PIPELINING: "true"
       XDG_CACHE_HOME: /tmp/.cache
       ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
       ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
@@ -1307,53 +1419,28 @@ jobs:
         if: always() && steps.scope.outputs.run == 'true'
         run: molecule destroy -s check-fresh
 
-  # The backup's tests, in three jobs that run side by side. Backup Integration,
-  # below, passes only when all three did.
-  backup-tests:
-    name: Backup tests (${{ matrix.part }})
+  backup-integration:
+    name: Backup Integration
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [scripts, gateway, databases]
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # All of it: the scope check reads the merge commit's first parent,
-          # and the update test finds the versions pinned before this one.
-          fetch-depth: 0
-      # Docker Hub limits the pulls that runners make without an account.
-      - name: Pull Docker Hub images through a mirror
-        run: bash scripts/ci-docker-mirror.sh
-
-      # On a pull request, skip the rest when no changed file touches what
-      # this job tests (scripts/ci-scope.py); the job still reports success.
+      # The update test finds the versions pinned before this one.
+      - *checkout
+      - *mirror
       - name: Check what this pull request changes
         id: scope
         run: python3 scripts/ci-scope.py backup-integration
-
-      - name: Set up Python
-        if: steps.scope.outputs.run == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
-
-      # The restic the backup role pins, checked against its pinned checksum,
-      # not Ubuntu's older package: the tests include restores that only a
-      # restic at the role's floor refuses (restic #22180).
       - name: Install restic
         if: steps.scope.outputs.run == 'true'
-        run: |
+        run: &install-restic |
           python3 scripts/host-tools.py install "$RUNNER_TEMP/restic-bin" restic
           echo "$RUNNER_TEMP/restic-bin" >> "$GITHUB_PATH"
-
       - name: Restore an older restic's backup with the pinned one
-        if: steps.scope.outputs.run == 'true' && matrix.part == 'scripts'
+        if: steps.scope.outputs.run == 'true'
         run: bash backup/tests/integration/test-restic-update.sh
-
       - name: Run backup integration tests
-        if: steps.scope.outputs.run == 'true' && matrix.part == 'scripts'
+        if: steps.scope.outputs.run == 'true'
         run: |
           sudo python3 ansible/roles/backup/files/test_sqlite_snapshot.py
           sudo python3 ansible/roles/backup/files/test_restore_files.py
@@ -1362,57 +1449,68 @@ jobs:
           sudo python3 ansible/roles/notify/files/test_vps_sqlite_watch.py
           bash backup/tests/integration/run_tests.sh
 
+  # Tests with real data and real containers that take 10 to 40 minutes each.
+  # They hold up no pull request and no release: they run every night, with an
+  # alert when one fails, and on a branch when somebody starts CI by hand.
+  nightly:
+    name: Nightly (${{ matrix.part }})
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.workflow == 'CI')
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [caddy gate, engine data, gateway restore, backup methods, restores]
+    steps:
+      - *checkout
+      - *mirror
+      - name: Install restic
+        run: *install-restic
+      # Both deploy paths refuse a release that the pinned Caddy refuses, and
+      # leave the running Caddy and the release link as they were. Everything
+      # runs in a Docker daemon of its own.
+      - name: Run the Caddy configuration gate tests
+        if: matrix.part == 'caddy gate'
+        run: bash docker/tests/test-caddy-config-gate.sh
+      # The binary just built, in a Docker-in-Docker container of its own:
+      # updates that change an app's data succeed, fail, hang and are killed at
+      # each phase while someone saves through Caddy, and no save is lost.
+      - name: Updates that change data, against real containers
+        if: matrix.part == 'engine data'
+        run: |
+          bash deployd/build.sh
+          bash deployd/e2e/data/test-data-updates.sh
       # The gateway's restore guard: never backed up or exported in
       # full, and restored with -after-restore (restic, a stub compose).
       - name: Run gateway restore tests
-        if: steps.scope.outputs.run == 'true' && matrix.part == 'gateway'
+        if: matrix.part == 'gateway restore'
         run: bash backup/tests/test-gateway-restore.sh
-
       # Each snapshot records the app's version, and retention keeps the
       # same snapshots with that record as without it.
       - name: Run version record tests
-        if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
+        if: matrix.part == 'backup methods'
         run: |
           docker pull --quiet postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
           bash backup/tests/test-version-tags.sh
           bash backup/tests/test-version-tags-stub.sh
-
       # The four backup methods against real containers under the hardening
       # the compose file writes (Docker, and the pinned restic installed above).
       - name: Run backup method tests against live containers
-        if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
+        if: matrix.part == 'backup methods'
         run: bash backup/tests/integration/test_databases.sh
-
       # As root on this runner, as a server runs it.
       # The renderer that it runs needs a newer Compose than the runner has.
       - name: Check restores with running apps, and restores that are killed
-        if: steps.scope.outputs.run == 'true' && matrix.part == 'databases'
+        if: matrix.part == 'restores'
         run: |
           sudo python3 -I -c 'import runpy; runpy.run_path("scripts/host-tools.py")["install_compose"]("/usr/local/lib/docker/cli-plugins")'
           sudo docker compose version
           sudo env PATH="$PATH" bash backup/tests/integration/test_restore_stops_apps.sh
 
-  # The required check. The result of a job with a matrix is success only when
-  # every one of its jobs succeeded, so a failed, cancelled or skipped one
-  # fails this check.
-  backup-integration:
-    name: Backup Integration
-    needs: backup-tests
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Every backup test passed
-        env:
-          RESULT: ${{ needs.backup-tests.result }}
-        run: |
-          echo "The backup tests ended with: $RESULT"
-          [ "$RESULT" = success ]
-
   # A scheduled run tests main in full with nobody watching, so its failure
   # is sent to ntfy, as the secret scan's is.
   scheduled-failure-alert:
     name: Alert on a failed scheduled run
-    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, molecule-engine, molecule-check-fresh, backup-integration]
+    needs: [lint, deploy-wrapper, deploy-engine, nightly, molecule-default, molecule-backup, molecule-ssh-socket, molecule-engine, molecule-check-fresh, backup-integration]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:

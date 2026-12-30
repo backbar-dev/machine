@@ -734,34 +734,26 @@ def run_table(step, table, workflow):
 def must_be_required(ci, required):
     """The names of the CI jobs that have to be required checks.
 
-    A job that runs only on the schedule never reports on a pull request, so it
-    cannot be one (the scheduled-failure alert). Another job is left out only
-    when a required job always runs after it and does one thing: it fails unless
-    that job's result is success. The whole of that required job is compared, so
-    any addition to it puts the job it covers back on the list.
+    A job that never runs on a pull request cannot be one (the scheduled
+    failure's alert and the nightly tests). The lint jobs are left out only
+    when a required job always runs after them and does one thing: it fails
+    unless each of them passed, or was skipped because the same files passed on
+    their pull request. The whole of that job is compared, so any addition to
+    it puts the jobs it covers back on the list.
     """
     covered = set()
     for job in ci["jobs"].values():
         needed = job.get("needs")
-        if job.get("name") in required and isinstance(needed, str) and job == {
+        if job.get("name") in required and isinstance(needed, list) and job == {
                 "name": job["name"], "needs": needed, "if": "always()", "runs-on": "ubuntu-24.04",
-                "steps": [{"name": "Every backup test passed",
-                           "env": {"RESULT": "${{ needs.%s.result }}" % needed},
-                           "run": 'echo "The backup tests ended with: $RESULT"\n[ "$RESULT" = success ]\n'}]} \
-                and "continue-on-error" not in ci["jobs"][needed]:
-            covered.add(needed)
+                "steps": [{"name": "Every lint job passed",
+                           "env": {"TESTED": "${{ needs.tested.result }} ${{ needs.tested.outputs.run }}",
+                                   "RESULTS": "${{ join(needs.*.result, ' ') }}"},
+                           "run": 'echo "$RESULTS"\nfor result in $RESULTS; do\n'
+                                  '  [ "$result" = success ] || [ "$TESTED $result" = "success false skipped" ]\ndone\n'}]}:
+            covered |= {n for n in needed if "continue-on-error" not in ci["jobs"][n]}
     return [job.get("name", key) for key, job in ci["jobs"].items()
             if "github.event_name == 'schedule'" not in str(job.get("if", "")) and key not in covered]
-
-
-def parts_with_tests(job):
-    """Whether each part of a job's matrix has a step of its own that runs
-    something, and each step's condition names a part of the matrix."""
-    parts = job["strategy"]["matrix"]["part"]
-    named = [name for step in job["steps"] if step.get("run")
-             for name in re.findall(r"matrix\.part == '([^']*)'", str(step.get("if", "")))]
-    asked = sum(str(step.get("if", "")).count("matrix.part") for step in job["steps"])
-    return len(set(parts)) == len(parts) and set(named) == set(parts) and len(named) == asked
 
 
 def main():
@@ -808,47 +800,24 @@ def main():
     full = sorted(listed) == sorted(names)
     print(f"{'ok  ' if full else 'FAIL'} the scaffold requires every job of its CI ({', '.join(names)})")
     failures += 0 if full else 1
-    # Each change below lets a failed backup test through, so each must be found.
-    tests, last = "backup-tests", "backup-integration"
+    # Each change below lets a failed lint job through, so each must be found.
+    tests, last = "lint-apps", "lint"
     for what, change in {
         "names no other job in needs": lambda jobs, checks: jobs[last].pop("needs"),
-        "needs another job instead": lambda jobs, checks: jobs[last].update(needs="lint"),
+        "leaves it out of needs": lambda jobs, checks: jobs[last]["needs"].remove(tests),
         "does not always run": lambda jobs, checks: jobs[last].pop("if"),
-        "fails only for a failure": lambda jobs, checks: jobs[last]["steps"][0].update(
-            run=jobs[last]["steps"][0]["run"].replace("= success", "!= failure")),
-        "goes on after the comparison": lambda jobs, checks: jobs[last]["steps"][0].update(
-            run=jobs[last]["steps"][0]["run"] + "true\n"),
-        "reads another job's result": lambda jobs, checks: jobs[last]["steps"][0].update(
-            env={"RESULT": "${{ needs.lint.result }}"}),
-        "may skip the comparison": lambda jobs, checks: jobs[last]["steps"][0].update({"if": "success()"}),
+        "accepts any skipped job": lambda jobs, checks: jobs[last]["steps"][0].update(
+            run=jobs[last]["steps"][0]["run"].replace("success false skipped", "* skipped")),
         "ignores a failed step": lambda jobs, checks: jobs[last]["steps"][0].update({"continue-on-error": True}),
         "ignores its own failure": lambda jobs, checks: jobs[last].update({"continue-on-error": True}),
-        "is not required": lambda jobs, checks: checks.remove("Backup Integration"),
+        "is not required": lambda jobs, checks: checks.remove(ci["jobs"][last]["name"]),
         "covers tests that ignore a failure": lambda jobs, checks: jobs[tests].update({"continue-on-error": True}),
     }.items():
         changed, checks = copy.deepcopy(ci), list(listed)
         change(changed["jobs"], checks)
         found = changed["jobs"][tests]["name"] in must_be_required(changed, checks)
-        print(f"{'ok  ' if found else 'FAIL'} the backup tests must be required when the job after them {what}")
+        print(f"{'ok  ' if found else 'FAIL'} a lint job must be required when the job after it {what}")
         failures += 0 if found else 1
-    # A part that no step names would pass without a test.
-    job = ci["jobs"][tests]
-    whole = parts_with_tests(job)
-    print(f"{'ok  ' if whole else 'FAIL'} each part of the backup tests has a step, and each step's part exists")
-    failures += 0 if whole else 1
-    for what, change in {
-        "a part that no step names": lambda job: job["strategy"]["matrix"]["part"].append("restore"),
-        "a part that is gone": lambda job: job["strategy"]["matrix"]["part"].remove("gateway"),
-        "a step whose part is misspelt": lambda job: [s.update({"if": s["if"].replace("'gateway'", "'gatway'")})
-                                                      for s in job["steps"] if "if" in s],
-        "a step that runs nothing": lambda job: [s.pop("run") for s in job["steps"] if "'gateway'" in str(s.get("if"))],
-    }.items():
-        changed = copy.deepcopy(job)
-        change(changed)
-        found = not parts_with_tests(changed)
-        print(f"{'ok  ' if found else 'FAIL'} the backup tests are refused with {what}")
-        failures += 0 if found else 1
-
     text = WORKFLOW.read_text()
     gone = "Container Security" not in text and 'workflows: ["CI"]' in text
     print(f"{'ok  ' if gone else 'FAIL'} the workflow no longer waits on or mentions Container Security")

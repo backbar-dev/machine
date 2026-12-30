@@ -46,8 +46,9 @@ users:
 YAML
     printf 'instance-id: drill-qemu\nlocal-hostname: drill-qemu\n' >"$DIR/meta-data"
     cloud-localds "$DIR/seed.img" "$DIR/user-data" "$DIR/meta-data"
+    # The disk is thrown away, so nothing waits for it to be written.
     qemu-system-x86_64 -name drill-qemu -machine q35,accel=kvm -cpu host -smp 2 -m "$MEMORY" \
-      -drive "file=$DIR/disk.qcow2,if=virtio,format=qcow2,discard=unmap" \
+      -drive "file=$DIR/disk.qcow2,if=virtio,format=qcow2,discard=unmap,cache=unsafe" \
       -drive "file=$DIR/seed.img,if=virtio,format=raw,readonly=on" \
       -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$PORT-:22" -device virtio-net-pci,netdev=n0 \
       -device virtio-rng-pci -display none -serial "file:$DIR/console.log" \

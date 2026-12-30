@@ -264,7 +264,7 @@ report([v for v in ("1.30.9-alpine-slim", "1.31.2-alpine-slim", "1.32.0-alpine-s
 ci = (ROOT / ".github/workflows/ci.yml").read_text()
 images = re.findall(r"\bubuntu:(\S+?)@", ci)
 runners = re.findall(r"runs-on: ubuntu-(\d\S*)", ci)
-report(set(images) == {"24.04"} and len(images) >= 6 and set(runners) == {"24.04"} and len(runners) >= 5,
+report(set(images) == {"24.04"} and len(images) >= 5 and set(runners) == {"24.04"} and len(runners) >= 5,
        "CI tests the servers' scripts on Ubuntu 24.04", f"images {images}, runners {runners}")
 for manager, source in (("github-actions", "github-runners"), ("custom.regex", "docker")):
     for now, held in (("24.04", True), ("26.04", False)):
