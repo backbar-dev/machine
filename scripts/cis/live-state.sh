@@ -17,7 +17,8 @@
 #             cannot relax it for them
 #   pam       the auth stack has pam_faillock around pam_unix and a correct
 #             password reaches pam_permit; cron ran a job in the last two
-#             hours and logged no credential failure in the last day
+#             hours, or is running on a server that started less than two
+#             hours ago, and logged no credential failure in the last day
 #   apparmor  AppArmor is on and every loaded profile is in enforce mode
 #   motd      /etc/motd is static and names no OS, and no PAM service or
 #             update-motd script shows the dynamic, OS-naming motd
@@ -50,10 +51,11 @@
 # sysctl keys the expected results mark not applicable on this architecture.
 #
 # LIVE_STATE_PYTHON, LIVE_STATE_AUDIT_RULES, LIVE_STATE_SYSCTL_DIRS,
-# LIVE_STATE_PROC_SYS, LIVE_STATE_SSHD_DROPINS and LIVE_STATE_POLICY replace
-# the Python interpreter, /etc/audit/audit.rules, the sysctl directories,
-# /proc/sys, /etc/ssh/sshd_config.d and the host policy file, for
-# scripts/cis/test_live_state.sh only.
+# LIVE_STATE_PROC_SYS, LIVE_STATE_SSHD_DROPINS, LIVE_STATE_COMMON_AUTH,
+# LIVE_STATE_UPTIME and LIVE_STATE_POLICY replace the Python interpreter,
+# /etc/audit/audit.rules, the sysctl directories, /proc/sys,
+# /etc/ssh/sshd_config.d, /etc/pam.d/common-auth, /proc/uptime and the host
+# policy file, for scripts/cis/test_live_state.sh only.
 set -uo pipefail
 export LC_ALL=C
 PROBE=0 AUDITD_OFF="" L2_AUDIT="" UNVERIFIED_OK="" ONLY="" POLICY_SRC="defaults (no /etc/vps-scaffold/host-policy.env)"
@@ -311,8 +313,8 @@ want sshd && sshd_check
 
 # --- pam -----------------------------------------------------------------------
 pam_check() {
-  local shape
-  [[ -r /etc/pam.d/common-auth ]] || { fail pam-stack "/etc/pam.d/common-auth is missing or unreadable"; return; }
+  local shape pam=${LIVE_STATE_COMMON_AUTH:-/etc/pam.d/common-auth}
+  [[ -r $pam ]] || { fail pam-stack "$pam is missing or unreadable"; return; }
   shape=$(awk '
     $1 == "auth" { n++; if ($0 ~ /pam_unix\.so/) { u++; unix = n }
                    if (NF == 4 && $2 == "requisite" && $3 == "pam_faillock.so" && $4 == "preauth") pre = n
@@ -320,15 +322,20 @@ pam_check() {
                    line[n] = $0 }
     END { jump = 0; if (match(line[unix], /success=[0-9]+/)) jump = substr(line[unix], RSTART + 8, RLENGTH - 8) + 0
           ok = u == 1 && pre && fail && pre < unix && unix < fail && line[unix + jump + 1] ~ /pam_permit\.so/
-          print ok ? "ok" : "bad" }' /etc/pam.d/common-auth)
+          print ok ? "ok" : "bad" }' "$pam")
   if [[ $shape == ok ]]; then pass pam-stack "pam_faillock sits around pam_unix and a correct password reaches pam_permit"
-  else fail pam-stack "common-auth: $(grep -E '^auth' /etc/pam.d/common-auth | awk '{print $2, $3, $4}' | paste -sd'|' -)"; fi
-  local setcred ran
+  else fail pam-stack "common-auth: $(grep -E '^auth' "$pam" | awk '{print $2, $3, $4}' | paste -sd'|' -)"; fi
+  local setcred ran up
   if ! command -v journalctl >/dev/null; then fail pam-cron "journalctl is not available, so cron's runs cannot be read"
   else
-  setcred=$(journalctl --since -24h -q --no-pager -g 'Failure setting user credentials' 2>/dev/null | wc -l)
-  ran=$(journalctl --since -2h -q --no-pager -u cron -g ' CMD ' 2>/dev/null | wc -l)
-  if [[ $setcred == 0 && $ran -gt 0 ]]; then pass pam-cron "cron started $ran job(s) in the last two hours, with no credential failure in a day"
+  setcred=$(journalctl --since -24h -q --no-pager -g 'Failure setting user credentials' 2>/dev/null | grep -c '')
+  # By the program's name: a job can end before journald has read which unit it
+  # belongs to, and -u cron then leaves it out.
+  ran=$(journalctl --since -2h -q --no-pager -t CRON -g ' CMD ' 2>/dev/null | grep -c '')
+  up=$(cut -d. -f1 "${LIVE_STATE_UPTIME:-/proc/uptime}" 2>/dev/null)
+  if [[ $setcred == 0 && $ran == 0 && $up =~ ^[0-9]+$ && $up -lt 7200 ]] && systemctl is-active --quiet cron 2>/dev/null; then
+    pass pam-cron "cron is running and has started no job yet: the server started $(( up / 60 )) minute(s) ago, and there was no credential failure in a day"
+  elif [[ $setcred == 0 && $ran -gt 0 ]]; then pass pam-cron "cron started $ran job(s) in the last two hours, with no credential failure in a day"
   else fail pam-cron "cron started $ran job(s) in the last two hours, with $setcred credential failure(s) in a day"; fi
   fi
 
