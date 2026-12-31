@@ -636,9 +636,27 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 			}
 		}
 	}
+	awaited, ended := map[string]bool{}, ""
+	for n, x := range r.Services {
+		for _, a := range x.Awaits {
+			awaited[a] = awaited[a] || slices.Contains(want, n)
+		}
+	}
 	for _, svc := range want {
 		x := r.Services[svc]
 		c := s.S.Containers[ctrName(svc)]
+		// Compose starts a one-shot service again on every up. With --wait it
+		// takes a normal end for a failure, unless a service that waits for
+		// this one comes up in the same call.
+		if waited, ok := awaited[svc]; ok && !s.S.Fail["up:"+svc] && !s.S.Fail["up:"+svc+"@"+s.S.Link] {
+			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Volumes: x.volumes(), Binds: x.binds(s.S.Link), From: s.S.Link}
+			s.h().logf("up %s %s", svc, x.Image)
+			s.h().Save()
+			if !waited {
+				ended = ctrName(svc)
+			}
+			continue
+		}
 		// up:<svc> fails every up of the service; up:<svc>@<release dir> only
 		// while the link points at that release (a health wait that never
 		// passes on one release, so a rollback can come up).
@@ -671,6 +689,9 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		}
 		s.h().logf("up %s %s", svc, x.Image)
 		s.h().Save()
+	}
+	if ended != "" {
+		return fmt.Errorf("container %s exited (0)", ended)
 	}
 	return nil
 }
