@@ -146,7 +146,10 @@ case "$*" in
   *"-t CRON"*) [ -z "${JOB:-}" ] || echo "CRON[7]: (root) CMD (true)" ;;
 esac
 J
-printf '#!/bin/sh\n[ -z "${CRON_DOWN:-}" ]\n' >"$T/bin/systemctl"
+cat >"$T/bin/systemctl" <<'C'
+#!/bin/sh
+[ -z "${CRON_DOWN:-}" ]
+C
 chmod +x "$T/bin/journalctl" "$T/bin/systemctl"
 run_pam() { # seconds since the start
   echo "$1.52 99.10" >"$T/uptime"
