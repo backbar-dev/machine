@@ -129,4 +129,39 @@ expect "a classical key exchange first fails" "FAIL sshd: no Match context: kexa
 expect "no key exchange list at all fails" "FAIL sshd: no Match context: kexalgorithms does not start with a post-quantum hybrid (first: none)" \
   "$(KEX='' DEPLOY_PW=no PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
 expect "a failing sshd -T fails" "FAIL sshd: sshd -T failed" "$(SSHD_FAIL=1 PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
+
+# cron's jobs. The fake journal holds one job that journald could not assign
+# to a unit, so a search by unit (-u) does not find it.
+cat >"$T/common-auth" <<'P'
+auth requisite pam_faillock.so preauth
+auth [success=1 default=ignore] pam_unix.so
+auth [default=die] pam_faillock.so authfail
+auth required pam_permit.so
+P
+cat >"$T/bin/journalctl" <<'J'
+#!/bin/sh
+case "$*" in
+  *"Failure setting"*) [ -z "${SETCRED:-}" ] || echo "CRON[7]: pam_unix(cron:session): Failure setting user credentials" ;;
+  *" -u "*) ;;
+  *"-t CRON"*) [ -z "${JOB:-}" ] || echo "CRON[7]: (root) CMD (true)" ;;
+esac
+J
+cat >"$T/bin/systemctl" <<'C'
+#!/bin/sh
+[ -z "${CRON_DOWN:-}" ]
+C
+chmod +x "$T/bin/journalctl" "$T/bin/systemctl"
+run_pam() { # seconds since the start
+  echo "$1.52 99.10" >"$T/uptime"
+  LIVE_STATE_COMMON_AUTH="$T/common-auth" LIVE_STATE_UPTIME="$T/uptime" PATH="$T/bin:$PATH" bash "$LS" --only pam 2>&1
+}
+expect "a job without a unit in the journal counts" "PASS pam-cron: cron started 1 job" "$(JOB=1 run_pam 90000)"
+expect "no job soon after a start passes" "PASS pam-cron: cron is running and has started no job yet: the server started 4 minute" "$(run_pam 240)"
+expect "no job on a server that has run for hours fails" "FAIL pam-cron: cron started 0 job" "$(run_pam 7200)"
+expect "no job soon after a start fails when cron is not running" "FAIL pam-cron: cron started 0 job" "$(CRON_DOWN=1 run_pam 240)"
+expect "a credential failure soon after a start fails" "FAIL pam-cron" "$(SETCRED=1 run_pam 240)"
+expect "a credential failure fails although a job ran" "FAIL pam-cron" "$(SETCRED=1 JOB=1 run_pam 90000)"
+echo unreadable >"$T/uptime.bad"
+expect "no job and an unreadable time since the start fails" "FAIL pam-cron" \
+  "$(LIVE_STATE_COMMON_AUTH="$T/common-auth" LIVE_STATE_UPTIME="$T/uptime.bad" PATH="$T/bin:$PATH" bash "$LS" --only pam 2>&1)"
 exit "$bad"
