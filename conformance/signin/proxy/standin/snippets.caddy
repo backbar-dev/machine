@@ -1,0 +1,72 @@
+(strip_client_identity) {
+	request_header -Remote-User
+	request_header -Remote-Email
+	request_header -Remote-Groups
+	# The gateway never sends Remote-Name, but another sign-in service such as
+	# Authelia does, and an app behind it may read it: a client must not be
+	# able to send one past a guard either.
+	request_header -Remote-Name
+	# Every guard strips a client-sent Remote-Roles too, not only the role
+	# guard: an app that reads Remote-Roles must never believe one a client
+	# sent through an older guard.
+	request_header -Remote-Roles
+	# The kind of reader the gateway admitted, and the gateway's request for a
+	# person, are the gateway's and the guard's alone: a client's copies are
+	# deleted, so neither an app nor a page can be told a kind of reader the
+	# gateway did not decide, and no client can ask the gateway for anything.
+	request_header -Remote-Reader
+	request_header -X-Reader
+	request_header -X-Auth-Require
+	request_header -X-Auth-App
+	request_header -X-Auth-Role
+	# Deleted for apps written for an earlier release (see strip_public).
+	request_header -Remote-Team
+	request_header -Remote-Tenant
+	# The gateway's signed identity assertion, which the guard copies from
+	# /verify's answer. A client's copy is deleted, so the only assertion an
+	# app ever receives is the one the gateway minted for this request. The
+	# ML-DSA-87 assertion (contract version 2) is deleted in the same way, here
+	# and in strip_public, before the gateway ever sends one.
+	request_header -Remote-Assertion
+	request_header -Remote-Assertion-ML-DSA-87
+	# Every header whose name holds an underscore or a dot: an app behind CGI,
+	# WSGI or PHP reads Remote_User and Remote.User as Remote-User (see
+	# strip_public).
+	request_header -*_*
+	request_header -*.*
+}
+(strip_public) {
+	header_up Cookie "(^|;\s*)(__Secure-)?vps_auth_session=[^;]*" ""
+	header_up -Remote-User
+	header_up -Remote-Email
+	header_up -Remote-Groups
+	header_up -Remote-Roles
+	header_up -Remote-Reader
+	header_up -Remote-Assertion
+	header_up -Remote-Assertion-ML-DSA-87
+	# Every header whose name holds an underscore or a dot, such as
+	# Remote_User or Remote.User. CGI, WSGI and similar servers give
+	# Remote_User and Remote-User the same variable, and PHP folds a dot to an
+	# underscore too, so neither spelling may reach an app. Caddy 2.11 drops
+	# these itself unless expected_underscore_headers or expected_dot_headers
+	# lists one; this strip holds either way.
+	header_up -*_*
+	header_up -*.*
+	# The same as strip_client_identity: another sign-in service's name
+	# header, and the kind of reader a static gate tells the browser.
+	header_up -Remote-Name
+	header_up -X-Reader
+	# The headers a guard sends the gateway to name the app, the role and a
+	# request for a person: a public app must never receive a client's copy.
+	header_up -X-Auth-App
+	header_up -X-Auth-Role
+	header_up -X-Auth-Require
+	# Teams have been removed from Backbar, and the gateway sends neither
+	# header. A client's copy is still deleted, so that an app written for
+	# an earlier release can never read a forged one.
+	header_up -Remote-Team
+	header_up -Remote-Tenant
+}
+(strip_auth_cookie) {
+	header_up Cookie "(^|;\s*)(__Secure-)?vps_auth_session=[^;]*" ""
+}

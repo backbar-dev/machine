@@ -1,0 +1,50 @@
+# The suite's fixture server: the platform's proxy, the fixture app and a
+# probe that can ask the sign-in service directly. The service under test
+# comes from services/<name>/compose.yml, which adds a service named signin
+# listening on port 8080 of the edge network. Run it with run.sh.
+name: ${CONF_PROJECT:-conf5}
+services:
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      DOMAIN: ${CONF_DOMAIN:?set by run.sh}
+    # The webhook secrets the renderer wrote for the copies it rendered.
+    env_file: ["${CONF_PROXY_DIR:?set by run.sh}/rendered/hooks.env"]
+    ports: ["127.0.0.1:${CONF_PORT:?set by run.sh}:443"]
+    volumes: ["${CONF_PROXY_DIR:?set by run.sh}:/etc/caddy:ro"]
+    networks:
+      edge: {ipv4_address: "${CONF_NET:-10.207.55}.10"}
+      # The proxy's fixed address, below the network's dynamic range, as
+      # Machine gives it (A3, A6).
+      apps: {ipv4_address: "${CONF_APPS_NET:-10.207.56}.2"}
+  echo:
+    image: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+    command: ["python", "-I", "/app/echo.py"]
+    user: "65534"
+    read_only: true
+    environment:
+      BACKBAR_PROXY_ADDRESS: "${CONF_APPS_NET:-10.207.56}.2"
+    volumes: ["./fixture/echo.py:/app/echo.py:ro"]
+    ports: ["127.0.0.1:${CONF_HITS_PORT:?set by run.sh}:8081"]
+    networks: [apps]
+  probe:
+    image: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+    command: ["sleep", "infinity"]
+    user: "65534"
+    read_only: true
+    init: true
+    volumes: ["./suite/probe.py:/probe.py:ro"]
+    # The probe is also a neighbour on the app's network, as another of the
+    # copy's containers would be, with an address from the dynamic range.
+    networks:
+      edge: {ipv4_address: "${CONF_NET:-10.207.55}.20"}
+      apps: {}
+networks:
+  edge:
+    ipam:
+      config: [{subnet: "${CONF_NET:-10.207.55}.0/24"}]
+  # IPv4 only, with a dynamic range that leaves out the low addresses.
+  apps:
+    enable_ipv6: false
+    ipam:
+      config: [{subnet: "${CONF_APPS_NET:-10.207.56}.0/24", ip_range: "${CONF_APPS_NET:-10.207.56}.128/25"}]

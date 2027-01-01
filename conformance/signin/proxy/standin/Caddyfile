@@ -1,0 +1,16 @@
+{
+	local_certs
+	auto_https disable_redirects
+	servers {
+		strict_sni_host on
+	}
+}
+import /etc/caddy/snippets.caddy
+import /etc/caddy/rendered/sites.caddy
+
+# The sign-in host. The proxy passes every request to the service, and
+# Caddy writes the client's address as X-Forwarded-For.
+auth.{$DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	reverse_proxy signin:8080
+}

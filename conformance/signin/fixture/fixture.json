@@ -1,0 +1,381 @@
+{
+  "comment": "The small server the suite runs against. Each copy is one app address, <host>.<domain>. Section numbers refer to spec/backbar-yaml/v1.",
+  "server": {
+    "data": {
+      "class": "health"
+    },
+    "sign_in": {
+      "idle": "30s",
+      "absolute": "80s",
+      "role_change": "45s"
+    }
+  },
+  "networks": {
+    "here": "the suite's own address, as the proxy sees it, filled in at run time",
+    "far": "203.0.113.0/24",
+    "dock": "the probe's own address, filled in at run time"
+  },
+  "copies": [
+    {
+      "name": "alpha",
+      "host": "alpha",
+      "kind": "backbar",
+      "roles": [
+        "user",
+        "admin"
+      ],
+      "networks": [
+        "here",
+        "far"
+      ],
+      "routes": [
+        {
+          "path": "/",
+          "methods": [
+            "GET"
+          ],
+          "who": "public"
+        },
+        {
+          "path": "/static/**",
+          "methods": [
+            "GET"
+          ],
+          "who": "public"
+        },
+        {
+          "path": "/notes/**",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "who": "user"
+        },
+        {
+          "path": "/admin/**",
+          "methods": [
+            "GET"
+          ],
+          "who": "admin"
+        },
+        {
+          "path": "/board",
+          "methods": [
+            "GET"
+          ],
+          "who": "user",
+          "readers": [
+            "person",
+            "network",
+            "card"
+          ]
+        },
+        {
+          "path": "/ward",
+          "methods": [
+            "GET"
+          ],
+          "who": "user",
+          "readers": [
+            "person",
+            "network"
+          ]
+        },
+        {
+          "path": "/emergency",
+          "methods": [
+            "GET"
+          ],
+          "who": "user",
+          "readers": [
+            "person",
+            "card"
+          ],
+          "card_page": "Emergency"
+        }
+      ]
+    },
+    {
+      "name": "beta",
+      "host": "beta",
+      "kind": "third-party",
+      "roles": [
+        "user"
+      ],
+      "networks": [
+        "far"
+      ],
+      "routes": [
+        {
+          "path": "/**",
+          "methods": [
+            "any"
+          ],
+          "who": "user"
+        },
+        {
+          "path": "/board",
+          "methods": [
+            "GET"
+          ],
+          "who": "user",
+          "readers": [
+            "person",
+            "network"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "gamma",
+      "host": "gamma",
+      "kind": "third-party",
+      "roles": [
+        "user"
+      ],
+      "networks": [
+        "far",
+        "dock"
+      ],
+      "routes": [
+        {
+          "path": "/**",
+          "methods": [
+            "any"
+          ],
+          "who": "user"
+        },
+        {
+          "path": "/board",
+          "methods": [
+            "GET"
+          ],
+          "who": "user",
+          "readers": [
+            "person",
+            "network"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "delta",
+      "host": "delta",
+      "kind": "backbar",
+      "roles": [
+        "user"
+      ],
+      "networks": [],
+      "comment": "A public site with a webhook at /hooks (round 15's change log: a webhook owns every spelling of its path).",
+      "routes": [
+        {
+          "path": "/**",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "who": "public"
+        },
+        {
+          "path": "/hooks",
+          "methods": [
+            "POST"
+          ],
+          "who": "webhook",
+          "check": [
+            "X-Hook-Token",
+            "BACKBAR_HOOK_DELTA"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "epsilon",
+      "host": "epsilon",
+      "kind": "third-party",
+      "roles": [
+        "user",
+        "admin"
+      ],
+      "networks": [],
+      "comment": "Round 14's L1 product: an admin area and a kiosk area beside the whole-site rule, and a public status folder (N2).",
+      "routes": [
+        {
+          "path": "/**",
+          "methods": [
+            "any"
+          ],
+          "who": "user"
+        },
+        {
+          "path": "/admin/**",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "who": "admin"
+        },
+        {
+          "path": "/kiosk/**",
+          "methods": [
+            "GET"
+          ],
+          "who": "admin"
+        },
+        {
+          "path": "/status/**",
+          "methods": [
+            "GET"
+          ],
+          "who": "public"
+        }
+      ]
+    },
+    {
+      "name": "zeta",
+      "host": "zeta",
+      "kind": "backbar",
+      "roles": [
+        "user",
+        "admin"
+      ],
+      "networks": [],
+      "comment": "The round 15 breakers' folder layout (N1 and the folder probe).",
+      "routes": [
+        {
+          "path": "/**",
+          "methods": [
+            "GET"
+          ],
+          "who": "public"
+        },
+        {
+          "path": "/admin/**",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "who": "admin"
+        },
+        {
+          "path": "/admin/help",
+          "methods": [
+            "GET"
+          ],
+          "who": "public"
+        },
+        {
+          "path": "/admin/pub/**",
+          "methods": [
+            "GET"
+          ],
+          "who": "public"
+        },
+        {
+          "path": "/report",
+          "methods": [
+            "GET"
+          ],
+          "who": "admin"
+        },
+        {
+          "path": "/exports/**",
+          "methods": [
+            "GET"
+          ],
+          "who": "admin"
+        },
+        {
+          "path": "/hooks/mail",
+          "methods": [
+            "POST"
+          ],
+          "who": "webhook",
+          "check": [
+            "X-Hook-Token",
+            "BACKBAR_HOOK_ZETA"
+          ]
+        }
+      ]
+    }
+  ],
+  "people": {
+    "staff": {
+      "comment": "Any number of fresh people with these roles.",
+      "roles": {
+        "alpha": [
+          "user",
+          "admin"
+        ],
+        "beta": [
+          "user"
+        ],
+        "gamma": [
+          "user"
+        ],
+        "epsilon": [
+          "user",
+          "admin"
+        ],
+        "zeta": [
+          "admin"
+        ]
+      }
+    },
+    "alpha-only": {
+      "comment": "Holds a role in alpha and in no other copy.",
+      "roles": {
+        "alpha": [
+          "user"
+        ]
+      }
+    },
+    "removable": {
+      "comment": "Holds alpha's user role until case 11 removes it.",
+      "roles": {
+        "alpha": [
+          "user"
+        ]
+      }
+    },
+    "mallory": {
+      "comment": "Signed in, with epsilon's user role only: no admin role anywhere, and no role in zeta.",
+      "roles": {
+        "epsilon": [
+          "user"
+        ]
+      }
+    }
+  },
+  "network_roles": {
+    "comment": "The roles each network's administrator has given it. 'here' holds beta's role, but beta's copy does not grant 'here' (case 17). 'here' holds no role in gamma, which grants 'far' and 'dock' (case 19).",
+    "here": {
+      "alpha": [
+        "user"
+      ],
+      "beta": [
+        "user"
+      ]
+    },
+    "far": {
+      "alpha": [
+        "user"
+      ],
+      "beta": [
+        "user"
+      ],
+      "gamma": [
+        "user"
+      ]
+    },
+    "dock": {
+      "gamma": [
+        "user"
+      ]
+    }
+  },
+  "leak_files": {
+    "comment": "The witness files of rounds 10 to 14 (round 3-r13 guard corpus), and round 14's L2 and L4. Each is refused by the check, or rendered as leak<NN> and its witness request is held at the proxy.",
+    "file": "leak-files.json"
+  }
+}
