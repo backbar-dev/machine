@@ -58,8 +58,8 @@ ids="$(field "$out" '" ".join(s["id"] for s in d["steps"])')"
   && ok "each step carries the same fields and a known state" || bad "each step carries the same fields and a known state"
 [[ "$(field "$out" 'all((s["state"] == "done") == (s["missing"] == []) and (s["state"] == "blocked-on-human") == s["human"] and (s["why"] is not None) == s["human"] for s in d["steps"])')" == True ]] \
   && ok "state, missing, human and why agree on every step" || bad "state, missing, human and why agree on every step"
-[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "signing")["state"]')" == blocked-on-human ]] \
-  && ok "signing waits for a person" || bad "signing waits for a person"
+[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "signing")["state"]')" == todo ]] \
+  && ok "signing needs no person" || bad "signing needs no person"
 [[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "signing")["remediation"]["command"]')" == "bash scripts/setup.sh signing" ]] \
   && ok "signing gives the exact command" || bad "signing gives the exact command"
 [[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "codeowners")["state"]')" == "done" ]] \
@@ -141,7 +141,7 @@ rmdir "$repo/apps/ntfy" "$repo/apps"
 # --- the prose checklist is unchanged ----------------------------------------
 rc=0
 prose="$(setup 2>&1)" || rc=$?
-[[ $rc -eq 3 && "$prose" == *"step(s) pending. Next: 2. Signed commits"* && "$prose" == *"To do (a person: bash scripts/setup.sh signing)"* && "$prose" != *'"schema"'* ]] \
+[[ $rc -eq 3 && "$prose" == *"step(s) pending. Next: 2. Signed commits"* && "$prose" == *"To do (you: bash scripts/setup.sh signing)"* && "$prose" != *'"schema"'* ]] \
   && ok "without --json the checklist prints as before" || bad "without --json the checklist prints as before (rc $rc)"
 rc=0
 setup --help | grep -q -- '--json' && ok "--help documents --json" || bad "--help documents --json"

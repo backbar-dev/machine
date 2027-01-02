@@ -39,9 +39,8 @@
 #   - a protected main uses the review branch. Unreadable protection stops
 #     the run before a server is bought;
 #   - a stale known_hosts entry for the address stops with host-key-mismatch;
-#   - the admin key has a passphrase, held only by the (stubbed) keychain and
-#     never written to a file: while it is in use, no file under the work
-#     directory holds it;
+#   - neither SSH key has a passphrase, and an admin key from an earlier
+#     release, whose passphrase the (stubbed) keychain holds, still works;
 #   - outside a test run, loopback, private and documentation addresses are
 #     refused;
 #   - Hetzner creation is stubbed: one server, labelled, its host key handed
@@ -73,9 +72,8 @@ export HOME="$work/home" NEW_SERVER_SSH_DIR="$work/home/.ssh"
 export GIT_CONFIG_GLOBAL="$work/gitconfig" GIT_CONFIG_NOSYSTEM=1
 export SOPS_AGE_KEY_FILE="$work/home/.config/sops/age/keys.txt"
 export NEW_SERVER_POLL_SECS=0.1 NEW_SERVER_WAIT_SECS=10 NEW_SERVER_SSH_WAIT_SECS=10
-# A test run: documentation addresses and a local Hetzner stub are allowed,
-# and the admin key takes the keychain path whatever the platform.
-export NEW_SERVER_TEST=1 NEW_SERVER_TEST_KEYCHAIN=1
+# A test run: documentation addresses and a local Hetzner stub are allowed.
+export NEW_SERVER_TEST=1
 unset HCLOUD_TOKEN_FILE SSH_AUTH_SOCK || true
 git config --global init.defaultBranch main
 
@@ -124,30 +122,15 @@ case "\$1 \$2" in
 esac
 exit 0
 EOF
-# ssh-add: a stand-in agent and keychain. A key added through SSH_ASKPASS is
-# checked against the passphrase the helper gives, which is noted for the
-# leak scan; --apple-use-keychain keeps it in the stand-in keychain, from
-# which a later add with no person (SSH_ASKPASS_REQUIRE=never) loads it.
+# ssh-add: a stand-in agent, and a keychain that holds the passphrase of each
+# key listed in the file of that name.
 real_keygen="$(command -v ssh-keygen)"
 cat > "$stubs/ssh-add" <<EOF
 #!/usr/bin/env bash
 printf 'ssh-add %s\n' "\$*" >> "$log"
 if [[ "\$1" == -L ]]; then cat "$work/agent-keys" 2>/dev/null; exit 0; fi
-key="\${*: -1}"
-pub="\$(cut -d' ' -f1,2 "\$key.pub" 2>/dev/null || "$real_keygen" -y -P '' -f "\$key" 2>/dev/null)"
-if [[ "\${SSH_ASKPASS_REQUIRE:-}" == force && -n "\${SSH_ASKPASS:-}" ]]; then
-  pass="\$("\$SSH_ASKPASS")"
-  "$real_keygen" -y -P "\$pass" -f "\$key" > "$work/added.pub" 2>/dev/null || { echo "bad passphrase" >&2; exit 1; }
-  # While the helper is live, no file under the work directory (the repo,
-  # its git directory, HOME, the logs) may hold the passphrase. Only the
-  # names of any files that do are noted, never the passphrase.
-  [[ \${#pass} -ge 32 ]] && echo "\${#pass}" > "$work/admin-pass-length"
-  grep -rlF -- "\$pass" "$work" > "$work/admin-pass-files" 2>/dev/null || true
-  pub="\$(cut -d' ' -f1,2 "$work/added.pub")"
-  [[ " \$* " == *" --apple-use-keychain "* ]] && echo "\$pub" >> "$work/keychain"
-elif ! grep -qxF "\$pub" "$work/keychain" 2>/dev/null; then
-  echo "no passphrase in the keychain" >&2; exit 1
-fi
+pub="\$(cut -d' ' -f1,2 "\${*: -1}.pub")"
+grep -qxF "\$pub" "$work/keychain" 2>/dev/null || { echo "no passphrase in the keychain" >&2; exit 1; }
 echo "\$pub" >> "$work/agent-keys"
 EOF
 # ssh: -G answers with the scratch known_hosts; any other call succeeds,
@@ -465,7 +448,7 @@ SERVER_ROOT="$work/initrepo" python3 - "$here/scripts/server/new-server" "$work/
 import os, pty, subprocess, sys, time
 m, sl = pty.openpty()
 answers = [
-    "clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "",
+    "clinic.example.test", "owner@example.test", "", "", "hetzner", "", "", "", "",
     "", "mail.example.test",  # a blank SMTP server is asked for again
     "https://monitor.example.test/ping/clinic",
 ]
@@ -506,7 +489,7 @@ import runpy, sys, yaml
 from unittest.mock import patch
 
 wizard = runpy.run_path(sys.argv[1])
-answers = ["clinic.example.test", "owner@example.test", "health", "yes", "yes", "192.0.2.10", "", "", "",
+answers = ["clinic.example.test", "owner@example.test", "", "health", "yes", "yes", "192.0.2.10", "", "", "",
            "mail.example.test", ""]
 with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
      patch("builtins.input", side_effect=answers):
@@ -811,15 +794,12 @@ python3 "$work/validate.py" "$work/events.schema.json" "$work/r1.jsonl" "$work/r
 [[ ! -e "$recfile" ]] && ok "the recovery key file is deleted once it is stored" || bad "the recovery key file is deleted"
 [[ -f "$work/home/.ssh/clinic-example-test-admin" && -f "$work/home/.ssh/clinic-example-test-deploy" ]] \
   && ok "the admin and deploy SSH keys are made" || bad "the admin and deploy SSH keys are made"
-! "$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-admin" >/dev/null 2>&1 \
-  && [[ -s "$work/admin-pass-length" ]] && grep -qxF "$(cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub")" "$work/keychain" \
-  && "$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-deploy" >/dev/null 2>&1 \
-  && ok "the admin key has a passphrase, held only by the keychain; the deploy key has none" || bad "the admin key's passphrase"
-if [[ "$(uname -s)" == Darwin ]]; then keychain=1; else keychain=0; fi  # Linux's ssh does not know UseKeychain
-[[ "$(grep -c '^  UseKeychain yes$' "$work/home/.ssh/backbar/clinic-example-test.conf")" -le $keychain ]] \
-  && ! grep -q IgnoreUnknown "$work/home/.ssh/backbar/clinic-example-test.conf" \
-  && grep -q '^  AddKeysToAgent yes$' "$work/home/.ssh/backbar/clinic-example-test.conf" \
-  && ok "the SSH alias adds the admin key to the agent, and names the keychain only on macOS" || bad "the SSH alias has AddKeysToAgent and UseKeychain"
+"$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-admin" >/dev/null 2>&1 \
+  && "$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-deploy" >/dev/null 2>&1 && ! grep -q '^ssh-add' "$log" \
+  && ok "neither SSH key has a passphrase" || bad "an SSH key has a passphrase"
+[[ "$(cd "$repo" && sops --decrypt --input-type dotenv --output-type dotenv secrets/recovery.sops | sed -n 's/^ADMIN_SSH_KEY_B64=//p')" \
+   == "$(base64 < "$work/home/.ssh/clinic-example-test-admin" | tr -d '\n')" ]] && git -C "$repo" show "$made:secrets/recovery.sops" | grep -q '^SIGNING_SSH_KEY_B64=ENC' \
+  && ok "the commit that is pushed before provision.sh holds the saved keys" || bad "the saved keys are in the first commit"
 grep -q '^192.0.2.10 ssh-ed25519 ' "$work/home/.ssh/known_hosts" && ok "the host key is pinned in known_hosts" || bad "the host key is pinned"
 grep -q "^Include $work/home/.ssh/backbar/\*.conf$" "$work/home/.ssh/config" \
   && grep -q 'HostName 192.0.2.10' "$work/home/.ssh/backbar/clinic-example-test.conf" \
@@ -847,12 +827,18 @@ assert e["state"] == "warn" and e["records"] == [{"type": "A", "name": "clinic.e
 [[ $rc == 3 && "$(code "$work/r3.jsonl")" == preflight-gates && "$(git -C "$repo" rev-list --count HEAD)" == "$commits" ]] \
   && grep -q '"step": "commit", "state": "skip"' "$work/r3.jsonl" \
   && ok "a third run repeats nothing and stops at the same place" || bad "a third run repeats nothing"
-: > "$work/agent-keys"
+# An earlier release gave the admin key a passphrase that only the keychain holds.
+cp -p "$work/home/.ssh/clinic-example-test-admin" "$work/open-key"
+"$real_keygen" -q -p -P '' -N a-passphrase -f "$work/home/.ssh/clinic-example-test-admin"
+cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub" > "$work/keychain"
+echo '  UseKeychain yes' >> "$work/home/.ssh/backbar/clinic-example-test.conf"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r4.jsonl" 2> "$work/r4.err" || rc=$?
-[[ $rc == 3 && "$(code "$work/r4.jsonl")" == preflight-gates ]] && grep -q "keychain" "$log" \
-  && grep -qxF "$(cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub")" "$work/agent-keys" \
-  && ok "a later run loads the admin key from the keychain with no person" || bad "a later run loads the admin key (rc $rc, $(code "$work/r4.jsonl"))"
+if [[ "$(uname -s)" == Darwin ]]; then keychain=1; else keychain=0; fi  # Linux's ssh does not know UseKeychain
+[[ $rc == 3 && "$(code "$work/r4.jsonl")" == preflight-gates ]] && cmp -s "$work/keychain" "$work/agent-keys" \
+  && [[ "$(grep -c '^  UseKeychain yes$' "$work/home/.ssh/backbar/clinic-example-test.conf")" == "$keychain" ]] \
+  && ok "an admin key with a passphrase still loads with no person" || bad "an admin key with a passphrase (rc $rc, $(code "$work/r4.jsonl"))"
+mv "$work/open-key" "$work/home/.ssh/clinic-example-test-admin"
 
 # A commit with new-server's subject that changes another file is not pushed.
 origin_main="$(git -C "$repo" rev-parse origin/main)"
@@ -888,8 +874,7 @@ else
   port="$(docker port "$box" 22/tcp | sed -n 's/^127\.0\.0\.1://p')"
   ssh-keygen -q -t ed25519 -N '' -C test -f "$work/box-key"
   # The way to the container, and then the person's own settings with what
-  # new-server wrote into them. The admin key's passphrase is in the stand-in
-  # keychain, so a key without one is offered beside it.
+  # new-server wrote into them.
   printf 'Host clinic-example-test 192.0.2.10\n  HostName 192.0.2.10\n  ProxyCommand nc 127.0.0.1 %s\n  HostKeyAlias box\n  UserKnownHostsFile %s\n  IdentityFile %s\nHost *\nInclude %s\n' \
     "$port" "$work/box-known-hosts" "$work/box-key" "$work/home/.ssh/config" > "$work/box-ssh-config"
   # ssh reaches the server through a command, which ssh-keyscan cannot, so a
@@ -1018,9 +1003,6 @@ while IFS= read -r s; do
   for f in "$log" "$work"/r?.jsonl "$work"/r?.err; do grep -qF -- "$s" "$f" && { leaks=1; echo "  leak in $f"; }; done
 done <<< "$secrets_plain"
 [[ -n "$recpriv" ]] && grep -qF -- "$recpriv" "$log" "$work"/r?.jsonl "$work"/r?.err && leaks=1
-[[ -e "$work/admin-pass-files" && ! -s "$work/admin-pass-files" ]] \
-  && ok "while the passphrase was in use, no file under the work directory held it" \
-  || bad "a file held the admin passphrase: $(cat "$work/admin-pass-files" 2>/dev/null)"
 ((leaks == 0)) && [[ -n "$secrets_plain" ]] && ok "no generated secret is in an argument list or the output" || bad "a secret reached an argument list or the output (leaks $leaks, ${#secrets_plain} characters of secrets)"
 
 # --- Hetzner, stubbed: no spend ---------------------------------------------------

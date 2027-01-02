@@ -31,6 +31,44 @@ a pet with no vet.
 3. **Out-of-band access** — the DNS registrar login, the VPS provider login,
    and the GitHub account. These live in the password manager, not on the box.
 
+## A lost computer
+
+The server keeps running when the computer that set it up is lost, and it does
+not need a rebuild. `secrets/recovery.sops` holds a copy of the administrator,
+signing and owner keys. Only the owner key and the recovery key open that
+file, and the server holds neither.
+
+1. On the new computer, sign in to GitHub and clone the server's repository, as
+   steps 1 to 3 of its `SETTING-UP.md` describe.
+2. Run `scripts/new-server recover`, and paste the recovery key from your
+   password manager when the command asks for it.
+3. Sign in with `ssh <alias>`. The first time, `ssh` shows the server's host key
+   and asks whether to go on.
+
+`recover` makes no key. It writes the saved keys back, restores the SSH alias
+and the signing settings, and never writes the recovery key to the disk. It
+stops before it writes anything if another key is in the way.
+
+If the computer was stolen while it was unlocked, or its disk was not
+encrypted, treat the three keys as exposed once you are back in.
+Replace them, and every secret that the owner key could open
+([13-secrets.md](13-secrets.md)).
+
+`new-server` and `provision.sh` save the keys at set-up. On an older server, or
+after you replace one of the keys, run `scripts/new-server save-keys` and push
+its commit. The command leaves out a key that has a passphrase, and says so. On
+a Mac, earlier releases gave the administrator key a passphrase that only the
+login keychain holds. That key cannot be saved, so a lost Mac still means that
+administrator key is lost.
+
+`save-keys` saves nothing while a third key can open `secrets/recovery.sops`.
+The signing and owner keys also open your other servers, so a colleague's key
+on that rule would reach them too.
+
+If `secrets/recovery.sops` holds no keys and the computer is gone, the recovery
+key still opens the secrets and rebuilds the server, as the rest of this page
+describes.
+
 ## Provider snapshots (second lane)
 
 Enable the provider's automated snapshots/backups if the plan offers them —

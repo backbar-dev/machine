@@ -79,11 +79,11 @@ assistant runs it with `--json` and reads the result rather than the printed
 checklist:
 
 ```json
-{"schema":1,"repo":"clinic-server","complete":false,"pending":3,"next":"signing",
- "steps":[{"id":"signing","title":"2. Signed commits","state":"blocked-on-human",
-   "human":true,"why":"The signing key's passphrase belongs to the person, who types it at a terminal.",
-   "missing":["commits here are not signed with an SSH key ..."],
-   "remediation":{"command":"bash scripts/setup.sh signing","doc":"scaffold/docs/03-provisioning-a-server.md"}}],
+{"schema":1,"repo":"clinic-server","complete":false,"pending":3,"next":"recovery-key-offline",
+ "steps":[{"id":"recovery-key-offline","title":"The recovery key is off this computer","state":"blocked-on-human",
+   "human":true,"why":"Only a person can store the recovery key in the password manager.",
+   "missing":["a recovery key file is in the repo directory ..."],
+   "remediation":{"command":null,"doc":"secrets/README.md"}}],
  "then":[]}
 ```
 

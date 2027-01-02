@@ -439,8 +439,7 @@ def start_operator():
 
 
 def agent():
-    op("rm -f ~/.ssh/agent.sock; ssh-agent -a ~/.ssh/agent.sock >/dev/null", where=".")
-    person("ssh-add-github", "ssh-add ~/.ssh/id_ed25519", ["passphrase=@github-key"], where=".")
+    op("rm -f ~/.ssh/agent.sock; ssh-agent -a ~/.ssh/agent.sock >/dev/null; ssh-add -q ~/.ssh/id_ed25519", where=".")
 
 
 @step("Prepare the operator's computer with SETTING-UP.md, steps 1 to 3")
@@ -452,8 +451,8 @@ def operator():
 cat >~/.journey <<'X'
 export PATH="$HOME/.local/bin:$PATH" LANG=C.UTF-8 TERM=dumb SSH_AUTH_SOCK=$HOME/.ssh/agent.sock
 X""", where=".")
-    # Step 1. A person chooses SSH and lets gh make the key; the sign-in in a browser has no stand-in.
-    person("github-key", "ssh-keygen -q -t ed25519 -f ~/.ssh/id_ed25519", ["passphrase=@github-key"], where=".")
+    # Step 1. The guide chooses HTTPS. The stand-in for GitHub takes git over SSH only, so this computer has a key.
+    op("ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519", where=".")
     agent()
     pub = " ".join(op("cat ~/.ssh/id_ed25519.pub", where=".", quiet=True).split()[:2])
     with open(WORLD + "/github/keys.json", "w", encoding="utf-8") as f:
@@ -502,8 +501,7 @@ rm -rf sops age age.tgz aws aws.zip""", where="logs")
 def repository_settings():
     # Step 5 of the guide.
     op("sed -i 's/@your-github-handle/@clinic-owner/' .github/CODEOWNERS")
-    person("signing", "bash scripts/setup.sh signing", ["passphrase=@signing-key"])
-    person("ssh-add-signing", "ssh-add ~/.ssh/git-signing", ["passphrase=@signing-key"])
+    op("bash scripts/setup.sh signing")
     op("git add .github/CODEOWNERS && git commit -m 'Name the code owner' && git push origin main")
     # Without an AWS profile, docs/03 asks for the keys and these settings before the first run.
     out = op("bash scripts/setup.sh age-keys --recovery")
@@ -539,11 +537,11 @@ def set_up_server():
     with open(WORLD + "/root-key", encoding="utf-8") as f:
         op("umask 077; cat >~/.ssh/provider-root", where=".", stdin=f.read())
     person("init", "scripts/new-server init --root-key-file ~/.ssh/provider-root", [
-        f"The server's domain:={DOMAIN}", f"The owner's email address:={OWNER}", "The class of data=public",
+        f"The server's domain:={DOMAIN}", f"The owner's email address:={OWNER}", "another Backbar server=", "The class of data=public",
         "Where the server comes from:=existing", f"public IPv4 address:={FIRST}", "The user that the provider=root",
         "How that user signs in=auto", "SSH private key for that user:=~/.ssh/provider-root", "host key fingerprint=",
         "The AWS CLI profile=", f"The SMTP server={MAIL_HOST}", "The sender address=", "DNS records are set:=manual",
-        f"The ping URL=https://hc-ping.com/{SETTINGS['PING']}", "passphrase=@admin-key"])
+        f"The ping URL=https://hc-ping.com/{SETTINGS['PING']}"])
     op("scripts/new-server run --dry-run")
     # The dry run writes the inventory. The region of the log bucket is a setting that the person adds there.
     op(f"sed -i 's/^        {ALIAS}:$/&\\n          log_export_aws_region: {REGION}/' ansible/inventory.yml && grep -n log_export_aws_region ansible/inventory.yml"
@@ -576,7 +574,7 @@ def review_image(where):
 
 
 def new_server_run(name, command, on_line=None, ok=(0,)):
-    out = person(name, command, ["passphrase for .*admin=@admin-key", "[Pp]assphrase=@admin-key", "Value for SMTP_USERNAME=@mail-user", "Value for SMTP_PASSWORD=@mail-password"],
+    out = person(name, command, ["Value for SMTP_USERNAME=@mail-user", "Value for SMTP_PASSWORD=@mail-password"],
                  on_line=on_line, ok=ok)
     if out.code == 3:
         if "Stop code: image-finding" not in out:
@@ -1054,22 +1052,20 @@ def return_to_world():
 def tools_again():
     install_tools()
     agent()
-    person("ssh-add-signing", "ssh-add ~/.ssh/git-signing", ["passphrase=@signing-key"])
-    person("ssh-add-admin", f"ssh-add ~/.ssh/{ALIAS}-admin", ["passphrase=@admin-key"])
 
 
 @step("Rebuild the server with restore.sh")
 def rebuild(mode):
     # docs/09: a fresh clone of the server's repository, with signing set up in it.
     op(f"gh repo clone {SLUG} rebuild -- --recurse-submodules", where=".")
-    person("rebuild-signing", "bash scripts/setup.sh signing", ["passphrase=@signing-key"], where="rebuild")
+    op("bash scripts/setup.sh signing", where="rebuild")
     command, host_key, opened, done = f"scripts/restore.sh --{mode} --root-key ~/.ssh/provider-root {SECOND}", HostKey(SECOND, 4), Opened(), set()
 
     def watch(line):
         host_key(line)
         opened(line)
     for turn in range(1, 8):
-        out = person(f"restore-{mode}-{turn}", command, ["passphrase for .*admin=@admin-key", "continue connecting=yes"], where="rebuild", on_line=watch, ok=None)
+        out = person(f"restore-{mode}-{turn}", command, ["continue connecting=yes"], where="rebuild", on_line=watch, ok=None)
         commands = printed(out)
         if out.code == 0:
             break

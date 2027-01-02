@@ -112,7 +112,8 @@ Victorian public health service context.
     for Event Logging and Threat Detection* (Aug 2024): structured (JSON) logs,
     consistent timestamps, TLS 1.3 in transit, off-host aggregation.
   - **ISM-1173** — MFA for all privileged users; ISM has no SSH-specific MFA control —
-    key-only SSH (ISM-0484/0485), passphrase-protected keys (ISM-1449), IP-restricted
+    key-only SSH (ISM-0484/0485), private keys protected by the
+    computer's disk encryption rather than a passphrase (ISM-1449), IP-restricted
     automation (ISM-0487). The accepted pattern is MFA at the admin entry point plus
     key-based SSH.
   - **ISM-1269/1270/1271/1273/1277** — web/DB functional separation, DB on its own
@@ -165,7 +166,8 @@ CIS with something else. What the Victorian stack adds is:
 |---|---|---|
 | OS hardened to vendor/ASD guidance (ISM-1409; VPDSS E11.090) | CIS L1 (opt-in L2) via devsec + baseline-hardening; OpenSCAP + tailoring file; exceptions register | ✅ strong — cite USG/CIS chain in SSP |
 | Container/daemon hardening (CIS Docker) | §1–4 docker-bench, §5 audit-compose + KICS; digest-pinned caddy | ✅ (benchmark version refresh pending) |
-| Key-only SSH, no root, protected keys (ISM-0484/0485/1449) | Enforced; root locked; single `deploy` user | ✅ |
+| Key-only SSH, no root (ISM-0484/0485) | Enforced; root locked; single `deploy` user | ✅ |
+| Private keys protected by a passphrase or a key encryption key (ISM-1449) | New keys have no passphrase. The operator's disk encryption and screen lock protect them, and the instance records both as evidence | ⚠️ |
 | MFA for privileged users (ISM-1173; E8 ML2) | SSH key-only for host admin; app admins email-OTP **plus TOTP**, on by default (docs/07); regular users email-OTP by design | ✅ (WS-B4 shipped) |
 | Admin privilege lifecycle (E8 ML2: 12-month revalidation, 45-day dormancy) | Deploy and admin split in force by default (`deploy_restricted_mode`, docs/05); quarterly access review cadence in docs/05 | ✅ (WS-B10 and WS-A6 shipped) |
 | Patch SLAs 48h/2wk + daily scanning (ISM; E8 ML1) | unattended-upgrades + patch-window reboots + daily vuln-scan timer + PATCH-SLA journal | ✅ (WS-B2 shipped) |

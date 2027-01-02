@@ -39,10 +39,12 @@ password and alert token, through the `setup.sh` steps below; every secret
 goes into SOPS and none onto a command line. The run that makes the recovery
 key always stops, whatever its flags; the next run deletes the key file once
 the person confirms it is in the password manager (`--recovery-key-stored`).
-On a Mac the administrator key gets a random passphrase that only the login
-keychain holds (`ssh-add --apple-use-keychain`), and the SSH alias loads it
-from there; elsewhere `init` asks the person to choose one. The deploy key,
-whose sudo runs only the deploy wrapper, has none. It creates the server at Hetzner when asked,
+If you already run a server, `recovery_key_from` names that server's
+repository, and the new server uses the same recovery key. None of the SSH keys
+has a passphrase, so the computer's disk encryption and screen lock protect
+them. `run` also saves the administrator, signing and owner keys in
+`secrets/recovery.sops`, so that the recovery key can restore them on a new
+computer ([09-recovery.md](09-recovery.md#a-lost-computer)). `run` creates the server at Hetzner when asked,
 hands it a first host key in its cloud-init and pins that key, or, for an
 existing server from any provider, pins the key it presents (checked against
 the fingerprint, when one is given) and puts the administrator key on root.
@@ -199,8 +201,7 @@ flags.
 
 Each stop has a stable code, one sentence and one action, all of them in
 `scripts/server/new-server-strings.yaml` with every other string the command
-shows. The codes a person meets most are `signing-passphrase` (run `ssh-add`
-on the signing key), `recovery-key-unconfirmed` (store the key, then rerun
+shows. The codes a person meets most are `recovery-key-unconfirmed` (store the key, then rerun
 with `--recovery-key-stored`), `email-password` (rerun in a terminal and type
 the SMTP username and password), and `image-finding` (read the report, then rerun with
 `--image-findings-reviewed`). Theatre's `RUNBOOK.md` has the full table.
@@ -246,13 +247,13 @@ The rest of this document is the reference: what `new-server` and
 Your server repo ships `scripts/setup.sh`, a checklist of everything the
 provisioning needs, in order. It changes nothing on its own. Each run reports
 the steps that are done and gives the exact next action for the first one
-that is not. Steps that need an account, a purchase, a passphrase or a
+that is not. Steps that need an account, a purchase or a
 decision are marked for a person; an assistant working through the list
 stops at those and asks.
 
 ```bash
 bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
-bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
+bash scripts/setup.sh signing    # SSH commit signing for this repo
 bash scripts/setup.sh gateway-keys   # the sign-in gateway's keys and setup code, generated unseen into SOPS
 bash scripts/setup.sh ntfy-password  # ntfy's admin password and alert token, generated unseen into SOPS
 bash scripts/setup.sh --json     # the same checklist as one JSON object, for an assistant

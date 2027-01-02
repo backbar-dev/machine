@@ -677,12 +677,7 @@ check_signing() {
   fmt="$(git config --get gpg.format || true)"
   key="$(git config --get user.signingkey || true)"
   if [[ "$sign" != "true" || "$fmt" != "ssh" || -z "$key" ]]; then
-    gate_fail "commits here are not signed with an SSH key (commit.gpgsign=${sign:-unset}, gpg.format=${fmt:-unset}). Run: bash scripts/setup.sh signing (a person types the key's passphrase)."
-    return
-  fi
-  key="${key/#\~/$HOME}"; key="${key%.pub}"
-  if [[ -f "$key" ]] && ssh-keygen -y -P '' -f "$key" >/dev/null 2>&1; then
-    warn "the signing key $key has no passphrase; anyone who copies the file can sign as you. Add one with: ssh-keygen -p -f $key"
+    gate_fail "commits here are not signed with an SSH key (commit.gpgsign=${sign:-unset}, gpg.format=${fmt:-unset}). Run: bash scripts/setup.sh signing."
   fi
 }
 
@@ -1261,7 +1256,7 @@ _run_commit_problem() {
   # The pull-request path drops [skip ci] so that required checks run.
   if [[ "$subj" == "$rekey [skip ci]" || "$subj" == "$rekey" ]]; then
     prefixes=(.sops.yaml secrets/ ${REKEY_EXTRA_PATHS[@]+"${REKEY_EXTRA_PATHS[@]}"})
-  elif [[ "$subj" == "secrets: seal the inventory into the recovery set ($HOST_ALIAS)" ]]; then
+  elif [[ "$subj" == "secrets: seal the inventory into the recovery set ($HOST_ALIAS)" || "$subj" == "secrets: save the keys for a new computer" ]]; then
     prefixes=(secrets/recovery.sops)
   elif [[ "$subj" == "heartbeat: CloudWatch dead-man for $HOST_ALIAS" ]]; then
     prefixes=(ansible/inventory.yml secrets/host/vars.env.sops secrets/recovery.sops commissioning/evidence/heartbeat.json)

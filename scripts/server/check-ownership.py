@@ -490,6 +490,10 @@ def check_app(rep, app, data, sops_file, today, days):
     return {"accounts": accounts, "generated": generated, "declared": declared}
 
 
+# new-server's copies of a person's own keys (docs/09, "A lost computer").
+SAVED_KEYS = {"ADMIN_SSH_KEY_B64", "SIGNING_SSH_KEY_B64", "OWNER_AGE_KEY_B64"}
+
+
 def scan_other_secrets(rep, repo: Path, declared):
     """Every *.sops file under secrets/ except an app's .env.sops, against vault.yaml's secrets list."""
     root = repo / "secrets"
@@ -508,7 +512,7 @@ def scan_other_secrets(rep, repo: Path, declared):
                          f"{rel} is a whole-file secret that vault.yaml lists nowhere under secrets (files).")
             continue
         for key in names:
-            if CREDENTIAL_SETTING.search(key) and not covers(patterns, key):
+            if CREDENTIAL_SETTING.search(key) and key not in SAVED_KEYS and not covers(patterns, key):
                 rep.find(rel, "undeclared-secret",
                          f"{rel} sets {key}, which vault.yaml lists nowhere under secrets (settings).")
 

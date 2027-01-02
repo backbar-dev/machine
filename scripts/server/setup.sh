@@ -3,7 +3,7 @@
 # working with one. It changes nothing on its own: each run checks, in order,
 # everything provision.sh needs, reports what is done, and gives the exact
 # next action. Steps marked "a person" are human checkpoints (an account, a
-# purchase, a passphrase, a decision); an assistant stops there and asks.
+# purchase, a decision); an assistant stops there and asks.
 # When every step is done, it hands over to scripts/provision.sh.
 #
 #   bash scripts/setup.sh                 check every step; exit 0 when all done
@@ -12,7 +12,6 @@
 #                                         or blocked-on-human), what is missing, the
 #                                         remediation, and whether and why a person acts
 #   bash scripts/setup.sh signing         set up SSH commit signing for this repo
-#                                         (a person types the key's passphrase)
 #   bash scripts/setup.sh seal-inventory  store ansible/hosts in secrets/recovery.sops
 #   bash scripts/setup.sh gateway-keys [APP] [--new-gateway]
 #                                         generate the sign-in gateway's SESSION_SECRET
@@ -46,24 +45,27 @@ export DRY_RUN=1   # the shared checks only read
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
 
+# not_while_saved NAME - refuses a new key while secrets/recovery.sops holds the
+# one that the server already accepts.
+not_while_saved() {
+  ! grep -qs "^$1=" secrets/recovery.sops \
+    || die "this repository holds the key already, and the server accepts no other. On a new computer, run scripts/new-server recover, which writes the key back."
+}
+
 # --- setup.sh signing --------------------------------------------------------
 do_signing() {
   local key="${1:-$HOME/.ssh/git-signing}"
-  [[ -t 0 && -t 1 ]] || die "signing needs a person at a terminal to type the key's passphrase; ask them to run: bash scripts/setup.sh signing"
   if [[ ! -f "$key" ]]; then
-    info "Creating an SSH signing key at $key. Choose a passphrase and keep it in your password manager."
-    ssh-keygen -t ed25519 -C "git signing $(git config --get user.email || true)" -f "$key"
-  fi
-  if ssh-keygen -y -P '' -f "$key" >/dev/null 2>&1; then
-    die "$key has no passphrase, so anyone who copies the file can sign as you. Add one (ssh-keygen -p -f $key), then run this again."
+    not_while_saved SIGNING_SSH_KEY_B64
+    (umask 077; mkdir -p "$(dirname "$key")")
+    ssh-keygen -q -t ed25519 -N '' -C "git signing $(git config --get user.email || true)" -f "$key"
+    ok "a signing key has been written to $key"
   fi
   git config gpg.format ssh
   git config user.signingkey "$key.pub"
   git config commit.gpgsign true
   git config tag.gpgsign true
   ok "this repo now signs every commit with $key.pub"
-  info "Add the key to the agent once per session so git does not ask for the passphrase each time:"
-  info "  ssh-add $key        (macOS: ssh-add --apple-use-keychain $key)"
   info "Add $key.pub on GitHub as a signing key (Settings, SSH and GPG keys, New SSH key, type Signing)."
   info "When you later turn on signed deploys (docs/05-access-model.md), add this line to the host's variables in ansible/hosts."
   info "Write it exactly as shown: a list in square brackets, with no quote marks outside the brackets. A value wrapped in outer quotes is read as one string and the play refuses it."
@@ -411,6 +413,7 @@ do_age_keys() {
       warn "it is a classical X25519 key; moving to a hybrid key means re-keying every server repo that names it (scaffold/docs/post-quantum-plan.md)"
     fi
   else
+    not_while_saved OWNER_AGE_KEY_B64
     mkdir -p "$(dirname "$kf")"
     (umask 077 && age-keygen -pq -o "$kf" 2>/dev/null) || die "age-keys: age-keygen could not write $kf"
     ok "a hybrid post-quantum owner key has been written to $kf"
@@ -470,8 +473,7 @@ step_meta() {
   ACTOR=you CMD="" DOC="scaffold/docs/03-provisioning-a-server.md" WHY=""
   case "$1" in
     tools) DOC="scaffold/docs/01-prerequisites.md" ;;
-    signing) ACTOR=person CMD="bash scripts/setup.sh signing"
-      WHY="The signing key's passphrase belongs to the person, who types it at a terminal." ;;
+    signing) CMD="bash scripts/setup.sh signing" ;;
     codeowners) ;;
     encryption-keys) ACTOR=person DOC="secrets/README.md"
       WHY="The owner and recovery keys belong to people, and only a person keeps the recovery key." ;;
@@ -665,7 +667,7 @@ check_dns_step() {
 (( JSON )) || printf '%sSetting up a server: %s%s\n' "$_C_BOLD" "$(basename "$PWD")" "$_C_RESET"
 require_repo_root
 step tools "1. Tools on this computer" "you" check_tools
-step signing "2. Signed commits" "a person: bash scripts/setup.sh signing" check_signing
+step signing "2. Signed commits" "you: bash scripts/setup.sh signing" check_signing
 step codeowners "3. Code owners" "you" check_codeowners
 step encryption-keys "4. Encryption keys (owner and recovery)" "a person" check_sops_ready
 step recovery-key-offline "   The recovery key is off this computer" "a person" check_recovery_key_note

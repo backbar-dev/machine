@@ -15,11 +15,12 @@ reads. Moving the most valuable secrets out of environment variables is
 |---|---|---|
 | Server key (one per server) | `/etc/vps-scaffold/age/key.txt` on that server, root `0400` | that server's secrets only |
 | Owner key | the owner's laptop and password manager | every server's secrets |
-| Recovery key | offline: printed and in the password manager, never on a computer in daily use | every server's secrets |
+| Recovery key | offline: printed and in the password manager, never on a computer in daily use | every server's secrets, and the copy of the owner's keys |
 
 The public halves are recorded in `.sops.yaml` in each server repo, which tells
-SOPS which keys to encrypt each file to. No private key is ever placed in a
-repository, in CI, in GitHub Actions secrets or on a Renovate runner.
+SOPS which keys to encrypt each file to. No private key is ever placed in CI, in
+GitHub Actions secrets or on a Renovate runner. The repository holds private
+keys only in `secrets/recovery.sops`, encrypted (below).
 
 **Rule:** retiring a key, or suspecting one has been exposed, means rotating
 every secret it could decrypt, not only re-encrypting the files. Git history
@@ -37,8 +38,11 @@ A rebuild needs only the repo and the recovery key, because two more sets of
 files are encrypted there:
 
 - `secrets/recovery.sops` holds the inventory as one base64 value,
-  `ANSIBLE_HOSTS_B64`. It is encrypted to the owner and recovery keys only,
-  because the server never needs it.
+  `ANSIBLE_HOSTS_B64`. It also holds the administrator, signing and owner
+  private keys, so that a person who loses their computer can
+  [get back in](09-recovery.md#a-lost-computer). It is encrypted to the owner
+  and recovery keys only, because the server never needs it. Whoever has
+  either key can therefore reach root and sign a deploy.
 - `secrets/backup/` holds the restic configuration (`config.env` and
   `services/*.env`), encrypted to the server key as well, because the renderer
   installs it into `/etc/restic` at every deploy. The repo is the only source of
@@ -373,9 +377,9 @@ computer replaced the recovery key too, its key is the valid one and the note
 from this computer is useless: delete the note, and do not run the command
 again.
 
-If several servers share the old recovery key, run the command in each
-server's repository. Each server then has a recovery key of its own, so put
-the server's domain in the name of the note.
+One recovery key normally opens every server you run. If you replace it, run
+the command in each server's repository. Each server then has a recovery key of
+its own, so put the server's domain in the name of the note.
 
 ### A lost recovery key
 
@@ -390,7 +394,9 @@ treat it as exposed.
 
 If another person may have the old key, also replace every secret that it could
 open. The old versions of the files stay in git history, and the old key still
-opens them there. Follow the steps above first, so that the new values are
+opens them there. The old key also opens the saved administrator, signing and
+owner keys, so replace those three as well, on every server that used the old
+recovery key. Follow the steps above first, so that the new values are
 encrypted under data keys that the old key cannot open. Then replace every
 value under `secrets/` where it was issued, such as at the mail service, and
 in the file. `set-app-secret.sh` writes one setting of an env file. A whole

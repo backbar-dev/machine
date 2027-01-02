@@ -47,6 +47,12 @@ In **restricted mode** (`deploy_restricted_mode: true`):
   `deploy_allowed_app_manage_commands`, default empty). With no verb set, the
   play installs neither the wrapper nor its sudoers line.
 
+**The keys on the operator's computer** have no passphrase. Anybody who can
+read the files can reach root and sign a deploy, so keep the computer's disk
+encryption and screen lock on. Anybody who holds the recovery key or the owner
+key can do the same, because `secrets/recovery.sops` holds a copy of the keys
+([09-recovery.md](09-recovery.md#a-lost-computer)).
+
 ## Command Model
 
 ### Root-owned wrapper commands
