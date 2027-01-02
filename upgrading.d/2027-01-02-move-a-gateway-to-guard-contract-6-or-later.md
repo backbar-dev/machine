@@ -38,12 +38,13 @@ apply. Then, on a server with an older gateway, make one commit:
      `import backbar_paths` after `import strip_client_identity`, in the block
      that takes the remaining paths.
 5. Look for `/logout` in every app's settings, in `docker-compose.yml`, in
-   `.env.example` and in the settings under `secrets/`. The gateway has closed
-   that address. An app that still links to it shows "404 page not found", and
-   the person **stays signed in**. Point the setting to `/account/session` on the
-   gateway's address, which asks and then signs the person out. Where the value is
-   in `secrets/`, a line under `environment:` in the Compose file takes
-   precedence over it, so no secret has to be opened.
+   `.env.example` and in the settings under `secrets/`. Opening that address no
+   longer signs anyone out. From Interlock commit `ffda3f8` it leads to
+   `/account/session` on the gateway's address, which asks and then signs the
+   person out. With an earlier image, the person sees "404 page not found" and
+   **stays signed in**. Point each setting to `/account/session` directly. Where
+   the value is in `secrets/`, a line under `environment:` in the Compose file
+   takes precedence over it, so no secret has to be opened.
 6. Run `bash scaffold/docker/render-caddy-routes.sh`, and commit the result with
    the rest.
 
