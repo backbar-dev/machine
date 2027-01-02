@@ -231,18 +231,18 @@ class Check(unittest.TestCase):
         self.assertTrue(next(c for c in json.loads(r.stdout)["checks"] if c["name"] == "stack gate: Compose settings")["ok"])
 
     def test_a_scaffold_that_does_not_descend_names_the_site_play(self):
-        f = Fixture(self)
-        scaf = f.srv / "scaffold"
+        fx = Fixture(self)
+        scaf = fx.srv / "scaffold"
         told = "bash scripts/site-play.sh scaffold/ansible/site-quick.yml"
-        f.git_in(scaf, "commit", "-q", "--allow-empty", "-m", "a later version")
-        p = f.run("check")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertNotIn(told, p.stderr)
-        f.git_in(scaf, "checkout", "-q", "--orphan", "moved")
-        f.git_in(scaf, "commit", "-q", "-m", "another history")
-        p = f.run("check")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn(told, p.stderr)
+        fx.git_in(scaf, "commit", "-q", "--allow-empty", "-m", "a later version")
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(told, r.stderr)
+        fx.git_in(scaf, "checkout", "-q", "--orphan", "moved")
+        fx.git_in(scaf, "commit", "-q", "-m", "another history")
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(told, r.stderr)
 
     def test_json_goes_to_stdout_and_text_to_stderr(self):
         fx = Fixture(self)
