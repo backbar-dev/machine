@@ -329,6 +329,9 @@ jobs:
       - name: App link renderer tests
         run: python3 docker/tests/test_render_app_links.py
 
+      - name: Gateway route check tests
+        run: python3 docker/tests/test_check_gateway_routes.py
+
       # The renderer and the deploy checks against the shapes of the
       # production server repos (names made generic), so that a check that
       # would refuse a production server's deploys fails here first.

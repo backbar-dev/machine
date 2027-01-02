@@ -143,6 +143,7 @@ HOLD=/etc/vps/host-auto-apply.hold
 STATE=/var/lib/vps-host-apply
 LOGS="$STATE/logs"
 FLAGS="$STATE/next-run-flags"
+REFUSED="$STATE/command-refused"   # the last run refused the --notes-done or --retry a person gave
 WAITED_OUT="$STATE/waited-out"   # the last run applied nothing, because the wait for the lock ran out
 APPLIED_FILE=/var/lib/vps-site-applied
 APPLIED_REPO_FILE=/var/lib/vps-site-applied-repo
@@ -217,12 +218,13 @@ if [[ "$mode" == run && "$start_first" -eq 0 && "${VPS_HOST_APPLY_SERVICE:-}" !=
   journalctl --sync || true
   journalctl -u "$SERVICE" --since "@$started" -o cat --no-pager | tail -n 40
   if [[ $rc -eq 0 && -e "$WAITED_OUT" ]]; then rc=75; fi
+  if [[ $rc -eq 0 && -e "$REFUSED" ]]; then rc=1; fi
   exit "$rc"
 fi
 # --status and --plan read the flags too: a command whose wait ran out still
 # counts, so the next run applies what it approved. Only a run uses them up.
 given=0
-if [[ "$mode" == run && "$start_first" -eq 0 ]]; then rm -f "$WAITED_OUT"; fi
+if [[ "$mode" == run && "$start_first" -eq 0 ]]; then rm -f "$WAITED_OUT" "$REFUSED"; fi
 if [[ "$mode" =~ ^(run|status|plan)$ && "$start_first" -eq 0 && -f "$FLAGS" ]]; then
   if [[ "$(sed -n 's/^.* release=//p' "$FLAGS")" == "$(readlink -f /opt/deploy)" ]]; then
     grep -q '^retry=1' "$FLAGS" && retry=1
@@ -826,6 +828,10 @@ if (( first_run )); then
   done
 fi
 
+# laptop: 1 when only the site play from a person's own computer can apply the
+# host layer. --notes-done waives what the rules below ask of a person, and it
+# never stands in for a rule or a history that this server could not read.
+laptop=0
 # The off switch and the hold come first: a person who has put either in
 # place has already decided, so nothing below may ask for a person again.
 if [[ -z "$plan" ]]; then
@@ -842,18 +848,23 @@ if [[ -z "$plan" ]]; then
   elif [[ -n "$first_open" ]]; then
     plan=person; reason="the first site play has not finished (sudo vps-host-apply --follow says how it stands)"
   elif (( checkout )); then
-    plan=person
+    plan=person; laptop=1
     reason="this server deploys from a checkout, and only a server on the release tree applies its own host layer (docs/15)"
   elif [[ "$applied" == none ]]; then
-    plan=person; reason="no site play has recorded the scaffold it applied, so the first play must be run by a person"
+    plan=person; laptop=1; reason="no site play has recorded the scaffold it applied, so the first play must be run by a person"
   elif [[ ! "$INV_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-    plan=person; reason="the site play has not yet recorded which inventory host this server is"
+    plan=person; laptop=1; reason="the site play has not yet recorded which inventory host this server is"
   elif [[ ! -f "$release/ansible/inventory.yml" || -L "$release/ansible/inventory.yml" ]]; then
-    plan=person; reason="the server repo carries no ansible/inventory.yml, so the play can only run from a laptop"
+    plan=person; laptop=1; reason="the server repo carries no ansible/inventory.yml, so the play can only run from a laptop"
   elif ! trusted_rules; then
-    plan=person; reason="the rules of the applied scaffold (${applied:0:7}) could not be read from root's mirror"
+    plan=person; laptop=1; reason="the rules of the applied scaffold (${applied:0:7}) could not be read from root's mirror"
   elif ! upgrade_plan > "$workdir/plan.json" 2>/dev/null; then
-    plan=person; reason="the deployed scaffold's upgrade notes or one-time history handover could not be proved"
+    plan=person; laptop=1
+    if rgit --git-dir="$SCAFFOLD_GIT" merge-base --is-ancestor "$applied" "$deployed" 2>/dev/null; then
+      reason="the upgrade notes between the applied and the deployed scaffold could not be read"
+    else
+      reason="the deployed scaffold does not descend from the applied one, as after a move to another Machine repository or back to an older version, and the server could not prove a one-time move"
+    fi
   else
     reasons="$(python3 -I -c 'import json,sys; print("; ".join(json.load(open(sys.argv[1]))["reasons"]))' "$workdir/plan.json")"
     actions="$(python3 -I -c 'import json,sys; [print("- " + a) for a in json.load(open(sys.argv[1]))["actions"]]' "$workdir/plan.json")"
@@ -926,18 +937,27 @@ if [[ "$mode" == plan ]]; then
   if [[ "$plan" == waiting ]]; then echo auto; else echo "$plan"; fi
   exit 0
 fi
+LAPTOP_PLAY="run the site play from your own computer, in the server repository: bash scripts/site-play.sh scaffold/ansible/site-quick.yml (scaffold/docs/12-applying-scaffold-updates.md, \"Running the play by hand\"). The command sudo vps-host-apply --notes-done cannot apply it"
 if [[ "$mode" == status ]]; then
   case "$plan" in
     auto)
       echo "This server will apply the host layer itself in $WINDOW, under the access guard${inv_changed:+, including the changed inventory or host secrets ($inv_changed)}." ;;
     waiting) echo "This server will apply the host layer itself once it has confirmed the release: $reason." ;;
-    person) echo "This server will not apply the host layer by itself, because $reason. A person needs to run the site play (docs/12).${actions:+
+    person) echo "This server will not apply the host layer by itself, because $reason. $(if (( laptop )); then echo "To apply it, $LAPTOP_PLAY."; else echo "A person needs to run the site play (docs/12)."; fi)${actions:+
 $actions}" ;;
     *) echo "This server will not apply the host layer now: $reason." ;;
   esac
   exit 0
 fi
 
+# not_applying ends the run. A command that a person gave has then done nothing,
+# and its exit status says so; the timer's own run has not failed.
+not_applying() {
+  echo "vps-host-apply: not applying: $reason"
+  if (( laptop )); then echo "vps-host-apply: to apply it, $LAPTOP_PLAY"; fi
+  if (( given )); then : > "$REFUSED"; fi
+  exit 0
+}
 case "$plan" in
   person)
     # One alert per deployed scaffold, and one more when unjudged settings
@@ -950,12 +970,12 @@ case "$plan" in
 The upgrade notes ask for these actions first:
 $actions}
 
-Once that is dealt with, run the site play (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done (the access guard runs then too)" \
+$(if (( laptop )); then echo "To apply it, $LAPTOP_PLAY."
+  else echo "Once that is dealt with, run the site play (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done (the access guard runs then too)"; fi)" \
         default package
       printf '%s\n' "$notice" > "$STATE/last-notice"
     fi
-    echo "vps-host-apply: not applying: $reason"
-    exit 0 ;;
+    not_applying ;;
   waiting)
     # A fix marked urgent should not wait in silence. One alert for each set
     # of urgent notes; the wait itself does not change.
@@ -966,11 +986,9 @@ Once that is dealt with, run the site play (scaffold/docs/12-applying-scaffold-u
         high warning
       printf '%s\n' "$urgent" > "$URGENT_TOLD"
     fi
-    echo "vps-host-apply: not applying: $reason"
-    exit 0 ;;
+    not_applying ;;
   held|disabled|failed)
-    echo "vps-host-apply: not applying: $reason"
-    exit 0 ;;
+    not_applying ;;
 esac
 
 # --- The apply ----------------------------------------------------------------
@@ -1013,6 +1031,7 @@ token="${out#acquired }"
 # The wait for the lock, and the last answer from GitHub, can each take minutes.
 if (( ! first_run )) && superseded; then
   echo "vps-host-apply: a hold, a deploy or a site play came before this run had the lock, so nothing is applied; judging again in the next window"
+  if (( given )); then : > "$REFUSED"; fi
   exit 0
 fi
 # Prove the exact handover again, after all planning gates and the site lock.
@@ -1251,6 +1270,7 @@ if [[ "$CHECK_FIRST" == true ]]; then
   # The check run takes minutes, and a person may have put a hold in place.
   if superseded; then
     echo "vps-host-apply: a hold, a deploy or a site play came before the real run, so nothing is applied; judging again in the next window"
+    if (( given )); then : > "$REFUSED"; fi
     exit 0
   fi
 fi

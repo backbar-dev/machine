@@ -152,6 +152,15 @@ if [[ $with_compose -eq 1 ]] && ! python3 -I -B "$script_dir/check-restore-guard
   exit 1
 fi
 
+# --- routes on which nobody could sign in -------------------------------------
+# From guard contract 6, a route file that looks for the older session cookie
+# or keeps /_backbar from the gateway breaks sign-in, and every other check
+# still passes (check-gateway-routes.py says why).
+if ! python3 -I -B "$script_dir/check-gateway-routes.py" "$repo_root"; then
+  echo "ERROR: the route files above do not work with this gateway; nothing was rendered. The steps are in scaffold/upgrading.d/2027-01-02-move-a-gateway-to-guard-contract-6-or-later.md" >&2
+  exit 1
+fi
+
 mkdir -p "$out_dir"
 : > "$snippets"
 : > "$sites"

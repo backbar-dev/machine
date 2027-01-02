@@ -1044,6 +1044,10 @@ Run the play by hand after a "Host play needs you" alert, or on a server that do
    maintenance window.
    `sudo vps-host-apply --status` says at any time whether the host layer matches
    the deployed scaffold. When it already matches, `--notes-done` runs nothing.
+   When the server refuses, the command ends with exit code 1 and says why. It
+   refuses a scaffold that does not descend from the applied one, as after a
+   move to another Machine repository or a return to an older version. Only the
+   way from your computer applies such a scaffold.
 
    The other way is from your computer, in the server repo root, with the repo's
    own inventory and its secret variables (decrypted with your key for the run):
@@ -1114,8 +1118,21 @@ Review and stage the generated files with the revert. Commit, sign and
 deploy through the usual review process. The Compose layer rolls back
 when that commit deploys.
 
-The host needs a separate play. `vps-host-apply` refuses a scaffold
-revision that does not descend from the one already applied.
+The host needs a separate play, from your computer, because `vps-host-apply`
+refuses a scaffold that does not descend from the one already applied. The
+order depends on how far back you go:
+
+- **Within `backbar-dev/machine`**, deploy the commit first and run the play
+  after it.
+- **Back to the old repository**, `uppertoe/vps-base-template`, run the play
+  first and deploy the commit after it. The newer host layer refuses every commit
+  that points there, and a push that comes too early ends in the alert "Unit
+  failed: auto-deploy.service". The sites keep running on the newer release. Once
+  the play has finished, `sudo vps-deploy` on the server deploys the commit.
+
+When the update also changed the sign-in gateway, revert and deploy that commit
+before either of these, as the gateway's upgrade note says.
+
 If the previous [deploy engine](deploy-engine.md#8-shipping-the-binary)
 is unavailable for download, keep a copy on the controller before the
 play. A server's `/usr/local/sbin/vps-deployd.prev` can supply the copy
