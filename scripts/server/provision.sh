@@ -392,6 +392,7 @@ fi
 # --- 10/11 recovery set ----------------------------------------------------
 stage "10/11 Recovery set (inventory sealed into secrets/recovery.sops)"
 seal_inventory
+[[ "$DRY_RUN" == "1" ]] || python3 "$SCRIPT_DIR/new-server" save-keys || warn "secrets/recovery.sops does not hold every key that a new computer would need; the lines above say why (scaffold/docs/09-recovery.md, \"A lost computer\")."
 info "The recovery set is this repository plus the recovery age key: confirm the recovery key is in the password manager and not on this computer."
 
 # --- 11/11 verify ----------------------------------------------------------

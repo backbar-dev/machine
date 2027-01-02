@@ -22,6 +22,9 @@ questions:
   owner_email:
     prompt: "The owner's email address:"
     help: "The owner is the server's first administrator. If git has no user.email in this repository, new-server also uses this address for commits."
+  recovery_key_from:
+    prompt: "The folder of another Backbar server's repository on this computer, or empty for your first server:"
+    help: "One recovery key opens the secrets of every server you run. new-server reads the public half from that server's .sops.yaml, so you have no second key to keep. The private half must still be in your password manager. Leave this empty for your first server, and new-server makes the recovery key."
   data_class:
     prompt: "The class of data that the server will hold:"
     help: "Choose public if the server holds nothing about identifiable people, personal if it holds people's names, email addresses or rosters, and health if it holds identifiable health information. A server with the class health needs a disk that is encrypted at rest."
@@ -154,6 +157,7 @@ check:
     domain: "a domain such as clinic.example.org, in lower case."
     email: "an email address such as owner@example.org."
     ipv4: "a public IPv4 address, four numbers separated by dots."
+    recovery_key_from: "the folder of a server's repository, such as ~/server-clinic."
     path: "a file path, such as ~/.ssh/id_ed25519."
     fingerprint: "a fingerprint that starts with SHA256:."
     aws_profile: "an AWS CLI profile of up to 64 letters, digits, dots, hyphens and underscores."
@@ -179,7 +183,7 @@ setup:
   installing: "Homebrew is installing {formulas}. This can take several minutes."
   upgrading: "Homebrew is upgrading {formula}, because new-server needs version {need} or later."
   python_module: "new-server is installing the Python module {module} for {python}."
-  gh_signed_out: "gh is not signed in to GitHub yet. Run gh auth login, and choose GitHub.com, then SSH, then Login with a web browser."
+  gh_signed_out: "gh is not signed in to GitHub yet. Run gh auth login, and choose GitHub.com, then HTTPS, then Login with a web browser."
   done: "Every tool new-server needs is installed on this computer."
   linux_intro: "On Linux, install the tools with these commands, as a user who can use sudo:"
   linux_commands:
@@ -216,7 +220,7 @@ steps:
   github: "gh is signed in as an administrator of {slug}."
   signing:
     done: "Commits in this repository are signed with {key}."
-    setting_up: "Commit signing is not set up, so new-server runs bash scripts/setup.sh signing. You choose the key's passphrase."
+    would: "A real run creates a signing key and signs the commits in this repository with it."
     unlocking: "The signing key needs its passphrase, so new-server runs ssh-add. Type the passphrase when ssh-add asks for it."
   age_key:
     done: "This computer holds the owner's age key."
@@ -227,12 +231,16 @@ steps:
     ask: "Have you stored the whole of {path} in your password manager (yes or no)?"
     confirmed: "new-server has deleted the recovery key file from this computer."
     would: "A real run creates the recovery age key and asks you to store the private key in your password manager."
+    would_reuse: "A real run uses your existing recovery key, and creates none."
+    reused: "This server uses the recovery key that {path} names. Check that the private key is still in your password manager."
   ssh_keys:
     made: "new-server has created the {role} SSH key {path}."
     done: "The administrator and deploy SSH keys are in place."
     would: "A real run creates the SSH key {path}."
-    passphrase: "ssh-keygen now asks for a passphrase for the administrator's private key {path}. Choose one and keep it in your password manager, because the key gives root access to the server."
-    no_passphrase: "The administrator's private key {path} has no passphrase, because this run had no terminal to ask for one. To add a passphrase, run ssh-keygen -p -f {path}."
+  save_keys:
+    done: "secrets/recovery.sops holds a copy of this computer's keys, and the recovery key restores them on a new computer."
+    committed: "The keys have been saved in secrets/recovery.sops and committed. Push the commit with git push origin HEAD:main."
+    would: "A real run saves the administrator, signing and owner keys in secrets/recovery.sops, which only your owner key and recovery key open."
   server:
     existing: "The server is the existing one at {ip}."
     found: "Hetzner server {id} already exists for {alias}, at {ip}."
@@ -359,15 +367,27 @@ stops:
   github-refused:
     message: "{why}"
     action: "{fix}"
-  signing-not-set-up:
-    message: "Commits in this repository are not signed yet, and choosing the signing key's passphrase needs a person at a terminal."
-    action: "Run bash scripts/setup.sh signing and choose a passphrase. Then run new-server again with this command: {rerun}"
   signing-passphrase:
     message: "The signing key needs its passphrase before new-server can commit, and new-server does not ask for passphrases itself."
     action: "On macOS, run ssh-add --apple-use-keychain {key}. On Linux, run ssh-add {key}. Type the passphrase when ssh-add asks for it. Then run new-server again with this command: {rerun}"
   recovery-key-unconfirmed:
     message: "new-server has created the recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way to decrypt the server's secrets if this computer is lost."
     action: "Copy the key with this command, and save it as a secure note in your password manager straight away, before you copy anything else: {copy} The run that creates the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this computer: {rerun}"
+  recovery-key-not-found:
+    message: "new-server could not find the recovery public key in {path}. The rule for secrets/recovery.sops there must name this computer's owner key and one other key."
+    action: "Correct recovery_key_from in the answers file. Then run new-server again with this command: {rerun}"
+  recover-first:
+    message: "This computer does not hold the keys of this server, and the repository holds a copy of them."
+    action: "Have the recovery key from your password manager ready, and run this command: scripts/new-server recover"
+  no-saved-keys:
+    message: "secrets/recovery.sops in this repository holds no keys, so the recovery key cannot restore them on this computer."
+    action: "If the earlier computer still works, run scripts/new-server save-keys there, push the commit, and run git pull here. Otherwise follow 'A lost computer' in scaffold/docs/09-recovery.md."
+  recovery-key-refused:
+    message: "That is not a recovery key that opens secrets/recovery.sops. Nothing has been written."
+    action: "Copy the whole note from your password manager. The private key starts with AGE-SECRET-KEY-. Then run this command again: {rerun}"
+  key-in-the-way:
+    message: "This computer already has another key in {path}. Nothing has been written."
+    action: "Move that file to another name, and do not delete it, because it may open another server. Then run this command again: {rerun}"
   hetzner-token:
     message: "{why}"
     action: "Save the Hetzner Cloud API token in {path} and run chmod 600 {path}, or name another file in hetzner_token_file. Then run new-server again with this command: {rerun}"
@@ -489,11 +509,22 @@ stops:
     message: "new-server stopped on an error that it does not handle: {why}"
     action: "This is a bug in new-server. If this message has appeared before, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address. Otherwise, run new-server again with this command. The steps already done are not repeated: {rerun}"
 
+recover:
+  ask: "Paste the recovery key from your password manager, then press Return. The key is not shown."
+  written: "The key {path} is in place."
+  not_saved: "secrets/recovery.sops holds no copy of {path}, so that key has not been restored. See 'A lost computer' in scaffold/docs/09-recovery.md."
+  key_replaced: "The inventory does not name the restored key {path}, so the server may refuse it. The key was probably replaced after the copy was saved."
+  done: "This computer can now use the restored keys. Sign in to the server with ssh {alias}. To edit secrets with sops yourself, add this line to your shell profile: export SOPS_AGE_KEY_FILE={path}"
+
 why:
+  keys_not_private: "new-server has not saved this computer's keys in secrets/recovery.sops. Your owner key and your recovery key must be the only keys that open that file, because the keys in it also open your other servers."
+  key_unreadable: "new-server has not saved {path} in secrets/recovery.sops, because the file is missing or has a passphrase. To remove a passphrase that you know, run ssh-keygen -p -f {path} and press Return for the new one. Then run scripts/new-server save-keys."
+  key_not_accepted: "new-server has not saved {path} in secrets/recovery.sops, because the inventory does not name its public key."
+  commit_failed: "git could not commit secrets/recovery.sops"
   not_server_repo: "This folder is not a server repository: new-server needs scaffold/, scripts/, apps/auth/, docker-compose.yml and .sops.yaml at its top."
   fix_server_repo: "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules."
   no_origin: "This repository has no origin on GitHub, which the server fetches its releases from."
-  fix_origin: "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}"
+  fix_origin: "Create a private repository on GitHub, add it with git remote add origin https://github.com/OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}"
   stray_commits: "This clone has commits that new-server did not make, and new-server pushes only its own."
   fix_stray_commits: "Run git log origin/main..HEAD to list those commits, and push them to main yourself with git push origin HEAD:main. Then run new-server again with this command: {rerun}"
   behind_main: "main on GitHub has commits that this clone does not have."
@@ -505,7 +536,7 @@ why:
   push_refused: "GitHub refused the push of this run's commits: {detail}"
   fix_merge_signing_policy: "Check the repository and the server's signing policy. Then run new-server again with this command: {rerun}"
   fix_push_refused: "Correct the cause GitHub gives. new-server pushes only the commits it made itself. Then run new-server again with this command: {rerun}"
-  fix_push_dry_run: "Check that this computer's SSH key can push to the repository by running git push --dry-run origin HEAD:refs/heads/{target}. If a provisioning branch remains after a squash merge, delete that branch only after checking that its tip is the reviewed commit. Then run new-server again with this command: {rerun}"
+  fix_push_dry_run: "Check that this computer can push to the repository by running git push --dry-run origin HEAD:refs/heads/{target}. If a provisioning branch remains after a squash merge, delete that branch only after checking that its tip is the reviewed commit. Then run new-server again with this command: {rerun}"
   protection_unreadable: "new-server could not read the branch protection of main: {detail}"
   not_on_main: "This clone is not on the main branch, and new-server commits and pushes only on main."
   fix_not_on_main: "Run git switch main. Then run new-server again with this command: {rerun}"
@@ -568,7 +599,8 @@ guide:
     - "You need an AWS account with a payment method, and an IAM user that can administer it. new-server keeps the server's backups and logs in S3. A CloudWatch alarm tells you when the server's heartbeat stops."
     - "You need an SMTP service for sign-in codes. Amazon SES comes with the AWS account. To use another service, choose one that accepts email on port 587, and have the hostname of its SMTP server, the username and the password ready."
     - "You need a phone with the ntfy app, which shows the server's alerts, and an authenticator app."
-    - "You need a password manager."
+    - "You need a password manager, which keeps the recovery key."
+    - "Turn on your computer's disk encryption and screen lock. They protect the keys on it, because those keys have no passphrase. Disk encryption is called FileVault on macOS and is usually LUKS on Linux."
   worked: "Expected result:"
   not_worked: "If the result is different:"
   steps:
@@ -579,7 +611,7 @@ guide:
         - "brew install git gh python"
       after:
         - "On Linux, install git and Python 3.9 or later with your package manager, and gh as https://github.com/cli/cli/blob/trunk/docs/install_linux.md describes."
-        - "Then sign in with the command below. Choose GitHub.com, then SSH. Let gh generate a new SSH key, give the key a passphrase, and store the passphrase in your password manager. Then choose Login with a web browser."
+        - "Then sign in with the command below. Choose GitHub.com, then HTTPS. Answer yes when gh asks whether to authenticate Git with your GitHub credentials. Then choose Login with a web browser."
       commands_after:
         - "gh auth login"
       worked: "This command says that you are logged in to github.com."
@@ -618,7 +650,7 @@ guide:
       text:
         - "Edit .github/CODEOWNERS and replace each @your-github-handle with @ and your GitHub username. GitHub then asks that person to review changes that run as root on the server."
         - "Leave scripts/update-pipeline-state.json as it is until you add an app of your own. That file records which app repositories get automatic updates."
-        - "Set up commit signing with this command. Choose a new passphrase, different from the one for your GitHub SSH key, and store it in your password manager."
+        - "Set up commit signing with this command. The command makes a signing key for this computer, and you have no passphrase to keep."
       commands:
         - "bash scripts/setup.sh signing"
       after:
@@ -640,7 +672,7 @@ guide:
       not_worked: "new-server prints the reason, a stop code and what to do. To change an answer, run scripts/new-server init again, which offers your earlier answers as defaults, or edit new-server.answers.yaml."
     - title: "Start the first run"
       text:
-        - "Run this command from a terminal, because new-server asks for some passphrases and passwords. Keep the computer connected to power and to the internet until the run has finished, and stop it from going to sleep. Use the first command on macOS, where provision.sh keeps the computer awake with caffeinate. On a Linux desktop or laptop, use the second command."
+        - "Run this command from a terminal, because new-server may ask you for passwords. Keep the computer connected to power and to the internet until the run has finished, and stop it from going to sleep. Use the first command on macOS, where provision.sh keeps the computer awake with caffeinate. On a Linux desktop or laptop, use the second command."
       commands:
         - "scripts/new-server run"
       after:
@@ -651,8 +683,9 @@ guide:
       not_worked: "If the run stops with another stop code, new-server prints what to do and the exact command to run next."
     - title: "Store the recovery key"
       text:
+        - "Skip this step if the server uses the recovery key of another server."
         - "The recovery key is the only way to decrypt the server's secrets if this computer is lost, so it must be in your password manager before the run goes on. The stop message gives two commands. The first copies the key with pbcopy on macOS, and prints the key with cat on Linux."
-        - "Save the whole of the key as a secure note in your password manager straight away, before you copy anything else. Call the note Backbar recovery key, followed by your domain."
+        - "Save the whole of the key as a secure note in your password manager straight away, before you copy anything else. Call the note Backbar recovery key. One recovery key does for every server you run, and it also restores your access on a new computer."
         - "Only after the note is saved, run the second command, which ends in --recovery-key-stored. new-server then deletes the key file from this computer and carries on."
       worked: "The run continues, and shows any DNS records that you need to add."
       not_worked: "If you ran the second command before the note was saved, the key file has been deleted and nobody can recover it. Once the run has finished, make a new recovery key before you rely on the server: run bash scripts/setup.sh replace-recovery-key, and follow 'Replacing the recovery key' in scaffold/docs/13-secrets.md."

@@ -50,7 +50,6 @@ def say(msg):
 # A person's own settings for colours, submodules and patterns in file names
 # must not change what git prints or reads here.
 GIT = ["git", "-c", "color.ui=false", "-c", "color.grep=false", "-c", "submodule.recurse=false"]
-os.environ["GIT_LITERAL_PATHSPECS"] = "1"
 
 
 def git(*args, ok=False):
@@ -326,6 +325,7 @@ def replace(work, text, new, owner, owner_file, key_file):
 
 
 def main(argv):
+    os.environ["GIT_LITERAL_PATHSPECS"] = "1"  # not at import: new-server loads this file
     if argv and (len(argv) != 2 or argv[0] != "--recovery-key-stored"):
         die("usage: bash scripts/setup.sh replace-recovery-key [--recovery-key-stored <last 8 characters of the new public key>]")
     ending = argv[1] if argv else None

@@ -13,6 +13,10 @@
     new-server run [--answers FILE] [--json] [--dry-run] [ANSWER FLAGS]
                    [--recovery-key-stored] [--image-findings-reviewed]
                                       start or resume setup
+    new-server save-keys              keep this computer's admin, signing and
+                                      owner keys in secrets/recovery.sops
+    new-server recover                on a new computer, write those keys back,
+                                      given the recovery key
 
 Every question has a flag named after its id (owner_email is --owner-email).
 An answer comes from its flag first, then from the answers file, then from the
@@ -47,6 +51,7 @@ import os
 import re
 import runpy
 import secrets
+import select
 import shlex
 import shutil
 import smtplib
@@ -54,6 +59,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import urllib.error
 import urllib.parse
@@ -125,6 +131,7 @@ TOKEN_FILE_DEFAULT = "~/.config/backbar/hcloud-token"
 QUESTIONS = [
     {"id": "domain", "kind": "text", "required": True, "pattern": DOMAIN_RE, "why": "domain"},
     {"id": "owner_email", "kind": "text", "required": True, "pattern": EMAIL_RE, "why": "email"},
+    {"id": "recovery_key_from", "kind": "text", "default": "", "pattern": f"^$|{PATH_RE}", "why": "recovery_key_from"},
     {"id": "data_class", "kind": "choice", "choices": ["public", "personal", "health"], "default": "public"},
     {"id": "australian_health_rules", "kind": "boolean", "required": True, "when": {"data_class": "health"}},
     {"id": "health_hosting_confirmed", "kind": "boolean", "required": True,
@@ -474,7 +481,7 @@ def answers_schema():
 
 
 STOP_CODES = [k for k in STRINGS["stops"]]
-STEP_IDS = ["answers", "repo", "tools", "github", "signing", "age-key", "recovery-key", "ssh-keys", "server",
+STEP_IDS = ["answers", "repo", "tools", "github", "signing", "age-key", "recovery-key", "save-keys", "recover", "ssh-keys", "server",
             "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "email", "mail-relay", "backup",
             "check-inventory", "hosts",
             "commit", "dns", "push", "provision", "laptop", "sign-in", "sites", "server-alert", "unfinished"]
@@ -661,69 +668,10 @@ def cmd_init(args):
     write_answers(path, values)
     print()
     print(S("init.written", path=path))
-    # Away from a Mac's keychain, the admin key's passphrase is the person's.
-    if not problems and not keychain_mode() and values.get("domain"):
-        key = os.path.join(ssh_dir(), f"{alias_for(values['domain'])}-admin")
-        if not os.path.exists(key):
-            os.makedirs(ssh_dir(), mode=0o700, exist_ok=True)
-            print(S("steps.ssh_keys.passphrase", path=tilde(key)))
-            p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-C", f"admin@{alias_for(values['domain'])}", "-f", key],
-                        capture=False, tty=True)
-            if p.returncode != 0:
-                return EXIT_STOP
     return EXIT_DONE if not problems else EXIT_STOP
 
 
 # --- the run ----------------------------------------------------------------------
-def keychain_mode():
-    """True where the admin key's passphrase can live in the macOS keychain."""
-    if TESTING and os.environ.get("NEW_SERVER_TEST_KEYCHAIN") in ("0", "1"):
-        return os.environ["NEW_SERVER_TEST_KEYCHAIN"] == "1"
-    return sys.platform == "darwin"
-
-
-class askpass:
-    """Hands a passphrase to ssh-keygen and ssh-add through SSH_ASKPASS without
-    it touching the disk, an argument list or the environment. Each command
-    inherits the read end of a fresh pipe holding the passphrase, one line per
-    prompt; the helper, which holds no secret, reads one line from that
-    descriptor. Only the descriptor's number is in the environment. Apple's
-    OpenSSH keeps the descriptor open for its askpass child."""
-
-    HELPER = '#!/bin/sh\nIFS= read -r line <&"$NEW_SERVER_ASKPASS_FD" || exit 1\nprintf \'%s\\n\' "$line"\n'
-
-    def __init__(self, directory, passphrase):
-        self.dir, self._passphrase = directory, passphrase
-
-    def __enter__(self):
-        self.helper = os.path.join(self.dir, "askpass.sh")
-        with open(os.open(self.helper, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700), "w") as f:
-            f.write(self.HELPER)
-        return self
-
-    def run(self, argv, prompts):
-        """Run argv with the passphrase ready for up to `prompts` prompts."""
-        data = ((self._passphrase + "\n") * prompts).encode()
-        r, w = os.pipe()
-        try:
-            os.write(w, data)  # far below a pipe's buffer, so this never blocks
-        finally:
-            os.close(w)
-        try:
-            return run_cmd(argv, pass_fds=(r,), env={"SSH_ASKPASS": self.helper, "SSH_ASKPASS_REQUIRE": "force",
-                                                     "NEW_SERVER_ASKPASS_FD": str(r)})
-        finally:
-            os.close(r)
-
-    def __exit__(self, *exc):
-        try:
-            os.remove(self.helper)
-        except OSError:
-            pass
-        self._passphrase = None
-        return False
-
-
 class Stop(Exception):
     def __init__(self, code, missing=None, **kw):
         super().__init__(code)
@@ -836,6 +784,26 @@ def ssh_knows_keychain():
     every = {p for p in ("/usr/bin/ssh", shutil.which("ssh")) if p and os.access(p, os.X_OK)}
     return bool(every) and all(run_cmd([p, "-F", "/dev/null", "-G", "-o", "UseKeychain=yes", "backbar.invalid"]).returncode == 0
                                for p in sorted(every))
+
+
+def write_ssh_alias(alias, ip, user, key):
+    """The alias in a file of its own, which ~/.ssh/config includes."""
+    d = os.path.join(ssh_dir(), "backbar")
+    conf = os.path.join(d, f"{alias}.conf")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    # Earlier releases gave the admin key a passphrase that only the
+    # macOS keychain holds. Without this line, nobody could use such a key again.
+    keychain = os.path.exists(conf) and "\n  UseKeychain yes\n" in open(conf, encoding="utf-8").read()
+    write_whole(conf, f"{SSH_CONF_MARK} for {alias}; it rewrites this file on each run.\n"
+                      f"Host {alias}\n  HostName {ip}\n  User {user}\n  IdentityFile {key}\n  IdentitiesOnly yes\n"
+                      "  AddKeysToAgent yes\n" + ("  UseKeychain yes\n" if keychain else ""), 0o600)
+    cfg = os.path.join(ssh_dir(), "config")
+    include = f"Include {d}/*.conf"
+    current = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+    if include not in current.splitlines():
+        # At the top: an Include after a Host line would belong to that Host.
+        write_whole(cfg, f"# Backbar servers, written by scripts/new-server.\n{include}\n\n{current}", 0o600)
+    return conf
 
 
 def repair_ssh_conf():
@@ -1040,14 +1008,14 @@ def owner_age_key_file():
     return None
 
 
-def sops_settings(rel, *, check_read=False):
+def sops_settings(rel, *, check_read=False, env=None):
     """Read a dotenv once. An empty setting still owns its name.
     Never include values in a stop, log or command.
     """
     path = os.path.join(ROOT, rel)
     if not os.path.isfile(path):
         return {}
-    p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
+    p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path], env=env)
     if p.returncode != 0:
         if check_read:
             raise Stop("inventory-invalid", problems=rel)
@@ -1328,6 +1296,8 @@ class Run:
     def repo(self):
         if not all(os.path.exists(os.path.join(ROOT, p)) for p in ("scaffold", "scripts", "apps/auth", "docker-compose.yml", ".sops.yaml")):
             raise Stop("repo-not-ready", why=S("why.not_server_repo"), fix=S("why.fix_server_repo"))
+        if not owner_age_key_file() and saved_keys():
+            raise Stop("recover-first")
         self.state = State()
         # A dry run goes on beside another run, and leaves that run's state alone.
         self.locked = self.state.lock()
@@ -1682,15 +1652,12 @@ class Run:
         key = self.signing_key()
         if not key:
             if self.dry:
-                self.step("signing", "warn", S("stops.signing-not-set-up.message"))
+                self.step("signing", "warn", S("steps.signing.would"))
                 return
-            if not self.interactive:
-                raise Stop("signing-not-set-up")
-            self.out.say(S("steps.signing.setting_up"))
-            run_cmd(["bash", self.scaffold("setup.sh"), "signing"], env={"SERVER_ROOT": ROOT}, capture=False, tty=True)
+            p = run_cmd(["bash", self.scaffold("setup.sh"), "signing"], env={"SERVER_ROOT": ROOT})
             key = self.signing_key()
             if not key:
-                raise Stop("signing-not-set-up")
+                raise Stop("settings-failed", why=last_line(p))
         if not self.can_sign(key):
             priv = key[:-4] if key.endswith(".pub") else key
             if self.dry:
@@ -1724,14 +1691,18 @@ class Run:
         if "<owner public key>" not in text and "<recovery public key>" not in text and not pending:
             self.step("recovery-key", "done", S("steps.recovery_key.done"))
             return
+        given = self.v.get("recovery_key_from") and "<recovery public key>" in text and recovery_key_of(self.v["recovery_key_from"])
         if self.dry:
-            self.step("recovery-key", "would", S("steps.recovery_key.would"))
+            self.step("recovery-key", "would", S("steps.recovery_key.would_reuse" if given else "steps.recovery_key.would"))
             return
         if "<owner public key>" in text:
             pub = run_cmd(["age-keygen", "-y", owner_age_key_file()]).stdout.strip().splitlines()[0]
             text = text.replace("<owner public key>", pub)
         made_now = False
-        if "<recovery public key>" in text:
+        if given:
+            text = text.replace("<recovery public key>", given)
+            self.step("recovery-key", "done", S("steps.recovery_key.reused", path=self.v["recovery_key_from"]))
+        elif "<recovery public key>" in text:
             made_now = True
             if not (pending and os.path.isfile(pending)):
                 # setup.sh makes the key in a new folder and says where. The
@@ -1877,14 +1848,9 @@ class Run:
                 self.step("ssh-keys", "would", S("steps.ssh_keys.would", path=tilde(path)))
                 continue
             os.makedirs(ssh_dir(), mode=0o700, exist_ok=True)
-            if role == "admin":
-                self.make_admin_key(path)
-            else:
-                # The deploy user's sudo runs only the deploy wrapper, so its
-                # key has no passphrase and the box's deploys need no person.
-                p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"{role}@{self.alias}", "-f", path])
-                if p.returncode != 0:
-                    raise Stop("settings-failed", why=last_line(p))
+            p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"{role}@{self.alias}", "-f", path])
+            if p.returncode != 0:
+                raise Stop("settings-failed", why=last_line(p))
             made = True
             self.step("ssh-keys", "done", S("steps.ssh_keys.made", role=role, path=tilde(path)))
         if not self.dry:
@@ -1892,51 +1858,16 @@ class Run:
         if not made and not would:
             self.step("ssh-keys", "done", S("steps.ssh_keys.done"))
 
-    def make_admin_key(self, path):
-        """The admin key reaches root, so it has a passphrase. On macOS the
-        passphrase is random and kept only in the login keychain, so later runs
-        need no person. Elsewhere the person types one at a terminal (init asks);
-        a run without a terminal makes the key without one and says so."""
-        comment = f"admin@{self.alias}"
-        if keychain_mode():
-            os.makedirs(self.state.dir, mode=0o700, exist_ok=True)
-            tmp = os.path.join(self.state.dir, "admin-key")
-            for f in (tmp, tmp + ".pub"):
-                if os.path.exists(f):
-                    os.remove(f)
-            with askpass(self.state.dir, secrets.token_urlsafe(32)) as ap:
-                # ssh-keygen asks for the passphrase and then for it again.
-                p = ap.run(["ssh-keygen", "-q", "-t", "ed25519", "-C", comment, "-f", tmp], prompts=2)
-                if p.returncode != 0:
-                    raise Stop("settings-failed", why=last_line(p))
-                # Into the agent and the keychain before the key is kept, so a
-                # key whose passphrase was never stored is not left behind.
-                q = ap.run(["ssh-add", "-q", "--apple-use-keychain", tmp], prompts=1)
-            if q.returncode != 0:
-                for f in (tmp, tmp + ".pub"):
-                    os.remove(f)
-                raise Stop("admin-key-locked", path=tilde(path), why=last_line(q))
-            os.replace(tmp + ".pub", path + ".pub")
-            os.replace(tmp, path)
-            return
-        if self.interactive:
-            self.out.say(S("steps.ssh_keys.passphrase", path=tilde(path)))
-            p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-C", comment, "-f", path], capture=False, tty=True)
-        else:
-            p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path])
-            self.step("ssh-keys", "warn", S("steps.ssh_keys.no_passphrase", path=tilde(path)))
-        if p.returncode != 0:
-            raise Stop("settings-failed", why=last_line(p))
-
     def load_admin_key(self):
-        """A passphrase-protected admin key must be in ssh-agent for the run."""
+        """An admin key from an earlier release can have a passphrase, which
+        ssh-agent or the macOS keychain holds. It must be in ssh-agent."""
         path = self.key_path("admin")
         if not os.path.exists(path) or run_cmd(["ssh-keygen", "-y", "-P", "", "-f", path]).returncode == 0:
             return
         pub = " ".join(open(path + ".pub", encoding="utf-8").read().split()[:2])
         if pub in run_cmd(["ssh-add", "-L"]).stdout:
             return
-        argv = ["ssh-add", "-q"] + (["--apple-use-keychain"] if keychain_mode() else []) + [path]
+        argv = ["ssh-add", "-q"] + (["--apple-use-keychain"] if laptop_platform() == "darwin" else []) + [path]
         if self.interactive:
             p = run_cmd(argv, capture=False, tty=True)
         else:
@@ -2252,23 +2183,11 @@ class Run:
         self.step("root-access", "done", S("steps.root_access.account", account=user))
 
     def ssh_alias(self):
-        d = os.path.join(ssh_dir(), "backbar")
-        conf = os.path.join(d, f"{self.alias}.conf")
+        conf = os.path.join(ssh_dir(), "backbar", f"{self.alias}.conf")
         if self.dry:
             self.step("ssh-alias", "would", S("steps.ssh_alias.would", alias=self.alias, path=tilde(conf)))
             return
-        body = (f"{SSH_CONF_MARK} for {self.v['domain']}; it rewrites this file on each run.\n"
-                f"Host {self.alias}\n  HostName {self.ip}\n  User admin\n"
-                f"  IdentityFile {self.key_path('admin')}\n  IdentitiesOnly yes\n"
-                f"  AddKeysToAgent yes\n" + ("  UseKeychain yes\n" if ssh_knows_keychain() else ""))
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        write_whole(conf, body, 0o600)
-        cfg = os.path.join(ssh_dir(), "config")
-        include = f"Include {d}/*.conf"
-        current = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
-        if include not in current.splitlines():
-            # At the top: an Include after a Host line would belong to that Host.
-            write_whole(cfg, f"# Backbar servers, written by scripts/new-server.\n{include}\n\n{current}", 0o600)
+        write_ssh_alias(self.alias, self.ip, "admin", self.key_path("admin"))
         self.step("ssh-alias", "done", S("steps.ssh_alias.done", alias=self.alias, path=tilde(conf)))
 
     @staticmethod
@@ -2389,6 +2308,16 @@ class Run:
     ONE_SERVER = ALARM + ("notify_deadman_url", "notify_gateway_ntfy_url", "deploy_push_trigger", "deploy_push_trigger_url",
                           "trim_apply", "vps_drill_box")
     ONE_SERVER_ROLES = ("availability_fetch_", "monitor_collector_")
+
+    def save_keys(self):
+        if self.dry:
+            self.step("save-keys", "would", S("steps.save_keys.would"))
+            return
+        left = save_keys()
+        for why in left:
+            self.step("save-keys", "warn", why)
+        if not left:
+            self.step("save-keys", "done", S("steps.save_keys.done"))
 
     def signer_line(self):
         email = git_out("config", "--get", "user.email") or self.v["owner_email"]
@@ -3126,6 +3055,8 @@ class Run:
             self.inventory()
         self.check_inventory()
         self.hosts()
+        with self.writes():
+            self.save_keys()
         self.commit()
         self.dns()
         self.push()
@@ -3202,6 +3133,13 @@ def stop_text(s, rerun, block=False):
     return tuple(out)
 
 
+def print_stop(s, message, action):
+    print(file=sys.stderr)
+    print(S("run.stopped_heading") + " " + message, file=sys.stderr)
+    print(S("run.stopped_action") + " " + action, file=sys.stderr)
+    print(S("run.stopped_code") + " " + s.code, file=sys.stderr)
+
+
 def left_undone(r):
     """What the closing message must not let a person overlook."""
     out = []
@@ -3249,10 +3187,7 @@ def cmd_run(args):
                 res["log"] = r.log
             out.emit(res)
         else:
-            print(file=sys.stderr)
-            print(S("run.stopped_heading") + " " + message, file=sys.stderr)
-            print(S("run.stopped_action") + " " + action, file=sys.stderr)
-            print(S("run.stopped_code") + " " + s.code, file=sys.stderr)
+            print_stop(s, message, action)
             if r.log:
                 print(S("run.log", path=r.log), file=sys.stderr)
         return EXIT_FAULT if s.code == "internal-error" else EXIT_STOP
@@ -3287,6 +3222,188 @@ def cmd_run(args):
         for text in () if args.dry_run else left_undone(r):
             print("\n" + text)
     return EXIT_DONE
+
+
+# --- the way back in from a new computer (docs/09, "A lost computer") ----------------
+# secrets/recovery.sops holds a copy of each key that a person needs to reach
+# the server, sign a deploy and edit the secrets. Only the owner key and the
+# recovery key open the file.
+RECOVERY = "secrets/recovery.sops"
+ADMIN, SIGNING, OWNER = "ADMIN_SSH_KEY_B64", "SIGNING_SSH_KEY_B64", "OWNER_AGE_KEY_B64"
+AGE_SECRET = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+(?=\s|$)")
+SOPS_CONF = runpy.run_path(os.path.join(HERE, "replace-recovery-key.py"))
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def saved_keys():
+    """Whether recovery.sops holds keys. Its names can be read without a key."""
+    path = os.path.join(ROOT, RECOVERY)
+    return os.path.isfile(path) and re.search(f"(?m)^({ADMIN}|{SIGNING}|{OWNER})=", read_text(path)) is not None
+
+
+def own_age_key(keys):
+    """This computer's private age key that is one of the public keys, or None."""
+    path = owner_age_key_file()
+    return next((k for k in AGE_SECRET.findall(read_text(path) if path else "")
+                 if run_cmd(["age-keygen", "-y"], input_text=k + "\n").stdout.strip() in keys), None)
+
+
+def recovery_key_of(where):
+    """The recovery public key that another server's .sops.yaml names."""
+    path = expand(where)
+    path = os.path.join(path, ".sops.yaml") if os.path.isdir(path) else path
+    try:
+        keys = set(SOPS_CONF["rule_keys"](read_text(path), RECOVERY))
+    except (OSError, UnicodeError):
+        keys = set()
+    mine = own_age_key(keys)
+    others = keys - {run_cmd(["age-keygen", "-y"], input_text=mine + "\n").stdout.strip()} if mine else set()
+    if len(others) != 1:
+        raise Stop("recovery-key-not-found", path=path)
+    return others.pop()
+
+
+def one_server():
+    hosts = Run.inventory_hosts()
+    if len(hosts) != 1 or not {"ansible_host", "ansible_ssh_private_key_file"} <= set(next(iter(hosts.values())) or {}):
+        raise Stop("inventory-invalid", problems="ansible/inventory.yml")
+    return next(iter(hosts.items()))
+
+
+def ssh_public(path):
+    """The public half of a private key that needs no passphrase, or ""."""
+    p = run_cmd(["ssh-keygen", "-y", "-P", "", "-f", path])
+    return " ".join(p.stdout.split()[:2]) if p.returncode == 0 else ""
+
+
+def accepted(host, name):
+    """The inventory's public keys for this private key, as text."""
+    return " ".join(str(host.get(k)) for k in (("deploy_allowed_signers",) if name == SIGNING
+                                               else ("deploy_admin_public_key", "deploy_user_public_key")))
+
+
+def save_keys():
+    """Put this computer's keys into recovery.sops. Returns why a key was left
+    out. Nothing is saved while a third key can open the file, because the
+    signing and owner keys also open the person's other servers."""
+    path = os.path.join(ROOT, RECOVERY)
+    rule = set(SOPS_CONF["rule_keys"](read_text(os.path.join(ROOT, ".sops.yaml")), RECOVERY))
+    owner = own_age_key(rule)
+    if not owner or len(rule) != 2 or (os.path.exists(path) and set(SOPS_CONF["recipients"](SOPS_CONF["read"](path))) != rule):
+        return [S("why.keys_not_private")]
+    _, host = one_server()
+    signing = re.sub(r"\.pub$", "", expand(git_out("config", "--get", "user.signingkey") or "~/.ssh/git-signing"))
+    keys, left = {OWNER: owner + "\n"}, []
+    for name, key in ((ADMIN, expand(host["ansible_ssh_private_key_file"])), (SIGNING, signing)):
+        pub = ssh_public(key)
+        if not pub:
+            left.append(S("why.key_unreadable", path=tilde(key)))
+        elif pub not in accepted(host, name):
+            left.append(S("why.key_not_accepted", path=tilde(key)))
+        else:
+            keys[name] = read_text(key)
+    have = sops_settings(RECOVERY, check_read=True)
+    for name, text in keys.items():
+        value = base64.b64encode(text.encode()).decode()
+        if have.get(name) != value:
+            p = run_cmd(["bash", os.path.join(HERE, "set-app-secret.sh"), "--recovery", name], input_text=value, env={"SERVER_ROOT": ROOT})
+            if p.returncode != 0:
+                raise Stop("settings-failed", why=last_line(p))
+    return left
+
+
+def cmd_save_keys(_args, out):
+    left = save_keys()
+    for why in left:
+        out.step("save-keys", "warn", why)
+    if git_out("status", "--porcelain", "--", RECOVERY):
+        git("add", "--", RECOVERY)
+        p = run_cmd(["git", "commit", "-q", "-m", "secrets: save the keys for a new computer", "--only", "--", RECOVERY], capture=False, tty=True)
+        if p.returncode != 0:
+            raise Stop("settings-failed", why=S("why.commit_failed"))
+        out.step("save-keys", "done", S("steps.save_keys.committed"))
+    elif not left:
+        out.step("save-keys", "done", S("steps.save_keys.done"))
+    return EXIT_STOP if left else EXIT_DONE
+
+
+def ask_recovery_key():
+    """The private recovery key, from a pipe or typed unseen. A person may paste
+    the whole note, whose first lines are longer than a terminal's line, so the
+    terminal gives each character as it comes. What follows the key is thrown
+    away, and never reaches the shell."""
+    if not sys.stdin.isatty():
+        text = sys.stdin.read()
+    else:
+        fd, text = sys.stdin.fileno(), ""
+        old = termios.tcgetattr(fd)
+        new = termios.tcgetattr(fd)
+        new[3] &= ~(termios.ECHO | termios.ICANON)
+        try:
+            termios.tcsetattr(fd, termios.TCSAFLUSH, new)
+            print(S("recover.ask"), flush=True)
+            while not text.endswith("\n") or select.select([fd], [], [], 1)[0]:
+                more = os.read(fd, 4096).decode(errors="replace")
+                if not more or more == "\x04":
+                    break
+                text += more
+        finally:
+            termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+    found = AGE_SECRET.search(text)
+    if not found:
+        raise Stop("recovery-key-refused")
+    return found.group(0)
+
+
+def cmd_recover(_args, out):
+    """Makes no key. The recovery key is only in memory and in the environment
+    of the one sops that opens the file."""
+    if not saved_keys():
+        raise Stop("no-saved-keys")
+    alias, host = one_server()
+    ssh = ssh_dir()
+    paths = {OWNER: expand(os.environ.pop("SOPS_AGE_KEY_FILE", None) or "~/.config/sops/age/keys.txt"),
+             ADMIN: expand(host["ansible_ssh_private_key_file"]), SIGNING: os.path.join(ssh, "git-signing")}
+    if os.path.dirname(paths[ADMIN]) != ssh:
+        raise Stop("inventory-invalid", problems="ansible_ssh_private_key_file")
+    try:
+        have = sops_settings(RECOVERY, check_read=True, env={"SOPS_AGE_KEY": ask_recovery_key()})
+    except Stop:
+        raise Stop("recovery-key-refused") from None
+    keys = {n: base64.b64decode(have[n]).decode() for n in paths if have.get(n)}
+    for name, text in keys.items():
+        if os.path.lexists(paths[name]) and text not in read_text(paths[name]):
+            raise Stop("key-in-the-way", path=paths[name])
+    for name, text in keys.items():
+        path = paths[name]
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        if not os.path.exists(path):
+            write_whole(path, text, 0o600)
+        if name != OWNER:
+            pub = ssh_public(path)
+            write_whole(path + ".pub", pub + "\n")
+            if pub not in accepted(host, name):
+                out.step("recover", "warn", S("recover.key_replaced", path=tilde(path)))
+        out.step("recover", "done", S("recover.written", path=tilde(path)))
+    for name in paths.keys() - keys.keys():
+        out.step("recover", "warn", S("recover.not_saved", path=tilde(paths[name])))
+    os.environ["SOPS_AGE_KEY_FILE"] = paths[OWNER]
+    if SIGNING in keys:
+        email = next((s.split()[0] for s in host.get("deploy_allowed_signers") or [] if ssh_public(paths[SIGNING]) in s), "")
+        for k, v in (("user.email", email), ("user.name", email.split("@")[0])):
+            if v and not git_out("config", "--get", k):
+                git("config", k, v)
+        p = run_cmd(["bash", os.path.join(HERE, "setup.sh"), "signing", paths[SIGNING]], env={"SERVER_ROOT": ROOT})
+        if p.returncode != 0:
+            raise Stop("settings-failed", why=last_line(p))
+    if ADMIN in keys:
+        write_ssh_alias(alias, host["ansible_host"], host.get("ansible_user", "admin"), paths[ADMIN])
+    out.say(S("recover.done", alias=alias, path=tilde(paths[OWNER])))
+    return EXIT_DONE if len(keys) == len(paths) else EXIT_STOP
 
 
 # --- setup-laptop -------------------------------------------------------------------
@@ -3439,25 +3556,27 @@ def setup_linux(out):
     raise Stop("tools-linux", tools=", ".join(missing))
 
 
-def cmd_setup_laptop(args):
-    out = Out(args.json)
+def cmd_setup_laptop(_args, out):
+    out.step("laptop", "start", S("setup.start"))
+    (setup_mac if laptop_platform() == "darwin" else setup_linux)(out)
+    if out.json:
+        out.emit({"event": "result", "outcome": "done", "dry_run": False})
+    return EXIT_DONE
+
+
+def with_stops(command, args):
+    """Run a command that is not run, and show the stop that ends it."""
+    out = Out(getattr(args, "json", False))
     try:
-        out.step("laptop", "start", S("setup.start"))
-        (setup_mac if laptop_platform() == "darwin" else setup_linux)(out)
+        return command(args, out)
     except Stop as s:
-        message, action = stop_text(s, "scripts/new-server setup-laptop", block=not args.json)
-        if args.json:
+        message, action = stop_text(s, f"scripts/new-server {args.cmd}", block=not out.json)
+        if out.json:
             out.emit({"event": "result", "outcome": "stopped", "dry_run": False,
                       "stop": {"code": s.code, "message": message, "action": action}})
         else:
-            print(file=sys.stderr)
-            print(S("run.stopped_heading") + " " + message, file=sys.stderr)
-            print(S("run.stopped_action") + " " + action, file=sys.stderr)
-            print(S("run.stopped_code") + " " + s.code, file=sys.stderr)
+            print_stop(s, message, action)
         return EXIT_STOP
-    if args.json:
-        out.emit({"event": "result", "outcome": "done", "dry_run": False})
-    return EXIT_DONE
 
 
 # --- the person's guide ---------------------------------------------------------------
@@ -3546,14 +3665,19 @@ def main(argv=None):
     add_answer_flags(p)
     p = sub.add_parser("setup-laptop")
     p.add_argument("--json", action="store_true")
+    sub.add_parser("save-keys")
+    sub.add_parser("recover")
     sub.add_parser("guide")
     sub.add_parser("render-strings")
     args = ap.parse_args(argv)
     if yaml is None and args.cmd not in ("setup-laptop", "guide"):
         print(S("setup.needs_pyyaml"), file=sys.stderr)
         return EXIT_USAGE
+    stops = {"setup-laptop": cmd_setup_laptop, "save-keys": cmd_save_keys, "recover": cmd_recover}
+    if args.cmd in stops:
+        return with_stops(stops[args.cmd], args)
     return {"questions": cmd_questions, "example": cmd_example, "schema": cmd_schema, "check": cmd_check,
-            "init": cmd_init, "run": cmd_run, "setup-laptop": cmd_setup_laptop, "guide": cmd_guide,
+            "init": cmd_init, "run": cmd_run, "guide": cmd_guide,
             "render-strings": cmd_render_strings}[args.cmd](args)
 
 

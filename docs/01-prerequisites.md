@@ -23,8 +23,10 @@ person, an account or a payment:
 - **The ntfy app** on the phone of each person who should be paged when the
   server is down. The dead-man's switch is a CloudWatch alarm in the same
   AWS account, which posts to an ntfy.sh topic ([03](03-provisioning-a-server.md), Step 10).
-- **A password manager** for the recovery key and the signing key's
-  passphrase.
+- **A password manager** for the recovery key.
+- **Disk encryption and a screen lock** on the laptop. The keys that reach the
+  server have no passphrase, so these two protect them if the laptop is lost
+  or stolen.
 
 ## Tools on the laptop
 
@@ -62,7 +64,7 @@ Ansible connects to your server over SSH using a key pair. If you don't have one
 ssh-keygen -t ed25519 -C "your@email.com"
 
 # Accept the default path (~/.ssh/id_ed25519) or specify one
-# Set a passphrase — you'll be prompted once per session by ssh-agent
+# Press Return at the passphrase prompt: the disk encryption protects the key
 ```
 
 This creates two files:
@@ -75,38 +77,20 @@ To print your public key (you'll need this when creating a VPS):
 cat ~/.ssh/id_ed25519.pub
 ```
 
-#### Adding your key to ssh-agent
-
-```bash
-# Start ssh-agent if not running
-eval "$(ssh-agent -s)"
-
-# Add your key
-ssh-add ~/.ssh/id_ed25519
-```
-
-On macOS, add this to your `~/.zshrc` or `~/.bash_profile` to persist across
-sessions:
-
-```bash
-# ~/.zshrc
-ssh-add --apple-use-keychain ~/.ssh/id_ed25519 2>/dev/null
-```
-
 ### A signing key for commits
 
 Every commit to a server repo should be signed, because the server can be
-told to refuse one that is not. Signing uses a separate SSH key with a
-passphrase. In the server repo, run:
+told to refuse one that is not. Signing uses a separate SSH key, which has
+no passphrase. In the server repo, run:
 
 ```bash
 bash scripts/setup.sh signing
 ```
 
-It makes `~/.ssh/git-signing` (you choose the passphrase), sets the repo to
-sign every commit with it, and prints the value the server's inventory needs
-later. Add the key to the agent once per session (`ssh-add
-~/.ssh/git-signing`), and add the public half on GitHub as a signing key.
+It makes `~/.ssh/git-signing`, sets the repo to sign every commit with it, and
+prints the value the server's inventory needs later. Add the public half on
+GitHub as a signing key. A signing key that already has a passphrase keeps
+working through `ssh-agent`.
 
 ### Local SSH config
 

@@ -22,6 +22,13 @@ The successor then removes the predecessor's access:
 4. Replace the signing key and the admin SSH key, and put the new ones in
    the vault.
 
+Before handing over one of several servers, the predecessor runs
+`bash scripts/setup.sh replace-recovery-key` in that server's repository, and
+deletes `ADMIN_SSH_KEY_B64`, `SIGNING_SSH_KEY_B64` and `OWNER_AGE_KEY_B64` from
+`secrets/recovery.sops` with `sops unset`. The shared recovery key, and the
+predecessor's own signing and owner keys, would otherwise open the servers that
+the predecessor keeps.
+
 Nothing else should be needed. Anything that is needed is a gap in the
 platform, and the handover drill (docs/maintainers/handover-drill.md) exists
 to find it.

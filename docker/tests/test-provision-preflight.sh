@@ -171,9 +171,11 @@ out="$(cd "$repo" && bash "$here/scripts/server/setup.sh" 2>&1 </dev/null)" || r
 [[ $rc -eq 3 && "$out" == *"step(s) pending. Next:"* ]] && ok_ "setup.sh reports pending steps and names the next" || bad "setup.sh reports pending steps and names the next (rc $rc)"
 [[ "$out" == *"To do (a person"* ]] && ok_ "setup.sh marks the human checkpoints" || bad "setup.sh marks the human checkpoints"
 rc=0
-out="$(cd "$repo" && bash "$here/scripts/server/setup.sh" signing 2>&1 </dev/null)" || rc=$?
-[[ $rc -ne 0 && "$out" == *"a person at a terminal"* ]] && ok_ "setup.sh signing refuses to run without a person at the terminal" || bad "setup.sh signing refuses to run without a person at the terminal"
-[[ "$(git -C "$repo" config --get commit.gpgsign)" == false ]] && ok_ "a refused signing run changes no git settings" || bad "a refused signing run changes no git settings"
+git init -q "$work/saved"; mkdir -p "$work/saved/secrets"
+echo 'SIGNING_SSH_KEY_B64=ENC[x]' > "$work/saved/secrets/recovery.sops"
+out="$(SERVER_ROOT="$work/saved" bash "$here/scripts/server/setup.sh" signing "$work/saved/no-key" 2>&1 </dev/null)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"scripts/new-server recover"* && ! -e "$work/saved/no-key" && -z "$(git -C "$work/saved" config --local --get commit.gpgsign)" ]] \
+  && ok_ "setup.sh signing makes no second key while the repository holds the first" || bad "setup.sh signing makes no second key (rc $rc): $out"
 
 # --- restore.sh: the SOPS recovery set is the only source
 rc=0

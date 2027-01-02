@@ -914,8 +914,9 @@ Regular users stay code-only.
 Use the following summary of sign-in factors in the server's security
 plan and at each security review.
 
-- **Host administration:** key-only SSH (possession factor; passphrase-protect
-  the key so it is possession + knowledge), root login disabled.
+- **Host administration:** key-only SSH (possession factor), root login disabled. The
+  key has no passphrase. The operator's computer must have disk encryption and
+  a screen lock, which protect the key file.
 - **Application admin:** email OTP **+ TOTP** — two factors on privileged app
   access (the ISM-1173 / Essential Eight expectation).
 - **Regular users:** email OTP, single factor by design — document the
