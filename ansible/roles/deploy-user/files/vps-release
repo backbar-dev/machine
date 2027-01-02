@@ -719,7 +719,7 @@ do_prepare() {
     scaffold_commit_ok "$scaffold" || {
       rm -rf -- "$tmp"
       stop_without_contact
-      echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL, or is older than the stack gate this server needs (scaffold gate level $SCAFFOLD_FLOOR), or is from the old repository after its ceiling — refusing. Bump the scaffold to a newer Machine release." >&2; exit 1; }
+      echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL, or is older than the stack gate this server needs (scaffold gate level $SCAFFOLD_FLOOR), or is from the old repository after its ceiling — refusing. To go forward, move the scaffold to a newer Machine release. To go back to an older one, first run that version's site play from your own computer, then deploy the commit again (scaffold/docs/12-applying-scaffold-updates.md, \"Rollback\")." >&2; exit 1; }
     install -d -m 0755 -o root -g root "$tmp/scaffold"
     rgit --git-dir="$SCAFFOLD_MIRROR" archive --format=tar "$scaffold" | tar -x --no-same-owner -C "$tmp/scaffold"
   fi

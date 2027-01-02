@@ -583,6 +583,15 @@ reset; release_for "$c1" "$r2"; applied "$c2" "$r2"
 [[ "$($HA --plan)" == person ]] && ok || bad "an unproved rollback should need a person"
 run --notes-done
 [[ ! -s "$PLAYLOG" ]] && ok || bad "an unproved rollback ran despite the handover proof refusal"
+# The command fails, and it, the status and the alert name the play that works.
+rc=0; said="$("$HA" --notes-done 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$said" == *"from your own computer"*"bash scripts/site-play.sh"* ]] && ok || bad "a refused --notes-done: exit $rc, $said"
+[[ "$($HA --status)" == *"does not descend"*"bash scripts/site-play.sh"*"--notes-done cannot apply it"* ]] && ok || bad "status of a rollback: $($HA --status)"
+grep -q "bash scripts/site-play.sh" "$NOTES" && ! grep -q "or on the box" "$NOTES" && ok || bad "the alert of a rollback: $(cat "$NOTES")"
+rc=0; systemctl start vps-host-apply.service || rc=$?
+[[ $rc -eq 0 ]] && ok || bad "the timer's own run of a refused change failed"
+rc=0; "$HA" >/dev/null 2>&1 || rc=$?
+[[ $rc -eq 0 ]] && ok || bad "a run without --notes-done kept the refusal of an earlier one"
 rm -f /opt/deploy; mkdir -p /opt/deploy
 [[ "$($HA --status)" == *"checkout"* ]] && ok || bad "a checkout server should need a person"
 [[ "$($HA --plan)" == person ]] && ok || bad "plan on a checkout server: $($HA --plan)"

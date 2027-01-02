@@ -1,5 +1,13 @@
 # The temporary Machine history handover
 
+**No server can use this proof.** The first commit of `backbar-dev/machine` was
+published without `machine-handover.json`, and a commit cannot be changed
+afterwards. A server judges the move with the code of the release it already
+runs, so nothing in a newer release can supply the proof either. Each server
+moves with one site play from the owner's computer (the upgrade note of
+2 January 2027, "A refused host change names the step that works"). The code
+below still refuses safely, and it can be removed once every server has moved.
+
 Install and acknowledge the reviewed bridge from the old history first.
 The applied scaffold provides the planner and proof code. The seed cannot
 authorize itself by carrying a new planner. This mechanism does not

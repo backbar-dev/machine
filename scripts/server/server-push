@@ -375,6 +375,7 @@ def do_check():
     with os.fdopen(fd, "w") as f:
         json.dump({"tree": tree, "head": head}, f)
     RESULT["tree"] = tree
+    host_play_note(repo, scaffold_pointer(repo, head), commit)
     say(f"server-push: ready (tree {tree[:10]}). The owner signs and pushes with:")
     say("  python3 scripts/server-push sign MESSAGE_FILE")
     return 0
@@ -806,6 +807,22 @@ def scaffold_pointer(repo, ref):
     out = repo.out("ls-tree", "-z", ref, "scaffold", check=False).strip("\0")
     parts = out.split("\t")[0].split()
     return parts[2] if len(parts) == 3 and parts[0] == "160000" else None
+
+
+def host_play_note(repo, old, new):
+    """Say when the server will not apply the host layer of this scaffold by
+    itself, because it does not descend from the one on main: a move to another
+    Machine repository, or a return to an older version."""
+    if not old or old == new:
+        return
+    code, _, _ = run(["git", "-C", os.path.join(repo.root, "scaffold"), "merge-base", "--is-ancestor", old, new], env=git_env())
+    if code == 0:
+        return
+    say("server-push: note: this scaffold does not descend from the one on main, so the server will not apply its")
+    say("  host layer, and sudo vps-host-apply --notes-done cannot apply it either. Run the site play from this computer:")
+    say("    bash scripts/site-play.sh scaffold/ansible/site-quick.yml")
+    say("  For a newer version, run it once this push is live. To go back to an older version, run it before the push")
+    say('  (scaffold/docs/12-applying-scaffold-updates.md, "Rollback").')
 
 
 def deployment_receipt(repo, parent):
