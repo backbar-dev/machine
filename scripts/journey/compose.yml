@@ -41,7 +41,7 @@ services:
   # A mail service that needs STARTTLS and a password, and keeps every message.
   mail:
     <<: *service
-    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    image: axllent/mailpit:v1.35.2@sha256:6193f8a6c9c055a0534a217790bfd6249f03d8ae08c3a12b92f6816c66459b88
     cap_add: [NET_BIND_SERVICE]
     environment:
       MP_SMTP_BIND_ADDR: "${STAND_INS}:587"
