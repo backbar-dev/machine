@@ -238,7 +238,11 @@ case "$cmd" in
 
   _clear)
     [[ "${1:-}" =~ ^[0-9a-f]{32}$ ]] || die "_clear is internal"
-    clear_record "$1"
+    # The lock is free by now, and the next job may take it at any moment and
+    # write its own record. So the old record goes only while this process has
+    # the lock; if the next job has it, its record replaces the old one.
+    exec 9< "$LOCK"
+    if flock -n 9; then clear_record "$1"; fi
     ;;
 
   held) caller_holds ;;
